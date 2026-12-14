@@ -29,6 +29,7 @@ import { parseCodexNotification } from "./codex-notification-validation.js";
 import { CODEX_MCP_ELICITATION_METHOD, codexMcpToolApproval, mapDecisionToCodexResponse } from "./codex-permission-mapper.js";
 import type { CodexQuestionRequest } from "./codex-plan-questions.js";
 import type {
+  CodexNotification,
   AdditionalContextEntry,
   ThreadInjectItemsParams,
   ThreadInjectItemsResult,
@@ -1134,13 +1135,17 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   private wireRpc(): void {
-    this.rpc.on("notification", (notification) => this.handleNotification(notification));
+    this.rpc.setNotificationHandler((notification) => this.handleNotification(notification));
+    this.rpc.on("error", (error: unknown) => {
+      this.emitFatal(error instanceof Error ? error.message : String(error), "fatal");
+    });
     this.rpc.on("serverRequest", (request) => this.handleServerRequest(request));
   }
 
-  private handleNotification(notification: unknown): void {
+  private async handleNotification(notification: unknown): Promise<void> {
     const parsed = parseCodexNotification(notification);
     if (!parsed) {
+      await this.projectNotification(undefined);
       this.emit("invalidNotification");
       return;
     }
@@ -1150,6 +1155,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     this.lastActivity = { method: diagnosticMethod, timestamp: Date.now() };
     if (method === "account/rateLimits/updated" || method === "account/updated") {
       this.emit("activity");
+      await this.projectNotification(parsed);
       this.emit("notification", parsed);
       return;
     }
@@ -1165,7 +1171,24 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       logger.debug("Codex notification disposition", { method: diagnosticMethod, kind: "ignored-with-reason", reason: ignoredReason });
       return;
     }
+    await this.projectNotification(parsed);
     this.emit("notification", parsed);
+  }
+
+  private notificationProjection: ((notification: CodexNotification | undefined) => Promise<void>) | undefined;
+
+  private async projectNotification(notification: CodexNotification | undefined): Promise<void> {
+    if (this.notificationProjection) await this.notificationProjection(notification);
+  }
+
+  /** Projects artifact-backed events before native lifecycle listeners observe completion. */
+  setNotificationProjection(handler: (notification: CodexNotification | undefined) => Promise<void>): void {
+    this.notificationProjection = handler;
+  }
+
+  /** Waits for received notifications before a caller waits for their canonical events. */
+  async waitForNotifications(): Promise<void> {
+    await this.rpc?.waitForNotifications();
   }
 
   private restoreInstructionsAfterCompaction(params: Record<string, unknown> | undefined): void {

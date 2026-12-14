@@ -1,5 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { getMcodeDir, logger } from "@mcode/shared";
 
@@ -49,16 +50,16 @@ export function resolveToolOutputArtifactPath(threadId: string, toolCallId: stri
 /**
  * Create a bounded result for non-streamed tool output.
  */
-export function boundToolOutput(args: {
+export async function boundToolOutput(args: {
   threadId: string;
   toolCallId: string;
   output: string;
   forceArtifact?: boolean;
-}): BoundedToolOutputResult {
+}): Promise<BoundedToolOutputResult> {
   const buffer = new BoundedToolOutputBuffer(args.threadId, args.toolCallId, {
     forceArtifact: args.forceArtifact,
   });
-  buffer.append(args.output);
+  await buffer.append(args.output);
   return buffer.finalize();
 }
 
@@ -95,7 +96,7 @@ export class BoundedToolOutputBuffer {
   }
 
   /** Append one streamed output chunk without concatenating the full output. */
-  append(chunk: string): void {
+  async append(chunk: string): Promise<void> {
     if (!chunk) return;
     chunk = this.pendingHighSurrogate + chunk;
     this.pendingHighSurrogate = "";
@@ -105,10 +106,10 @@ export class BoundedToolOutputBuffer {
       this.pendingHighSurrogate = chunk.slice(-1);
       chunk = chunk.slice(0, -1);
     }
-    this.appendCompleteChunk(chunk);
+    await this.appendCompleteChunk(chunk);
   }
 
-  private appendCompleteChunk(chunk: string): void {
+  private async appendCompleteChunk(chunk: string): Promise<void> {
     if (!chunk) return;
     const chunkBytes = byteLength(chunk);
     const nextTotal = this.totalBytes + chunkBytes;
@@ -116,11 +117,11 @@ export class BoundedToolOutputBuffer {
     const shouldStartArtifact = this.forceArtifact || this.totalWireBytes + chunkWireBytes > TOOL_OUTPUT_PREVIEW_BYTES;
 
     if (shouldStartArtifact && !this.artifactStarted) {
-      this.startArtifact();
-      this.queueArtifactChunk(this.previewSoFar());
+      await this.startArtifact();
+      await this.queueArtifactChunk(this.previewSoFar());
     }
     if (this.artifactStarted) {
-      this.queueArtifactChunk(chunk);
+      await this.queueArtifactChunk(chunk);
     }
 
     this.totalBytes = nextTotal;
@@ -129,7 +130,7 @@ export class BoundedToolOutputBuffer {
   }
 
   /** Replace retained preview text with a full-text snapshot when it extends the stream. */
-  replaceWith(text: string): void {
+  async replaceWith(text: string): Promise<void> {
     this.pendingHighSurrogate = "";
     this.head = "";
     this.headBytes = 0;
@@ -141,9 +142,9 @@ export class BoundedToolOutputBuffer {
     this.artifactChunks = [];
     this.artifactChunkBytes = 0;
     if (this.artifactStarted && this.artifactPath) {
-      NodeFS.writeFileSync(this.artifactPath, "", { encoding: "utf8", mode: 0o600 });
+      await NodeFSPromises.writeFile(this.artifactPath, "", { encoding: "utf8", mode: 0o600 });
     }
-    this.append(text);
+    await this.append(text);
   }
 
   /** Preview retained for small-output deduplication. */
@@ -162,20 +163,20 @@ export class BoundedToolOutputBuffer {
   }
 
   /** Return the bounded result for this output. */
-  finalize(fallback = ""): BoundedToolOutputResult {
-    this.appendCompleteChunk(this.pendingHighSurrogate);
+  async finalize(fallback = ""): Promise<BoundedToolOutputResult> {
+    await this.appendCompleteChunk(this.pendingHighSurrogate);
     this.pendingHighSurrogate = "";
     if (this.totalBytes === 0 && fallback) {
-      this.appendCompleteChunk(fallback);
+      await this.appendCompleteChunk(fallback);
     }
 
     const outputTruncated = this.isPreviewTruncated();
     if (outputTruncated) {
-      this.flushArtifactChunks();
+      await this.flushArtifactChunks();
     } else if (this.artifactStarted && this.artifactPath) {
       this.artifactChunks = [];
       this.artifactChunkBytes = 0;
-      NodeFS.rmSync(this.artifactPath, { force: true });
+      await NodeFSPromises.rm(this.artifactPath, { force: true });
       this.artifactStarted = false;
       this.artifactPath = undefined;
     }
@@ -223,26 +224,26 @@ export class BoundedToolOutputBuffer {
     this.tailBytes = trimmed.bytes;
   }
 
-  private startArtifact(): void {
+  private async startArtifact(): Promise<void> {
     this.artifactPath = resolveToolOutputArtifactPath(this.threadId, this.toolCallId);
-    NodeFS.mkdirSync(NodePath.dirname(this.artifactPath), { recursive: true, mode: 0o700 });
-    NodeFS.writeFileSync(this.artifactPath, "", { encoding: "utf8", mode: 0o600 });
+    await NodeFSPromises.mkdir(NodePath.dirname(this.artifactPath), { recursive: true, mode: 0o700 });
+    await NodeFSPromises.writeFile(this.artifactPath, "", { encoding: "utf8", mode: 0o600 });
     this.artifactStarted = true;
   }
 
-  private queueArtifactChunk(chunk: string): void {
+  private async queueArtifactChunk(chunk: string): Promise<void> {
     if (!chunk) return;
     this.artifactChunks.push(chunk);
     this.artifactChunkBytes += byteLength(chunk);
     if (this.artifactChunkBytes >= TOOL_OUTPUT_ARTIFACT_FLUSH_BYTES) {
-      this.flushArtifactChunks();
+      await this.flushArtifactChunks();
     }
   }
 
-  private flushArtifactChunks(): void {
+  private async flushArtifactChunks(): Promise<void> {
     if (!this.artifactPath || this.artifactChunks.length === 0) return;
-    NodeFS.mkdirSync(NodePath.dirname(this.artifactPath), { recursive: true, mode: 0o700 });
-    NodeFS.appendFileSync(this.artifactPath, this.artifactChunks.join(""), {
+    await NodeFSPromises.mkdir(NodePath.dirname(this.artifactPath), { recursive: true, mode: 0o700 });
+    await NodeFSPromises.appendFile(this.artifactPath, this.artifactChunks.join(""), {
       encoding: "utf8",
       mode: 0o600,
     });

@@ -253,10 +253,10 @@ describe("PlanService on the application SQLite writer", { timeout: 30_000 }, ()
     const nativeTurnId = identity("turnId");
     const itemId = identity("item.id");
     await start();
-    expect(mapper.mapNotification({ method: "item/plan/delta", params: {
+    expect(await mapper.mapNotification({ method: "item/plan/delta", params: {
       threadId: nativeThreadId, turnId: nativeTurnId, itemId, delta: "# Greeting",
     } })).toEqual([]);
-    const mapped = mapper.mapNotification({ method: completed.operation, params: {
+    const mapped = await mapper.mapNotification({ method: completed.operation, params: {
       threadId: nativeThreadId, turnId: nativeTurnId,
       item: { type: "plan", id: itemId, text: "# Greeting\nUse a cheerful greeting." },
     } });
@@ -265,7 +265,7 @@ describe("PlanService on the application SQLite writer", { timeout: 30_000 }, ()
     if (message?.event.type !== "message") throw new Error("Plan capture missing");
     await send(2, { kind: "event", phase: "running", nativeCursor: null,
       events: [event(1, "message", message.event, message.planCapture)] });
-    expect(mapper.mapNotification({ method: completed.operation, params: {
+    expect(await mapper.mapNotification({ method: completed.operation, params: {
       threadId: nativeThreadId, turnId: nativeTurnId,
       item: { type: "plan", id: itemId, text: "# Greeting\nUse a cheerful greeting." },
     } })).toEqual([]);

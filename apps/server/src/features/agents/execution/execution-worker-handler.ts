@@ -278,7 +278,7 @@ export class ExecutionWorkerHandler {
     if (this.isBlockedPhase(request.command, state)) {
       return { kind: "rejected", reason: "invalid-transition" };
     }
-    if (this.isOptionalEvent(request.command, state)) return this.applyObservation(request, state);
+    if (this.isOptionalEvent(request.command, state)) return await this.applyObservation(request, state);
     const prepared = await this.prepareOwnedRequest(request, state);
     if (!prepared) return { kind: "rejected", reason: "invalid-event-routing" };
     const mutation = mutationFor(prepared.request, state);
@@ -315,7 +315,7 @@ export class ExecutionWorkerHandler {
     }
     let prepared: PreparedExecutionRequest | undefined;
     try {
-      const candidate = this.prepareRequest(request, state);
+      const candidate = await this.prepareRequest(request, state);
       prepared = candidate ? await this.prepareFileEffects(candidate, state) : undefined;
     } catch {
       return this.dropObservation(request, state, "projection-failed");
@@ -342,7 +342,7 @@ export class ExecutionWorkerHandler {
 
   private async prepareOwnedRequest(request: ExecutionWorkerRequest<WorkerCommand>, state: ExecutionState): Promise<PreparedExecutionRequest | undefined> {
     try {
-      const prepared = this.prepareRequest(request, state);
+      const prepared = await this.prepareRequest(request, state);
       if (!prepared) return undefined;
       const withFiles = await this.prepareFileEffects(prepared, state);
       if (!withFiles && prepared.parentEvent) state.phase = "poisoned";
@@ -386,8 +386,8 @@ export class ExecutionWorkerHandler {
     }
   }
 
-  private prepareRequest(raw: ExecutionWorkerRequest<WorkerCommand>, state: ExecutionState): PreparedExecutionRequest | undefined {
-    const request = this.sanitizeRequest(raw, state);
+  private async prepareRequest(raw: ExecutionWorkerRequest<WorkerCommand>, state: ExecutionState): Promise<PreparedExecutionRequest | undefined> {
+    const request = await this.sanitizeRequest(raw, state);
     const command = request.command;
     if (command.kind === "finish-from-state") return this.prepareSyntheticFinish(request, command, state);
     if (!state.parentEvents || command.kind !== "event") return { request };
@@ -407,23 +407,25 @@ export class ExecutionWorkerHandler {
       parentLive: effects, livePublication: [parentEvent.publication] } }, parentEvent, candidate };
   }
 
-  private sanitizeRequest(
+  private async sanitizeRequest(
     request: ExecutionWorkerRequest<WorkerCommand>,
     state: ExecutionState,
-  ): ExecutionWorkerRequest<WorkerCommand> {
+  ): Promise<ExecutionWorkerRequest<WorkerCommand>> {
     const command = request.command;
     if (command.kind === "event") {
-      const events = command.events.map((draft) => this.sanitizeProviderDraft(draft, state));
+      const events: ProviderEventDraft[] = [];
+      for (const draft of command.events) events.push(await this.sanitizeProviderDraft(draft, state));
       return { ...request, command: { ...command, events } };
     }
     if ((command.kind === "finish-live-event" || command.kind === "post-terminal-event") && command.providerEvent) {
-      const events = command.providerEvent.events.map((draft) => this.sanitizeProviderDraft(draft, state));
+      const events: ProviderEventDraft[] = [];
+      for (const draft of command.providerEvent.events) events.push(await this.sanitizeProviderDraft(draft, state));
       return { ...request, command: { ...command, providerEvent: { ...command.providerEvent, events } } };
     }
     return request;
   }
 
-  private sanitizeProviderDraft(draft: ProviderEventDraft, state: ExecutionState): ProviderEventDraft {
+  private async sanitizeProviderDraft(draft: ProviderEventDraft, state: ExecutionState): Promise<ProviderEventDraft> {
     const payload = draft.payload;
     if (payload.type !== "item.recorded" || payload.item.payload.projection !== "providerRuntimeEvent") return draft;
     const runtime = ProviderRuntimeEventSchema().safeParse(payload.item.payload.runtimeEvent);
@@ -432,7 +434,7 @@ export class ExecutionWorkerHandler {
     if (event.type === "toolUse" && resolveBrowserNarrativeTool(event.toolName)) {
       state.browserToolNames.set(event.toolCallId, event.toolName);
     }
-    const sanitized = boundProviderToolResult(this.browserNarrativeEvents.sanitize(event));
+    const sanitized = await boundProviderToolResult(this.browserNarrativeEvents.sanitize(event));
     if (sanitized === event) return draft;
     return { ...draft, payload: { ...payload, item: { ...payload.item,
       payload: { ...payload.item.payload, runtimeEvent: { ...runtime.data, event: sanitized } },
@@ -946,10 +948,10 @@ function livePublicationFor(command: WorkerCommand): readonly ExecutionLivePubli
   }
 }
 
-function boundProviderToolResult(event: AgentEvent): AgentEvent {
+async function boundProviderToolResult(event: AgentEvent): Promise<AgentEvent> {
   if (event.type !== "toolResult" || event.outputArtifactPath
     || toolOutputWireBytes(event.output) <= TOOL_OUTPUT_PREVIEW_BYTES) return event;
-  return { ...event, ...boundToolOutput({
+  return { ...event, ...await boundToolOutput({
     threadId: event.threadId, toolCallId: event.toolCallId, output: event.output,
   }) };
 }

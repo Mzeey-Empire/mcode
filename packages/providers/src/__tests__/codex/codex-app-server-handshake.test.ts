@@ -74,12 +74,12 @@ describe("isRecoverableCodexResumeError", () => {
 });
 
 describe("CodexAppServer notification ingress", () => {
-  it("forwards the world-writable warning to the mapper boundary", () => {
+  it("forwards the world-writable warning to the mapper boundary", async () => {
     const server = new CodexAppServer({ cliPath: "codex", workingDirectory: "/tmp", getSpawnEnv: () => ({}) });
     const received = vi.fn();
     server.on("notification", received);
 
-    (server as unknown as { handleNotification: (notification: unknown) => void }).handleNotification({
+    await (server as unknown as { handleNotification: (notification: unknown) => Promise<void> }).handleNotification({
       jsonrpc: "2.0",
       method: "windows/worldWritableWarning",
       params: { samplePaths: ["/tmp"], extraCount: 0, failedScan: false },

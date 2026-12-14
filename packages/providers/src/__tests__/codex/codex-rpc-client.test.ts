@@ -83,6 +83,42 @@ describe("CodexRpcClient", () => {
     client.dispose();
   });
 
+  it("holds later notifications and responses until projection finishes, including after stdout ends", async () => {
+    const { stdout, client } = makeClient();
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const received: string[] = [];
+    client.setNotificationHandler(async () => { await barrier; });
+    client.on("notification", (notification: { method: string }) => { received.push(notification.method); });
+    const response = client.sendRequest("turn/start", {}).then((value) => { received.push("response"); return value; });
+    stdout.end('{"method":"item/completed"}\n{"method":"turn/completed"}\n{"id":1,"result":{"turnId":"turn-1"}}\n');
+    const drained = client.readRemainingOutput(1_000).then(() => { received.push("drained"); });
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    expect(received).toEqual([]);
+    release();
+    await expect(response).resolves.toEqual({ turnId: "turn-1" });
+    await drained;
+    expect(received).toEqual(["item/completed", "turn/completed", "response", "drained"]);
+    client.dispose();
+  });
+
+  it("rejects pending requests when artifact projection fails", async () => {
+    const { stdout, client } = makeClient();
+    const failure = Object.assign(new Error("Artifact write failed"), { code: "ENOSPC" });
+    const errors: unknown[] = [];
+    const notifications: unknown[] = [];
+    client.on("error", (error) => { errors.push(error); });
+    client.on("notification", (notification) => { notifications.push(notification); });
+    client.setNotificationHandler(async () => { throw failure; });
+    const response = client.sendRequest("turn/start", {});
+    stdout.write('{"method":"item/completed"}\n{"method":"turn/completed"}\n');
+
+    await expect(response).rejects.toMatchObject({ code: "ENOSPC" });
+    expect(errors).toEqual([failure]);
+    expect(notifications).toEqual([]);
+    client.dispose();
+  });
+
   it("buffers partial lines correctly", async () => {
     const { stdout, client } = makeClient();
 

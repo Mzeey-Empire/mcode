@@ -810,7 +810,7 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
       } });
       const mapper = new CodexEventMapper(execution.threadId);
       const notify = async (method: string, params: Record<string, unknown>) => {
-        for (const runtimeEvent of mapper.mapNotification({ jsonrpc: "2.0", method, params })) {
+        for (const runtimeEvent of await mapper.mapNotification({ jsonrpc: "2.0", method, params })) {
           publisher.publish(routing, { ...runtimeEvent, event: { ...runtimeEvent.event, turnExecutionId: execution.executionId } });
         }
         await publisher.waitForExecution(routing);
@@ -1612,7 +1612,7 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
     } });
     const mapper = new CodexEventMapper(execution.threadId);
     const notify = async (method: string, params: Record<string, unknown>) => {
-      for (const runtime of mapper.mapNotification({ jsonrpc: "2.0", method, params })) {
+      for (const runtime of await mapper.mapNotification({ jsonrpc: "2.0", method, params })) {
         publisher.publish(routing, { ...runtime, event: { ...runtime.event, turnExecutionId: execution.executionId } });
       }
       await publisher.waitForExecution(routing);

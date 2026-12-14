@@ -313,7 +313,7 @@ interface CodexSessionState {
   /** Bounded conflict fingerprints already logged for this session. */
   nativeExecutionConflictKeys: Set<string>;
   /** Current generation for each authoritative child thread linkage. */
-  childExecutionGenerations: Map<string, { executionId: string; generation: number; deliveryAttempt?: number }>;
+  childExecutionGenerations: Map<string, { executionId: string; generation: number; deliveryAttempt?: number; activityItemId?: string }>;
   /** Monotonic child generation counter, bounded by the child map lifetime. */
   nextChildGeneration: number;
   backgroundCommands?: Map<string, CodexBackgroundCommand>;
@@ -1819,19 +1819,13 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }
 
   private attachCodexServerEvents(context: CodexSpawnContext, server: CodexAppServer, mapper: CodexEventMapper): void {
-    server.on("invalidNotification", () => {
-      if (!this.routesCodexServerOutput(context.sessionId, server)) return;
-      for (const event of mapper.mapNotification(undefined)) this.emitRuntimeEvent(event);
-    });
-    server.on("notification", (notification: CodexNotification) => {
-      try {
-        this.handleCodexServerNotification(context, server, mapper, notification);
-      } catch (error) {
-        // Native lifecycle listeners must still receive this notification when
-        // optional mapping or narration fails.
-        logger.warn("Codex notification projection failed", { sessionId: context.sessionId,
-          method: notification.method, errorType: error instanceof Error ? error.name : "unknown" });
+    server.setNotificationProjection(async (notification) => {
+      if (!notification) {
+        if (!this.routesCodexServerOutput(context.sessionId, server)) return;
+        for (const event of await mapper.mapNotification(undefined)) this.emitRuntimeEvent(event);
+        return;
       }
+      await this.handleCodexServerNotification(context, server, mapper, notification);
     });
     server.on("fatal", (error: string) => {
       void this.handleCodexServerFatal(context, server, mapper, error, { kind: server.lastFatalKind }).catch((failure: unknown) => {
@@ -1848,12 +1842,12 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     });
   }
 
-  private handleCodexServerNotification(
+  private async handleCodexServerNotification(
     context: CodexSpawnContext,
     server: CodexAppServer,
     mapper: CodexEventMapper,
     notification: CodexNotification,
-  ): void {
+  ): Promise<void> {
     const rawNotification = notification;
     const entry = this.codexServerSessions.get(server);
     if (!this.routesCodexServerOutput(context.sessionId, server)) return;
@@ -1863,12 +1857,13 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     if (this.completeCodexBackgroundCommand(entry, notification)) return;
     // Reject old main-turn events before they can reset the shared mapper for a new dispatch.
     // Discarding the save queue can resume the pipe with many deltas still buffered.
-    if (mainNotification && (!this.isCurrentCodexMainTurn(entry, nativeTurnId)
-      || this.isFencedCodexDelta(entry, notification, nativeTurnId))) return;
+    if (this.rejectsCodexNotification(entry, notification, mainNotification, nativeTurnId)) return;
     this.updateApprovalFileChanges(context.sessionId, rawNotification, mainNotification);
     this.handleCodexUsageNotification(rawNotification, server, context.threadId);
     const replayThreadId = this.bindCodexTurnStarted(entry, rawNotification.method, mainNotification, nativeThreadId, nativeTurnId);
-    const events = this.mapCodexNotificationEvents(context.threadId, notification, mapper, rawNotification);
+    const attemptBeforeMapping = this.codexNotificationAttempt(entry);
+    const events = await this.mapCodexNotificationEvents(context.threadId, notification, mapper, rawNotification);
+    if (!this.canPublishCodexNotification(entry, attemptBeforeMapping, notification, mainNotification, nativeTurnId)) return;
     this.bindReceiverThreadExecution(entry, mapper, rawNotification.method, mainNotification, nativeThreadId, nativeTurnId);
     const executionId = this.codexNotificationExecutionId(entry, mainNotification, nativeThreadId, nativeTurnId);
     this.emitCodexTurnDiff(entry, rawNotification, mainNotification, nativeTurnId, executionId);
@@ -1880,6 +1875,25 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     if (entry && replayThreadId) this.replayPendingChildEvents(entry, context.sessionId, replayThreadId);
     this.fetchCompletedChildMetadata(context.sessionId, context.threadId, server, mapper, rawNotification.method, nativeThreadId, executionId);
     this.handleDiscoveredCodexChildren({ entry, sessionId: context.sessionId, threadId: context.threadId, server, mapper, notification: rawNotification, nativeThreadId, nativeTurnId, eventExecutionId: executionId });
+  }
+
+  private rejectsCodexNotification(entry: CodexSessionState | undefined, notification: CodexNotification,
+    mainNotification: boolean, nativeTurnId: string | undefined): boolean {
+    return mainNotification && (!this.isCurrentCodexMainTurn(entry, nativeTurnId)
+      || this.isFencedCodexDelta(entry, notification, nativeTurnId));
+  }
+
+  private codexNotificationAttempt(entry: CodexSessionState | undefined) {
+    if (!entry) return undefined;
+    return { executionId: entry.currentTurnExecutionId, deliveryAttempt: entry.turnDiffRouting?.deliveryAttempt };
+  }
+
+  private canPublishCodexNotification(entry: CodexSessionState | undefined,
+    before: ReturnType<CodexProvider["codexNotificationAttempt"]>, notification: CodexNotification,
+    mainNotification: boolean, nativeTurnId: string | undefined): boolean {
+    const after = this.codexNotificationAttempt(entry);
+    return before?.executionId === after?.executionId && before?.deliveryAttempt === after?.deliveryAttempt
+      && !this.rejectsCodexNotification(entry, notification, mainNotification, nativeTurnId);
   }
 
   /**
@@ -2161,6 +2175,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     }
     state.nextTurnExecutionId = undefined;
     void this.cancelChildMetadata(state);
+    for (const generation of state.childExecutionGenerations.values()) delete generation.activityItemId;
   }
 
   private bindMainNativeTurnStart(state: CodexSessionState, nativeTurnId: string, executionId: string): void {
@@ -2207,14 +2222,14 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       ? undefined : nativeThreadId;
   }
 
-  private mapCodexNotificationEvents(
+  private async mapCodexNotificationEvents(
     threadId: string,
     notification: CodexNotification,
     mapper: CodexEventMapper,
     rawNotification: { method?: string; params?: Record<string, unknown> },
-  ): ProviderRuntimeEvent[] {
+  ): Promise<ProviderRuntimeEvent[]> {
     const generatedImageEvents = this.mapGeneratedImageEvents(threadId, notification).map((event) => providerRuntimeEvent(event));
-    const mapperEvents = mapper.mapValidatedNotification(notification).events;
+    const mapperEvents = (await mapper.mapValidatedNotification(notification)).events;
     for (const event of mapperEvents) {
       if (event.planCapture) this.emit("plan_captured", { threadId, ...event.planCapture });
     }
@@ -2500,8 +2515,18 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     args: Parameters<CodexProvider["handleDiscoveredCodexChildren"]>[0],
     childThreadId: string,
   ): void {
-    if (this.isCurrentCodexParentNotification(args)) this.registerCodexChildGeneration(args.entry as CodexSessionState, args.sessionId, childThreadId, args.nativeTurnId);
-    this.fetchChildThreadMetadata(args.sessionId, args.threadId, args.server, args.mapper, childThreadId, args.eventExecutionId, true);
+    const activityItemId = this.codexActivityItemId(args.notification);
+    const previous = args.entry?.childExecutionGenerations.get(childThreadId);
+    // Metadata can finish between duplicate starts once artifact writes yield.
+    const repeated = activityItemId !== undefined && previous?.activityItemId === activityItemId
+      && previous.executionId === args.eventExecutionId;
+    if (this.isCurrentCodexParentNotification(args)) this.registerCodexChildGeneration(args.entry as CodexSessionState, args.sessionId, childThreadId, args.nativeTurnId, activityItemId);
+    if (!repeated) this.fetchChildThreadMetadata(args.sessionId, args.threadId, args.server, args.mapper, childThreadId, args.eventExecutionId, true);
+  }
+
+  private codexActivityItemId(notification: { params?: Record<string, unknown> }): string | undefined {
+    const item = notification.params?.item;
+    return isRecord(item) && typeof item.id === "string" ? item.id : undefined;
   }
 
   private isCurrentCodexParentNotification(args: Parameters<CodexProvider["handleDiscoveredCodexChildren"]>[0]): boolean {
@@ -2512,13 +2537,13 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     return Boolean(args.nativeThreadId && args.entry.nativeThreadExecutionIds.get(args.nativeThreadId) === executionId);
   }
 
-  private registerCodexChildGeneration(state: CodexSessionState, sessionId: string, childThreadId: string, parentNativeTurnId: string | undefined): void {
+  private registerCodexChildGeneration(state: CodexSessionState, sessionId: string, childThreadId: string, parentNativeTurnId: string | undefined, activityItemId: string | undefined): void {
     const executionId = state.currentTurnExecutionId;
     if (!executionId) return;
     state.nextChildGeneration += 1;
     const parentAttempt = this.nativeTurnAttempt(state, parentNativeTurnId);
     state.childExecutionGenerations.set(childThreadId, {
-      executionId, generation: state.nextChildGeneration,
+      executionId, generation: state.nextChildGeneration, activityItemId,
       ...(parentAttempt?.executionId === executionId ? { deliveryAttempt: parentAttempt.deliveryAttempt } : {}),
     });
     pruneChildGenerationMap(state.childExecutionGenerations);
@@ -3114,6 +3139,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     turnExecutionId: string,
     completion: CodexTurnCompletionState,
   ): boolean {
+    // Teardown owns the terminal after draining output; a rejected RPC must not overtake it.
+    if (this.activeCodexServers.get(sessionId) !== run.entry.server) completion.serverDied = true;
     if (error instanceof CodexTurnSupersededError) return true;
     if (completion.serverDied || run.seq !== run.entry.runTurnSeq) return false;
     this.emitCodexPendingAssistantBoundary(run.entry, turnExecutionId);
@@ -3193,7 +3220,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }
 
   /** Keep routing separate and wait for the actual JSON-RPC write acknowledgement. */
-  private handleApprovalRequest(sessionId: string, threadId: string, request: CodexApprovalRequest): Promise<unknown> {
+  private async handleApprovalRequest(sessionId: string, threadId: string, request: CodexApprovalRequest): Promise<unknown> {
     const requestId = NodeCrypto.randomUUID();
     const body = synthesizeCodexApprovalRequest({
       method: request.method,
@@ -3204,28 +3231,34 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       body.subject = this.runtime.get(sessionId)?.approvalFileChanges?.get(JSON.stringify([request.params.threadId, request.params.itemId])) ?? body.subject;
     }
     const acknowledged = new Promise<boolean>((resolve) => { request.responseWritten = resolve; });
-    return new Promise<unknown>((resolve) => {
-      const entry: PendingPermissionEntry = {
-        routing: this.canonicalTurnRoutingsByThread.get(threadId)?.routing,
-        sessionId, threadId, body, acknowledged, method: request.method, params: request.params, resolve,
-      };
-      this.pendingPermissions.set(requestId, entry);
-      this.publishCommandApproval(entry);
-      this.emit("approval_request", { requestId, threadId, body } satisfies ApprovalRequestEnvelope);
-    });
+    let resolveResponse!: (value: unknown) => void;
+    const response = new Promise<unknown>((resolve) => { resolveResponse = resolve; });
+    const entry: PendingPermissionEntry = {
+      routing: this.canonicalTurnRoutingsByThread.get(threadId)?.routing,
+      sessionId, threadId, body, acknowledged, method: request.method, params: request.params, resolve: resolveResponse,
+    };
+    this.pendingPermissions.set(requestId, entry);
+    const publication = this.publishCommandApproval(entry);
+    if (publication) await publication;
+    this.emit("approval_request", { requestId, threadId, body } satisfies ApprovalRequestEnvelope);
+    return response;
   }
 
-  private publishCommandApproval(entry: PendingPermissionEntry, allowed?: boolean): void {
+  private publishCommandApproval(entry: PendingPermissionEntry, allowed?: boolean): void | Promise<void> {
     if (entry.method !== "item/commandExecution/requestApproval" || !entry.routing) return;
     const { itemId, threadId } = entry.params;
     if (typeof itemId !== "string" || typeof threadId !== "string") return;
     const { executionId, deliveryAttempt } = entry.routing;
     const mapper = this.activeApprovalMapper(entry.sessionId, entry.routing);
     if (!mapper) return;
-    const events = allowed === undefined
-      ? mapper.commandApprovalRequested(itemId, threadId)
-      : mapper.commandApprovalResolved(itemId, allowed, threadId);
-    for (const event of events) this.emitRuntimeEvent({ ...withTurnExecutionId(event, executionId), deliveryAttempt });
+    const emit = (events: ProviderRuntimeEvent[]): void => {
+      for (const event of events) this.emitRuntimeEvent({ ...withTurnExecutionId(event, executionId), deliveryAttempt });
+    };
+    if (allowed === undefined) {
+      emit(mapper.commandApprovalRequested(itemId, threadId));
+      return;
+    }
+    return mapper.commandApprovalResolved(itemId, allowed, threadId).then(emit);
   }
 
   private activeApprovalMapper(sessionId: string, routing: CodexCanonicalEventRouting): CodexEventMapper | undefined {
@@ -3267,7 +3300,13 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       this.runtime.recordUsage(entry.sessionId);
       const allowed = decision !== "deny";
       // A fast command can complete before the response write is acknowledged.
-      if (allowed) this.publishCommandApproval(entry, true);
+      if (allowed) {
+        const publication = this.publishCommandApproval(entry, true);
+        if (publication) yield* Effect.tryPromise({
+          try: () => publication,
+          catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }),
+        });
+      }
       entry.answerHandedOff = true;
       entry.resolve(mapDecisionToCodexResponse(entry.method, decision, entry.params));
       const acknowledged = yield* Effect.tryPromise({
@@ -3275,21 +3314,30 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
         catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }),
       });
       if (!acknowledged) {
-        this.restoreApprovalAfterWriteFailure(entry, allowed);
+        yield* Effect.tryPromise({
+          try: () => this.restoreApprovalAfterWriteFailure(entry, allowed),
+          catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }),
+        });
         return { status: "failed", message: "The answer did not reach Codex" } satisfies ApprovalRespondResult;
       }
       if (!this.pendingPermissions.delete(requestId)) return { status: "not_pending" } satisfies ApprovalRespondResult;
-      if (!allowed) this.publishCommandApproval(entry, false);
+      if (!allowed) {
+        const publication = this.publishCommandApproval(entry, false);
+        if (publication) yield* Effect.tryPromise({
+          try: () => publication,
+          catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }),
+        });
+      }
       this.publishApprovalDecision(requestId, entry, approvalOutcome(choice, response));
       return { status: "resolved" } satisfies ApprovalRespondResult;
     }).pipe(Effect.uninterruptible);
   }
 
-  private restoreApprovalAfterWriteFailure(entry: PendingPermissionEntry, allowed: boolean): void {
+  private async restoreApprovalAfterWriteFailure(entry: PendingPermissionEntry, allowed: boolean): Promise<void> {
     // Codex never got the answer, so a stop or turn end that skipped this write settles it now.
     entry.replying = false;
     if (entry.deferredDrain) this.drainPending((pending) => pending === entry, entry.deferredDrain);
-    else if (allowed) this.publishCommandApproval(entry);
+    else if (allowed) await this.publishCommandApproval(entry);
   }
 
   private nativeApprovalDecision(choice: ApprovalChoice | undefined, response: ApprovalResponse): Parameters<typeof mapDecisionToCodexResponse>[1] | undefined {

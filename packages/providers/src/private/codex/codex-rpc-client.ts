@@ -101,6 +101,10 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   /** The one wait for stdout to end, shared by every {@link readRemainingOutput} caller. */
   private outputEnd: Promise<void> | undefined;
   private dispatchingLines = false;
+  private pendingNotification: Promise<void> | undefined;
+  private notificationHandler: ((notification: unknown) => Promise<void>) | undefined;
+  private outputClosed = false;
+  private projectionFailed = false;
 
   private readonly onData: (chunk: string) => void;
   private readonly onClose: () => void;
@@ -120,15 +124,16 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.stdout = stdout;
 
     this.onData = (chunk: string) => {
+      if (this.projectionFailed) return;
       this.frameLines(chunk);
       this.dispatchUnprocessedLines();
     };
 
     this.onClose = () => {
       // Held lines may include responses, so they settle their requests before the rest are rejected.
+      this.outputClosed = true;
       this.releaseBackpressure();
-      this.disposed = true;
-      this.rejectAll(new RpcStreamClosed({ message: "Stream closed while waiting for response" }));
+      this.finishClosedOutput();
     };
 
     this.onError = (err: Error) => {
@@ -223,6 +228,11 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     });
   }
 
+  /** Awaits notification projection before dispatching later wire messages. */
+  setNotificationHandler(handler: (notification: unknown) => Promise<void>): void {
+    this.notificationHandler = handler;
+  }
+
   /**
    * Sends a JSON-RPC notification (fire-and-forget; no response expected).
    *
@@ -284,13 +294,13 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.readPaused = false;
     this.dispatchUnprocessedLines();
     // A closed stdin or a request failure does not end stdout: what the pipe still holds is output.
-    if (!this.readPaused) this.stdout.resume();
+    if (!this.readPaused && !this.pendingNotification) this.stdout.resume();
   }
 
   /** Dispatches held lines and reads the pipe freely from now on; later pauses do nothing. */
   releaseReading(): void {
     this.releaseBackpressure();
-    if (!this.detached) this.stdout.resume();
+    if (!this.detached && !this.pendingNotification) this.stdout.resume();
   }
 
   /**
@@ -301,8 +311,12 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
    */
   readRemainingOutput(timeoutMs: number): Promise<void> {
     this.releaseBackpressure();
-    if (this.outputEnd) return this.outputEnd;
-    if (this.detached || this.stdout.readableEnded || this.stdout.destroyed) return Promise.resolve();
+    if (this.outputEnd) {
+      return this.outputEnd.then(() => this.waitForNotifications());
+    }
+    if (this.detached || this.stdout.readableEnded || this.stdout.destroyed) {
+      return this.waitForNotifications();
+    }
     this.outputEnd = new Promise<void>((resolve, reject) => {
       const drain = Effect.callback<void>((resume) => {
         const cleanup = () => {
@@ -324,12 +338,12 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
         this.stdout.once("end", finish);
         this.stdout.once("close", finish);
         this.stopWaitingForOutputEnd = finish;
-        this.stdout.resume();
+        if (!this.pendingNotification) this.stdout.resume();
         return Effect.sync(cleanup);
       });
       void runBoundary(drain).then(resolve, reject);
     });
-    return this.outputEnd;
+    return this.outputEnd.then(() => this.waitForNotifications());
   }
 
   /**
@@ -378,12 +392,30 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
 
   private dispatchUnprocessedLines(): void {
     // A listener may pause or resume while a line dispatches; only the outer loop drains.
-    if (this.dispatchingLines) return;
+    if (this.dispatchingLines || this.pendingNotification) return;
     this.dispatchingLines = true;
     let next = 0;
     try {
       while (!this.readPaused && next < this.unprocessedLines.length) {
-        this.processLine(this.unprocessedLines[next++]!);
+        const notification = this.processLine(this.unprocessedLines[next++]!);
+        if (notification) {
+          this.stdout.pause();
+          this.pendingNotification = notification.then(() => {
+            this.pendingNotification = undefined;
+            this.dispatchUnprocessedLines();
+            if (!this.readPaused && !this.pendingNotification && !this.detached) this.stdout.resume();
+            this.finishClosedOutput();
+          }, (error: unknown) => {
+            this.pendingNotification = undefined;
+            this.projectionFailed = true;
+            this.unprocessedLines = [];
+            this.disposed = true;
+            this.rejectAll(error instanceof Error ? error : new CodexTransportError(String(error)));
+            this.emit("error", error);
+            this.stdout.resume();
+          });
+          break;
+        }
       }
     } finally {
       this.unprocessedLines = this.unprocessedLines.slice(next);
@@ -391,8 +423,31 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     }
   }
 
+  /** Waits for already received notifications to finish their artifact writes. */
+  async waitForNotifications(): Promise<void> {
+    while (this.pendingNotification || !this.readPaused && this.stdout.readableLength > 0
+      && !this.projectionFailed && !this.stdout.destroyed && !this.detached) {
+      if (this.pendingNotification) await this.pendingNotification;
+      else await new Promise<void>((resolve) => {
+        const finish = () => {
+          this.stdout.off("data", finish);
+          this.stdout.off("close", finish);
+          resolve();
+        };
+        this.stdout.once("data", finish);
+        this.stdout.once("close", finish);
+      });
+    }
+  }
+
+  private finishClosedOutput(): void {
+    if (!this.outputClosed || this.pendingNotification || this.unprocessedLines.length > 0) return;
+    this.disposed = true;
+    this.rejectAll(new RpcStreamClosed({ message: "Stream closed while waiting for response" }));
+  }
+
   /** Parses and dispatches a single NDJSON line received from stdout. */
-  private processLine(line: string): void {
+  private processLine(line: string): void | Promise<void> {
     const msg = this.parseMessage(line);
     if (!msg) return;
 
@@ -412,6 +467,9 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
 
     if (hasMethod && !hasId) {
       // Server notification
+      if (this.notificationHandler) {
+        return this.notificationHandler(msg).then(() => { this.emit("notification", msg); });
+      }
       this.emit("notification", msg);
       return;
     }

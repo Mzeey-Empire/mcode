@@ -65,7 +65,7 @@ describe("synthetic plan capture conformance", () => {
       expect(await replayClaudePlan(trace)).toEqual([{ threadId: "THREAD_1", source: "native", markdown: SYNTHETIC_PLAN_MARKDOWN }]);
       return;
     }
-    const emitted = replayPlanText(trace);
+    const emitted = await replayPlanText(trace);
     const deltas = emitted.flatMap((event) => event.type === "textDelta" ? [event.delta] : []);
     expect(capturePlanFromAgentText(deltas, "THREAD_1")).toEqual([{
       threadId: "THREAD_1", source: "fence",
@@ -79,10 +79,14 @@ describe("synthetic plan capture conformance", () => {
   });
 });
 
-function replayPlanText(trace: Exclude<SyntheticPlanTrace, { providerId: "claude" }>): AgentEvent[] {
+async function replayPlanText(trace: Exclude<SyntheticPlanTrace, { providerId: "claude" }>): Promise<AgentEvent[]> {
   if (trace.providerId === "codex") {
     const mapper = new CodexEventMapper("THREAD_1", "SESSION_1");
-    return trace.events.flatMap((event) => mapper.mapNotification(event).map((runtime) => runtime.event));
+    const events: AgentEvent[] = [];
+    for (const event of trace.events) {
+      events.push(...(await mapper.mapNotification(event)).map((runtime) => runtime.event));
+    }
+    return events;
   }
   if (trace.providerId === "opencode") {
     const context = { threadId: "THREAD_1", partRole: "assistant", forwardedText: new Map<string, string>() };

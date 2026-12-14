@@ -654,33 +654,21 @@
         }
       },
       "packages/providers/src/bounded-tool-output.ts": {
-        "writeFileSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
         "rmSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "mkdirSync": {
           "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "appendFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         },
         "existsSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         },
         "readdirSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         },
         "statSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         }
       },
       "packages/providers/src/private/claude/claude-executable.ts": {
