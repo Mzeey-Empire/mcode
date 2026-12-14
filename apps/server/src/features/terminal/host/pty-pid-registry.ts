@@ -120,6 +120,8 @@ export class PtyPidRegistry {
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.queue.then(operation);
+    // The caller receives the failure through `result`; the queue only needs
+    // to know the operation finished so later operations still run in order.
     this.queue = result.then(
       () => undefined,
       () => undefined,
@@ -127,6 +129,10 @@ export class PtyPidRegistry {
     return result;
   }
 
+  /**
+   * Writes the current entries through a temporary file and a rename, so a
+   * crash or failed write never leaves a partially written document.
+   */
   private async writeSnapshot(): Promise<void> {
     const tmpPath = `${this.filePath}.tmp`;
     const data = JSON.stringify(Array.from(this.entries.values()), null, 2);
