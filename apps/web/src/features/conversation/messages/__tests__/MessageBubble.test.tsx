@@ -1090,6 +1090,12 @@ describe("assistant response reveal", () => {
   // Reveals are shared per thread, so each test answers in a thread of its own.
   const answerIn = (threadId: string) => ({ ...makeMessage("One.\n\nTwo.\n\nThree.\n\n"), id: "reveal-answer", thread_id: threadId, role: "assistant" }) satisfies Message;
   const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
+  // A live row that mounts with its text reveals it only in a thread this client watched text arrive in.
+  const watch = (threadId: string) => {
+    const leave = observeParagraphThread(threadId);
+    markParagraphThreadWatched(threadId, "");
+    return leave;
+  };
 
   beforeAll(async () => {
     const warm = render(<MessageBubble message={answerIn("thread-warm")} agentDisplayState={{ phase: "completed" }} />);
@@ -1104,6 +1110,7 @@ describe("assistant response reveal", () => {
   it("keeps revealing paragraphs after the turn completes instead of showing the whole answer", () => {
     vi.useFakeTimers();
     const answer = answerIn("thread-reveal-completes");
+    watch(answer.thread_id);
     const { container, rerender } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "streaming" }} textIsStreaming />);
     expect(shown(container)).toBe("One.");
     rerender(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
@@ -1117,6 +1124,7 @@ describe("assistant response reveal", () => {
   it("continues on the persisted message that replaces the streaming row", () => {
     vi.useFakeTimers();
     const answer = answerIn("thread-reveal-replaces");
+    watch(answer.thread_id);
     const live = render(<MessageBubble message={answer} agentDisplayState={{ phase: "streaming" }} textIsStreaming />);
     act(() => vi.advanceTimersByTime(120));
     expect(shown(live.container)).toBe("One. Two.");
@@ -1130,6 +1138,7 @@ describe("assistant response reveal", () => {
   it("continues on the persisted message that replaces the streaming narrative row", () => {
     vi.useFakeTimers();
     const answer = answerIn("thread-reveal-narrative-row");
+    watch(answer.thread_id);
     const live = render(
       <SubagentProviderScope threadId={answer.thread_id}>
         <NarrativeRow rowId="delta" item={{ type: "delta", text: answer.content }} />
@@ -1147,6 +1156,7 @@ describe("assistant response reveal", () => {
   it("shows the whole answer when the turn is stopped mid-reveal", () => {
     vi.useFakeTimers();
     const answer = answerIn("thread-reveal-stopped");
+    watch(answer.thread_id);
     const { container, rerender } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "streaming" }} textIsStreaming />);
     expect(shown(container)).toBe("One.");
     rerender(<MessageBubble message={answer} agentDisplayState={{ phase: "interrupted" }} />);
@@ -1159,11 +1169,6 @@ describe("assistant response reveal", () => {
   });
 
   describe("an answer that arrives whole in a watched thread", () => {
-    const watch = (threadId: string) => {
-      const leave = observeParagraphThread(threadId);
-      markParagraphThreadWatched(threadId);
-      return leave;
-    };
     const holdMessages = (threadId: string, messages: Message[]) => {
       resetThreadStoreForTests({ records: new Map([[threadId, { ...createEmptyThreadRecord(), messages }]]) });
     };

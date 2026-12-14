@@ -5,6 +5,7 @@ import { useThreadRecord } from "@/stores/thread-selectors";
 import {
   endParagraphReveal,
   finishParagraphReveals,
+  isParagraphThreadWatched,
   markParagraphThreadWatched,
   observeParagraphThread,
   paragraphIntervalMs,
@@ -115,13 +116,15 @@ function nextTick(state: FadeState, now: number): FadeState {
 
 /**
  * A row that replaces one mid-reveal continues that reveal on its schedule. A row that replaces a live row
- * starts from the text that row showed, so only text it never showed can reveal.
+ * starts from the text that row showed, so only text it never showed can reveal. In a thread nobody watched
+ * text arrive in, such as one just opened or reloaded mid-turn, a row starts with all its text shown.
  */
 function initialFadeState(threadId: string | undefined, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean): FadeState {
   const idle = { text: "", target: "", ranges: [], live: false, streaming: isStreaming, paced: false, stepAt: 0, paragraphIntervalMs: 0, epoch };
   if (!threadId) return idle;
   const resumed = resumeParagraphReveal(threadId, content);
   if (resumed) return { ...idle, text: resumed.text, target: content, live: true, paced: true, stepAt: resumed.nextStepAt, paragraphIntervalMs: resumed.paragraphIntervalMs };
+  if (!isParagraphThreadWatched(threadId)) return { ...idle, text: content, target: content, live: isStreaming };
   const shown = watchedArrival ? shownParagraphText(threadId, content) : "";
   return shown ? { ...idle, text: shown, target: shown, live: true } : idle;
 }
@@ -142,7 +145,7 @@ function useSharedReveal(threadId: string | undefined, state: FadeState, watched
   const registered = useRef(state.paced ? state.text : undefined);
   useEffect(() => (threadId ? observeParagraphThread(threadId) : undefined), [threadId]);
   useEffect(() => {
-    if (threadId && state.live && state.target) markParagraphThreadWatched(threadId);
+    if (threadId && state.live && state.target) markParagraphThreadWatched(threadId, state.target);
   }, [threadId, state.live, state.target]);
   useEffect(() => {
     if (!threadId) return;

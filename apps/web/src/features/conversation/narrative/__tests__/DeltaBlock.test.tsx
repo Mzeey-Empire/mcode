@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DeltaBlock } from "../DeltaBlock";
+import { NarrationLine } from "../NarrationLine";
 import { SubagentProviderScope } from "../subagent-provider";
 
 const THREE_PARAGRAPHS = "One.\n\nTwo.\n\nThree.\n\n";
@@ -233,6 +234,26 @@ describe("DeltaBlock paragraph reveal", () => {
     vi.useFakeTimers();
     const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-settled" />);
     expect(shown(container)).toBe("One. Two. Three.");
+  });
+
+  it("shows a live row's text at once when it mounts in a thread nobody watched text arrive in", () => {
+    vi.useFakeTimers();
+    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-unwatched" />);
+    expect(shown(container)).toBe("One. Two. Three.");
+  });
+
+  it("reveals an answer again when a second run of the thread repeats it", () => {
+    vi.useFakeTimers();
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-rerun" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" />);
+    for (let elapsed = 0; elapsed < 600; elapsed += 120) act(() => vi.advanceTimersByTime(120));
+    expect(shown(first.container)).toBe("One. Two. Three.");
+    render(<SubagentProviderScope threadId="delta-rerun"><NarrationLine text="Looking again. " isStreaming /></SubagentProviderScope>);
+    const again = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" />);
+    expect(shown(again.container)).toBe("One.");
+    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(again.container)).toBe("One. Two. Three.");
   });
 
   it("shows text that arrives whole at once with reduced motion", () => {
