@@ -25,7 +25,7 @@ Hosts names the apps a feature runs on: `web`, `desktop`, `both`, or `api`. Laye
 | --- | --- | --- | --- | --- |
 | Thread cache restores the reading position and mounts only a transcript window | [Thread transcript](thread-transcript.md) | both | app | Electron scroll and cache proof, active turn, and reload |
 | External local edits refresh Files, autocomplete, Mcode Browser Preview, and live Review without changing Last turn attribution | [Local workspace file invalidation](workspace-file-invalidation.md) | both | app | Runtime health and check, Mcode Browser journey, and focused watcher tests |
-| Last turn shows native agent changes, settles durably, and identifies Git fallback | [Last turn native diff](turn-diff-review.md) | both | integrated | Codex composer and Review Electron proof, plus focused Git/RPC and migration checks |
+| Turn shows native agent changes, settles durably, and identifies Git fallback | [Turn native diff](turn-diff-review.md) | both | integrated | Codex composer and Review Electron proof, plus focused Git/RPC and migration checks |
 | A thread starts, runs, stops, clears active state, and retains a cancelled reconnect snapshot | [Thread lifecycle](thread-lifecycle.md) | api | integrated | `runtime live --scenario stop` |
 | Provider events become durable assistant conversation data | [Provider events and durability](provider-events-and-durability.md) | both | integrated | `runtime live --scenario completion` |
 | Progress and terminal state update while saves wait; Retry save preserves event identities and does not rerun the provider | [Live progress and saving](provider-events-and-durability.md#live-progress-and-saving) | both | integrated | Native fixture Electron/web journeys and `live-durability.mjs check` |
