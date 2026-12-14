@@ -16,6 +16,8 @@ export async function inspectTranscript(page) {
     return {
       scrollTop: viewport.scrollTop,
       scrollHeight: viewport.scrollHeight,
+      viewportWidth: bounds.width,
+      viewportHeight: bounds.height,
       mountedRows: rows.length,
       descendants: viewport.querySelectorAll("*").length,
       anchor: anchor ? { key: anchor.row.dataset.transcriptKey, offset: anchor.rect.top - bounds.top } : null,
@@ -60,14 +62,17 @@ export async function proveTranscriptCache(page, { threadTitle, evidenceDirector
   NodeAssert.ok(reading.steps.length > 1 && reading.steps.at(-1) < 120, "Older narration must remount and tail narration must unmount.");
   NodeAssert.ok(reading.mountedRows < 50, "One long turn must not mount its full narrative.");
   NodeAssert.ok(reading.steps.every((step, index, steps) => index === 0 || step === steps[index - 1] + 1), "Narration must retain chronological order.");
+  const receiptPath = NodePath.join(evidenceDirectory, "receipt.json");
+  await NodeFSPromises.writeFile(receiptPath, JSON.stringify({ tail, reading }, null, 2));
   await page.screenshot({ path: NodePath.join(evidenceDirectory, "reading-before.png") });
+  const beforeNavigation = await inspectTranscript(page);
   await page.getByRole("button", { name: "New thread", exact: true }).click();
   await page.getByTestId("thread-title").filter({ hasText: threadTitle }).click();
   const restored = await settle(page);
+  const receipt = { tail, reading, beforeNavigation, restored };
+  await NodeFSPromises.writeFile(receiptPath, JSON.stringify(receipt, null, 2));
   NodeAssert.strictEqual(restored.anchor?.key, reading.anchor.key, "Cache restore changed the visible row.");
   NodeAssert.ok(Math.abs(restored.anchor.offset - reading.anchor.offset) <= 1, "Cache restore changed the reading offset.");
   await page.screenshot({ path: NodePath.join(evidenceDirectory, "reading-restored.png") });
-  const receipt = { tail, reading, restored };
-  await NodeFSPromises.writeFile(NodePath.join(evidenceDirectory, "receipt.json"), JSON.stringify(receipt, null, 2));
   return receipt;
 }
