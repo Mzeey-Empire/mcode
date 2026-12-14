@@ -18,6 +18,7 @@ import type { ProjectedCommittedProviderEvent } from "../../../agents/execution/
 import { ConfigService } from "../../configuration/config-service.js";
 import { ProviderEventIngress, type ProviderEventIngressEvent } from "../provider-event-ingress.js";
 import { NativeProviderRegistry, ProviderResources } from "../provider-resources.js";
+import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
 
 const withProviders = (test: (resources: typeof ProviderResources.Service, runner: BoundaryRunner<never>, scope: Scope.Closeable) => Effect.Effect<void>) =>
   runBoundary(Effect.scoped(Effect.gen(function* () {
@@ -79,6 +80,47 @@ function ingress(resources: typeof ProviderResources.Service, runner: BoundaryRu
 }
 
 describe("provider ingress lifetime", () => {
+  it.each(["file-mutation", "turn-diff"])("retains %s callback work and preserves its failure", async (kind) => {
+    let now = 250;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    serverOperationTimeline.reset();
+    try {
+      await withProviders((resources, runner) => Effect.sync(() => {
+        let turnDiff: (event: ProviderTurnDiffUpdate) => void = () => {};
+        const provider = Object.assign(inertProvider(), {
+          onTurnDiff: (handler: typeof turnDiff) => { turnDiff = handler; return () => {}; },
+        });
+        resources.registerNative(provider);
+        const failure = new Error("callback failed");
+        const pause = () => { now = 750; throw failure; };
+        const service = new ProviderEventIngress(() => {}, resources, runner);
+        service.start({ resolveAll: () => [provider] }, {
+          handleProjectedCommitted: () => {},
+          handleProviderFileMutation: pause,
+          handleProviderTurnDiff: pause,
+        });
+        const deliver = () => {
+          if (kind === "file-mutation") provider.emit("file_mutation_start", {
+            threadId: "10000000-0000-4000-8000-000000000001", turnExecutionId: "20000000-0000-4000-8000-000000000001", toolCallId: "tool-a", toolName: "Write", toolInput: {},
+          });
+          else turnDiff({ turnId: "native-turn", turnExecutionId: "20000000-0000-4000-8000-000000000001", deliveryAttempt: 1, revision: 1, state: "invalidated" });
+        };
+        expect(deliver).toThrow(failure);
+        expect(serverOperationTimeline.consume(250, 750)).toEqual({
+          status: "observed", candidates: [{ operation: "provider-callback", threadId: kind === "file-mutation" ? "10000000-0000-4000-8000-000000000001" : null,
+            executionId: "20000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
+          overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
+        });
+        service.shutdown();
+        expect(deliver).not.toThrow();
+        expect(serverOperationTimeline.consume(250, 750).candidates).toEqual([]);
+      }));
+    } finally {
+      serverOperationTimeline.reset();
+      clock.mockRestore();
+    }
+  });
+
   it("removes only the subscription owned by the closing scope", async () => {
     await withProviders((resources, _runner, owner) => Effect.gen(function* () {
       const provider = inertProvider();
