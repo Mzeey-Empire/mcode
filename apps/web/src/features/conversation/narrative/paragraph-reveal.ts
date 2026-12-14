@@ -122,9 +122,22 @@ export function startsParagraphReveal(threadId: string, content: string): boolea
   return blockEnds(content).filter((end) => end > shown).length > 1;
 }
 
-/** Records that text arrived live in this thread while a row was mounted to see it. */
-export function markParagraphThreadWatched(threadId: string): void {
-  update(threadId, (current) => (current.watched ? current : { ...current, watched: true }));
+/** Whether a row in this thread saw text arrive live while it was mounted. */
+export function isParagraphThreadWatched(threadId: string): boolean {
+  return threads.get(threadId)?.watched ?? false;
+}
+
+/**
+ * Records that `text` arrived live in this thread while a row was mounted to see it. Live text that is
+ * neither the shown text nor part of it starts new output, such as a replay of the same thread starting
+ * over, so the shown text no longer settles an answer that repeats it.
+ */
+export function markParagraphThreadWatched(threadId: string, text: string): void {
+  update(threadId, (current) => {
+    const related = text.startsWith(current.revealed) || current.revealed.startsWith(text);
+    if (current.watched && related) return current;
+    return { ...current, watched: true, revealed: related ? current.revealed : "" };
+  });
 }
 
 /** Re-renders when the thread's reveals are finished at once. */
