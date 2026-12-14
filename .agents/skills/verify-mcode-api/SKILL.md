@@ -27,7 +27,7 @@ Run `bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs --help` for the ar
 - `runtime live --provider <id> --model <id> --scenario <completion|stop|subagent|opencode-resume|opencode-attach|devin-permission> --confirm-provider-call`: a real provider turn through the public API, with a receipt.
 - `runtime worktree-setup --confirm-cleanup`: managed-worktree creation, Setup admission, and cancellation.
 - `runtime console-audit --tree all`: snapshot visible Windows console windows attributed to the recorded runtime trees. Run `--watch <seconds>` alongside an owned action and retain its start and finish times. PID files are sampled once, so pass Doctor and start a fresh audit after restart. Inspect `trees`, `missingPidFiles`, `findings`, and `consoleWindowSightings`; uncorrelated session-wide sightings remain coverage gaps. See [Windows console hygiene](../verify-mcode/references/features/windows-console-hygiene.md).
-- `runtime cleanup`: removes only data the runtime verifier created.
+- `runtime cleanup`: reports retained receipts, timelines, and check logs without deleting them. Live proofs clean their owned resources before returning; use `runtime worktree-setup-cleanup --confirm-cleanup` to recover an interrupted Setup proof.
 
 For a check no command covers, open the socket in a Node or Bun script:
 
