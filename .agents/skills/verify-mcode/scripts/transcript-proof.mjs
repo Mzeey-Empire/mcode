@@ -45,6 +45,10 @@ async function settle(page) {
 export async function proveTranscriptCache(page, { threadTitle, evidenceDirectory }) {
   await NodeFSPromises.mkdir(evidenceDirectory, { recursive: true });
   const viewport = page.getByTestId("transcript-viewport");
+  const workFold = viewport.getByTestId("work-fold").last();
+  if (await workFold.getAttribute("aria-expanded") === "false") {
+    await workFold.click();
+  }
   await viewport.hover();
   await page.mouse.wheel(0, 1_000_000);
   const tail = await settle(page);
