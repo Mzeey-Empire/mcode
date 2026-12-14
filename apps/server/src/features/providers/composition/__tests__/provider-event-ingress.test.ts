@@ -47,15 +47,15 @@ describe("synchronous Provider callback attribution", () => {
     });
     const deliver = () => {
       if (kind === "file-mutation") provider.emit("file_mutation_start", {
-        threadId: "thread-a", turnExecutionId: "execution-a", toolCallId: "tool-a", toolName: "Write", toolInput: {},
+        threadId: "10000000-0000-4000-8000-000000000001", turnExecutionId: "20000000-0000-4000-8000-000000000001", toolCallId: "tool-a", toolName: "Write", toolInput: {},
       });
-      else turnDiff!({ turnId: "native-turn", turnExecutionId: "execution-a", deliveryAttempt: 1, revision: 1, state: "invalidated" });
+      else turnDiff!({ turnId: "native-turn", turnExecutionId: "20000000-0000-4000-8000-000000000001", deliveryAttempt: 1, revision: 1, state: "invalidated" });
     };
     try {
       expect(deliver).toThrow(failure);
       expect(serverOperationTimeline.consume(250, 750)).toEqual({
-        status: "observed", candidates: [{ operation: "provider-callback", threadId: kind === "file-mutation" ? "thread-a" : null,
-          executionId: "execution-a", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
+        status: "observed", candidates: [{ operation: "provider-callback", threadId: kind === "file-mutation" ? "10000000-0000-4000-8000-000000000001" : null,
+          executionId: "20000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
         overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
       });
       ingress.shutdown();

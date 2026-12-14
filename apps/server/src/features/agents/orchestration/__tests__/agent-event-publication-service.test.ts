@@ -40,13 +40,13 @@ describe("provider publication status persistence", () => {
       publishThreadStatus: (event) => { published.push(event.status); now = 750; },
     });
     try {
-      publication.publish({ type: "ended", threadId: "thread-a", turnExecutionId: "00000000-0000-4000-8000-000000000001", outcome: "completed" });
+      publication.publish({ type: "ended", threadId: "10000000-0000-4000-8000-000000000001", turnExecutionId: "00000000-0000-4000-8000-000000000001", outcome: "completed" });
       expect(published).toEqual(["completed"]);
       now = 1750;
       release();
       await publication.drain();
       expect(serverOperationTimeline.consume(250, 1750)).toEqual({
-        status: "unknown", reason: "inconclusive", candidates: [{ operation: "publication", threadId: "thread-a",
+        status: "unknown", reason: "inconclusive", candidates: [{ operation: "publication", threadId: "10000000-0000-4000-8000-000000000001",
           executionId: "00000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
         overwrittenCount: 0, omittedCount: 0, uncoveredMs: 1000,
       });
