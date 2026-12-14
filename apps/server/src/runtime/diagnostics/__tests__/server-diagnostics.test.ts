@@ -36,8 +36,7 @@ function dailyLogFiles(): string[] {
 }
 
 it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
-  NodeFS.mkdirSync(NodePath.resolve("../../.dev"), { recursive: true });
-  const dataDir = NodeFS.mkdtempSync(NodePath.resolve("../../.dev/stall-lifecycle-"));
+  const dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-stall-lifecycle-"));
   try {
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
       import { existsSync, readFileSync } from "node:fs";
@@ -135,6 +134,27 @@ it("lets the process exit naturally while the installed diagnostics watch is act
 });
 
 describe("recordFatalError", () => {
+  it.each(["uncaughtException", "unhandledRejection"] as const)("records %s before the installed handler exits", (kind) => {
+    const failure = kind === "uncaughtException"
+      ? 'setImmediate(() => { throw new TypeError("fatal probe"); });'
+      : 'Promise.reject(new TypeError("fatal probe"));';
+    const result = NodeChildProcess.spawnSync("bun", ["-e", `
+      import { installServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+      installServerDiagnostics();
+      ${failure}
+    `], { encoding: "utf8", timeout: 5000, windowsHide: true });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).toBe(1);
+    expect(readJsonl(NodePath.join(dir, "server-fatal.log"))).toEqual([
+      expect.objectContaining({ kind, errorName: "TypeError", error: "fatal probe" }),
+    ]);
+    const records = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+    expect(records).toEqual([
+      expect.objectContaining({ level: "fatal", kind, error: "fatal probe" }),
+      expect.objectContaining({ message: "Server process exiting", exitCode: 1 }),
+    ]);
+  });
+
   it("records bounded inner failures on an explicit failed exit", () => {
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
       import { diag } from "@mcode/shared/diagnostics";
@@ -210,6 +230,13 @@ describe("installed event-loop lag watch", () => {
     const { diag: recorder } = await import("@mcode/shared/diagnostics");
     recorder.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
     diagnostics.installServerDiagnostics();
+    // Vitest must own failures in this process. Real fatal exits are tested in children above.
+    for (const event of ["uncaughtException", "unhandledRejection"]) {
+      const listeners = originalListeners.get(event)!;
+      for (const listener of process.listeners(event)) {
+        if (!listeners.includes(listener)) process.removeListener(event, listener);
+      }
+    }
   });
 
   afterEach(async () => {
