@@ -49,19 +49,32 @@ function commandFromLegacySummary(summary: string): string | undefined {
     .join("\\");
 }
 
+function summaryText(toolCall: ToolCall): string | undefined {
+  const summary = toolCall.toolInput._summary ?? toolCall.toolInput.summary;
+  return typeof summary === "string" ? summary : undefined;
+}
+
+function structuredCommand(toolCall: ToolCall): string | undefined {
+  const summary = summaryText(toolCall)?.trim();
+  return subjectCommand(toolCall)
+    ?? directCommand(toolCall)
+    ?? (summary === undefined ? undefined : commandFromJson(summary) ?? commandFromLegacySummary(summary));
+}
+
 /**
  * Extracts the command text from a live or persisted shell tool call. The subject comes first: it keeps the
  * whole command where a persisted input holds only a truncated summary.
  */
 export function extractNarrativeCommand(toolCall: ToolCall): string {
-  const command = subjectCommand(toolCall) ?? directCommand(toolCall);
-  if (command !== undefined) return command;
+  return structuredCommand(toolCall) ?? summaryText(toolCall) ?? "";
+}
 
-  const summary = toolCall.toolInput._summary ?? toolCall.toolInput.summary;
-  if (typeof summary !== "string") return "";
-
-  const trimmed = summary.trim();
-  return commandFromJson(trimmed)
-    ?? commandFromLegacySummary(trimmed)
-    ?? summary;
+/**
+ * A command that has not run: denied, or waiting for approval or a queue slot. A Codex command classified as
+ * a read still needs the shell row then, the only row that names those states.
+ */
+export function isUnstartedCommand(toolCall: ToolCall): boolean {
+  const unstarted = toolCall.status === "denied"
+    || (!toolCall.isComplete && (toolCall.status === "queued" || toolCall.status === "waiting"));
+  return unstarted && structuredCommand(toolCall) !== undefined;
 }

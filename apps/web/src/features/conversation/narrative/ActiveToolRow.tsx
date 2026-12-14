@@ -2,6 +2,7 @@ import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import { DEFAULT_ICON, toolPresentation } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall } from "@/transport/types";
 import { extractToolInputDetail } from "./tool-detail";
+import { isUnstartedCommand } from "./extract-narrative-command";
 import { ShellToolCallRow } from "./ShellToolCallRow";
 import { BrowserActivitySummary, isBrowserNarrativeCall } from "./BrowserActivityRow";
 import { NarrativeToolRow, NarrativeToolRowDetail, ToolClock, type RowExpansion } from "./NarrativeToolRow";
@@ -22,7 +23,7 @@ export function ActiveToolRow({ toolCall, expansion }: ActiveToolRowProps) {
   }
 
   const kind = toolKindOf(toolCall);
-  if (kind === "shell") return <ShellToolCallRow toolCall={toolCall} expansion={expansion} />;
+  if (kind === "shell" || isUnstartedCommand(toolCall)) return <ShellToolCallRow toolCall={toolCall} expansion={expansion} />;
 
   if (kind === "approval-review") {
     return <NarrativeToolRow icon={DEFAULT_ICON} label="Reviewing" running />;

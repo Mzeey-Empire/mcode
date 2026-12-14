@@ -5,7 +5,7 @@ import { act, render, screen, fireEvent, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect } from "vitest";
 import { ActiveToolRow } from "../ActiveToolRow";
-import { ToolSummaryLine } from "../ToolSummaryLine";
+import { ToolCallRow, ToolSummaryLine } from "../ToolSummaryLine";
 import { buildPersistedNarrativeItems } from "../build-persisted-narrative";
 import { buildToolSummaryText, toolPresentation } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall, ToolCallRecord } from "@/transport/types";
@@ -47,6 +47,29 @@ describe("toolPresentation", () => {
 
   it("follows an explicit kind over the native name", () => {
     expect(toolPresentation({ toolName: "command_execution", kind: "read" }).label).toBe("Read file");
+  });
+
+  it("counts every path of a Codex read command in buildToolSummaryText", () => {
+    expect(buildToolSummaryText([
+      { toolName: "command_execution", kind: "read", subject: { paths: ["src/a.ts", "src/b.ts", "src/c.ts"] } },
+      { toolName: "Read" },
+    ])).toBe("Read 4 files");
+  });
+
+  it.each([
+    ["waiting", "Waiting for approval"],
+    ["queued", "Queued command"],
+    ["denied", "Denied command"],
+  ] as const)("keeps a %s Codex read command on the command row", (status, label) => {
+    const codexRead = makeBashCall({
+      toolName: "command_execution", toolInput: { command: "cat src/a.ts" },
+      kind: "read", subject: { paths: ["src/a.ts"] }, status,
+    });
+    const { unmount } = render(<ToolCallRow toolCall={codexRead} />);
+    expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
+    unmount();
+    render(<ActiveToolRow toolCall={codexRead} />);
+    expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
   });
 
   it("groups shell aliases in buildToolSummaryText", () => {

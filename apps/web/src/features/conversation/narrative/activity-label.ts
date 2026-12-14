@@ -1,7 +1,7 @@
 import type { ToolCall } from "@/transport/types";
 import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import type { ToolKind } from "@mcode/contracts/models/tool-kind";
-import { isMcodeTool, toolPresentation } from "@/components/chat/tool-renderers/constants";
+import { isMcodeTool, toolPresentation, type ToolIdentity } from "@/components/chat/tool-renderers/constants";
 import { stripPlanFences } from "@/lib/plan-fences";
 import { extractNarrativeCommand } from "./extract-narrative-command";
 import { isReasoningSegment } from "./narrative-thought-classification";
@@ -106,6 +106,16 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
 export function runningActivityLabel(tools: readonly ToolCall[], thoughts: readonly ThoughtSegment[] = []): string {
   if (tools.length > 1) return `Running ${tools.length} ${tools.every((tool) => toolKindOf(tool) === "shell") ? "commands" : "tools"} at once`;
   return tools[0] ? toolActivityLabel(tools[0], thoughts) : "Working";
+}
+
+/** The one tool every call in the live sentence is, so the status shows that tool's own icon; absent when they differ. */
+export function runningActivityTool(tools: readonly ToolCall[]): ToolIdentity | undefined {
+  const first = tools[0];
+  if (!first) return undefined;
+  const kind = toolKindOf(first);
+  return tools.every((tool) => tool.toolName === first.toolName && toolKindOf(tool) === kind)
+    ? { kind, toolName: first.toolName }
+    : undefined;
 }
 
 /** Tool kind shared by the calls described by the live sentence, or "tool" when they differ. */
