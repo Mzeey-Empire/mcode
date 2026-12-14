@@ -23,8 +23,7 @@ import { usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { Button } from "@/components/ui/button";
 import { DeltaBlock } from "../narrative/DeltaBlock";
-import { finishParagraphReveals, isParagraphArrival, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
-import { blockEnds } from "../narrative/streaming-blocks";
+import { finishParagraphReveals, startsParagraphReveal, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
@@ -793,8 +792,8 @@ function useRevealedResponse(message: Message, agentDisplayState: AgentDisplaySt
     if (stopped) finishParagraphReveals(threadId);
   }, [stopped, threadId]);
   const isLatest = useThreadRecord(threadId, (record) => record.messages.at(-1)?.id === message.id);
-  // The newest answer of a watched thread that mounts with no streaming row before it started the reveal itself; the store records it as shown when it ends, which settles the answer.
-  const [startsReveal] = useState(() => isLatest && blockEnds(content).length > 1 && isParagraphArrival(threadId, content));
+  // Decided once at mount: the store records the answer as shown when its reveal ends, which settles it.
+  const [startsReveal] = useState(() => isLatest && startsParagraphReveal(threadId, content));
   const arriving = useParagraphArrival(threadId, content);
   return (revealing || (startsReveal && arriving)) && !stopped;
 }

@@ -183,17 +183,20 @@ describe("DeltaBlock paragraph reveal", () => {
     expect(shown(second.container)).toBe("One. Two.");
   });
 
-  it("keeps the step it was paced with when a block continues the reveal, so the jump still ends on time", () => {
+  it("keeps the schedule of a reveal it continues between steps, so the jump still ends on time", () => {
     vi.useFakeTimers();
     const paragraphs = Array.from({ length: 25 }, (_, index) => `P${index + 1}.\n\n`).join("");
     const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-pace" />);
     first.rerender(<DeltaBlock text={paragraphs} isStreaming revealThreadId="delta-pace" />);
     for (let elapsed = 0; elapsed < 500; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    act(() => vi.advanceTimersByTime(25));
     first.unmount();
     const second = render(<DeltaBlock text={paragraphs} isStreaming={false} revealThreadId="delta-pace" />);
     expect(shown(second.container)).toContain("P11.");
     expect(shown(second.container)).not.toContain("P12.");
-    for (let elapsed = 0; elapsed < 700; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    act(() => vi.advanceTimersByTime(25));
+    expect(shown(second.container)).toContain("P12.");
+    for (let elapsed = 50; elapsed < 700; elapsed += 50) act(() => vi.advanceTimersByTime(50));
     expect(shown(second.container)).toContain("P25.");
   });
 

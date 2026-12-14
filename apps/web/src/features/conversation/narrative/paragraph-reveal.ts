@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { blockEnds } from "./streaming-blocks";
 
 /** Gap between revealed paragraphs. */
 const REVEAL_STEP_MS = 120;
@@ -12,8 +13,9 @@ const DEPARTURE_MS = 100;
 interface Reveal {
   /** Text the reveal has shown so far. */
   readonly text: string;
-  /** The step the reveal was paced with, so a row that continues it keeps its deadline. */
-  readonly stepMs: number;
+  readonly paragraphIntervalMs: number;
+  /** When the next paragraph is due, so a row that continues the reveal keeps its schedule. */
+  readonly nextStepAt: number;
   readonly updatedAt: number;
 }
 
@@ -25,7 +27,7 @@ interface ThreadReveals {
   readonly watched: boolean;
   /** Mounted rows reading this thread's reveals. */
   readonly observers: number;
-  /** The last text a reveal showed in full, so a row that remounts after it ended does not reveal it again. */
+  /** The last text a live row showed in full, so a row that replaces it starts from there instead of revealing it again. */
   readonly revealed: string;
 }
 
@@ -48,7 +50,7 @@ function update(threadId: string, change: (current: ThreadReveals) => ThreadReve
 }
 
 /** The delay between paragraph steps for a jump that still has `steps` paragraphs to show. */
-export function revealStepMs(steps: number): number {
+export function paragraphIntervalMs(steps: number): number {
   return Math.min(REVEAL_STEP_MS, REVEAL_CAP_MS / Math.max(1, steps));
 }
 
@@ -56,24 +58,30 @@ export function revealStepMs(steps: number): number {
  * What a reveal in this thread already showed of `content`, so a row that remounts mid-reveal
  * (streaming row, persisted row) picks up where the last one stopped, at the pace it had.
  */
-export function resumeParagraphReveal(threadId: string, content: string): { text: string; stepMs: number } | undefined {
+export function resumeParagraphReveal(threadId: string, content: string): Pick<Reveal, "text" | "paragraphIntervalMs" | "nextStepAt"> | undefined {
   const now = Date.now();
   let resumed: Reveal | undefined;
   for (const reveal of threads.get(threadId)?.reveals ?? NONE.reveals) {
     if (now - reveal.updatedAt < ABANDONED_MS && content.startsWith(reveal.text) && reveal.text.length > (resumed?.text.length ?? 0)) resumed = reveal;
   }
-  return resumed && { text: resumed.text, stepMs: resumed.stepMs };
+  return resumed && { text: resumed.text, paragraphIntervalMs: resumed.paragraphIntervalMs, nextStepAt: resumed.nextStepAt };
+}
+
+/** The part of `content` a live row in this thread already showed in full, or "" when none of it was. */
+export function shownParagraphText(threadId: string, content: string): string {
+  const revealed = threads.get(threadId)?.revealed ?? "";
+  return content.startsWith(revealed) ? revealed : "";
 }
 
 /** Moves a reveal from the text it had shown to the text it shows now. */
-export function trackParagraphReveal(threadId: string, previous: string | undefined, next: string, stepMs: number): void {
+export function trackParagraphReveal(threadId: string, previous: string | undefined, next: Omit<Reveal, "updatedAt">): void {
   update(threadId, (current) => ({
     ...current,
-    reveals: [...current.reveals.filter(({ text }) => text !== previous), { text: next, stepMs, updatedAt: Date.now() }],
+    reveals: [...current.reveals.filter(({ text }) => text !== previous), { ...next, updatedAt: Date.now() }],
   }));
 }
 
-/** Ends a reveal, and records `shown` as text that was revealed in full when the row that showed it was watching it arrive. */
+/** Ends a reveal, and records `shown` as text a live row showed in full. */
 export function endParagraphReveal(threadId: string, previous: string | undefined, shown: string | undefined): void {
   update(threadId, (current) => {
     const reveals = current.reveals.filter(({ text }) => text !== previous);
@@ -105,6 +113,13 @@ export function observeParagraphThread(threadId: string): () => void {
 export function isParagraphArrival(threadId: string | undefined, content: string): boolean {
   const thread = threadId ? threads.get(threadId) : undefined;
   return Boolean(thread?.watched && thread.revealed !== content);
+}
+
+/** Whether `content` would start a reveal: its thread is watched and more than one of its paragraphs was not shown yet. */
+export function startsParagraphReveal(threadId: string, content: string): boolean {
+  if (!isParagraphArrival(threadId, content)) return false;
+  const shown = shownParagraphText(threadId, content).length;
+  return blockEnds(content).filter((end) => end > shown).length > 1;
 }
 
 /** Records that text arrived live in this thread while a row was mounted to see it. */
