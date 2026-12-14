@@ -1298,7 +1298,7 @@ killOrphanedServer({ lockFilePath: LOCK_FILE_PATH, logger, platform: hostRuntime
 // Reap any PTY processes left alive from a previous crash. Runs after
 // killOrphanedServer so the server process tree is clean before we inspect PTY PIDs.
 const pidRegistry = root.ptyPidRegistry;
-reapOrphanedPtys(pidRegistry, logger, { platform: hostRuntime.platform });
+await reapOrphanedPtys(pidRegistry, logger, { platform: hostRuntime.platform });
 recordStartupCheckpoint("orphan cleanup completed");
 
 async function bootstrapServer(): Promise<void> {

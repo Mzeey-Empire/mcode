@@ -415,24 +415,6 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/features/terminal/host/pty-pid-registry.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "unlinkSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "writeFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "renameSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/terminal/profiles/terminal-profile-service.ts": {
         "statSync": {
           "count": 2,
