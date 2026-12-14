@@ -87,6 +87,7 @@ export type TerminalCommandCloseResult =
 export interface PreparedTerminalCommand {
   readonly snapshot: TerminalCommandLaunchSnapshot;
   start(): Promise<TerminalCommandCompletion>;
+  /** Contains the process tree; rejects when a retry's exit record fails after start() has already settled. */
   close(): Promise<TerminalCommandCloseResult>;
   waitForRelease(): Promise<void>;
 }
@@ -241,10 +242,12 @@ export class TerminalCommandService {
       child?.dispose?.();
       releaseResolve();
     };
-    const deregister = (): void => {
-      if (!registeredCommandId) return;
-      if (this.deps.pidRegistry) trackRegistryWrite(this.deps.pidRegistry.deregister(registeredCommandId));
+    const deregister = (): Promise<void> | null => {
+      if (!registeredCommandId) return null;
+      const write = this.deps.pidRegistry?.deregister(registeredCommandId) ?? null;
+      if (write) trackRegistryWrite(write);
       registeredCommandId = null;
+      return write;
     };
     const settle = (result: TerminalCommandCompletion): void => {
       if (completionSettled || !completionResolve) return;
@@ -281,12 +284,19 @@ export class TerminalCommandService {
           closeSettled = true;
           containmentInFlight = false;
           if (result.kind === "contained") {
+            const completionAlreadySettled = completionSettled;
             containmentFailed = false;
-            deregister();
+            const exitRecord = deregister();
             release();
             settle(timedOut
               ? { kind: "timeout", ...capture.result() }
               : { kind: "launch_failure", ...capture.result() });
+            // A retry after failed containment has no unsettled completion to
+            // carry a failed exit record, so this close reports it instead.
+            if (completionAlreadySettled && exitRecord) {
+              resolve(exitRecord.then(() => result));
+              return;
+            }
           } else {
             containmentFailed = true;
             settle({ kind: "containment_failure", ...capture.result() });

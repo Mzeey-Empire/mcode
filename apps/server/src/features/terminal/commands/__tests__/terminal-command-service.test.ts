@@ -343,6 +343,31 @@ describe("TerminalCommandService", () => {
     expect(released).toBe(true);
   });
 
+  it("reports a failed exit record from a containment retry after completion has settled", async () => {
+    const failure = new Error("registry disk full");
+    const killProcessTree = vi.fn()
+      .mockRejectedValueOnce(new Error("containment failed"))
+      .mockResolvedValueOnce(undefined);
+    const pidRegistry = {
+      register: vi.fn(async () => {}),
+      deregister: vi.fn(async () => { throw failure; }),
+    };
+    const { service: commands } = service({ killProcessTree, pidRegistry, createCommandId: () => "command-5" });
+    const prepared = await commands.prepare({
+      scope: { kind: "thread", workspaceId, threadId },
+      script: "bun run setup",
+      timeoutMs: 1_000,
+    });
+    if (prepared.kind !== "ready") throw new Error("expected a ready command");
+
+    const completion = prepared.command.start();
+    await expect(prepared.command.close()).resolves.toEqual({ kind: "containment_failure" });
+    await expect(completion).resolves.toEqual({ kind: "containment_failure", output: "", outputTruncated: false });
+
+    await expect(prepared.command.close()).rejects.toBe(failure);
+    expect(pidRegistry.deregister).toHaveBeenCalledWith("terminal-command:command-5");
+  });
+
   it("waits for the normal containment verifier instead of timing a close independently", async () => {
     const containment = deferred<void>();
     const scheduled: Array<{ readonly callback: () => void; readonly delay: number }> = [];
