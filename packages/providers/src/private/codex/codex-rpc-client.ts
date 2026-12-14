@@ -126,6 +126,8 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.onData = (chunk: string) => {
       if (this.projectionFailed) return;
       this.frameLines(chunk);
+      // In-memory projection settles between pipe reads; only a waiting backlog needs backpressure.
+      if (this.pendingNotification) this.stdout.pause();
       this.dispatchUnprocessedLines();
     };
 
@@ -399,7 +401,6 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
       while (!this.readPaused && next < this.unprocessedLines.length) {
         const notification = this.processLine(this.unprocessedLines[next++]!);
         if (notification) {
-          this.stdout.pause();
           this.pendingNotification = notification.then(() => {
             this.pendingNotification = undefined;
             this.dispatchUnprocessedLines();

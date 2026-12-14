@@ -1373,8 +1373,10 @@ export class CodexEventMapper {
     this.completedSpawnAgentIds.add(collabId);
     this.openSpawnAgentIds.delete(collabId);
     this.popCollabFromScopeStack(collabId);
+    const rawResult = await this.toolResultEvent({ toolCallId: collabId, output, isError });
+    // Child metadata can arrive while the artifact flushes.
     const toolInput = this.spawnAgentToolInputById.get(collabId);
-    const rawResult = await this.toolResultEvent({ toolCallId: collabId, output, isError, toolInput });
+    if (toolInput && Object.keys(toolInput).length > 0) rawResult.toolInput = toolInput;
     const evidence = childEvidence ?? this.childSpawnEvidenceByCollabId.get(collabId);
     const result = evidence
       ? this.withChildEvidence([rawResult], { ...evidence, itemEventKey: "completed" })[0] as ToolResultAgentEvent

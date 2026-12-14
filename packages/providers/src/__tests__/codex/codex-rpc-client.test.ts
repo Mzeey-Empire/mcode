@@ -119,6 +119,33 @@ describe("CodexRpcClient", () => {
     client.dispose();
   });
 
+  it("allows one additional pipe chunk while projection waits and holds later input in the pipe", async () => {
+    const { stdout, client } = makeClient();
+    let release!: () => void;
+    let enter!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const received: string[] = [];
+    client.setNotificationHandler(async () => { enter(); await barrier; });
+    client.on("notification", (notification: { method: string }) => { received.push(notification.method); });
+    stdout.write('{"method":"first"}\n');
+    await entered;
+    stdout.write('{"method":"second"}\n');
+    const third = '{"method":"third"}\n';
+    stdout.write(third);
+
+    try {
+      expect(stdout.readableLength).toBe(Buffer.byteLength(third));
+      expect(received).toEqual([]);
+    } finally {
+      release();
+      await client.waitForNotifications();
+      client.dispose();
+    }
+    expect(received).toEqual(["first", "second", "third"]);
+    expect(stdout.readableLength).toBe(0);
+  });
+
   it("buffers partial lines correctly", async () => {
     const { stdout, client } = makeClient();
 

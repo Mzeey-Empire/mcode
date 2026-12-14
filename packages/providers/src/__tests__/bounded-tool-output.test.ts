@@ -12,6 +12,7 @@ import {
   resolveToolOutputArtifactPath,
   toolOutputWireBytes,
 } from "@mcode/providers";
+import { CodexEventMapper } from "../private/codex/codex-event-mapper.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
@@ -97,6 +98,51 @@ describe("bounded tool output", () => {
     expect(result.output === "new".repeat(24 * 1024) + "w" + "new".repeat(8 * 1024 - 2) + "final").toBe(true);
     expect(result.outputTotalBytes).toBe(120 * 1024 + 5);
     expect(await NodeFSPromises.readFile(result.outputArtifactPath!, "utf8")).toBe("new".repeat(40 * 1024) + "final");
+  });
+
+  it("publishes complete child artifacts with metadata received during their final flush", async () => {
+    const mapper = new CodexEventMapper("thread-1", "native-main");
+    await mapper.mapNotification({ method: "item/started", params: { threadId: "native-main", item: {
+      id: "spawn", type: "collabAgentToolCall", tool: "spawnAgent", receiverThreadIds: ["native-child"],
+    } } });
+    await mapper.mapNotification({ method: "turn/started", params: {
+      threadId: "native-child", turn: { id: "child-turn" },
+    } });
+    const output = "A".repeat(100 * 1024);
+    for (const delta of [output, "tail"]) {
+      await mapper.mapNotification({ method: "item/agentMessage/delta", params: {
+        threadId: "native-child", turnId: "child-turn", itemId: "answer", delta,
+      } });
+    }
+
+    let release!: () => void;
+    let enter!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const { appendFile } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const write = vi.mocked(NodeFSPromises.appendFile).mockImplementation(async (...args) => {
+      enter();
+      await barrier;
+      return appendFile(...args);
+    });
+    const completion = mapper.mapNotification({ method: "turn/completed", params: {
+      threadId: "native-child", turn: { id: "child-turn", status: "completed" },
+    } });
+    let events: Awaited<ReturnType<CodexEventMapper["mapNotification"]>>;
+    try {
+      const boundary = await Promise.race([entered.then(() => "writing"), completion.then(() => "published")]);
+      expect(boundary).toBe("writing");
+      mapper.applyChildThreadMetadata("native-child", { identity: "Updated child" });
+    } finally {
+      release();
+      try { events = await completion; }
+      finally { write.mockImplementation(appendFile); }
+    }
+    const result = events.find(({ event }) => event.type === "toolResult" && event.toolCallId === "spawn");
+    if (!result || result.event.type !== "toolResult") throw new Error("Expected child artifact result");
+    expect(result.extension?.collaboration?.agentName).toBe("Updated child");
+    expect(result.event.outputTotalBytes).toBe(100 * 1024 + 4);
+    expect(await NodeFSPromises.readFile(result.event.outputArtifactPath!, "utf8")).toBe(output + "tail");
   });
 
   it.each(["create", "append", "reset"])("rejects %s when the artifact destination is a directory", async (operation) => {
