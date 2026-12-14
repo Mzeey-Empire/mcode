@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import type { ProviderEventDraft } from "@mcode/providers";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
-import { EventEmitter } from "node:events";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -148,7 +148,7 @@ describe("ExecutionThreadWorkerPort", () => {
     }));
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-    const provider = new EventEmitter();
+    const provider = new NodeEvents.EventEmitter();
     const ingress = new ProviderEventIngress();
     const delivered: AgentEvent[] = [];
     ingress.start({ resolveAll: () => [provider as unknown as IAgentProvider] }, {

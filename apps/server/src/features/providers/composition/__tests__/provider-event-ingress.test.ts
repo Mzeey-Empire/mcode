@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
-import { EventEmitter } from "node:events";
+import * as NodeEvents from "node:events";
 import type { IAgentProvider, ITurnDiffSource, ProviderTurnDiffUpdate } from "@mcode/contracts/providers/interfaces";
 import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
 import { ProviderEventIngress, type ProviderEventIngressEvent, type ProviderEventIngressDiagnostic } from "../provider-event-ingress.js";
@@ -34,7 +34,7 @@ describe("synchronous Provider callback attribution", () => {
     let now = 250;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     serverOperationTimeline.reset();
-    const provider = new EventEmitter() as EventEmitter & ITurnDiffSource;
+    const provider = new NodeEvents.EventEmitter() as NodeEvents.EventEmitter & ITurnDiffSource;
     let turnDiff: ((event: ProviderTurnDiffUpdate) => void) | undefined;
     provider.onTurnDiff = (handler) => { turnDiff = handler; return () => {}; };
     const failure = new Error("callback failed");
