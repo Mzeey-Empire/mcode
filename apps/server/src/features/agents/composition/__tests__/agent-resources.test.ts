@@ -33,7 +33,10 @@ async function openContainer(resources: typeof AgentResources.Service): Promise<
   container.reset();
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-agent-resources-"));
   vi.stubEnv("MCODE_DB_PATH", NodePath.join(directory, "app.sqlite"));
-  await setupContainer(directory, { agentResources: resources });
+  await setupContainer(directory, {
+    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+    hostname: "127.0.0.1", port: 0,
+  }, { agentResources: resources });
   database = container.resolve<Database>("Database");
   await container.resolve(WorkerOwnedTurnRuntime).whenReady();
 }

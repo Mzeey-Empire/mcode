@@ -55,7 +55,10 @@ describe("queued setup dispatch owned by the agent layer", () => {
         container.reset();
         directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-queued-setup-dispatch-"));
         vi.stubEnv("MCODE_DB_PATH", NodePath.join(directory, "app.sqlite"));
-        await setupContainer(directory, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
+  await setupContainer(directory, {
+    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+    hostname: "127.0.0.1", port: 0,
+  }, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
         database = container.resolve<Database>("Database");
         await container.resolve(WorkerOwnedTurnRuntime).whenReady();
       });

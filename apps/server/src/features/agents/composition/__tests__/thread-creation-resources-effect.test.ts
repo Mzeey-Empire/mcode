@@ -52,7 +52,10 @@ async function fixture(resources: typeof AgentResources.Service) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-thread-creation-effect-"));
   directory = root;
   vi.stubEnv("MCODE_DB_PATH", NodePath.join(root, "app.sqlite"));
-  await setupContainer(root, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
+  await setupContainer(root, {
+    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+    hostname: "127.0.0.1", port: 0,
+  }, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
   database = container.resolve<Database>("Database");
   await container.resolve(WorkerOwnedTurnRuntime).whenReady();
   container.resolve(AgentEventPublicationRegistry).bind(() => {});
