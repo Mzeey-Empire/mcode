@@ -10,11 +10,14 @@
 6. Run the health command named by the affected feature file before proof collection.
 7. Use each area cleanup command after you inspect its evidence.
 
+Cursor, OpenCode, and Devin must be enabled before their model picker or `provider.listModels` can supply a live model. A disabled-provider response establishes that prerequisite only; it does not establish whether the CLI is installed, the account is authenticated, or quota is available. Record the attempted route and the missing prerequisite instead of choosing an unverified model.
+
 ## Proof and skip rules
 
 - Drive a production UI, API, or CLI path. Do not treat a launch screen as proof.
 - Capture the visual and non-visual evidence specified by the feature file.
 - Record unavailable provider accounts, models, desktop controls, or cleanup failures as coverage gaps.
+- A source audit, provider preflight, or partial journey does not pass a feature. Report the assertions actually proved and leave the remaining UI, reload, recovery, and provider variants unverified.
 - Update this index and the affected feature file when observed behavior differs from this system. Run the affected proof again.
 
 ## Feature index
@@ -34,7 +37,7 @@ Hosts names the apps a feature runs on: `web`, `desktop`, `both`, or `api`. Laye
 | Codex reroutes, warnings, diagnostics, and authentication recovery remain bounded, durable, and thread-scoped | [Provider events and durability](provider-events-and-durability.md) | both | integrated | Composer notice journey and `runtime health` |
 | Approval review offers only valid access modes, waits for a real permission request, and keeps Full Access review-free | [Provider events and durability](provider-events-and-durability.md) | both | integrated | Approval review journey and focused policy and mapper tests |
 | Provider-complete Review preserves native or fallback evidence, review safety, and local file refreshes across web and Electron | [Multi-surface journeys](multi-surface-journeys.md#provider-completeness) | both | integrated | Provider-completeness matrix, public state, web and Electron evidence, and owned-resource cleanup |
-| Codex subagents retain task, state, transcript, navigation, and provider icon across both protocol shapes | [Codex subagent view](codex-subagent-view.md) | both | integrated | `runtime check`, Terra `runtime live --scenario subagent`, and Electron UI proof |
+| Codex subagents retain task, state, transcript, navigation, and provider icon across both protocol shapes | [Codex subagent view](codex-subagent-view.md) | both | integrated | `runtime check`, `runtime live --provider codex --model <available-id> --scenario subagent --confirm-provider-call`, and Electron UI proof |
 | Thread deletion and provider-session cleanup retain runtime ownership | [Resource lifecycle](resource-lifecycle.md) | api | integrated | `runtime check` and controlled thread cleanup |
 | Pointer-selected assistant text opens a compact comment editor and retains native copy actions | [Selected text comments](selected-text-comments.md) | desktop | app | Electron public UI proof |
 | A lost New-worktree create response can be retried with one startup ID; checkout completes before automatic Setup and held Setup can be cancelled safely | [Managed-worktree Setup readiness](managed-worktree-setup.md) | api | app | `runtime worktree-setup --confirm-cleanup` and `runtime check` |
@@ -81,5 +84,6 @@ Read [Multi-surface journeys](multi-surface-journeys.md) for a workflow that cro
 - Saved-comment edit, delete, and focus return need the card and marker entry points planned for #1557 and #1558.
 - Thread retention has a minimum of one day. The live proof shows the scheduled deletion, while focused integration checks show later worktree cleanup.
 - If `thread.create` creates a managed-worktree thread but its response is lost before the ID arrives, the lifecycle verifier has no safe cleanup identifier. Record this as a coverage gap. Do not delete threads by heuristic.
-- The ACP narrative fixture does not emit permission prompts, plans, subagents, or usage updates; those paths still need live provider coverage or focused tests.
+- The ACP narrative fixture emits nested subagents when the prompt contains `subagent`. It does not emit permission prompts, plans, or usage updates; those paths still need live provider coverage or focused tests.
+- The Composer queue helper still needs its removed `thread.list` calls and old region, reorder, and Resume selectors migrated. The current public surface is a `Queued messages` list with `Queue message` and `Resume queued messages` actions. A manual queue-and-Stop check does not establish FIFO dispatch, Resume, editing, reload, or the provider matrix.
 - The Windows console audit cannot attribute Windows Terminal-hosted console windows to a process tree; watch-mode sightings need manual correlation, and an uncorrelated sighting is a gap rather than a pass or defect.
