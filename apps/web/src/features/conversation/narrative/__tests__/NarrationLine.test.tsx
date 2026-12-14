@@ -91,6 +91,16 @@ describe("NarrationLine", () => {
     expect(shown(second.container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
+  it("starts its own reveal when another narration that opens the same way is still revealing", () => {
+    vi.useFakeTimers();
+    const first = render(inThread("narration-segments", <NarrationLine text="" isStreaming revealKey="first" />));
+    first.rerender(inThread("narration-segments", <NarrationLine text={THREE_PARAGRAPHS} isStreaming revealKey="first" />));
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(first.container)).toBe("One sentence. Two sentence.");
+    const second = render(inThread("narration-segments", <NarrationLine text={THREE_PARAGRAPHS} isStreaming revealKey="second" />));
+    expect(shown(second.container)).toBe("One sentence.");
+  });
+
   it("keeps revealing when paragraphs are appended to a line it already showed", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<NarrationLine text="" isStreaming />);
