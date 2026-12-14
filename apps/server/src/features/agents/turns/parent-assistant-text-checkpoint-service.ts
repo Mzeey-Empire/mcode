@@ -2,7 +2,7 @@ import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
+import { ApplicationDatabaseWriter, DATABASE_WRITER_MAX_PENDING, DatabaseWriterAdmissionFull } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ParentAssistantTextCheckpointStore, type ParentAssistantTextCheckpointInput,
   type ParentAssistantTextRecoveryJournalChunk, type ParentAssistantTextRecoveryJournalOptions } from "./parent-assistant-text-checkpoint-store.js";
 import { resolveRecoveryJournalDirectory } from "./parent-assistant-text-recovery-journal-record.js";
@@ -15,6 +15,8 @@ export * from "./parent-assistant-text-checkpoint-store.js";
 export class ParentAssistantTextCheckpointService {
   private readonly reader: ParentAssistantTextCheckpointStore;
   private readonly servingJournal: ParentAssistantTextServingRecoveryJournal;
+  private readonly pendingExecutions = new Map<string, Promise<unknown>>();
+  private pendingOperations = 0;
   constructor(db: Database,
     private readonly writer: ApplicationDatabaseWriter,
     options: ParentAssistantTextRecoveryJournalOptions = {}) {
@@ -27,19 +29,25 @@ export class ParentAssistantTextCheckpointService {
 
   /** Commit one bounded ordered chunk before reporting its durable position. */
   appendChunk(inputs: readonly ParentAssistantTextCheckpointInput[]) {
-    return this.writer.execute(parentAssistantTextWriteOperations.appendChunk, [...inputs]);
+    const chunk = [...inputs];
+    return this.serialize(inputs[0]?.executionId ?? "", () =>
+      this.writer.execute(parentAssistantTextWriteOperations.appendChunk, chunk));
   }
 
   /** Commit one validated journal record without removing the source file. */
   appendRecoveredChunk(input: ParentAssistantTextRecoveryJournalChunk) {
-    return this.writer.execute(parentAssistantTextWriteOperations.appendRecoveredChunk, input);
+    return this.serialize(input.executionId, () =>
+      this.writer.execute(parentAssistantTextWriteOperations.appendRecoveredChunk, input));
   }
 
-  /** Remove recovery journals only after their complete records have committed. */
-  importRecoveryJournals(): Promise<string[]> {
-    return this.servingJournal.drainAllAsync(async (input) => {
-      await this.appendRecoveredChunk(input);
-    });
+  /** Import complete journals without retiring them before canonical terminal projection. */
+  async importRecoveryJournals(): Promise<string[]> {
+    const executionIds = await this.servingJournal.listExecutionIds();
+    for (const executionId of executionIds) {
+      await this.serialize(executionId, () => this.servingJournal.drainAsync(executionId, (input) =>
+        this.writer.execute(parentAssistantTextWriteOperations.appendRecoveredChunk, input)));
+    }
+    return executionIds;
   }
 
   /** Restore the exact committed prefix without a storage mutation. */
@@ -49,33 +57,43 @@ export class ParentAssistantTextCheckpointService {
   restoreChunks(executionId: string) { return this.reader.restoreChunks(executionId); }
 
   /** Discard unfinished checkpoint rows before deleting their filesystem fallback. */
-  async reset(executionId: string): Promise<boolean> {
-    const reset = await this.writer.execute(parentAssistantTextWriteOperations.reset, executionId);
-    if (reset) this.discardRecoveryJournal(executionId);
-    return reset;
+  reset(executionId: string): Promise<boolean> {
+    return this.serialize(executionId, async () => {
+      const reset = await this.writer.execute(parentAssistantTextWriteOperations.reset, executionId);
+      if (reset) await this.servingJournal.discard(executionId);
+      return reset;
+    });
   }
 
   /** Commit the retry reset before admitting a fresh text generation. */
-  async resetForRetry(executionId: string): Promise<boolean> {
-    const reset = await this.writer.execute(parentAssistantTextWriteOperations.resetForRetry, executionId);
-    if (reset) this.discardRecoveryJournal(executionId);
-    return reset;
+  resetForRetry(executionId: string): Promise<boolean> {
+    return this.serialize(executionId, async () => {
+      const reset = await this.writer.execute(parentAssistantTextWriteOperations.resetForRetry, executionId);
+      if (reset) await this.servingJournal.discard(executionId);
+      return reset;
+    });
   }
 
   /** Delete provisional rows only after the writer verifies a terminal canonical checkpoint. */
-  async retire(executionId: string): Promise<boolean> {
-    const retired = await this.writer.execute(parentAssistantTextWriteOperations.retire, executionId);
-    if (retired) this.discardRecoveryJournal(executionId);
-    return retired;
+  retire(executionId: string): Promise<boolean> {
+    return this.serialize(executionId, async () => {
+      const retired = await this.writer.execute(parentAssistantTextWriteOperations.retire, executionId);
+      if (retired) await this.servingJournal.discard(executionId);
+      return retired;
+    });
   }
 
   /** Retire stale checkpoint rows whose canonical execution is already terminal. */
-  retireTerminalCheckpoints(): Promise<number> {
-    return this.writer.execute(parentAssistantTextWriteOperations.retireTerminalCheckpoints, undefined);
+  async retireTerminalCheckpoints(): Promise<number> {
+    const retired = await this.writer.execute(parentAssistantTextWriteOperations.retireTerminalCheckpoints, undefined);
+    for (const executionId of await this.servingJournal.listExecutionIds()) await this.retire(executionId);
+    return retired;
   }
 
   /** Remove a journal after its equivalent canonical projection has committed. */
-  discardRecoveryJournal(executionId: string): void { this.servingJournal.discard(executionId); }
+  discardRecoveryJournal(executionId: string): Promise<void> {
+    return this.serialize(executionId, () => this.servingJournal.discard(executionId));
+  }
 
   /** Commits appendChunk through the Promise facade with typed persistence failures. */
   appendChunkEffect(...args: Parameters<ParentAssistantTextCheckpointService["appendChunk"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["appendChunk"]>>, PersistenceFailure> {
@@ -110,5 +128,22 @@ export class ParentAssistantTextCheckpointService {
   /** Commits retireTerminalCheckpoints through the Promise facade with typed persistence failures. */
   retireTerminalCheckpointsEffect(...args: Parameters<ParentAssistantTextCheckpointService["retireTerminalCheckpoints"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["retireTerminalCheckpoints"]>>, PersistenceFailure> {
     return repositoryWriteEffect(parentAssistantTextWriteOperations.retireTerminalCheckpoints.name, () => this.retireTerminalCheckpoints(...args));
+  }
+
+  private async serialize<Result>(executionId: string, operation: () => Promise<Result>): Promise<Result> {
+    if (this.pendingOperations >= DATABASE_WRITER_MAX_PENDING) {
+      throw new DatabaseWriterAdmissionFull("Assistant text checkpoint admission is full");
+    }
+    this.pendingOperations += 1;
+    const previous = this.pendingExecutions.get(executionId) ?? Promise.resolve();
+    // A rejected drain must still let an explicit reset or a later recovery attempt proceed.
+    const pending = previous.then(operation, operation);
+    this.pendingExecutions.set(executionId, pending);
+    try {
+      return await pending;
+    } finally {
+      this.pendingOperations -= 1;
+      if (this.pendingExecutions.get(executionId) === pending) this.pendingExecutions.delete(executionId);
+    }
   }
 }

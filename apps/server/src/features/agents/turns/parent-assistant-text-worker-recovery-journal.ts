@@ -15,8 +15,8 @@ import {
 /**
  * Journal operations placed with the canonical writer worker: drain, drainAll and discard run
  * synchronously on the writer worker thread, never inside a SQLite transaction, so a rollback
- * cannot undo an unlink. drainAll runs before the transaction that consumes the imported text and
- * commits each chunk in its own transaction before it unlinks the file. discard runs only after the
+ * cannot undo an unlink. drainAll commits each imported chunk in its own transaction and keeps the
+ * journal until its canonical projection commits. discard runs only after the
  * transaction that retires, resets or reclassifies the text has committed; the caller-owned
  * *InTransaction methods never touch the journal. append has
  * no production caller (only tests and apps/server/scripts/prepare-startup-cutoff-turn.ts); it sits
@@ -47,7 +47,7 @@ export class ParentAssistantTextWorkerRecoveryJournal {
     }
   }
 
-  /** Import one execution's complete records and remove the journal only after all imports commit. */
+  /** Import complete records, retaining their source until canonical projection commits. */
   drain(
     executionId: string,
     append: (input: ParentAssistantTextRecoveryJournalChunk) => unknown,
@@ -58,7 +58,6 @@ export class ParentAssistantTextWorkerRecoveryJournal {
     for (const record of this.readRecords(path, executionId)) {
       append(recoveryJournalChunk(record));
     }
-    NodeFS.unlinkSync(path);
     return true;
   }
 

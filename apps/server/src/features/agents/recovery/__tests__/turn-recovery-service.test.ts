@@ -1357,13 +1357,17 @@ describe("TurnRecoveryService", () => {
   });
 
   it("removes a stale checkpoint when a completed canonical message already exists", async () => {
-    const checkpoints = new ParentAssistantTextCheckpointService(db, agentStorageTestWriter(db));
+    const checkpoints = defaultCheckpoints;
     await checkpoints.appendChunk([{
       executionId: EXECUTION_ID,
       threadId: THREAD_ID,
       turnId: TURN_ID,
       sequence: 1,
       text: "stale checkpoint text",
+    }]);
+    checkpoints.recoveryJournal.append([{
+      executionId: EXECUTION_ID, threadId: THREAD_ID, turnId: TURN_ID,
+      sequence: 1, text: "stale checkpoint text",
     }]);
     const completed = messageRepo.createAssistantIdempotent({
       id: "completed-canonical-message",
