@@ -1181,6 +1181,24 @@ describe("assistant response reveal", () => {
       expect(shown(container)).toBe("One. Two. Three.");
     });
 
+    it("shows an answer that streamed one paragraph at a time whole on its persisted message", () => {
+      vi.useFakeTimers();
+      const answer = answerIn("thread-streamed-in-deltas");
+      holdMessages(answer.thread_id, [answer]);
+      const deltaRow = (text: string) => (
+        <SubagentProviderScope threadId={answer.thread_id}>
+          <NarrativeRow rowId="delta" item={{ type: "delta", text }} />
+        </SubagentProviderScope>
+      );
+      const live = render(deltaRow("One.\n\n"));
+      live.rerender(deltaRow("One.\n\nTwo.\n\n"));
+      live.rerender(deltaRow(answer.content));
+      expect(shown(live.container)).toBe("One. Two. Three.");
+      live.unmount();
+      const persisted = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(persisted.container)).toBe("One. Two. Three.");
+    });
+
     it("shows the whole answer when the thread is not being watched", () => {
       const answer = answerIn("thread-whole-unwatched");
       holdMessages(answer.thread_id, [answer]);
