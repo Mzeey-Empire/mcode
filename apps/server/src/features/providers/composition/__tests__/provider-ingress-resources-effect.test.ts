@@ -158,7 +158,10 @@ describe("provider ingress lifetime", () => {
       process.env.MCODE_DB_PATH = NodePath.join(directory, "mcode.db");
       container.reset();
       try {
-        await setupContainer(directory, { providerResources: resources, effectRunner: runner });
+        await setupContainer(directory, {
+          authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+          hostname: "127.0.0.1", port: 0,
+        }, { providerResources: resources, effectRunner: runner });
         const registry = container.resolve(ProviderRegistry);
         expect(registry).toBe(resources.registry());
         expect(container.resolve("IProviderRegistry")).toBe(registry);
