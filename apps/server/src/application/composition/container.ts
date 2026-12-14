@@ -203,6 +203,29 @@ async function registerExecutionMailbox(dependencies: DependencyContainer, runne
     ?? await runner.run(Effect.provide(ExecutionMailbox, ExecutionMailbox.layer)));
 }
 
+async function initializeDatabase(createDatabaseWriterWorker?: () => DatabaseWriterWorker) {
+  const dbPath = resolveDatabasePath();
+  const persistenceScope = new PersistenceScope();
+  const databaseWriter = new ApplicationDatabaseWriter(dbPath, createDatabaseWriterWorker, { bootstrap: true });
+  let db: Database;
+  let storeId: StoreId;
+  try {
+    await databaseWriter.whenReady();
+    launchTelemetry.setMigrated(databaseWriter.bootstrapObservations.migrated);
+    launchTelemetry.appendMarks(databaseWriter.bootstrapObservations.marks);
+    launchTelemetry.mark("database writer ready");
+    db = openReadOnlyDatabase(dbPath);
+    launchTelemetry.mark("read-only database opened");
+    storeId = await ensureSnapshotStoreId(databaseWriter, dbPath, hostRuntime.platform);
+    launchTelemetry.mark("snapshot store ID ensured");
+  } catch (error) {
+    try { await persistenceScope.close(); await databaseWriter.close(); }
+    catch (closeError) { throw new AggregateError([error, closeError], "Database owner initialization and cleanup failed"); }
+    throw error;
+  }
+  return { db, databaseWriter, persistenceScope, storeId };
+}
+
 /** Initialize server dependencies; the optional worker factory supports fault-injection tests. */
 export async function setupContainer(mcodeDir: string, terminalDataChannel: TerminalDataChannelConfig, options: {
   createDatabaseWriterWorker?: () => DatabaseWriterWorker;
@@ -267,25 +290,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   );
 
   // Database
-  const dbPath = resolveDatabasePath();
-  const persistenceScope = new PersistenceScope();
-  const databaseWriter = new ApplicationDatabaseWriter(dbPath, options.createDatabaseWriterWorker, { bootstrap: true });
-  let db: Database;
-  let storeId: StoreId;
-  try {
-    await databaseWriter.whenReady();
-    launchTelemetry.setMigrated(databaseWriter.bootstrapObservations.migrated);
-    launchTelemetry.appendMarks(databaseWriter.bootstrapObservations.marks);
-    launchTelemetry.mark("database writer ready");
-    db = openReadOnlyDatabase(dbPath);
-    launchTelemetry.mark("read-only database opened");
-    storeId = await ensureSnapshotStoreId(databaseWriter, dbPath, hostRuntime.platform);
-    launchTelemetry.mark("snapshot store ID ensured");
-  } catch (error) {
-    try { await persistenceScope.close(); await databaseWriter.close(); }
-    catch (closeError) { throw new AggregateError([error, closeError], "Database owner initialization and cleanup failed"); }
-    throw error;
-  }
+  const { db, databaseWriter, persistenceScope, storeId } = await initializeDatabase(options.createDatabaseWriterWorker);
   container.register("Database", { useValue: db });
   container.register(SNAPSHOT_STORE_ID, { useValue: storeId });
   container.registerInstance(ApplicationDatabaseWriter, databaseWriter);
