@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
+import { openSession } from "../../../../scripts/agent/drive/session.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../../../../");
-const PLAYWRIGHT_PATH = NodePath.join(ROOT, ".dev/playwright-scratch/node_modules/playwright/index.js");
 const FIXTURE_STATE = NodePath.join(ROOT, ".dev/verification", "selected-text-comments-fixture.json");
 const PHRASE = "verification phrase";
 const MESSAGE_TEXT = "Select this verification phrase";
@@ -596,9 +596,7 @@ async function assertSavedCommentMarkerAndCardLifecycle(
 
 async function run() {
   const fixture = await readFixtureState();
-  const playwright = await import(PLAYWRIGHT_PATH);
-  const helper = await import("../../../../scripts/agent/drive/electron-session.mjs");
-  session = await helper.connectElectronSession({ playwright, repoRoot: ROOT });
+  session = await openSession({ repoRoot: ROOT, host: "electron" });
   page = session.page;
   captureDiagnostics();
 
@@ -843,7 +841,6 @@ try {
   throw error;
 } finally {
   if (session) {
-    const helper = await import("../../../../scripts/agent/drive/electron-session.mjs");
-    await helper.disconnectElectronSession(session);
+    await session.close();
   }
 }
