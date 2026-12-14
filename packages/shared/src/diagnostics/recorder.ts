@@ -46,9 +46,12 @@ export class DiagRecorder {
   private dir?: string;
   private sink?: Sink;
   private sinkScope?: Scope.Closeable;
+  private readonly drainingSinks = new Set<Sink>();
   /** Names this process's recording files, so a reader attributes each record to its process. */
   readonly runId = NodeCrypto.randomUUID();
   private sequence = 0;
+  /** Records a failed sink lost; the next sink reports them with its first successful flush. */
+  private lostRecords = 0;
   private readonly openSpans = new Map<string, OpenSpan>();
   private readonly touchedThreads = new Set<string>();
 
@@ -151,7 +154,8 @@ export class DiagRecorder {
 
   /** Flush on orderly exit and fatal paths. */
   flushSync(): void {
-    this.sink?.flushSync();
+    // Exit can interrupt the asynchronous drain of a sink replaced by a settings change.
+    for (const sink of [...this.drainingSinks, this.sink]) sink?.flushSync();
   }
 
   private async complete<C extends SpanName, T>(
@@ -192,18 +196,20 @@ export class DiagRecorder {
 
   private stop(): void {
     this.writeMarker("off");
-    this.flushSync();
     this.enabled = false;
     this.discardSink();
   }
 
   private createSink(dir: string): Sink {
+    const carriedLoss = this.lostRecords;
+    this.lostRecords = 0;
     this.sinkScope = Scope.makeUnsafe();
     const options = {
       dir,
       runId: this.runId,
-      onFailure: (error: unknown) => this.fail(error),
+      onFailure: (error: unknown, lostRecords: number) => this.fail(error, lostRecords),
       onDropped: (count: number) => this.writeMarker("dropped", count),
+      carriedLoss,
     };
     // Configuration and fatal-path flushing need the sink before this call returns.
     let result: Exit.Exit<Sink> = Exit.die(new Error("Diagnostics sink acquisition must complete synchronously"));
@@ -234,7 +240,14 @@ export class DiagRecorder {
   }
 
   private discardSink(): void {
-    if (this.sinkScope) startBoundary(Scope.close(this.sinkScope, Exit.void));
+    const scope = this.sinkScope;
+    const sink = this.sink;
+    if (scope && sink) {
+      this.drainingSinks.add(sink);
+      startBoundary(Scope.close(scope, Exit.void).pipe(
+        Effect.ensuring(Effect.sync(() => { this.drainingSinks.delete(sink); })),
+      ));
+    }
     this.sinkScope = undefined;
     this.sink = undefined;
     this.touchedThreads.clear();
@@ -297,11 +310,16 @@ export class DiagRecorder {
     }
   }
 
-  private fail(error: unknown): void {
+  private fail(error: unknown, lostRecords = 0): void {
     this.enabled = false;
+    this.lostRecords += lostRecords;
     if (this.failed) return;
     this.failed = true;
-    logger.warn("Diagnostics recording disabled after a failure", { error: describeError(error) });
+    // The log is the one place that shows the failure while recording is off.
+    logger.warn("Diagnostics recording disabled after a failure", {
+      error: describeError(error),
+      lostRecords: this.lostRecords,
+    });
   }
 }
 

@@ -928,37 +928,29 @@
       "packages/shared/src/diagnostics/internal/sink.ts": {
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.rewriteUnconfirmedSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.writeQueuedSync": {
           "count": 2,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-        },
-        "packages/shared/src/diagnostics/internal/sink.ts#Sink.markFailed": {
-          "count": 2,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.appendLinesSync": {
-          "count": 3,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-        },
-        "packages/shared/src/diagnostics/internal/sink.ts#Sink.writeLastMarkersSync": {
-          "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "count": 2,
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.sizeOfSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#rotateIfPresentSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         }
       },
       "packages/shared/src/diagnostics/recorder.ts": {
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.flushSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
           "count": 1,
@@ -2228,42 +2220,32 @@
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.flushSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.rewriteUnconfirmedSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.writeQueuedSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-    },
-    {
-      "file": "packages/shared/src/diagnostics/internal/sink.ts",
-      "symbol": "Sink.markFailed",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-    },
-    {
-      "file": "packages/shared/src/diagnostics/internal/sink.ts",
-      "symbol": "Sink.writeLastMarkersSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.appendLinesSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.sizeOfSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "rotateIfPresentSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",

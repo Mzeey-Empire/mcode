@@ -6,6 +6,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../../logging/index.js";
 import { DiagRecorder, parseDiagLine, threadRecordingFileId, type DiagRecord } from "../index.js";
 
+/** Names of the sink's synchronous filesystem calls made while `active`, so a test can prove there were none. */
+const syncCalls = vi.hoisted(() => ({ active: false, names: [] as string[] }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const watch = <Args extends unknown[], Result>(name: string, call: (...args: Args) => Result) =>
+    (...args: Args): Result => {
+      if (syncCalls.active) syncCalls.names.push(name);
+      return call(...args);
+    };
+  return {
+    ...actual,
+    appendFileSync: watch("appendFileSync", actual.appendFileSync),
+    mkdirSync: watch("mkdirSync", actual.mkdirSync),
+    statSync: watch("statSync", actual.statSync),
+    renameSync: watch("renameSync", actual.renameSync),
+  };
+});
+
 const SEGMENT_BYTES = 4 * 1024 * 1024;
 const MAX_OPEN_SPANS = 10_000;
 const FLUSH_INTERVAL_MS = 250;
@@ -24,6 +43,7 @@ describe("diagnostics recorder", () => {
   afterEach(() => {
     recorder.configure({ enabled: false });
     recorder.flushSync();
+    syncCalls.active = false;
     vi.useRealTimers();
     vi.restoreAllMocks();
     NodeFS.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
@@ -68,6 +88,13 @@ describe("diagnostics recorder", () => {
 
   function runStates(records: readonly DiagRecord[]): string[] {
     return records.flatMap((record) => (record.k === "run" ? [record.state] : []));
+  }
+
+  /** The sink's synchronous filesystem calls since this was called; the serving thread must make none. */
+  function watchSyncSinkCalls(): () => string[] {
+    syncCalls.names = [];
+    syncCalls.active = true;
+    return () => syncCalls.names;
   }
 
   function setModifiedTime(file: string, modifiedAtMs: number): void {
@@ -257,6 +284,27 @@ describe("diagnostics recorder", () => {
     );
   });
 
+  it("reports a saturated sink's loss through its own writes, with no synchronous filesystem call", async () => {
+    recorder.configure({ dir, enabled: true });
+    const syncCalls = watchSyncSinkCalls();
+    const emitted = 10_000;
+
+    for (let i = 0; i < emitted; i += 1) {
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "x".repeat(512) }));
+    }
+
+    await vi.waitFor(
+      () => {
+        const written = threadEvents("a").length;
+        const markers = processRecords().filter((record) => record.k === "run" && record.state === "dropped");
+        expect(written).toBeLessThan(emitted);
+        expect(markers).toMatchObject([{ dropped: emitted - written }]);
+      },
+      { interval: 5 },
+    );
+    expect(syncCalls()).toEqual([]);
+  });
+
   it("marks off and on transitions", () => {
     recorder.configure({ dir, enabled: true });
     recorder.configure({ enabled: false });
@@ -290,6 +338,25 @@ describe("diagnostics recorder", () => {
       NodeFS.rmSync(NodePath.join(dir, "t"), { force: true });
     }
 
+    /** Retention sweeps log their own warnings against the blocked folder; only the failure warning counts. */
+    function failureWarnings(warn: { mock: { calls: unknown[][] } }): unknown[][] {
+      return warn.mock.calls.filter(([message]) => message === "Diagnostics recording disabled after a failure");
+    }
+
+    /** Like processRecords, but skips the torn fragment a test planted. */
+    function readableProcessRecords(): DiagRecord[] {
+      const folder = NodePath.join(dir, "p");
+      return NodeFS.readdirSync(folder).flatMap((name) =>
+        NodeFS.readFileSync(NodePath.join(folder, name), "utf8")
+          .split("\n")
+          .flatMap((line) => parseDiagLine(line) ?? []),
+      );
+    }
+
+    function droppedMarkers(): DiagRecord[] {
+      return processRecords().filter((record) => record.k === "run" && record.state === "dropped");
+    }
+
     it("stops recording and logs the failure once, however many records follow", () => {
       const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
       recorder.configure({ dir, enabled: true });
@@ -304,9 +371,93 @@ describe("diagnostics recorder", () => {
       }
 
       expect(payload).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(processRecords().filter((record) => record.k === "run" && record.state === "dropped"))
-        .toMatchObject([{ dropped: 2 }]);
+      expect(failureWarnings(warn)).toHaveLength(1);
+      // The thread's on marker and the event never reached disk.
+      expect(failureWarnings(warn)).toMatchObject([[expect.any(String), { lostRecords: 2 }]]);
+    });
+
+    it("writes no marker when a background flush fails, and leaves the serving thread free of synchronous calls", async () => {
+      const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
+      recorder.configure({ dir, enabled: true });
+      blockThreadFolder();
+      const syncCalls = watchSyncSinkCalls();
+
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "lost" }));
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5 });
+
+      expect(syncCalls()).toEqual([]);
+      expect(droppedMarkers()).toEqual([]);
+      expect(failureWarnings(warn)).toMatchObject([[expect.any(String), { lostRecords: 2 }]]);
+    });
+
+    it("counts every record a failed flush loses, including those the memory cap dropped", async () => {
+      const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
+      recorder.configure({ dir, enabled: true });
+      blockThreadFolder();
+      const emitted = 10_000;
+
+      for (let i = 0; i < emitted; i += 1) {
+        recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "x".repeat(512) }));
+      }
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5 });
+
+      // Every event and the thread's on marker; only the process's own on marker reached disk.
+      expect(failureWarnings(warn)).toMatchObject([[expect.any(String), { lostRecords: emitted + 1 }]]);
+    });
+
+    it("shows the loss in the first records written once recording is turned back on", async () => {
+      const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
+      recorder.configure({ dir, enabled: true });
+      blockThreadFolder();
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "lost" }));
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5 });
+
+      unblockThreadFolder();
+      recorder.configure({ enabled: true });
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "after-retry" }));
+      const syncCalls = watchSyncSinkCalls();
+
+      await vi.waitFor(
+        () => {
+          expect(threadEvents("a").map((record) => record.d)).toEqual([{ operation: "after-retry" }]);
+          expect(droppedMarkers()).toMatchObject([{ dropped: 2 }]);
+        },
+        { interval: 5 },
+      );
+      expect(syncCalls()).toEqual([]);
+    });
+
+    it("counts the carried loss again when the first write after recovery fails too", async () => {
+      const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
+      recorder.configure({ dir, enabled: true });
+      blockThreadFolder();
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "lost" }));
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5 });
+
+      recorder.configure({ enabled: true });
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "lost-too" }));
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(2), { interval: 5 });
+
+      // The first failure's 2 records, plus the thread marker and event lost on the second attempt.
+      expect(failureWarnings(warn)[1]).toMatchObject([expect.any(String), { lostRecords: 4 }]);
+    });
+
+    it("starts on a fresh line after a failure, so a torn tail cannot swallow the next record", async () => {
+      const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
+      recorder.configure({ dir, enabled: true });
+      blockThreadFolder();
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "lost" }));
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5 });
+      await vi.waitFor(() => expect(processRecords().length).toBeGreaterThan(0), { interval: 5 });
+      const [processFile] = NodeFS.readdirSync(NodePath.join(dir, "p"));
+      // A write cut short by a full disk leaves a fragment with no newline.
+      NodeFS.appendFileSync(NodePath.join(dir, "p", processFile!), '{"t":1,"n":1,"ch":"diag"');
+
+      unblockThreadFolder();
+      recorder.configure({ enabled: true });
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "after-retry" }));
+      await vi.waitFor(() => expect(threadEvents("a")).toHaveLength(1), { interval: 5 });
+      await vi.waitFor(() => expect(runStates(readableProcessRecords())).toEqual(["on", "on", "dropped"]), { interval: 5 });
     });
 
     it("writes again when recording is turned back on", () => {
