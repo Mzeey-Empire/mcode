@@ -719,11 +719,11 @@ async function saveWorktreeSetupConfiguration(socket, workspaceId, deadline) {
     sourceRevision: null,
     document: {
       version: "0.0.1",
-      setup: { default: `bun ${WORKTREE_SETUP_SCRIPT_FILE}` },
-      actions: [],
+      actions: [{ id: "verify-setup", name: "Setup", command: { default: `bun ${WORKTREE_SETUP_SCRIPT_FILE}` }, runOnStartup: true }],
     },
   }, deadline);
-  if (saved?.status === "present" && saved?.document?.setup?.default === `bun ${WORKTREE_SETUP_SCRIPT_FILE}`) return;
+  if (saved?.status === "present" && saved?.document?.actions?.some((action) => action.id === "verify-setup"
+    && action.runOnStartup === true && action.command.default === `bun ${WORKTREE_SETUP_SCRIPT_FILE}`)) return;
   throw actionable("workspace.environment.save did not retain the automatic Setup script", "Run worktree-setup-cleanup with --confirm-cleanup, then retry.");
 }
 
@@ -787,7 +787,7 @@ async function createWorktreeSetupThread(socket, request, deadline) {
 
 async function proveSingleWorktreeSetupCreation(socket, record, prompt, deadline) {
   const [threads, startups, automatic, messages] = await Promise.all([
-    socket.rpc("thread.list", { workspaceId: record.workspaceId }, deadline),
+    listWorkspaceThreads(socket, record.workspaceId, deadline),
     socket.rpc("thread.startup.list", { workspaceId: record.workspaceId }, deadline),
     socket.rpc("workspace.environment.automaticSetup.get", { threadId: record.threadId }, deadline),
     socket.rpc("message.list", { threadId: record.threadId, limit: 10 }, deadline),
@@ -1071,20 +1071,25 @@ async function findOwnedWorktreeSetupWorkspace(socket, record, deadline) {
 }
 
 async function removeOwnedWorktreeSetupThreads(socket, workspaceId, cleanup, deadline) {
-  const threads = await socket.rpc("thread.list", { workspaceId }, deadline);
+  const threads = await listWorkspaceThreads(socket, workspaceId, deadline);
   if (!Array.isArray(threads) || threads.some((thread) => typeof thread?.id !== "string")) {
-    throw actionable("thread.list returned an unexpected value during cleanup", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
+    throw actionable("thread.listAll returned an unexpected value during cleanup", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
   }
   for (const thread of threads) {
     const deleted = await socket.rpc("thread.delete", { threadId: thread.id, cleanupWorktree: true }, deadline);
     if (deleted !== true) throw actionable("thread.delete did not confirm removal of a generated thread", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
   }
   const removed = await waitForAsync(async () => {
-    const remaining = await socket.rpc("thread.list", { workspaceId }, deadline);
+    const remaining = await listWorkspaceThreads(socket, workspaceId, deadline);
     return Array.isArray(remaining) && remaining.length === 0;
   }, deadline);
   if (!removed) throw actionable("Generated thread cleanup did not finish before the live deadline", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
   cleanup.threadDeleted = true;
+}
+
+async function listWorkspaceThreads(socket, workspaceId, deadline) {
+  const threads = await socket.rpc("thread.listAll", {}, deadline);
+  return threads.filter((thread) => thread.workspace_id === workspaceId);
 }
 
 function isOwnedWorktreeSetupWorkspace(workspace, record) {
@@ -1767,7 +1772,7 @@ function liveEventsAfter(run, threadId, startAt) {
 async function requireOpenCodeSessionId(socket, workspaceId, threadId, deadline) {
   let sessionId = null;
   const found = await waitForAsync(async () => {
-    const threads = await socket.rpc("thread.list", { workspaceId }, deadline);
+    const threads = await listWorkspaceThreads(socket, workspaceId, deadline);
     const thread = Array.isArray(threads) ? threads.find((candidate) => candidate?.id === threadId) : null;
     if (typeof thread?.sdk_session_id !== "string" || !thread.sdk_session_id.startsWith("ses_")) return false;
     sessionId = thread.sdk_session_id;
