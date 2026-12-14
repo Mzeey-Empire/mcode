@@ -39,11 +39,11 @@ function browsePromise<A>(operation: () => Promise<A>) {
 }
 
 /**
- * Probe `A:\` through `Z:\` synchronously and return the ones that exist.
+ * Probe `A:\` through `Z:\` and return the ones that exist.
  * Result is cached for {@link DRIVES_CACHE_TTL_MS} so rapid keystrokes don't
  * fan out into 26 stat calls per character.
  */
-function listWindowsDrives(): { name: string; isDir: boolean }[] {
+async function listWindowsDrives(): Promise<{ name: string; isDir: boolean }[]> {
   const now = Date.now();
   if (cachedDrives && now - cachedDrivesAt < DRIVES_CACHE_TTL_MS) {
     return cachedDrives;
@@ -52,7 +52,8 @@ function listWindowsDrives(): { name: string; isDir: boolean }[] {
   for (let code = "A".charCodeAt(0); code <= "Z".charCodeAt(0); code++) {
     const letter = String.fromCharCode(code);
     const root = `${letter}:\\`;
-    if (NodeFS.existsSync(root)) {
+    const exists = await new Promise<boolean>((resolve) => NodeFS.exists(root, resolve));
+    if (exists) {
       drives.push({ name: root, isDir: true });
     }
   }
@@ -118,11 +119,11 @@ function isWindowsDrivePicker(input: string): boolean {
   return input === "/" && NodeOS.platform() === "win32";
 }
 
-function windowsDrivePickerResponse(): FilesystemBrowseResult {
+async function windowsDrivePickerResponse(): Promise<FilesystemBrowseResult> {
   return {
     path: "/",
     parent: null,
-    entries: listWindowsDrives(),
+    entries: await listWindowsDrives(),
     requestedPath: "missing",
     isTooBroad: true,
   };
