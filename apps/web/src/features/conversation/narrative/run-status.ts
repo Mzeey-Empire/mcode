@@ -1,11 +1,18 @@
 import type { ToolKind } from "@mcode/contracts/models/tool-kind";
+import type { ToolIdentity } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall } from "@/transport/types";
 import { statusPhrase } from "../turn-ending/provider-retry";
-import { runningActivityKind, runningActivityLabel, toolActivityLabel } from "./activity-label";
+import { runningActivityKind, runningActivityLabel, runningActivityTool, toolActivityLabel } from "./activity-label";
 import type { ThoughtSegment } from "./types";
 
 /** Single source for the status line label and icon. `dot` marks a turn held on the user, with no step count or clock. */
-export type RunStatus = { label: string; icon: "layers" | "spinner" | "dot"; kind?: ToolKind | "tool" | "thinking" };
+export type RunStatus = {
+  label: string;
+  icon: "layers" | "spinner" | "dot";
+  kind?: ToolKind | "tool" | "thinking";
+  /** The one tool every running call is, whose own icon can differ from its kind's, as task_status does. */
+  tool?: ToolIdentity;
+};
 
 /** A provider retry holding the turn; `errorStatus` is the HTTP status that triggered it, absent for connection errors. */
 export type RunRetry = { kind: "rate-limited" } | { kind: "retrying"; errorStatus?: number };
@@ -41,7 +48,12 @@ export interface RunStatusInput extends RunHoldingSignals {
 interface RunStatusRule {
   icon: RunStatus["icon"];
   kind?: (input: RunStatusInput) => NonNullable<RunStatus["kind"]>;
+  tool?: (input: RunStatusInput) => RunStatus["tool"];
   label: (input: RunStatusInput) => string | undefined;
+}
+
+function runningTools(input: RunStatusInput): readonly ToolCall[] {
+  return input.activeTools?.length ? input.activeTools : input.activeTool ? [input.activeTool] : [];
 }
 
 function retryLabel(retry: RunRetry): string {
@@ -59,7 +71,8 @@ const RUN_STATUS_RULES: readonly RunStatusRule[] = [
   { icon: "dot", label: (input) => (input.waitingFor ? WAITING_LABELS[input.waitingFor] : undefined) },
   {
     icon: "layers",
-    kind: (input) => runningActivityKind(input.activeTools?.length ? input.activeTools : input.activeTool ? [input.activeTool] : []),
+    kind: (input) => runningActivityKind(runningTools(input)),
+    tool: (input) => runningActivityTool(runningTools(input)),
     label: (input) => input.activeTools?.length ? runningActivityLabel(input.activeTools, input.thoughts) : input.activeTool ? toolActivityLabel(input.activeTool, input.thoughts) : undefined,
   },
   { icon: "layers", kind: () => "subagent", label: (input) => (input.subagentsRunning ? "Waiting on subagents" : undefined) },
@@ -81,7 +94,9 @@ export function descendantsRunStatus(descendants: NonNullable<RunHoldingSignals[
 export function deriveRunStatus(input: RunStatusInput): RunStatus {
   for (const rule of RUN_STATUS_RULES) {
     const label = rule.label(input);
-    if (label !== undefined) return rule.kind ? { label, icon: rule.icon, kind: rule.kind(input) } : { label, icon: rule.icon };
+    if (label === undefined) continue;
+    const tool = rule.tool?.(input);
+    return { label, icon: rule.icon, ...(rule.kind ? { kind: rule.kind(input) } : {}), ...(tool ? { tool } : {}) };
   }
   return { label: input.summaryHeading ?? "Thinking", icon: "layers", kind: "thinking" };
 }

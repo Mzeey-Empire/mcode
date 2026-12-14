@@ -18,6 +18,7 @@ import { useSubagentThreadId } from "./subagent-provider";
 import { GroupSummaryLabel, toolCallOutcome } from "./GroupSummaryLabel";
 import { ToolOutputTruncationNotice } from "./ToolOutputTruncationNotice";
 import { ShellToolCallRow } from "./ShellToolCallRow";
+import { isUnstartedCommand } from "./extract-narrative-command";
 import {
   FailedWord,
   NarrativeToolRow,
@@ -159,7 +160,7 @@ export function ToolCallRow({ toolCall, expansion, child = false, concurrent = f
 }) {
   const kind = toolKindOf(toolCall);
   if (kind === "approval-review") return <ApprovalReviewRow toolCall={toolCall} child={child} />;
-  if (kind === "shell") return <ShellToolCallRow toolCall={toolCall} expansion={expansion} child={child} />;
+  if (kind === "shell" || isUnstartedCommand(toolCall)) return <ShellToolCallRow toolCall={toolCall} expansion={expansion} child={child} />;
   return <GenericToolCallRow toolCall={toolCall} expansion={expansion} child={child} concurrent={concurrent} />;
 }
 

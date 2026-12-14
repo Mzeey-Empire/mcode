@@ -61,7 +61,6 @@ export function delegatedTaskId(tc: ToolCall): string | undefined {
   }
 }
 
-/** A lone path names the file a row shows; several paths belong to a merged row's list instead. */
 function singleSubjectPath(subject: ToolSubject | undefined): string | undefined {
   return subject?.paths?.length === 1 ? subject.paths[0] : undefined;
 }

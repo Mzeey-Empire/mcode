@@ -2175,8 +2175,6 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
         ? {
           ...toolCall,
           toolName,
-          ...(event.kind ? { kind: event.kind } : {}),
-          ...(event.subject ? { subject: { ...toolCall.subject, ...event.subject } } : {}),
           toolInput: mergedInput,
           subagentPresentation,
           parentToolCallId: toolCall.parentToolCallId ?? parentToolCallId,
@@ -2232,6 +2230,20 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
     }));
   };
 
+  /**
+   * Codex re-sends a finished command's toolUse once its actions classify it, so the classification lands on
+   * the existing row before the status and merge paths, which keep the row otherwise.
+   */
+  const applyToolMetadata = (event: Extract<AgentEvent, { type: "toolUse" }>, existing: ToolCall | undefined): void => {
+    if (!existing) return;
+    const kind = event.kind ?? existing.kind;
+    const subject = event.subject ? { ...existing.subject, ...event.subject } : existing.subject;
+    if (kind === existing.kind && JSON.stringify(subject) === JSON.stringify(existing.subject)) return;
+    patchRec(event.threadId, (record) => ({ toolCalls: record.toolCalls.map((call) => call.id === event.toolCallId
+      ? { ...call, ...(kind ? { kind } : {}), ...(subject ? { subject } : {}) }
+      : call) }));
+  };
+
   const handleToolUse = (
     event: Extract<AgentEvent, { type: "toolUse" }>,
     runtime: { isActiveThread: boolean },
@@ -2241,6 +2253,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
     const toolInput = event.toolInput ?? {};
     const existing = getRec(event.threadId).toolCalls.find((toolCall) => toolCall.id === event.toolCallId);
     const status = toolUseStatus(event);
+    applyToolMetadata(event, existing);
     if (existing && status && !existing.isComplete) {
       patchRec(event.threadId, (record) => ({ toolCalls: record.toolCalls.map((call) => call.id === event.toolCallId
         ? { ...(status === "running" && call.status !== "running" ? restartedToolCall(call, event) : call), status }

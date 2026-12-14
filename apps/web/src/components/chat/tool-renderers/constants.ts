@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import { stripMcodeMcpPrefix } from "@mcode/contracts/models/subagent-roster";
-import type { ToolKind } from "@mcode/contracts/models/tool-kind";
+import type { ToolKind, ToolSubject } from "@mcode/contracts/models/tool-kind";
 import { StackedLayersIcon } from "@/components/ui/StackedLayersIcon";
 
 /** Accepts both Lucide icons and plain SVG function components. */
@@ -72,6 +72,14 @@ const MCODE_TOOL_PRESENTATION: Record<string, Partial<ToolPresentation>> = {
 export interface ToolIdentity {
   kind?: ToolKind | undefined;
   toolName: string;
+  subject?: ToolSubject | undefined;
+}
+
+const PATH_COUNTED_KINDS: ReadonlySet<ToolKind> = new Set(["read", "list", "edit", "write"]);
+
+/** A file or folder summary counts each path a call names, so one Codex read command of three files reads as three. */
+function summaryCount(call: ToolIdentity, kind: ToolKind | undefined): number {
+  return kind && PATH_COUNTED_KINDS.has(kind) ? call.subject?.paths?.length || 1 : 1;
 }
 
 /** The tool name without an MCP server prefix, so Mcode's own tools read the same under every provider. */
@@ -114,9 +122,10 @@ export function buildToolSummaryText(calls: readonly ToolIdentity[]): string {
     const name = bareToolName(call.toolName);
     const { summary } = toolPresentation(call);
     // A call with no summary wording counts under its own name, so unlike tools stay apart.
-    const key = summary && !MCODE_TOOL_PRESENTATION[name] ? toolKindOf(call) : name;
+    const kind = summary && !MCODE_TOOL_PRESENTATION[name] ? toolKindOf(call) : undefined;
+    const key = kind ?? name;
     const entry = counts.get(key) ?? { count: 0, template: summary, name };
-    entry.count += 1;
+    entry.count += summaryCount(call, kind);
     counts.set(key, entry);
   }
   const parts = [...counts.values()].map(({ count, template, name }) => template
