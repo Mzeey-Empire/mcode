@@ -113,6 +113,9 @@ describe("Terminal working directory in a No project workspace", () => {
       await expect(backend.create(sharer.id, prior.ptyId)).rejects.toThrow(/moving/);
       await expect(backend.create(nested.id)).rejects.toThrow(/moving/);
       await expect(backend.create(NO_PROJECT_WORKSPACE_ID)).rejects.toThrow(/moving/);
+      await expect(service.openActionTerminal({
+        threadId: sharer.id, actionId: "build", launch: "pending-approval",
+      }, launch, async () => { throw new Error("A moving workspace cannot prepare an action"); })).rejects.toThrow(/moving/);
       expect((await backend.create(other.id)).cwd).toBe(worktree);
       release();
       expect((await backend.create(sharer.id)).cwd).toBe(folder);

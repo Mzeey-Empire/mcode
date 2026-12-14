@@ -278,7 +278,8 @@ export class WorkspaceService {
     } catch {
       // Fall back to filesystem check when git is unavailable or fails to run
       // (e.g. git not in PATH in the server process on some platforms).
-      if (NodeFS.existsSync(NodePath.join(path, ".git"))) {
+      const hasGitMarker = await new Promise<boolean>((resolve) => NodeFS.exists(NodePath.join(path, ".git"), resolve));
+      if (hasGitMarker) {
         return true;
       }
       logger.info("WorkspaceService: path is not a git repo", { path });

@@ -340,7 +340,7 @@ export class WorkspaceMoveService {
     for (const terminal of this.deps.terminals.listActiveSessions()) {
       const relocation = this.deps.threads.readRelocation(terminal.threadId);
       if (sharers.has(terminal.threadId) || relocation?.workspaceId === workspaceId
-        || (terminal.cwd && isInsideMoveSource(sourcePath, terminal.cwd))) {
+        || (terminal.cwd && await isInsideMoveSource(sourcePath, terminal.cwd))) {
         await this.deps.terminals.kill(terminal.ptyId);
       }
     }

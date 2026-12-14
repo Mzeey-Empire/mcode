@@ -145,7 +145,7 @@ export class TerminalService {
 
   /** Creates an ordinary shell terminal, retaining its record after exit. */
   async create(scopeId: string, launch: LegacyTerminalLaunch, replacesPtyId?: string): Promise<LegacyTerminalCreateResult> {
-    const session = this.reserveTerminal(scopeId, launch, null, replacesPtyId);
+    const session = await this.reserveTerminal(scopeId, launch, null, replacesPtyId);
     try {
       await this.launchProcess(session, "shell", launch, session.id);
       return { ...this.sessionRecord(session), shell: shellBasename(session.shell) };
@@ -155,14 +155,14 @@ export class TerminalService {
     }
   }
 
-  private reserveTerminal(
+  private async reserveTerminal(
     scopeId: string,
     launch: LegacyTerminalLaunch,
     action: ActionState | null,
     replacesPtyId?: string,
-  ): PtySession {
+  ): Promise<PtySession> {
     const cwd = this.resolveWorkingDirectory(scopeId);
-    assertTerminalOutsideMove(cwd, this.workspaceRepo.unfinishedMoveFolders());
+    await assertTerminalOutsideMove(cwd, this.workspaceRepo.unfinishedMoveFolders());
     if (!NodePath.isAbsolute(cwd) || !NodeFS.existsSync(cwd) || !NodeFS.statSync(cwd).isDirectory()) {
       throw new Error(`Invalid working directory: ${cwd}`);
     }
@@ -301,7 +301,7 @@ export class TerminalService {
     }>,
   ): Promise<ActionTerminal> {
     const events = new ActionTerminalEvents(replayCapBytesForScrollback(this.lastScrollback));
-    const session = this.reserveTerminal(input.threadId, shellLaunch, { actionId: input.actionId, shellLaunch, events, ran: false });
+    const session = await this.reserveTerminal(input.threadId, shellLaunch, { actionId: input.actionId, shellLaunch, events, ran: false });
     let snapshot: WorkspaceEnvironmentActionLaunchSnapshot | null = null;
     const run = (launch: PreparedActionLaunch): Promise<WorkspaceEnvironmentActionLaunchSnapshot> =>
       this.serializeAction(session, async () => {
