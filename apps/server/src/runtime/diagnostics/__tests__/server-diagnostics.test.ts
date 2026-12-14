@@ -36,6 +36,7 @@ function dailyLogFiles(): string[] {
 }
 
 it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
+  NodeFS.mkdirSync(NodePath.resolve("../../.dev"), { recursive: true });
   const dataDir = NodeFS.mkdtempSync(NodePath.resolve("../../.dev/stall-lifecycle-"));
   try {
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
