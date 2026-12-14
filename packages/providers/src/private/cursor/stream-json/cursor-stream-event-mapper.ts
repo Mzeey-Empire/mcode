@@ -14,6 +14,7 @@
  * band; the mapper returns `[]` for it so no agent event is emitted.
  */
 
+import { withToolMetadata } from "../../tool-metadata.js";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { logger } from "@mcode/shared";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -146,7 +147,7 @@ export function mapCursorStreamEvent(
         threadId,
         acc,
         todoSnapshot,
-      );
+      ).map(withToolMetadata);
     case "result":
       // Terminal: runner consumes this directly to resolve its turn promise.
       return [];

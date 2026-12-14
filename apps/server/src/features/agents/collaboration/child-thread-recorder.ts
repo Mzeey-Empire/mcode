@@ -1,3 +1,4 @@
+import type { ToolKind, ToolSubject } from "@mcode/contracts/models/tool-kind";
 import type { AgentItem, AgentTurn } from "@mcode/contracts/compat/agent-model";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { CodexChildRoutingDiagnosticInput, CodexCollaborationDurability } from "./codex-collaboration-durability.js";
@@ -29,7 +30,7 @@ export interface ChildDelegationInput {
 /** Content observed in a resolved child turn. */
 export type ChildItemInput =
   | { readonly kind: "message"; readonly nativeItemId: string; readonly text: string; readonly mode: "append" | "replace" }
-  | { readonly kind: "tool-call"; readonly nativeItemId: string; readonly toolName: string; readonly toolInput: Record<string, unknown> }
+  | { readonly kind: "tool-call"; readonly nativeItemId: string; readonly toolName: string; readonly toolInput: Record<string, unknown>; readonly toolKind?: ToolKind | undefined; readonly subject?: ToolSubject | undefined }
   | { readonly kind: "tool-result"; readonly nativeItemId: string; readonly output: string; readonly isError: boolean };
 
 /** First terminal outcome observed for a child. */

@@ -45,6 +45,8 @@ describe("CodexEventMapper", () => {
     });
     expect(events.map(({ event }) => event)).toContainEqual({
       type: "toolUse", threadId: "thread", toolCallId: "edit-1", toolName: "file_change",
+      kind: "edit",
+      subject: { paths: ["fixture.txt"] },
       toolInput: { files: "fixture.txt", changes: [{ path: "fixture.txt", kind: "update", diff: "@@ -1 +1 @@\n-old\n+new\n" }] },
     });
   });
@@ -309,6 +311,8 @@ describe("CodexEventMapper", () => {
     expect(events).toHaveLength(1);
     expect(events[0]!.event).toMatchObject({
       type: "toolUse",
+      kind: "subagent",
+      subject: { description: "Review security" },
       toolCallId: "collab-1",
       toolName: "Agent",
       toolInput: { description: "Review security" },
@@ -644,6 +648,8 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "shell",
+        subject: {},
         threadId: "test-thread",
         toolCallId: "x",
         toolName: "command_execution",
@@ -724,6 +730,8 @@ describe("CodexEventMapper", () => {
     expect(started.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "shell",
+        subject: {},
         threadId: "test-thread",
         toolCallId: "cmd-live",
         toolName: "command_execution",
@@ -733,6 +741,8 @@ describe("CodexEventMapper", () => {
     expect(completed.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "shell",
+        subject: { command: "echo hi" },
         threadId: "test-thread",
         toolCallId: "cmd-live",
         toolName: "command_execution",
@@ -882,6 +892,8 @@ describe("CodexEventMapper", () => {
     expect(started.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "mcp",
+        subject: {},
         threadId: "test-thread",
         toolCallId: "mcp-live",
         toolName: "mcp:/unknown",
@@ -890,6 +902,8 @@ describe("CodexEventMapper", () => {
     ]);
     expect(completed[0]!.event).toEqual({
       type: "toolUse",
+      kind: "mcp",
+      subject: {},
       threadId: "test-thread",
       toolCallId: "mcp-live",
       toolName: "mcp:filesystem/read_file",
@@ -981,6 +995,8 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "shell",
+        subject: { command: "pwd" },
         threadId: "test-thread",
         toolCallId: "cmd-fallback",
         toolName: "command_execution",
@@ -1449,6 +1465,8 @@ describe("CodexEventMapper", () => {
     expect(events).toHaveLength(2);
     expect(events[0]!.event).toEqual({
       type: "toolUse",
+      kind: "other",
+      subject: {},
       threadId: "test-thread",
       toolCallId: "call-1",
       toolName: "bash",
@@ -1487,6 +1505,8 @@ describe("CodexEventMapper", () => {
     expect(events).toHaveLength(2);
     expect(events[0]!.event).toEqual({
       type: "toolUse",
+      kind: "task-list",
+      subject: {},
       threadId: "test-thread",
       toolCallId: "call-update-plan",
       toolName: "update_plan",
@@ -1519,6 +1539,8 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "task-list",
+        subject: {},
         threadId: "test-thread",
         toolCallId: "codex-plan-turn-live-1",
         toolName: "update_plan",
@@ -1654,6 +1676,8 @@ describe("CodexEventMapper", () => {
 
     expect(started.map((runtimeEvent) => runtimeEvent.event)).toEqual([{
       type: "toolUse",
+      kind: "subagent",
+      subject: { description: "explorer" },
       threadId: "test-thread",
       toolCallId: "call-explorer",
       toolName: "Agent",
@@ -1712,6 +1736,8 @@ describe("CodexEventMapper", () => {
     expect(settings.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
     expect(started.map((runtimeEvent) => runtimeEvent.event)).toEqual([{
       type: "toolUse",
+      kind: "subagent",
+      subject: { description: "explorer" },
       threadId: "test-thread",
       toolCallId: "call-metadata",
       toolName: "Agent",
@@ -2020,6 +2046,8 @@ describe("CodexEventMapper", () => {
     expect(secondInteraction).toHaveLength(2);
     expect(secondInteraction[0]!.event).toMatchObject({
       type: "toolUse",
+      kind: "subagent",
+      subject: {},
       toolName: "__McodeSubagentLifecycle",
       parentToolCallId: "call-explorer",
     });
@@ -2528,6 +2556,8 @@ describe("CodexEventMapper", () => {
     expect(started.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "subagent",
+        subject: { description: "Inspect mapper metadata." },
         threadId: "test-thread",
         toolCallId: "spawn-meta",
         toolName: "Agent",
@@ -2544,6 +2574,8 @@ describe("CodexEventMapper", () => {
     });
     expect(spawnCompleted.map((runtimeEvent) => runtimeEvent.event)).toEqual([{
       type: "toolUse",
+      kind: "subagent",
+      subject: { description: "Inspect mapper metadata." },
       threadId: "test-thread",
       toolCallId: "spawn-meta",
       toolName: "Agent",
@@ -2658,6 +2690,8 @@ describe("CodexEventMapper", () => {
     expect(started.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       {
         type: "toolUse",
+        kind: "subagent",
+        subject: { description: "Inspect reverse-order metadata." },
         threadId: "test-thread",
         toolCallId: "spawn-late-meta",
         toolName: "Agent",
@@ -3463,6 +3497,8 @@ describe("CodexEventMapper", () => {
     expect(events).toHaveLength(1);
     expect(events[0]!.event).toMatchObject({
       type: "toolUse",
+      kind: "subagent",
+      subject: { description: "Review security" },
       toolCallId: "collab-1",
       toolName: "Agent",
       toolInput: { description: "Review security" },

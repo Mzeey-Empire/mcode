@@ -286,6 +286,8 @@ describe("mapCursorStreamEvent", () => {
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({
         type: "toolUse",
+        kind: "read",
+        subject: { paths: ["/tmp/file.txt"] },
         threadId: "t1",
         toolCallId: "tu_1",
         toolName: "Read",
@@ -314,6 +316,8 @@ describe("mapCursorStreamEvent", () => {
       expect(events).toEqual([
         {
           type: "toolUse",
+          kind: "other",
+          subject: {},
           threadId: "t1",
           toolCallId: "deleg_1",
           toolName: "exploreWorkspaceToolCall",
@@ -340,6 +344,8 @@ describe("mapCursorStreamEvent", () => {
       expect(events).toEqual([
         {
           type: "toolUse",
+          kind: "other",
+          subject: {},
           threadId: "t1",
           toolCallId: "browse_1",
           toolName: "browserNavigateToolCall",
@@ -462,6 +468,8 @@ describe("mapCursorStreamEvent", () => {
         expect(events).toHaveLength(1);
         expect(events[0]).toMatchObject({
           type: "toolUse",
+          kind: "task-list",
+          subject: {},
           toolName: "TodoWrite",
           toolInput: {
             todos: [
@@ -649,7 +657,7 @@ describe("mapCursorStreamEvent", () => {
         acc,
       );
       expect(events).toHaveLength(2);
-      expect(events[0]).toMatchObject({ type: "toolUse", toolCallId: "orphan", toolName: "Read" });
+      expect(events[0]).toMatchObject({ type: "toolUse", kind: "read", subject: {}, toolCallId: "orphan", toolName: "Read" });
       expect(events[1]).toMatchObject({ type: "toolResult", toolCallId: "orphan", isError: false });
     });
 

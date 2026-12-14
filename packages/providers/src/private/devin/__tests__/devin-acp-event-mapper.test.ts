@@ -39,6 +39,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(events).toEqual([
       {
         type: "toolUse", threadId: THREAD, toolCallId: expect.any(String), toolName: "TodoWrite",
+        kind: "task-list",
+        subject: {},
         toolInput: { todos: [
           { id: "0", content: "create a.txt", status: "completed", priority: "medium" },
           { id: "1", content: "create b.txt", status: "in_progress", priority: "medium" },
@@ -97,7 +99,7 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(events).toEqual([
       { type: "textDelta", threadId: THREAD, delta: "Plan saved to /work/plan.md" },
       { type: "assistantMessageBoundary", threadId: THREAD, isFinalResponse: false },
-      { type: "toolUse", threadId: THREAD, toolCallId: "plan-write", toolName: "Write", toolInput: { path: "/work/plan.md" } },
+      { type: "toolUse", kind: "write", subject: { paths: ["/work/plan.md"] }, threadId: THREAD, toolCallId: "plan-write", toolName: "Write", toolInput: { path: "/work/plan.md" } },
     ]);
   });
 
@@ -184,6 +186,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(events).toEqual([
       {
         type: "toolUse",
+        kind: "write",
+        subject: { paths: ["file.ts"] },
         threadId: THREAD,
         toolCallId: "tc-plan",
         toolName: "Write",
@@ -218,6 +222,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(started).toEqual([
       {
         type: "toolUse",
+        kind: "read",
+        subject: {},
         threadId: THREAD,
         toolCallId: "tc-2",
         toolName: "Read",
@@ -239,6 +245,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(events).toHaveLength(2);
     expect(events[0]).toMatchObject({
       type: "toolUse",
+      kind: "read",
+      subject: { paths: ["a.ts"] },
       toolCallId: "tc-2",
       toolName: "Read",
       toolInput: { path: "a.ts" },
@@ -349,6 +357,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(started).toEqual([
       {
         type: "toolUse",
+        kind: "subagent",
+        subject: { description: "survey" },
         threadId: THREAD,
         toolCallId: "tc-parent",
         toolName: "Agent",
@@ -493,6 +503,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(first).toEqual([
       {
         type: "toolUse",
+        kind: "subagent",
+        subject: { description: "alpha" },
         threadId: THREAD,
         toolCallId: "call-a",
         toolName: "Agent",
@@ -502,6 +514,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(second).toEqual([
       {
         type: "toolUse",
+        kind: "subagent",
+        subject: { description: "beta" },
         threadId: THREAD,
         toolCallId: "call-b",
         toolName: "Agent",
@@ -511,6 +525,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(childOfSecond).toEqual([
       {
         type: "toolUse",
+        kind: "read",
+        subject: { paths: ["file.ts"] },
         threadId: THREAD,
         toolCallId: "read-b",
         toolName: "Read",
@@ -541,6 +557,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(started).toEqual([
       {
         type: "toolUse",
+        kind: "subagent",
+        subject: { description: "solo" },
         threadId: THREAD,
         toolCallId: "agent-solo",
         toolName: "Agent",
@@ -610,6 +628,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(started).toEqual([
       {
         type: "toolUse",
+        kind: "subagent",
+        subject: { description: "survey" },
         threadId: THREAD,
         toolCallId: "tc-parent",
         toolName: "Agent",
@@ -679,6 +699,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(child).toEqual([
       {
         type: "toolUse",
+        kind: "read",
+        subject: { paths: ["file.ts"] },
         threadId: THREAD,
         toolCallId: "read_0#abc",
         toolName: "Read",
@@ -779,6 +801,8 @@ describe("mapDevinAcpSessionNotification", () => {
     expect(merge).toEqual([
       {
         type: "toolUse",
+        kind: "other",
+        subject: {},
         threadId: THREAD,
         toolCallId: "child-2",
         toolName: "Tool",

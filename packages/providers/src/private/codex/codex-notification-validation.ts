@@ -24,12 +24,19 @@ export const codexNoticeSchemas = {
 const record = z.record(z.unknown());
 const envelope = z.object({ jsonrpc: z.literal("2.0").optional(), method: z.string().min(1).max(4_096), params: record.default({}) });
 const nativeId = z.string().min(1).max(4_096);
+const commandAction = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("read"), command: text, name: text, path: text }),
+  z.object({ type: z.literal("listFiles"), command: text, path: text.nullable() }),
+  z.object({ type: z.literal("search"), command: text, query: text.nullable(), path: text.nullable() }),
+  z.object({ type: z.literal("unknown"), command: text }),
+]);
 const routing = z.object({ threadId: nativeId.nullish(), turnId: nativeId.nullish(), itemId: nativeId.optional() }).passthrough();
 const item = z.object({
   id: nativeId.optional(), type: z.string().min(1).max(128),
   text: z.string().optional(), role: z.string().optional(),
   content: z.array(z.union([z.string(), z.object({ type: z.string(), text: z.string().optional() }).passthrough()])).optional(),
   command: z.string().optional(), aggregatedOutput: z.string().nullish(), exitCode: z.number().int().nullish(),
+  commandActions: z.array(commandAction).max(1_024).optional(),
   processId: z.string().min(1).max(256).nullish().catch(undefined),
   status: z.string().nullish().catch(undefined),
   summary: z.array(z.string()).optional(), reasoningContent: z.array(z.string()).optional(),

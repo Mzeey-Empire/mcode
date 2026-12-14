@@ -11,6 +11,7 @@
  *   - `rawOutput.{stdout,stderr,exitCode}` for Terminal/Bash
  */
 
+import { withToolMetadata } from "../../tool-metadata.js";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -154,11 +155,11 @@ export function mapCursorAcpSessionNotification(
   if (IGNORED_ACP_SESSION_UPDATES.has(update.sessionUpdate)) return [];
   if (update.sessionUpdate === "agent_message_chunk") return mapAgentLanguageChunk(threadId, state, update);
   if (update.sessionUpdate === "agent_thought_chunk") return mapAgentThoughtChunk(threadId, state, update);
-  if (update.sessionUpdate === "plan") return mapAcpPlanUpdate(update, threadId, todoSnapshot);
+  if (update.sessionUpdate === "plan") return mapAcpPlanUpdate(update, threadId, todoSnapshot).map(withToolMetadata);
   if (update.sessionUpdate === "tool_call") {
-    return [...closeAssistantText(threadId, state), ...mapAcpToolCallStarted(update, threadId, state, acc, todoSnapshot)];
+    return [...closeAssistantText(threadId, state), ...mapAcpToolCallStarted(update, threadId, state, acc, todoSnapshot)].map(withToolMetadata);
   }
-  if (update.sessionUpdate === "tool_call_update") return mapAcpToolCallUpdated(update, threadId, state, acc);
+  if (update.sessionUpdate === "tool_call_update") return mapAcpToolCallUpdated(update, threadId, state, acc).map(withToolMetadata);
   return [];
 }
 
