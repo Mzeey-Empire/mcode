@@ -409,7 +409,6 @@ const effectRunner = makeBoundaryRunner(effectRuntime);
 // Acquire the composed layer inside runStartupOrExit so layer defects are recorded like container failures.
 const { container, codexLifecycle } = await runStartupOrExit(
   async () => {
-    const codexLifecycle = await effectRunner.run(CodexLifecycle);
     const container = await setupContainer(getMcodeDir(), {
       authToken: AUTH_TOKEN,
       singleInstance: SINGLE_INSTANCE,
@@ -420,6 +419,7 @@ const { container, codexLifecycle } = await runStartupOrExit(
     }, {
       effectRunner,
       resolveEffectServices: () => effectRunner.run(Effect.all({
+        codexLifecycle: CodexLifecycle,
         settingsService: SettingsEffects,
         memoryPressureService: MemoryPressureEffects,
         envService: EnvironmentEffects,
@@ -428,8 +428,8 @@ const { container, codexLifecycle } = await runStartupOrExit(
         containmentPolling: ContainmentPollingEffects,
         diagnostics: ServerDiagnosticsEffects,
       })),
-      codexLifecycle,
     });
+    const codexLifecycle = await effectRunner.run(CodexLifecycle);
     return { container, codexLifecycle };
   },
   { ...startupFailureTarget(getMcodeDir()), onFailure: cleanupStartup },

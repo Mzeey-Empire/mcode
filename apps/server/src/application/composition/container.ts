@@ -174,6 +174,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   codexLifecycle?: CodexLifecyclePort;
   settingsService?: SettingsService;
   resolveEffectServices?: () => Promise<{
+    codexLifecycle?: CodexLifecyclePort;
     settingsService: SettingsService;
     memoryPressureService: MemoryPressureService;
     envService: EnvService;
@@ -251,7 +252,8 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   registerPullRequestRepositories(container);
   registerProviderCatalogRepository(container);
 
-  registerProviderAdapters(container, effectRunner, options.codexLifecycle);
+  const providerLifecycles = { ...effectServices, ...options };
+  registerProviderAdapters(container, effectRunner, providerLifecycles.codexLifecycle);
   // GitExecutor — registered before services that depend on it
   container.registerInstance(RealGitExecutor, new RealGitExecutor());
   container.register("GitExecutor", {
