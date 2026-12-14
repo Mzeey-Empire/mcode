@@ -1,3 +1,4 @@
+import { ToolKindSchema, ToolSubjectSchema } from "@mcode/contracts/models/tool-kind";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -33,6 +34,8 @@ interface CanonicalItemRow {
 }
 
 interface NarrativePayload {
+  kind?: unknown;
+  subject?: unknown;
   projection?: string;
   message?: Message;
   record?: Record<string, unknown>;
@@ -166,6 +169,8 @@ export class ConversationDisplayMaterializationStore {
       messageId: placeholder("messageId"),
       parentToolCallId: placeholder("parentToolCallId"),
       toolName: placeholder("toolName"),
+      kind: placeholder("kind"),
+      subject: placeholder("subject"),
       displayName: placeholder("displayName"),
       providerAgentKey: placeholder("providerAgentKey"),
       subagentIdentityKey: placeholder("subagentIdentityKey"),
@@ -196,6 +201,8 @@ export class ConversationDisplayMaterializationStore {
         messageId: sql`excluded.message_id`,
         parentToolCallId: sql`excluded.parent_tool_call_id`,
         toolName: sql`excluded.tool_name`,
+        kind: sql`COALESCE(excluded.kind, ${toolCallRecords.kind})`,
+        subject: sql`COALESCE(excluded.subject, ${toolCallRecords.subject})`,
         displayName: sql`excluded.display_name`,
         providerAgentKey: sql`excluded.provider_agent_key`,
         subagentIdentityKey: sql`excluded.subagent_identity_key`,
@@ -594,6 +601,8 @@ export class ConversationDisplayMaterializationStore {
       messageId: requiredString(record.message_id, "toolCall message_id"),
       parentToolCallId: nullableString(record.parent_tool_call_id),
       toolName: requiredString(record.tool_name, "toolCall tool_name"),
+      kind: ToolKindSchema.nullish().parse(record.kind) ?? null,
+      subject: ToolSubjectSchema().nullish().parse(record.subject) ?? null,
       displayName: nullableString(record.display_name),
       providerAgentKey: nullableString(record.provider_agent_key),
       subagentIdentityKey: nullableString(record.subagent_identity_key),
@@ -717,6 +726,8 @@ export class ConversationDisplayMaterializationStore {
       message_id: messageId,
       parent_tool_call_id: null,
       tool_name: this.childToolName(payload, existing, isResult),
+      kind: payload.kind,
+      subject: payload.subject,
       input_summary: this.childToolInput(payload, existing, isResult),
       output_summary: this.childToolOutput(payload, existing, isResult),
       status: this.childToolStatus(payload, existing, isResult),

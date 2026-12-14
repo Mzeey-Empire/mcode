@@ -1,3 +1,4 @@
+import { withToolMetadata } from "../tool-metadata.js";
 import { createSubagentPresentation } from "@mcode/contracts/models/tool-call-record";
 import { type AgentEvent } from "@mcode/contracts/events/agent-event";
 import { type TurnFailure } from "@mcode/contracts/models/turn-failure";
@@ -84,6 +85,7 @@ function boundedIdentifier(value: unknown): string | undefined {
 }
 
 function withExecution(event: AgentEvent, ctx: MapperContext): AgentEvent {
+  event = withToolMetadata(event);
   if (!ctx.turnExecutionId) return event;
   return { ...event, turnExecutionId: ctx.turnExecutionId } as AgentEvent;
 }

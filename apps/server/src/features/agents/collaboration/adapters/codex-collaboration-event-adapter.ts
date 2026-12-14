@@ -461,7 +461,7 @@ export class CodexCollaborationEventAdapter implements ProviderEventAdapter {
       nativeItemId: evidence.nativeItemId ?? event.toolCallId,
       eventKey: evidence.itemEventKey ?? "started",
       kind: "tool-call",
-      payload: { projection: "codexChildToolCall", toolName: event.toolName, toolInput: event.toolInput },
+      payload: { projection: "codexChildToolCall", toolName: event.toolName, toolInput: event.toolInput, kind: event.kind, subject: event.subject },
     });
     if (this.isChildDelegationEvent(event)) {
       this.startChildDelegationFromEmittingChild(event, child.id, evidence.nativeTurnId);

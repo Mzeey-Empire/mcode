@@ -1,3 +1,4 @@
+import { withToolMetadata } from "../tool-metadata.js";
 import type { SessionEvent } from "@github/copilot-sdk";
 import { createSubagentPresentation } from "@mcode/contracts/models/tool-call-record";
 import { type AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -40,9 +41,9 @@ export function mapCopilotEvent(event: SessionEvent, threadId: string, turn: Cop
   validateEnvelope(event);
   validateData(event);
   const owner = nativeParentToolCallId(event);
-  if (owner !== undefined) return mapChildEvent(event, threadId, turn, owner);
+  if (owner !== undefined) return mapChildEvent(event, threadId, turn, owner).map(mapped => ({ ...mapped, event: withToolMetadata(mapped.event) }));
   const tools = mapToolEvent(event, threadId, turn);
-  if (tools) return tools;
+  if (tools) return tools.map(mapped => ({ ...mapped, event: withToolMetadata(mapped.event) }));
   const events = mapAssistantEvent(event, threadId, turn) ?? mapUsageEvent(event, threadId, turn)
     ?? mapCompactionEvent(event, threadId) ?? mapLifecycleEvent(event, threadId, turn)
     ?? [{ type: "system", threadId, subtype: `copilot_native:${event.type}` } satisfies AgentEvent];

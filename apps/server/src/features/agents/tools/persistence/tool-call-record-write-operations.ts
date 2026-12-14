@@ -1,3 +1,4 @@
+import { ToolKindSchema, ToolSubjectSchema } from "@mcode/contracts/models/tool-kind";
 import { z } from "zod";
 import { ToolCallRecordSchema, ToolCallStatusSchema, ToolCallPhaseSchema } from "@mcode/contracts/models/tool-call-record";
 import { databaseWriteOperation } from "../../../../runtime/persistence/sqlite/database-write-operation.js";
@@ -6,6 +7,7 @@ import { narrativeWriteBatchLimitsSchema, narrativeWriteBatchResultSchema } from
 /** Validated provider-neutral input for one persisted tool call. */
 export const createToolCallRecordInputSchema = z.object({
   toolCallId: z.string().optional(), messageId: z.string(), toolName: z.string(), displayName: z.string().optional(),
+  kind: ToolKindSchema.optional(), subject: ToolSubjectSchema().optional(),
   providerAgentKey: z.string().optional(), subagentIdentityKey: z.string().optional(), subagentProviderName: z.string().optional(),
   subagentPrompt: z.string().optional(), subagentType: z.string().optional(), subagentAgentId: z.string().optional(),
   subagentDurationMs: z.number().int().nonnegative().optional(), model: z.string().optional(), reasoningEffort: z.string().optional(),
