@@ -57,13 +57,14 @@ describe("HandoffStorage", () => {
   });
 
   it("ignores legacy metadata and preserves existing audit files", async () => {
+    const ulid = await storage.writeHandoffAudit("child", newHandoffUlid(), { ...audit, history: "Legacy history" });
     const legacy = NodePath.join(dir, "threads", "child", "handoffs", "ZZZ-legacy");
-    await NodeFSPromises.mkdir(legacy, { recursive: true });
-    await NodeFSPromises.writeFile(NodePath.join(legacy, "handoff.md"), "---\nschemaVersion: 1\nmode: minimal\n---\nOld summary");
+    await NodeFSPromises.rename(NodePath.join(dir, "threads", "child", "handoffs", ulid), legacy);
+    // Even valid v2 markdown must be excluded when the legacy marker is present.
     await NodeFSPromises.writeFile(NodePath.join(legacy, "handoff.json"), '{"schemaVersion":1,"mode":"minimal"}');
     expect(await storage.readLatest("child")).toBeNull();
     await storage.writeHandoffAudit("child", newHandoffUlid(), audit);
-    expect((await storage.readLatest("child"))?.meta.schemaVersion).toBe(2);
+    expect((await storage.readLatest("child"))?.markdown).toContain("\n\nThe replayed history\n");
     expect(await NodeFSPromises.readFile(NodePath.join(legacy, "handoff.json"), "utf8")).toBe('{"schemaVersion":1,"mode":"minimal"}');
   });
 
@@ -76,11 +77,13 @@ describe("HandoffStorage", () => {
   });
 
   it("skips an audit whose write is still in progress", async () => {
-    await storage.writeHandoffAudit("child", newHandoffUlid(), audit);
+    const ulid = await storage.writeHandoffAudit("child", newHandoffUlid(), { ...audit, history: "Unpublished history" });
     const inProgress = NodePath.join(dir, "threads", "child", "handoffs", "ZZZ-in-progress");
-    await NodeFSPromises.mkdir(inProgress, { recursive: true });
-    await NodeFSPromises.writeFile(NodePath.join(inProgress, "handoff.md.partial"), "---\nschemaVersion: 2\n");
-    expect((await storage.readLatest("child"))?.meta.kind).toBe("switch");
+    await NodeFSPromises.rename(NodePath.join(dir, "threads", "child", "handoffs", ulid), inProgress);
+    await NodeFSPromises.rename(NodePath.join(inProgress, "handoff.md"), NodePath.join(inProgress, "handoff.md.partial"));
+    expect(await storage.readLatest("child")).toBeNull();
+    await storage.writeHandoffAudit("child", newHandoffUlid(), audit);
+    expect((await storage.readLatest("child"))?.markdown).toContain("\n\nThe replayed history\n");
   });
 
   it("treats an audit deleted just before its read as missing and falls back to the older audit", async () => {
