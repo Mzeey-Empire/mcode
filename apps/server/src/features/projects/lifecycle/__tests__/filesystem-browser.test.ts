@@ -163,6 +163,41 @@ describe("FilesystemBrowser", () => {
     expect(await freshBrowser.browse("/")).toEqual(result);
   });
 
+  it.skipIf(NodeOS.platform() !== "win32")("overlapping drive picker requests share one probe pass", async () => {
+    vi.resetModules();
+    const { FilesystemBrowser: FreshFilesystemBrowser } = await import("../filesystem-browser.js");
+    const freshBrowser = new FreshFilesystemBrowser();
+    const root = NodePath.parse(NodePath.resolve(".")).root;
+    const { exists } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const started = Promise.withResolvers<void>();
+    let release = () => {};
+    let rootProbes = 0;
+    vi.spyOn(NodeFS, "exists").mockImplementation((path, callback) => {
+      exists(path, (present) => {
+        if (path === root) {
+          rootProbes += 1;
+          if (rootProbes === 1) {
+            release = () => callback(present);
+            started.resolve();
+          } else {
+            callback(present);
+          }
+        } else {
+          callback(present);
+        }
+      });
+    });
+    const first = freshBrowser.browse("/");
+    await started.promise;
+    const second = freshBrowser.browse("/");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    release();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(rootProbes).toBe(1);
+    expect(secondResult).toEqual(firstResult);
+    expect(firstResult.entries).toEqual(expect.arrayContaining([{ name: root, isDir: true }]));
+  });
+
   // Picker is intentionally permissive — the user can browse anywhere they own,
   // mirroring an OS folder dialog. We only block the literal `..` token alone.
   it("browse resolves '..' relative paths without throwing", async () => {
