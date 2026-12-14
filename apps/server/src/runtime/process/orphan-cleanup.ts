@@ -138,8 +138,6 @@ export async function reapOrphanedPtys(
   try {
     stale = await registry.loadStale();
   } catch (error) {
-    // Startup has always continued when the registry could not be read; the
-    // warning keeps that degraded start visible instead of silent.
     logger.warn("Could not read the PTY registry; skipping orphaned PTY reaping", {
       error: error instanceof Error ? error.message : String(error),
     });

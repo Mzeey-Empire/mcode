@@ -71,7 +71,6 @@ describe("PtyPidRegistry", () => {
   it("a failed replacement rejects and leaves the previous document intact", async () => {
     await registry.register("pty-1", 1111, "bash");
     const before = NodeFS.readFileSync(registryFilePath(tmpDir), "utf-8");
-    // A directory where the temporary file belongs makes the write fail before any rename.
     NodeFS.mkdirSync(`${registryFilePath(tmpDir)}.tmp`);
 
     await expect(registry.register("pty-2", 2222, "sh")).rejects.toThrow();

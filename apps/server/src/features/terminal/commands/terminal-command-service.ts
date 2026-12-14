@@ -223,8 +223,6 @@ export class TerminalCommandService {
     let released = false;
     let closedBeforeStart = false;
     let registeredCommandId: string | null = null;
-    // Start and exit records settle in registry order; the first failure is
-    // kept so completion can report it instead of an unhandled rejection.
     let registryWrites: Promise<void> = Promise.resolve();
     let registryFailure: { readonly error: unknown } | null = null;
     const trackRegistryWrite = (write: Promise<void>): void => {
