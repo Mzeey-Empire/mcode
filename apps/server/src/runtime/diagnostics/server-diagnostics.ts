@@ -12,7 +12,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared/paths";
-import { diag } from "@mcode/shared/diagnostics";
+import { diag, type EventPayload } from "@mcode/shared/diagnostics";
 
 /** Dedicated crash log, beside the rotated server-stderr logs under the data dir. */
 const FATAL_LOG_NAME = "server-fatal.log";
@@ -92,19 +92,39 @@ export function recordFatalError(
  * Warn-log event-loop stalls so synchronous work blocking Bun's single
  * thread becomes visible in the daily log with a duration attached.
  */
-export function startEventLoopLagWatch(): ReturnType<typeof setInterval> {
+export function startEventLoopLagWatch() {
+  let phase: EventPayload<"app.stall">["phase"] = "startup";
   let lastOnTimeAt = Date.now();
   let lastMonotonic = performance.now();
+  const totals = { stalls: 0, over2s: 0, unresolved: 0, servingStalls: 0, servingOver2s: 0 };
   const timer = setInterval(() => {
     const now = Date.now();
     const monotonic = performance.now();
-    const stalledMs = monotonic - lastMonotonic;
-    if (stalledMs - LAG_CHECK_MS >= LAG_WARN_MS) {
-      diag.emit("app.stall", {}, () => ({ lastOnTimeAt, lateCallbackAt: now, intervalMs: stalledMs, lateMs: stalledMs - LAG_CHECK_MS }));
+    const intervalMs = monotonic - lastMonotonic;
+    const lateMs = intervalMs - LAG_CHECK_MS;
+    if (lateMs >= LAG_WARN_MS) {
+      const over2s = lateMs > 2000;
+      totals.stalls++;
+      totals.unresolved++;
+      if (over2s) totals.over2s++;
+      if (phase === "serving") {
+        totals.servingStalls++;
+        if (over2s) totals.servingOver2s++;
+      }
+      const observation: EventPayload<"app.stall"> = {
+        lastOnTimeAt, lateCallbackAt: now, intervalMs, lateMs, phase, over2s,
+        // No independent suspension signal reaches the server today, including in web-only mode.
+        // Duration alone cannot distinguish suspension from a blocked event loop.
+        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
+        attribution: "unavailable",
+        totals: { ...totals },
+      };
+      diag.emit("app.stall", {}, () => observation);
       appendDailyLogSync({
         level: "warn",
         message: "Event loop stalled",
-        stalledMs,
+        stalledMs: intervalMs,
+        ...observation,
       });
     }
     lastOnTimeAt = now;
@@ -112,10 +132,19 @@ export function startEventLoopLagWatch(): ReturnType<typeof setInterval> {
   }, LAG_CHECK_MS);
   // Never let a diagnostics timer keep a shutdown process alive.
   timer.unref();
-  return timer;
+  return {
+    setPhase(next: EventPayload<"app.stall">["phase"]): void {
+      if (next === phase) return;
+      phase = next;
+      lastOnTimeAt = Date.now();
+      lastMonotonic = performance.now();
+    },
+    dispose(): void { clearInterval(timer); },
+  };
 }
 
 let installed = false;
+let lagWatch: ReturnType<typeof startEventLoopLagWatch> | undefined;
 let getPhase = () => "not started";
 let exitControl: string | undefined;
 let exitError: unknown;
@@ -144,6 +173,17 @@ export function setServerDiagnosticsPhaseReader(reader: () => string): void {
   getPhase = reader;
 }
 
+/** Resets the lag reference at a server lifecycle boundary without changing shutdown deadlines. */
+export function setServerDiagnosticsLifecycle(phase: EventPayload<"app.stall">["phase"]): void {
+  lagWatch?.setPhase(phase);
+}
+
+/** Releases the server-owned diagnostics timer when its shutdown scope completes. */
+export function disposeServerDiagnostics(): void {
+  lagWatch?.dispose();
+  lagWatch = undefined;
+}
+
 /**
  * Install fatal-error capture, an exit record, and the event-loop lag watch.
  * Handlers preserve Bun's fatal semantics — uncaught errors still exit 1 —
@@ -167,6 +207,7 @@ export function installServerDiagnostics(): void {
     process.exit(1);
   });
   process.on("exit", (code) => {
+    disposeServerDiagnostics();
     diag.emit("app.exit", {}, () => ({
       code,
       phase: getPhase(),
@@ -184,5 +225,5 @@ export function installServerDiagnostics(): void {
     });
   });
 
-  startEventLoopLagWatch();
+  lagWatch = startEventLoopLagWatch();
 }

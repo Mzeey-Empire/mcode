@@ -20,7 +20,7 @@ import { appDisplayName } from "@mcode/contracts/build-stage";
 import { IpcPushServer, generateIpcPath } from "../transport/ipc-push-server.js";
 import { logger, getMcodeDir } from "@mcode/shared";
 import { diag } from "@mcode/shared/diagnostics";
-import { recordServerExitError, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
+import { disposeServerDiagnostics, recordServerExitError, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import * as NodeFS from "node:fs";
@@ -1175,6 +1175,7 @@ function listen(port: number): void {
       process.exit(1);
     },
     onListening: (listeningPort) => {
+      setServerDiagnosticsLifecycle("serving");
       launchTelemetry.listen();
       externalThreadControlMcpRuntime.setPort(listeningPort);
       logger.info(`Mcode server started on ${HOST}:${listeningPort}`);
@@ -1383,6 +1384,7 @@ async function shutdown(): Promise<void> {
   await runShutdownPhases({
     stopServices: async () => {
       shutdownCoordinator.setPhase("begin shutdown");
+      setServerDiagnosticsLifecycle("shutdown");
       logger.info("Shutdown initiated");
       coordinatorWakeReady = false;
       stopObservingWakeTasks();
@@ -1559,6 +1561,7 @@ async function shutdown(): Promise<void> {
   }
 
   shutdownCoordinator.setPhase("complete shutdown");
+  disposeServerDiagnostics();
   logger.info("Shutdown complete");
   process.exit(0);
 }

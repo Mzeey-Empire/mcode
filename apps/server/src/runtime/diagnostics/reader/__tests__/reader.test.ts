@@ -89,6 +89,9 @@ describe("diagnostics reader", () => {
       { t: 2500, n: 5, k: "ev", ch: "app.stall", d: { lastOnTimeAt: 2000, lateCallbackAt: 2500, intervalMs: 500, lateMs: 250 } },
     ]);
     expect(render()).toContain("ended no exit record; last record at 1970-01-01T00:00:02.500Z (killed or crashed, or still running at capture), last shutdown phase stop agent sessions began at 1970-01-01T00:00:02.002Z, shutdown requested by http desktop");
+    expect(readRecordings(dir, { kind: "threads", threadIds: [] }).find((row) => row.ch === "app.stall")?.d).toEqual({
+      lastOnTimeAt: 2000, lateCallbackAt: 2500, intervalMs: 500, lateMs: 250, attribution: "unavailable",
+    });
   });
 
   it("dates a run's last record from its thread records and says whether provider processes end with it", () => {
