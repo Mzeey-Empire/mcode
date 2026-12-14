@@ -120,6 +120,9 @@ describe("FileService.refresh", () => {
   });
 });
 
+// Creating 5000 files takes seconds on a loaded Windows disk; the listing itself is one readdir.
+const FILE_FIXTURE_TIMEOUT_MS = 30_000;
+
 describe("FileService.list non-git fallback", () => {
   const tempDirs: string[] = [];
 
@@ -166,7 +169,7 @@ describe("FileService.list non-git fallback", () => {
     expect(files.paths).toHaveLength(5000);
     expect(new Set(files.paths).size).toBe(5000);
     expect(files.truncated).toBe(true);
-  });
+  }, FILE_FIXTURE_TIMEOUT_MS);
 
   it("lists exactly 5000 non-git files without reporting truncation", async () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
@@ -177,7 +180,7 @@ describe("FileService.list non-git fallback", () => {
 
     expect(files.paths).toHaveLength(5000);
     expect(files.truncated).toBe(false);
-  });
+  }, FILE_FIXTURE_TIMEOUT_MS);
 
   it("descends eight directories deep and reports truncation for anything below", async () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
