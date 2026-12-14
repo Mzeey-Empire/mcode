@@ -1,0 +1,136 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+import { ServerOperationTimeline, STALL_CANDIDATE_LIMIT, STALL_TIMELINE_CAPACITY } from "../server-operation-timeline.js";
+import { ServerWorkTrace } from "../server-work-trace.js";
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+
+function fixture() {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const timeline = new ServerOperationTimeline();
+  return { timeline, at: (time: number) => { now = time; } };
+}
+
+describe("retained synchronous operation evidence", () => {
+  it("retains completed work through the callback and preserves a thrown error by identity", () => {
+    const { timeline, at } = fixture();
+    const error = new Error("private payload");
+    at(250);
+    try {
+      timeline.measure("event-apply", "thread-a", "execution-a", () => { at(750); throw error; });
+      expect.unreachable("the operation must throw");
+    } catch (caught) { expect(caught).toBe(error); }
+    expect(timeline.consume(250, 750)).toEqual({
+      status: "observed", candidates: [{ operation: "event-apply", threadId: "thread-a", executionId: "execution-a",
+        startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
+      overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
+    });
+    expect(timeline.consume(750, 1250)).toEqual({ status: "unknown", reason: "absent", candidates: [],
+      overwrittenCount: 0, omittedCount: 0, uncoveredMs: 500 });
+  });
+
+  it("reports innermost coverage once while retaining exclusive outer work", () => {
+    const { timeline, at } = fixture();
+    timeline.measure("provider-callback", "outer", "execution-a", () => {
+      at(250);
+      timeline.measure("event-apply", "inner", "execution-b", () => { at(750); });
+    });
+    expect(timeline.consume(250, 750)).toMatchObject({ status: "observed", uncoveredMs: 0,
+      candidates: [{ operation: "event-apply", threadId: "inner", executionId: "execution-b", nestingDepth: 1, overlapMs: 500 }] });
+    at(1000);
+    timeline.measure("provider-callback", "outer", undefined, () => {
+      at(1100);
+      timeline.measure("event-apply", "inner", undefined, () => { at(1400); });
+      at(1500);
+    });
+    const result = timeline.consume(1000, 1500);
+    expect(result.candidates.map((candidate) => [candidate.operation, candidate.overlapMs])).toEqual([
+      ["provider-callback", 200], ["event-apply", 300],
+    ]);
+    expect(result.uncoveredMs).toBe(0);
+  });
+
+  it("keeps disjoint identities, clips exact overlap and excludes unrelated operations", () => {
+    const { timeline, at } = fixture();
+    timeline.measure("event-apply", "outside", undefined, () => { at(250); });
+    timeline.measure("event-apply", "thread-a", "execution-a", () => { at(400); });
+    at(500);
+    timeline.measure("event-apply", "thread-b", "execution-b", () => { at(800); });
+    const result = timeline.consume(250, 750);
+    expect(result).toMatchObject({ status: "candidates", uncoveredMs: 100, overwrittenCount: 0, omittedCount: 0 });
+    expect(result.candidates.map((candidate) => [candidate.threadId, candidate.executionId, candidate.overlapMs])).toEqual([
+      ["thread-a", "execution-a", 150], ["thread-b", "execution-b", 250],
+    ]);
+  });
+
+  it.each([false, true])("bounds storage and candidates across repeated or distinct Threads (%s)", (distinct) => {
+    const { timeline, at } = fixture();
+    expect(STALL_TIMELINE_CAPACITY).toBe(256);
+    expect(STALL_CANDIDATE_LIMIT).toBe(8);
+    for (let index = 0; index < 259; index++) {
+      at(index);
+      timeline.measure("event-apply", distinct ? `thread-${index}` : "thread-a", undefined, () => { at(index + 1); });
+    }
+    const result = timeline.consume(0, 259);
+    expect(result).toMatchObject({ status: "unknown", reason: "overwritten", overwrittenCount: 3, omittedCount: 248,
+      uncoveredMs: 3 });
+    expect(result.candidates).toHaveLength(8);
+    expect(result.candidates.map((candidate) => candidate.startedAt)).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it("keeps pending waits contextual and records only the synchronous part of a promise-returning call", async () => {
+    const { timeline, at } = fixture();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const trace = new ServerWorkTrace(() => undefined);
+    trace.record("worker-wait", "worker-thread", "worker-execution", 10000);
+    at(250);
+    const returned = timeline.measure("event-apply", "thread-a", undefined, () => { at(255); return pending; });
+    expect(returned).toBe(pending);
+    at(750);
+    expect(timeline.consume(250, 750)).toMatchObject({ status: "unknown", reason: "inconclusive", uncoveredMs: 495,
+      candidates: [{ operation: "event-apply", threadId: "thread-a", startedAt: 250, endedAt: 255, overlapMs: 5 }] });
+    release();
+    await returned;
+    expect(timeline.consume(750, 1250)).toMatchObject({ status: "unknown", reason: "absent", candidates: [] });
+  });
+
+  it("distinguishes incomplete scopes and disables capture without changing results", () => {
+    const { timeline, at } = fixture();
+    timeline.measure("event-apply", undefined, undefined, () => {
+      at(750);
+      expect(timeline.consume(250, 750)).toMatchObject({ status: "unknown", reason: "incomplete", candidates: [] });
+    });
+    timeline.reset();
+    vi.stubEnv("MCODE_SERVER_STALL_CAPTURE", "0");
+    expect(timeline.measure("event-apply", "thread-a", undefined, () => 42)).toBe(42);
+    expect(timeline.consume(250, 750)).toMatchObject({ status: "unknown", reason: "absent", candidates: [] });
+  });
+
+  it.each(["thread with spaces", "a".repeat(129), "ignore_previous_instructions"])("omits untrusted identifiers: %s", (identifier) => {
+    const { timeline, at } = fixture();
+    at(250);
+    timeline.measure("event-apply", identifier, identifier, () => { at(750); return "private payload"; });
+    const result = timeline.consume(250, 750);
+    expect(result.candidates).toEqual([{ operation: "event-apply", threadId: null, executionId: null,
+      startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }]);
+    expect(JSON.stringify(result)).not.toContain("private payload");
+  });
+
+  it("captures no main-thread evidence inside a real Bun worker", () => {
+    const modulePath = resolve("src/runtime/diagnostics/server-operation-timeline.ts");
+    const workerSource = `import { ServerOperationTimeline } from ${JSON.stringify(modulePath)};
+      const timeline = new ServerOperationTimeline();
+      timeline.measure("event-apply", "thread-worker", "execution-worker", () => 42);
+      postMessage(timeline.consume(0, performance.now() + 1));`;
+    const result = spawnSync("bun", ["-e", `
+      const worker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(workerSource)}], { type: "application/javascript" })));
+      worker.onmessage = (event) => { console.log(JSON.stringify(event.data)); worker.terminate(); };
+      worker.onerror = (event) => { console.error(event.message); process.exit(1); };
+    `], { encoding: "utf8", timeout: 5000 });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "unknown", reason: "absent", candidates: [], overwrittenCount: 0 });
+  });
+});
