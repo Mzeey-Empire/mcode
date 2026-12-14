@@ -163,8 +163,17 @@ export class ProviderEventIngress {
     this.started = true;
     this.consumer = consumer;
     for (const provider of providerRegistry.resolveAll()) {
-      provider.on("file_mutation_start", (event) => { if (!this.admissionClosed) consumer.handleProviderFileMutation(event); });
-      if (isTurnDiffSource(provider)) provider.onTurnDiff((event) => { if (!this.admissionClosed) consumer.handleProviderTurnDiff(event); });
+      provider.on("file_mutation_start", (event) => {
+        if (this.admissionClosed) return;
+        serverOperationTimeline.measure("provider-callback", event.threadId, event.turnExecutionId,
+          () => consumer.handleProviderFileMutation(event));
+      });
+      if (isTurnDiffSource(provider)) provider.onTurnDiff((event) => {
+        if (this.admissionClosed) return;
+        // Native turn IDs are not Thread IDs; only the execution is bound here.
+        serverOperationTimeline.measure("provider-callback", undefined, event.turnExecutionId,
+          () => consumer.handleProviderTurnDiff(event));
+      });
     }
     if (this.pendingEventCount > 0) this.scheduleDrain();
   }

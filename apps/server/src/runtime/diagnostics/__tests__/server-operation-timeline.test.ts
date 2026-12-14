@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
-import { ServerOperationTimeline, STALL_CANDIDATE_LIMIT, STALL_TIMELINE_CAPACITY } from "../server-operation-timeline.js";
+import { ServerOperationTimeline, serverOperationTimeline, STALL_CANDIDATE_LIMIT, STALL_TIMELINE_CAPACITY } from "../server-operation-timeline.js";
 import { ServerWorkTrace } from "../server-work-trace.js";
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+afterEach(() => { serverOperationTimeline.reset(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 function fixture() {
   let now = 0;
@@ -128,6 +128,29 @@ describe("retained synchronous operation evidence", () => {
     expect(timeline.consume(750, 1250)).toMatchObject({ status: "unknown", reason: "absent", candidates: [] });
   });
 
+  it.each(["mailbox-wait", "thread-create", "agent-send", "terminal-create"] as const)(
+    "keeps a long %s in optional context without attributing it as synchronous work", (phase) => {
+      const { at } = fixture();
+      const timeline = serverOperationTimeline;
+      timeline.reset();
+      const reports: import("../server-work-trace.js").ServerWorkTraceReport[] = [];
+      const trace = new ServerWorkTrace((report) => reports.push(report));
+      at(250);
+      timeline.measure("publication", "10000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000001", () => { at(255); });
+      trace.record(phase, "waiting-thread", "waiting-execution", 1500);
+      at(1750);
+      trace.tick(1750);
+      const report = reports.find((entry) => entry.kind === "server-work-stall");
+      expect(report).toMatchObject({ samples: [{ phase, threadId: "waiting-thread", executionId: "waiting-execution",
+        count: 1, totalMs: 1500, maxMs: 1500 }] });
+      expect(timeline.consume(250, 1750)).toEqual({
+        status: "unknown", reason: "inconclusive", candidates: [{ operation: "publication", threadId: "10000000-0000-4000-8000-000000000001",
+          executionId: "20000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 255, nestingDepth: 0, overlapMs: 5 }],
+        overwrittenCount: 0, omittedCount: 0, uncoveredMs: 1495,
+      });
+    },
+  );
+
   it("distinguishes incomplete scopes and disables capture without changing results", () => {
     const { timeline, at } = fixture();
     timeline.measure("event-apply", undefined, undefined, () => {
@@ -150,11 +173,11 @@ describe("retained synchronous operation evidence", () => {
     expect(JSON.stringify(result)).not.toContain("private payload");
   });
 
-  it("captures no main-thread evidence inside a real Bun worker", () => {
+  it.each(["event-apply", "canonical-write", "narrative-prepare"] as const)("captures no main-thread evidence for worker-side %s", (operation) => {
     const modulePath = NodePath.resolve("src/runtime/diagnostics/server-operation-timeline.ts");
     const workerSource = `import { ServerOperationTimeline } from ${JSON.stringify(modulePath)};
       const timeline = new ServerOperationTimeline();
-      timeline.measure("event-apply", "thread-worker", "execution-worker", () => 42);
+      timeline.measure(${JSON.stringify(operation)}, "thread-worker", "execution-worker", () => 42);
       postMessage(timeline.consume(0, performance.now() + 1));`;
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
       const worker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(workerSource)}], { type: "application/javascript" })));
