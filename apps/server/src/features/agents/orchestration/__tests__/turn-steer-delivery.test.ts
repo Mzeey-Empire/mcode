@@ -138,6 +138,7 @@ describe("durable Send now", () => {
     expect(occupancy.read(key, Date.now()).lastUserTurnAt).toBeNull();
   });
 
+
   /** A new process on the same database file: new writer, repo, runtime and service, then startup reconcile. */
   async function restart() {
     await writer.close();
