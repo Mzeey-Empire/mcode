@@ -77,7 +77,7 @@ function showThrough(state: FadeState, end: number, animate: boolean): FadeState
 }
 
 function startReveal(state: FadeState): FadeState {
-  const ends = blockEnds(state.target).filter((end) => end > state.text.length);
+  const ends = blockEnds(state.target, state.text.length);
   if (ends.length <= 1) return showThrough(state, state.target.length, true);
   const interval = paragraphIntervalMs(ends.length - 1);
   return { ...showThrough(state, ends[0]!, true), paced: true, paragraphIntervalMs: interval, stepAt: Date.now() + interval };
@@ -85,7 +85,7 @@ function startReveal(state: FadeState): FadeState {
 
 // Text that grows again mid-reveal is a new jump, so its paragraphs still finish within the cap.
 function repace(state: FadeState): FadeState {
-  const steps = blockEnds(state.target).filter((end) => end > state.text.length).length;
+  const steps = blockEnds(state.target, state.text.length).length;
   const interval = Math.min(state.paragraphIntervalMs, paragraphIntervalMs(steps));
   return { ...state, paragraphIntervalMs: interval, stepAt: Math.min(state.stepAt, Date.now() + interval) };
 }
@@ -119,27 +119,28 @@ function nextTick(state: FadeState, now: number): FadeState {
   const ranges = state.ranges.filter((range) => range.startedAt + FADE_MS > now);
   const due = state.text.length < state.target.length && state.stepAt <= now;
   if (!due) return { ...state, ranges };
-  const end = blockEnds(state.target).find((candidate) => candidate > state.text.length) ?? state.target.length;
+  const end = blockEnds(state.target, state.text.length)[0] ?? state.target.length;
   return { ...showThrough({ ...state, ranges }, end, true), stepAt: now + state.paragraphIntervalMs };
 }
 
 /**
- * A row that replaces one mid-reveal continues that reveal on its schedule, with its fades. A row that replaces
- * a live row starts from the text that row showed, so only text it never showed can reveal. In a thread nobody
- * watched text arrive in, a row starts with all its text shown unless it is live and its thread was already on
- * screen: then its text just arrived, as in a turn with no narration before its answer.
+ * A live row that replaces one with its key mid-reveal continues that reveal on its schedule, with its fades.
+ * A row that replaces a live row starts from the text that row showed, so only text it never showed can reveal.
+ * In a thread nobody watched text arrive in, a row starts with all its text shown unless it is live and its
+ * thread was already on screen: then its text just arrived, as in a turn with no narration before its answer.
  */
-function initialFadeState(threadId: string | undefined, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean): FadeState {
+function initialFadeState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean): FadeState {
   const idle = { text: "", target: "", ranges: [], live: false, streaming: isStreaming, paced: false, stepAt: 0, paragraphIntervalMs: 0, epoch };
   if (!threadId) return idle;
-  const resumed = resumeParagraphReveal(threadId, content);
+  // Only a row that exists for a live turn continues a reveal: a settled narration may be history that opens the same way.
+  const resumed = isStreaming || watchedArrival ? resumeParagraphReveal(threadId, revealKey, content) : undefined;
   if (resumed) {
     const ranges = resumed.ranges.filter((range) => range.startedAt + FADE_MS > Date.now());
     return { ...idle, text: resumed.text, target: content, ranges, live: true, paced: true, stepAt: resumed.nextStepAt, paragraphIntervalMs: resumed.paragraphIntervalMs };
   }
   const arrives = isStreaming && isParagraphThreadOnScreen(threadId);
   if (!isParagraphThreadWatched(threadId) && !arrives) return { ...idle, text: content, target: content, live: isStreaming };
-  const shown = watchedArrival ? shownParagraphText(threadId, content) : "";
+  const shown = watchedArrival ? shownParagraphText(threadId, revealKey, content) : "";
   return shown ? { ...idle, text: shown, target: shown, live: true } : idle;
 }
 
@@ -154,32 +155,44 @@ function isRevealing(state: FadeState): boolean {
   return state.text.length < state.target.length || (state.paced && state.ranges.length > 0);
 }
 
+function sameSchedule(published: FadeState | undefined, state: FadeState): boolean {
+  return published?.text === state.text && published.paragraphIntervalMs === state.paragraphIntervalMs && published.stepAt === state.stepAt;
+}
+
 /** Publishes the row to its thread: that it is mounted and watching, how far its reveal got, and that it ended. */
-function useSharedReveal(threadId: string | undefined, state: FadeState, watchedArrival: boolean): void {
-  const registered = useRef(state.paced ? state.text : undefined);
+function useSharedReveal(threadId: string | undefined, revealKey: string, state: FadeState, watchedArrival: boolean): void {
+  const published = useRef(state.paced ? state : undefined);
+  const watching = state.live && state.target !== "";
   useEffect(() => (threadId ? observeParagraphThread(threadId) : undefined), [threadId]);
   useEffect(() => {
-    if (threadId && state.live && state.target) markParagraphThreadWatched(threadId, state.target);
-  }, [threadId, state.live, state.target]);
+    if (threadId && watching) markParagraphThreadWatched(threadId);
+  }, [threadId, watching]);
   useEffect(() => {
     if (!threadId) return;
     if (isRevealing(state)) {
-      if (state.text !== registered.current) {
-        trackParagraphReveal(threadId, registered.current, { text: state.text, paragraphIntervalMs: state.paragraphIntervalMs, nextStepAt: state.stepAt, ranges: state.ranges });
+      // A jump that lands mid-reveal shortens the step without showing more, and the row that replaces this one must keep that pace.
+      if (!sameSchedule(published.current, state)) {
+        trackParagraphReveal(threadId, revealKey, { text: state.text, paragraphIntervalMs: state.paragraphIntervalMs, nextStepAt: state.stepAt, ranges: state.ranges });
       }
-      registered.current = state.text;
+      published.current = state;
       return;
     }
     // Recorded on every update, not on unmount: the row that replaces this one reads it while rendering, before this row's cleanup runs.
     const arrived = watchedArrival && state.live;
-    if (registered.current !== undefined || arrived) endParagraphReveal(threadId, registered.current, arrived ? state.target : undefined);
-    registered.current = undefined;
-  }, [threadId, state, watchedArrival]);
+    if (published.current !== undefined || arrived) endParagraphReveal(threadId, revealKey, arrived ? state.target : undefined);
+    published.current = undefined;
+  }, [threadId, revealKey, state, watchedArrival]);
 }
 
 function nextDueAt(state: FadeState): number {
   const stepAt = state.text.length < state.target.length ? state.stepAt : Infinity;
   return Math.min(stepAt, ...state.ranges.map((range) => range.startedAt + FADE_MS));
+}
+
+/** Whether a row that is not streaming holds text arriving live. */
+function useSettledArrival(content: string, isStreaming: boolean, threadId: string | undefined, revealKey: string, watchedArrival: boolean): boolean {
+  // A streaming row is live already; skipping the lookup spares it a render each time it records what it showed.
+  return useParagraphArrival(watchedArrival && !isStreaming ? threadId : undefined, revealKey, content);
 }
 
 /** What a row shows of its text, and the sentences of it that are still fading in. */
@@ -193,8 +206,13 @@ export interface SentenceReveal {
 
 /** Where a row sits, and whether text it mounts with counts as arriving live. */
 export interface SentenceFadeScope {
-  /** Thread that owns the text; reveals are shared per thread. */
+  /** Thread that owns the text. */
   threadId?: string;
+  /**
+   * Which text of the thread the row shows, such as an answer's response key. Rows with the same key continue
+   * each other's reveal, and text a live row with the key showed in full never reveals again under it.
+   */
+  revealKey?: string;
   /**
    * Text this row mounts with arrived live when its thread is being watched, even though the row never saw it
    * stream. Set it only for rows that exist because a turn is live, never for history.
@@ -210,16 +228,15 @@ export interface SentenceFadeScope {
  * mounts already settled, such as history, never fades.
  *
  * Text that arrives live and spans more than one paragraph at once is shown one paragraph per step,
- * each fading in like a sentence. The progress is shared per thread, so a row that replaces this one
+ * each fading in like a sentence. The progress is shared per reveal key, so a row that replaces this one
  * mid-reveal continues instead of restarting or jumping to the full text. Reduced motion, Stop and
  * `finish` show everything at once.
  */
-export function useSentenceFades(content: string, isStreaming: boolean, { threadId, watchedArrival = false }: SentenceFadeScope = {}): SentenceReveal {
+export function useSentenceFades(content: string, isStreaming: boolean, { threadId, revealKey = "", watchedArrival = false }: SentenceFadeScope = {}): SentenceReveal {
   const instant = useShowsAtOnce(threadId);
   const epoch = useParagraphRevealEpoch(threadId);
-  // A streaming row is live already; skipping the lookup spares it a render each time it records what it showed.
-  const arriving = useParagraphArrival(watchedArrival && !isStreaming ? threadId : undefined, content);
-  const [state, setState] = useState(() => initialFadeState(threadId, content, isStreaming, epoch, watchedArrival));
+  const arriving = useSettledArrival(content, isStreaming, threadId, revealKey, watchedArrival);
+  const [state, setState] = useState(() => initialFadeState(threadId, revealKey, content, isStreaming, epoch, watchedArrival));
   const next = nextFadeState(state, content, isStreaming, arriving, instant, epoch);
   if (next !== state) setState(next);
   useEffect(() => {
@@ -228,7 +245,7 @@ export function useSentenceFades(content: string, isStreaming: boolean, { thread
     const timer = window.setTimeout(() => setState((current) => nextTick(current, Date.now())), Math.max(0, dueAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [state]);
-  useSharedReveal(threadId, state, watchedArrival);
+  useSharedReveal(threadId, revealKey, state, watchedArrival);
   const finish = () => {
     setState((current) => ({ ...current, text: current.target, ranges: [], paced: false }));
     if (threadId) finishParagraphReveals(threadId);

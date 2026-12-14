@@ -250,16 +250,41 @@ describe("DeltaBlock paragraph reveal", () => {
 
   it("reveals an answer again when a second run of the thread repeats it", () => {
     vi.useFakeTimers();
-    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-rerun" />);
-    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" />);
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-rerun" revealKey="first-run" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" revealKey="first-run" />);
     for (let elapsed = 0; elapsed < 600; elapsed += 120) act(() => vi.advanceTimersByTime(120));
     expect(shown(first.container)).toBe("One. Two. Three.");
     render(<SubagentProviderScope threadId="delta-rerun"><NarrationLine text="Looking again. " isStreaming /></SubagentProviderScope>);
-    const again = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" />);
+    const again = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" revealKey="second-run" />);
     expect(shown(again.container)).toBe("One.");
     act(() => vi.advanceTimersByTime(120));
     act(() => vi.advanceTimersByTime(120));
     expect(shown(again.container)).toBe("One. Two. Three.");
+  });
+
+  it("shows an answer whole once a row with its key showed it, even after other text arrived live", () => {
+    vi.useFakeTimers();
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-shown-key" revealKey="answer" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-shown-key" revealKey="answer" />);
+    advance(600, 120);
+    expect(shown(first.container)).toBe("One. Two. Three.");
+    render(<SubagentProviderScope threadId="delta-shown-key"><NarrationLine text="Looking again. " isStreaming /></SubagentProviderScope>);
+    const again = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-shown-key" revealKey="answer" />);
+    expect(shown(again.container)).toBe("One. Two. Three.");
+  });
+
+  it("keeps a jump that lands mid-reveal within the cap on the row that replaces it at once", () => {
+    vi.useFakeTimers();
+    const more = Array.from({ length: 22 }, (_, index) => `P${index + 1}.\n\n`).join("");
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-repace-handoff" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-repace-handoff" />);
+    act(() => vi.advanceTimersByTime(60));
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming revealThreadId="delta-repace-handoff" />);
+    first.unmount();
+    const second = render(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming={false} revealThreadId="delta-repace-handoff" />);
+    expect(shown(second.container)).toBe("One.");
+    advance(1200, 50);
+    expect(shown(second.container)).toContain("P22.");
   });
 
   it("keeps a second jump that lands mid-reveal within the cap", () => {

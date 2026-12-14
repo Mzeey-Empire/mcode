@@ -280,14 +280,14 @@ export function blockBoundaries(text: string): number[] {
 }
 
 /**
- * Where each visible block of `text` ends. A whitespace-only run joins the block after it, so a
+ * Where each visible block of `text` after `from` ends. A whitespace-only run joins the block after it, so a
  * run of blank lines never makes a block of its own.
  */
-export function blockEnds(text: string): number[] {
+export function blockEnds(text: string, from = 0): number[] {
   const ends: number[] = [];
-  let start = 0;
+  let start = from;
   for (const end of [...blockBoundaries(text), text.length]) {
-    if (text.slice(start, end).trim() === "") continue;
+    if (end <= from || text.slice(start, end).trim() === "") continue;
     ends.push(end);
     start = end;
   }

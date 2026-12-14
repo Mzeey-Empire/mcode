@@ -782,24 +782,26 @@ function AssistantGoalNotice({ goal }: { goal: NonNullable<ReturnType<typeof par
   return <GoalPill label={goal.label} condition={goal.condition} hint={goal.hint} />;
 }
 
+/** The live message's id is its response key, and the persisted message maps to the same key, so both rows share one reveal. */
+function useResponseRevealKey(message: Message): string {
+  return useThreadRecord(message.thread_id, (record) => record.assistantResponseKeys[message.id]) ?? message.id;
+}
+
 /** Whether the response keeps its paragraph reveal going, which Stop ends at once. */
-function useRevealedResponse(message: Message, agentDisplayState: AgentDisplayState | undefined): boolean {
+function useRevealedResponse(message: Message, revealKey: string, agentDisplayState: AgentDisplayState | undefined): boolean {
   const { thread_id: threadId } = message;
   const content = stripPlanFences(message.content);
   // A settled answer keeps its thread on screen, so a later answer that arrives whole with no narration before it still reveals.
   useEffect(() => observeParagraphThread(threadId), [threadId]);
   const isLatest = useThreadRecord(threadId, (record) => record.messages.at(-1)?.id === message.id);
-  // An earlier answer that opens the same way as the one revealing stays whole: only a message nothing follows continues a reveal.
-  const followed = useThreadRecord(threadId, (record) => (record.messages.at(-1)?.sequence ?? -Infinity) > message.sequence);
-  const revealing = useParagraphRevealing(threadId, content) && !followed;
+  const revealing = useParagraphRevealing(threadId, revealKey, content);
   const stopped = agentDisplayState?.phase === "interrupted" || agentDisplayState?.phase === "cancelled" || agentDisplayState?.phase === "errored";
   useEffect(() => {
     if (stopped) finishParagraphReveals(threadId);
   }, [stopped, threadId]);
-  // Decided once at mount: the store records the answer as shown when its reveal ends, which settles it.
-  const [startsReveal] = useState(() => isLatest && startsParagraphReveal(threadId, content));
-  const arriving = useParagraphArrival(threadId, content);
-  return (revealing || (startsReveal && arriving)) && !stopped;
+  const [arrivedAtMount] = useState(() => isLatest && startsParagraphReveal(threadId, revealKey, content));
+  const arriving = useParagraphArrival(threadId, revealKey, content);
+  return (revealing || (arrivedAtMount && arriving)) && !stopped;
 }
 
 /** Renders the assistant response text without metadata or action controls. */
@@ -816,7 +818,8 @@ function AssistantResponseText({
   textIsStreaming?: boolean;
   isAgentResponseComplete: boolean;
 }) {
-  const revealed = useRevealedResponse(message, agentDisplayState);
+  const revealKey = useResponseRevealKey(message);
+  const revealed = useRevealedResponse(message, revealKey, agentDisplayState);
   if (assistantContentEmpty) return null;
   const isStreaming = textIsStreaming ?? agentDisplayState?.phase === "streaming";
   // A settled message keeps showing its paragraphs until the reveal that started on the streaming row ends.
@@ -824,7 +827,7 @@ function AssistantResponseText({
   return (
     <div className={`pt-1 ${TURN_PROSE_CLASS}`} data-testid="assistant-response-text" data-selected-text-content data-selected-text-eligible={isAgentResponseComplete ? "true" : "false"}>
       {renderDelta ? (
-        <DeltaBlock text={message.content} isStreaming={isStreaming} revealThreadId={message.thread_id}
+        <DeltaBlock text={message.content} isStreaming={isStreaming} revealThreadId={message.thread_id} revealKey={revealKey}
           textMayContinue={isTextStillArriving(textIsStreaming, agentDisplayState)} />
       ) : (
         <Suspense fallback={<p className="whitespace-pre-wrap">{stripPlanFences(message.content)}</p>}>
