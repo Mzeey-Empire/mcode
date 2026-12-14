@@ -513,7 +513,7 @@ export class PullRequestReviewGitService {
   ): Promise<Extract<PullRequestReviewGitProvisionResult, { kind: "ready" }>> {
     const destination = await this.getReviewWorktreeDestination(repoPath, request.worktreeName);
     const selected = await this.selectReviewBranch(repoPath, source, attempt.remoteName, branches, observer);
-    // Branch selection awaited Git. Check the destination last so a directory that appears meanwhile is refused, not adopted.
+    // After branch selection, so a directory that appears during it is refused, not adopted.
     await this.assertFreshManagedReviewDestination(repoPath, destination);
     const canonicalDestination = await this.addReviewWorktree(repoPath, source, attempt, destination, selected, observer);
     await this.deleteReviewImmutableRef(attempt, observer);
@@ -956,7 +956,6 @@ export class PullRequestReviewGitService {
         "The Review worktree destination escapes managed storage.",
       );
     }
-    // Last, so no await separates this check from the checkout it guards.
     if (await pathExists(destination)) {
       throw new PullRequestReviewGitError(
         "path_collision",

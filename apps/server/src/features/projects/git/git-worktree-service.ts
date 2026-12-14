@@ -540,8 +540,11 @@ export class GitWorktreeService {
 
 async function normalizeWorktreePath(path: string): Promise<string> {
   const resolvedPath = NodePath.resolve(path);
-  // A path that cannot be resolved keeps its lexical identity, as a missing path always has.
-  const identityPath = await NodeFSPromises.realpath(resolvedPath).catch(() => resolvedPath);
+  // Only absence keeps the lexical identity; any other failure must stop a removal prerequisite, not read as unregistered.
+  const identityPath = await NodeFSPromises.realpath(resolvedPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return resolvedPath;
+    throw error;
+  });
   return identityPath.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
 }
 
