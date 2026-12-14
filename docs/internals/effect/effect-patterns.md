@@ -6,7 +6,7 @@ from the linked, typechecked source, not a second implementation.
 
 ## Services and layers
 
-From [probe.ts](../../../../packages/shared/src/effect/probe.ts):
+From [probe.ts](../../../packages/shared/src/effect/probe.ts):
 
 ```ts
 export class EffectProbe extends Context.Service<
@@ -27,7 +27,7 @@ Every acquisition of a process, socket, worker or timer is scoped. Register its
 release with `Effect.acquireRelease`; use `Layer.effect` for a service resource
 or `Effect.scoped` for a local lifetime. Do not launch detached work with no owner.
 
-The acquisition in [probe.ts](../../../../packages/shared/src/effect/probe.ts)
+The acquisition in [probe.ts](../../../packages/shared/src/effect/probe.ts)
 has this matching release:
 
 ```ts
@@ -49,7 +49,7 @@ For a managed runtime, the owner must call `dispose()` to close its layer scope.
 
 ## Tagged errors
 
-From [probe.ts](../../../../packages/shared/src/effect/probe.ts):
+From [probe.ts](../../../packages/shared/src/effect/probe.ts):
 
 ```ts
 export class ProbeUnavailable extends Data.TaggedError("ProbeUnavailable")<{
@@ -65,7 +65,7 @@ every failure into a defect to satisfy the runner's type.
 
 Pass the owning boundary's zod schema to `decodeRequest`, `decodeParams` or
 `decodeResult` from
-[guide.typetest.ts](../../../../packages/shared/src/effect/__typetests__/guide.typetest.ts).
+[guide.typetest.ts](../../../packages/shared/src/effect/__typetests__/guide.typetest.ts).
 Their structural `BoundarySchema<A>` accepts zod's `parse` method without adding
 a zod runtime dependency to shared. Each turns a thrown parse failure into its
 own tagged error, retaining the cause:
@@ -88,7 +88,7 @@ Effect run functions are called only inside the boundary runner and runtime
 setup. Tests have the dedicated `runWithLayer` helper. Production callers use
 `makeBoundaryRunner` for a managed runtime or `runBoundary` for service-free code.
 
-From [boundary.ts](../../../../packages/shared/src/effect/boundary.ts):
+From [boundary.ts](../../../packages/shared/src/effect/boundary.ts):
 
 ```ts
 export interface BoundaryRunner<R> {
@@ -100,13 +100,13 @@ export interface BoundaryRunner<R> {
 Map typed failures first and provide all services. Layer construction failures
 must also be mapped before creating a runtime accepted by `makeBoundaryRunner`.
 Defects and interruption can still reject. The negative compile examples in
-[boundary.typetest.ts](../../../../packages/shared/src/effect/__typetests__/boundary.typetest.ts)
+[boundary.typetest.ts](../../../packages/shared/src/effect/__typetests__/boundary.typetest.ts)
 guard against unmapped failures and missing services.
 
 ## Promise facade
 
 `makeProbeFacade` in
-[guide.typetest.ts](../../../../packages/shared/src/effect/__typetests__/guide.typetest.ts)
+[guide.typetest.ts](../../../packages/shared/src/effect/__typetests__/guide.typetest.ts)
 creates the runtime once and exposes `check(surface): Promise<ProbeReply>` and
 `dispose()`. It maps `ProbeUnavailable` into a typed response before calling the
 runner. Its public result is:
@@ -121,7 +121,7 @@ The facade owner awaits `dispose()` when its lifetime ends.
 ## React thin API
 
 `makeProbeApi` in
-[guide.typetest.ts](../../../../packages/shared/src/effect/__typetests__/guide.typetest.ts)
+[guide.typetest.ts](../../../packages/shared/src/effect/__typetests__/guide.typetest.ts)
 exposes `start()`, Promise commands, `subscribe(listener)` returning an unsubscribe,
 and async `dispose()`. Start it in the component's owning lifecycle, forward
 responses to state, unsubscribe on cleanup and dispose the owned API. Do not run
@@ -138,9 +138,9 @@ subscribe(listener: (reply: ProbeReply) => void): () => void {
 
 Use plain Vitest and `runWithLayer`, not `@effect/vitest`. The installed Vitest
 version does not meet that adapter's requirement. The helper in
-[testing.ts](../../../../packages/shared/src/effect/testing.ts) closes the layer
+[testing.ts](../../../packages/shared/src/effect/testing.ts) closes the layer
 scope before its Promise settles. From
-[probe.test.ts](../../../../packages/shared/src/effect/__tests__/probe.test.ts):
+[probe.test.ts](../../../packages/shared/src/effect/__tests__/probe.test.ts):
 
 ```ts
 const counts = newProbeCounts();
