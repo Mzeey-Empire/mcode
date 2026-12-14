@@ -3,12 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { AgentEventSchema } from "@mcode/contracts/events/agent-event";
 import { captureReplay } from "../capture.js";
 import { obfuscateReplay } from "../obfuscate.js";
 import { scanReplay } from "../scan.js";
 
 const directories: string[] = [];
+const recoveredToolRecordSchema = z.object({ narrative: z.object({ record: z.object({ kind: z.string(), subject: z.record(z.unknown()) }) }) });
 afterEach(() => {
   for (const directory of directories.splice(0)) NodeFS.rmSync(directory, { recursive: true, force: true });
 });
@@ -293,6 +295,28 @@ describe("recorded replay capture", () => {
     expect(append.text).toMatch(/^o [a-z]{5}$/);
     expect(final.item.payload.content).toBe(String(base.item.payload.content) + append.text);
     expect(output.events[1]!.envelope.routing.itemId).toBe(base.item.id);
+  });
+
+  it("keeps a classified tool call's kind and replaces every private subject value", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const subject = { paths: ["C:/private/source.ts"], pattern: "private-pattern", command: "git show private-token", url: "https://private.example/page", description: "private task" };
+    capture.events[0]!.envelope.payload = { type: "publication.recorded", publicationId: "1", event: { type: "toolUse", threadId: "root", toolCallId: "call", toolName: "Read", toolInput: {}, kind: "read", subject } };
+    const recovery = capture.events[1]!.envelope;
+    recovery.payload = {
+      type: "item.recorded", item: { id: "item", threadId: "root", turnId: "turn", kind: "tool-call", providerIdentities: [],
+        createdAt: recovery.serverTimestamps.acceptedAt, updatedAt: recovery.serverTimestamps.acceptedAt,
+        payload: { projection: "narrativeRecovery", narrative: { kind: "toolCall", record: { id: "call", message_id: "message", tool_name: "Bash", kind: "shell", subject } } } },
+    };
+
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const event = output.events[0]!.envelope.payload;
+    const item = output.events[1]!.envelope.payload;
+    if (event.type !== "publication.recorded" || event.event.type !== "toolUse" || item.type !== "item.recorded") throw new Error("Unexpected synthetic event");
+    const record = recoveredToolRecordSchema.parse(item.item.payload).narrative.record;
+    expect(event.event.kind).toBe("read");
+    expect(record.kind).toBe("shell");
+    for (const obfuscated of [event.event.subject, record.subject]) expect(Object.keys(obfuscated ?? {}).sort()).toEqual(Object.keys(subject).sort());
+    expect(JSON.stringify(output)).not.toMatch(/private/);
   });
 
   it("retains safe executable names while replacing every command argument with keyed words", () => {

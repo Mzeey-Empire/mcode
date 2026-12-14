@@ -31,6 +31,8 @@ function pathSubject(input: Record<string, unknown>): ToolSubject {
 /** Adds provider-neutral metadata at each adapter's output boundary. */
 export function withToolMetadata(event: AgentEvent): AgentEvent {
   if (event.type !== "toolUse" && event.type !== "toolProgress" && event.type !== "hookStarted") return event;
+  // A stop or session hook runs without a tool, so it has no tool kind to claim.
+  if (event.type === "hookStarted" && !event.toolName) return event;
   const kind = event.kind ?? legacyToolKind(event.toolName ?? "");
   const input = event.type === "toolUse" ? event.toolInput : {};
   return { ...event, kind, subject: event.subject ?? toolSubject(kind, input) };

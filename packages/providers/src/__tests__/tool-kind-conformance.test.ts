@@ -14,7 +14,6 @@ import { mapCopilotEvent, type CopilotTurnState } from "../private/copilot/copil
 
 type ToolEvent = Extract<AgentEvent, { type: "toolUse" | "toolProgress" }>;
 
-/** One native tool call and the classification its adapter must emit for it. */
 interface NativeCall {
   name: string;
   input: Record<string, unknown>;
@@ -38,7 +37,6 @@ function expectClassified(label: string, events: readonly AgentEvent[]): void {
   }
 }
 
-/** Drives one table of native calls through an adapter, checking each call alone. */
 function expectTable(label: string, calls: readonly NativeCall[], run: (call: NativeCall, id: string) => AgentEvent[] | Promise<AgentEvent[]>) {
   return Promise.all(calls.map(async (call, index) => {
     const events = await run(call, `${label}-${index}`);
@@ -134,6 +132,15 @@ describe("provider tool classification", () => {
       await claudeMapper(events).map({ type: "assistant", message: { content: [{ type: "tool_use", id, name: call.name, input: call.input }] } });
       return events;
     });
+  });
+
+  it("classifies a permission hook by its tool and leaves a tool-less stop hook unclassified", async () => {
+    const events: AgentEvent[] = [];
+    const mapper = claudeMapper(events);
+    await mapper.map({ type: "system", subtype: "hook_started", hook_name: "PreToolUse", tool_name: "Bash" });
+    await mapper.map({ type: "system", subtype: "hook_started", hook_name: "Stop" });
+    expect(events.map(event => event.type === "hookStarted" ? { hookType: event.hookType, kind: event.kind, subject: event.subject } : event.type))
+      .toEqual([{ hookType: "permission", kind: "shell", subject: {} }, { hookType: "stop", kind: undefined, subject: undefined }]);
   });
 
   it("classifies every Codex tool item type", async () => {

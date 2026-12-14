@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { z } from "zod";
 import { ReplayFixtureV1Schema, type ReplayFixtureV1 } from "@mcode/contracts/models/replay";
+import { ToolKindSchema } from "@mcode/contracts/models/tool-kind";
 import { scanReplay } from "./scan.js";
 import { readableFiller } from "./readable-filler.js";
 
@@ -27,12 +28,13 @@ const policies: Record<string, Policy> = {
   runtimeEvent: { deliveryAttempt: "number", event: "event" },
   message: { id: "id", thread_id: "id", role: "literal", sequence: "number", content: "text", timestamp: "time", model: "provider", provider: "provider", tokens_used: "zero", cost_usd: "zero", is_internal: "boolean", tool_call_count: "number", outcome: "literal", outcomeExecutionId: "id", reply_to_message_id: "id", quoted_text: "text", systemNotice: "notice", tool_calls: "empty", attachments: "empty", files_changed: "empty", mentions: "empty", previewAnnotations: "empty", selectedTextComments: "empty", pullRequestWake: "empty" },
   narrative: { kind: "literal", record: "record" },
-  record: { id: "id", message_id: "id", kind: "literal", text: "text", is_final_response: "boolean", sort_order: "number", started_at: "time", ended_at: "time", completed_at: "time", tool_name: "tool", display_name: "text", input_summary: "command", output_summary: "text", exit_code: "number", status: "literal", output_artifact_path: "path", output_total_bytes: "number", output_truncated: "boolean", parent_tool_call_id: "id", background_task_id: "id", model: "provider", provider_agent_key: "id", reasoning_effort: "text", subagent_agent_id: "id", subagent_identity_key: "id", subagent_prompt: "text", subagent_provider_name: "provider", subagent_type: "text", subagent_duration_ms: "number" },
+  record: { id: "id", message_id: "id", kind: "literal", text: "text", is_final_response: "boolean", sort_order: "number", started_at: "time", ended_at: "time", completed_at: "time", tool_name: "tool", subject: "subject", display_name: "text", input_summary: "command", output_summary: "text", exit_code: "number", status: "literal", output_artifact_path: "path", output_total_bytes: "number", output_truncated: "boolean", parent_tool_call_id: "id", background_task_id: "id", model: "provider", provider_agent_key: "id", reasoning_effort: "text", subagent_agent_id: "id", subagent_identity_key: "id", subagent_prompt: "text", subagent_provider_name: "provider", subagent_type: "text", subagent_duration_ms: "number" },
   notice: { kind: "literal", presentation: "literal", scope: "literal", sessionId: "id", noticeKey: "id", delegatedTasks: "array:task" },
   task: { taskId: "id", threadId: "id", title: "text", providerId: "provider", status: "literal" },
   status: { state: "literal", modelId: "provider" },
   toolInput: { command: "command", clientRequestId: "id", isolation: "literal", modelId: "provider", options: "options", permissionMode: "literal", providerId: "provider", title: "text", taskId: "id", taskIds: "array:id", threadIds: "array:id", waiting: "boolean" },
   options: { reasoningEffort: "text" },
+  subject: { paths: "array:path", pattern: "text", command: "command", url: "text", description: "text" },
 };
 
 const canonicalFields: Record<string, Policy> = {
@@ -52,7 +54,7 @@ const canonicalFields: Record<string, Policy> = {
   "publication.recorded": { publicationId: "publication", event: "event" },
 };
 const eventFields: Record<string, Policy> = {
-  toolUse: { toolCallId: "id", toolName: "tool", toolInput: "toolInput", backgroundTaskId: "id", occurredAt: "time" },
+  toolUse: { toolCallId: "id", toolName: "tool", kind: "literal", subject: "subject", toolInput: "toolInput", backgroundTaskId: "id", occurredAt: "time" },
   toolResult: { toolCallId: "id", output: "text", isError: "boolean", exitCode: "number", occurredAt: "time", outputArtifactPath: "path", outputTotalBytes: "number", outputTruncated: "boolean" },
   message: { content: "text", tokens: "zero", messageId: "id", provider: "provider" },
   turnComplete: { reason: "text", costUsd: "zero", tokensIn: "zero", tokensOut: "zero", contextWindow: "zero", totalProcessedTokens: "zero", cacheReadTokens: "zero", providerId: "provider" },
@@ -66,7 +68,7 @@ const eventFields: Record<string, Policy> = {
 };
 const literals = new Set("Starting Active Idle Closed Unavailable Pending Running Completed Cancelled Interrupted Errored user provider child supervised full manual automatic app_closed provider_exited saving_stopped usage_limit unknown retryable auth fatal mcode approval_unanswerable thread_control thread_deleted message reasoning tool-call tool-result system summary error completed cancelled interrupted errored assistant pending running succeeded failed success failed_check denied needs_input setup_blocked diagnostic warning security configuration deprecation model-rerouted authentication-recovered provider-turn turn-reverted turn-revert-undone turn-revert-interrupted delegated-task timeline toast turn session begin append-events narrative-delta live-event checkpoint stop-requested effect-result provider-outcome worker-lost finish-live-event post-terminal-event plan-answer canonical compatibility runtime-event text tool_call tool-call-record thinking shared worktree ready starting stopped disabled enabled unavailable".split(" "));
 const safeTools = new Set(["shell", "exec_command", "functions.exec_command", "functions.delegate_task", "functions.task_status", "functions.wait", "functions.send_message", "functions.close_agent", "functions.spawn_agent", "functions.wait_agent", "functions.task_wait", "functions.tasks", "functions.list_agents", "functions.t3_thread_read", "functions.t3_thread_wait", "functions.task_cancel", "functions.update_plan", "functions.apply_patch", "functions.request_user_input", "delegate_task", "task_status", "task_wait", "wait", "Agent", "Bash", "Read", "Grep", "Glob", "task", "update_plan"]);
-for (const kind of ["providerRuntimeEvent", "narrativeRecovery", "assistantText", "narrationSegment", "toolCall", "on", "off", "cooldown"]) literals.add(kind);
+for (const kind of ["providerRuntimeEvent", "narrativeRecovery", "assistantText", "narrationSegment", "toolCall", "on", "off", "cooldown", ...ToolKindSchema.options]) literals.add(kind);
 for (const tool of ["mcp:mcode/thread_target_list", "mcp:mcode/delegate_task", "command_execution", "mcp:mcode/task_status", "mcp:mcode/background_wait", "mcp:mcode/thread_wait", "mcp:mcode/task_cancel"]) safeTools.add(tool);
 policies.record!.is_final_response = "flag";
 policies.record!.output_truncated = "flag";

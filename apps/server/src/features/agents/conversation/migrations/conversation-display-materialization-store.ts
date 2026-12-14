@@ -602,7 +602,8 @@ export class ConversationDisplayMaterializationStore {
       parentToolCallId: nullableString(record.parent_tool_call_id),
       toolName: requiredString(record.tool_name, "toolCall tool_name"),
       kind: ToolKindSchema.nullish().parse(record.kind) ?? null,
-      subject: ToolSubjectSchema().nullish().parse(record.subject) ?? null,
+      // undefined binds SQL NULL; null would be stored as the JSON text "null", which defeats the upsert's COALESCE.
+      subject: ToolSubjectSchema().nullish().parse(record.subject) ?? undefined,
       displayName: nullableString(record.display_name),
       providerAgentKey: nullableString(record.provider_agent_key),
       subagentIdentityKey: nullableString(record.subagent_identity_key),
