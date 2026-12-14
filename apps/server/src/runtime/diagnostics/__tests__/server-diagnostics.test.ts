@@ -470,7 +470,7 @@ describe("installed event-loop lag watch", () => {
       } }]);
       expect(JSON.stringify(observations)).not.toContain("private payload");
       await vi.waitFor(() => {
-        const warnings = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+        const warnings = stallWarnings();
         expect(warnings).toEqual([expect.objectContaining({ ...observations[0], warningLossCount: 0 })]);
       });
     } finally {
