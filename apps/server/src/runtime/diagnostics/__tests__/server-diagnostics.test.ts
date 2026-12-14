@@ -660,8 +660,7 @@ describe("appendDailyLogSync", () => {
       monotonic.mockClear();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(monotonic).not.toHaveBeenCalled();
-      const folder = NodePath.join(dir, "diagnostics", "p");
-      const rows = NodeFS.readdirSync(folder).flatMap((file) => readJsonl(NodePath.join(folder, file)));
+      const rows = readRecordings(dir, { kind: "threads", threadIds: [] });
       expect(rows.filter((row) => row.ch === "app.stall").map((row) => row.d)).toEqual([
         expect.objectContaining({ intervalMs: 1000, lateMs: 750, phase: "startup" }),
       ]);
