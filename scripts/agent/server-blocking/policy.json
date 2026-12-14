@@ -389,6 +389,12 @@
           "reason": "Offline replay obfuscation CLI (bun run replay:obfuscate); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/replay/scratch-writer.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Dev-only replay runtime, imported dynamically from server-bootstrap.ts when NODE_ENV is development. Retained and counted; no execution exemption subtracted."
+        }
+      },
       "apps/server/src/features/settings/settings-service.ts": {
         "readFileSync": {
           "count": 1,
@@ -1815,6 +1821,18 @@
         "bun:sqlite:value": {
           "count": 1,
           "reason": "Offline replay capture CLI (bun run replay:capture); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/replay/replay-runtime.ts": {
+        "bun:sqlite:value": {
+          "count": 1,
+          "reason": "Dev-only replay runtime, imported dynamically from server-bootstrap.ts when NODE_ENV is development. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/replay/scratch-writer.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Dev-only replay runtime, imported dynamically from server-bootstrap.ts when NODE_ENV is development. Retained and counted; no execution exemption subtracted."
         }
       },
       "apps/server/src/features/startup-fix/composition/register-startup-fix.ts": {
