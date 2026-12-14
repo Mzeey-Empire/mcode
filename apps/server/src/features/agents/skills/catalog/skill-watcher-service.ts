@@ -21,7 +21,8 @@ const DEBOUNCE_MS = 200;
 /**
  * Optional skill roots may be absent or unreadable on any machine, and the
  * previous synchronous probe skipped both. Other failures such as EIO still
- * surface so a real filesystem fault is not mistaken for a missing directory.
+ * reject `watch()` so a real filesystem fault is not mistaken for a missing
+ * directory; startup and parent events log them per root instead.
  */
 const UNAVAILABLE_CODES = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM"]);
 
@@ -43,9 +44,9 @@ export class SkillWatcherService {
   private started = false;
   private generation = 0;
   private parentChanges: Promise<void> = Promise.resolve();
-  // Parent-directory events re-probe every unwatched root, so an unreadable
-  // root would otherwise log on each unrelated change under the parent.
-  private readonly inaccessibleLogged = new Set<string>();
+  // Parent-directory events re-probe every unwatched root, so a failing root
+  // would otherwise log on each unrelated change under the parent.
+  private readonly skipWarned = new Set<string>();
 
   /** Fires after SkillService.invalidate() inside the debounced watcher (optional). */
   private debouncedListener?: () => void;
@@ -54,7 +55,10 @@ export class SkillWatcherService {
     private readonly skills: SkillService,
     private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-  ) {}
+  ) {
+    // The synchronous facade finalizer stops watchers; disposal also drains queued probes.
+    this.resources.onDispose(this.runner, Effect.promise(() => this.parentChanges));
+  }
 
   /**
    * Registers a callback invoked once per debounced filesystem burst after the
@@ -107,40 +111,57 @@ export class SkillWatcherService {
     ];
 
     this.dynamicRoots = roots;
-    try {
-      await this.registerAll(parentDirs, roots, generation);
-    } catch (err) {
-      // Watchers registered before the failure stay deduplicated, so a retry
-      // only fills the gaps instead of being swallowed by the started guard.
-      if (generation === this.generation) this.started = false;
-      throw err;
-    }
+    await this.registerAll(parentDirs, roots, generation);
   }
 
   private async registerAll(parentDirs: string[], roots: string[], generation: number): Promise<void> {
     for (const parentDir of parentDirs) {
       if (generation !== this.generation) return;
-      await this.watchParent(parentDir);
+      await this.registerOptional(parentDir, (dir) => this.watchParent(dir));
     }
     for (const root of roots) {
       if (generation !== this.generation) return;
-      await this.watch(root);
+      await this.registerOptional(root, (dir) => this.watch(dir));
     }
   }
 
-  private async directoryExists(dir: string): Promise<boolean> {
+  /**
+   * Every root is optional and `start()` runs before the server listens, so a
+   * probe fault in one root is logged and the remaining roots still register.
+   */
+  private async registerOptional(dir: string, register: (dir: string) => Promise<void>): Promise<void> {
     try {
-      await NodeFSPromises.access(dir);
-      return true;
+      await register(dir);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === undefined || !UNAVAILABLE_CODES.has(code)) throw err;
-      if ((code === "EACCES" || code === "EPERM") && !this.inaccessibleLogged.has(dir)) {
-        this.inaccessibleLogged.add(dir);
-        logger.warn("SkillWatcherService: skip inaccessible dir", { dir, code });
-      }
-      return false;
+      this.warnSkipped(dir, err);
     }
+  }
+
+  private warnSkipped(dir: string, err: unknown): void {
+    if (this.skipWarned.has(dir)) return;
+    this.skipWarned.add(dir);
+    logger.warn("SkillWatcherService: skip dir after probe failure", {
+      dir,
+      code: (err as NodeJS.ErrnoException).code,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  private directoryExists(dir: string): Promise<boolean> {
+    return this.resources.run(this.runner, Effect.tryPromise({
+      try: async () => {
+        try {
+          await NodeFSPromises.access(dir);
+          return true;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === undefined || !UNAVAILABLE_CODES.has(code)) throw err;
+          if (code === "EACCES" || code === "EPERM") this.warnSkipped(dir, err);
+          return false;
+        }
+      },
+      catch: (cause) => cause,
+    }));
   }
 
   /**
@@ -177,15 +198,11 @@ export class SkillWatcherService {
    * to invoke on every parent-dir event.
    */
   private async onParentChange(parentDir: string, generation: number): Promise<void> {
-    try {
-      for (const root of this.dynamicRoots) {
-        if (generation !== this.generation) return;
-        if (!this.watchedDirs.has(root)) await this.watch(root);
-      }
-    } finally {
-      // The parent change itself still means the catalog may have changed.
-      if (generation === this.generation) this.onChange(parentDir);
+    for (const root of this.dynamicRoots) {
+      if (generation !== this.generation) return;
+      if (!this.watchedDirs.has(root)) await this.registerOptional(root, (dir) => this.watch(dir));
     }
+    if (generation === this.generation) this.onChange(parentDir);
   }
 
   /** Begin watching one directory. No-op when the path is missing or already watched. */
@@ -250,7 +267,7 @@ export class SkillWatcherService {
     this.watchers.length = 0;
     this.watchedDirs.clear();
     this.dynamicRoots = [];
-    this.inaccessibleLogged.clear();
+    this.skipWarned.clear();
     this.cancelDebounce?.();
     this.cancelDebounce = null;
     this.debouncedListener = undefined;
