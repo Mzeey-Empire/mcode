@@ -48,7 +48,7 @@ Hosts names the apps a feature runs on: `web`, `desktop`, `both`, or `api`. Laye
 | A thread workspace opens in each detected external editor without showing a Windows console window | [Open in editor](open-in-editor.md) | desktop | app | Electron Open in menu proof and focused Windows launch tests |
 | A Devin thread authenticates headlessly, streams a turn over local ACP, resumes via session/load, and reports tokens without cost | [Devin provider over local ACP](devin-provider.md) | api | app | `runtime live --provider devin --model <id> --scenario completion --confirm-provider-call --allow-enable-devin` |
 | ACP reasoning renders as thought segments and tool cards hold invocation order through out-of-order completions | [ACP narrative ordering](acp-narrative.md) | both | integrated | `desktop acp-narrative` fixture through owned Electron proof, plus `runtime check --phase acp` |
-| Server startup, provider children, and cleanup tasks never open a visible Windows console window | [Windows console hygiene](windows-console-hygiene.md) | api | app | `runtime console-audit` snapshot and `--watch` during restart |
+| Server startup, provider children, and cleanup tasks never open a visible Windows console window | [Windows console hygiene](windows-console-hygiene.md) | api | app | `runtime console-audit` snapshot and `--watch` alongside an owned action; fresh audit after restart |
 
 Read [Multi-surface journeys](multi-surface-journeys.md) for a workflow that crosses the server, web or Electron UI, provider adapters, persistence, or managed worktrees.
 
