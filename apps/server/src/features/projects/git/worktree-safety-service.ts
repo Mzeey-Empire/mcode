@@ -1,9 +1,9 @@
 import * as NodeFSPromises from "node:fs/promises";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getMcodeDir, logger } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
-import { normalizePathForComparison } from "../../../shared/filesystem/path-identity.js";
+import { normalizePathForComparisonAsync } from "../../../shared/filesystem/path-identity.js";
+import { pathExists } from "../../../shared/filesystem/path-existence.js";
 import type { GitExecutor } from "./execution/index.js";
 
 /** Fail-closed result for deciding whether one worktree path may be removed. */
@@ -75,8 +75,10 @@ export class WorktreeSafetyService {
       return { safe: false, reason: "identity_uncertain" };
     }
     for (const siblingPath of activeSiblingPaths) {
-      // A missing directory cannot resolve to the existing target.
-      if (!NodeFS.existsSync(siblingPath)) continue;
+      // A missing directory cannot resolve to the existing target; an unreadable one cannot be ruled out.
+      const siblingPresent = await pathExists(siblingPath).catch(() => null);
+      if (siblingPresent === null) return { safe: false, reason: "identity_uncertain" };
+      if (!siblingPresent) continue;
       const canonicalSibling = await this.canonicalWorktreeIdentity(siblingPath);
       if (!canonicalSibling) {
         return { safe: false, reason: "identity_uncertain" };
@@ -172,7 +174,7 @@ export class WorktreeSafetyService {
       return null;
     }
     try {
-      return normalizePathForComparison(
+      return await normalizePathForComparisonAsync(
         await NodeFSPromises.realpath(NodePath.resolve(worktreePath)),
         this.hostRuntime.platform,
       );

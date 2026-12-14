@@ -1,8 +1,8 @@
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { Data, Effect, Result } from "effect";
 import { runBoundary } from "@mcode/shared/effect";
+import { pathExists } from "../../../shared/filesystem/path-existence.js";
 
 /**
  * Default hard limit for a recursive worktree directory removal.
@@ -148,11 +148,17 @@ export class WorktreeDirectoryRemover {
         if (exit.code !== 0) {
           throw new Error(`Worktree directory removal failed${exit.signal ? ` (${exit.signal})` : ` with exit code ${exit.code}`}: ${target}${formatOutputTail(removal.output())}`);
         }
-        // cmd's rmdir can exit 0 while leaving locked entries behind.
-        if (NodeFS.existsSync(target)) {
-          throw new Error(`Worktree directory removal reported success but path remains: ${target}`);
-        }
       });
+      // cmd's rmdir can exit 0 while leaving locked entries behind.
+      const remains = yield* Effect.tryPromise({
+        try: () => pathExists(target),
+        catch: (cause) => new WorktreeRemovalError({ cause }),
+      });
+      if (remains) {
+        return yield* Effect.fail(new WorktreeRemovalError({
+          cause: new Error(`Worktree directory removal reported success but path remains: ${target}`),
+        }));
+      }
     }));
   }
 

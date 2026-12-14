@@ -1,4 +1,3 @@
-import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { Data, Effect, Result } from "effect";
@@ -6,6 +5,7 @@ import { getMcodeDir, logger, validateBranchName, validateWorktreeName } from "@
 import { runBoundary } from "@mcode/shared/effect";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import type { WorktreeInfo } from "@mcode/contracts/git";
+import { pathExists } from "../../../shared/filesystem/path-existence.js";
 import { WorkspaceRepo } from "../persistence/workspace-repo.js";
 import { WorktreeDirectoryRemover } from "../worktrees/worktree-directory-remover.js";
 import type { GitExecOptions, GitExecutor, GitExecResult } from "./execution/index.js";
@@ -14,7 +14,7 @@ import {
   ensureManagedWorktreeBaseDir,
   getManagedWorktreeBaseDir,
 } from "./managed-worktree-paths.js";
-import { WorktreeSafetyService } from "./worktree-safety-service.js";
+import { NonCanonicalManagedWorktreePathError, WorktreeSafetyService } from "./worktree-safety-service.js";
 
 /** Options controlling the removal of a managed or registered worktree. */
 export interface RemoveWorktreeOptions {
@@ -46,6 +46,9 @@ type WorktreeRemovalRequest = {
   branch: string | null;
   forceDeleteBranch: boolean;
   path: string;
+  /** The caller's path before canonical resolution, kept to prove the resolution has not moved. */
+  requestedPath: string;
+  managedCanonicalOnly: boolean;
 };
 
 /** Worktree failure retaining the exact error exposed to Promise callers. */
@@ -92,9 +95,10 @@ export class GitWorktreeService {
 
   /** Check whether a path is registered as a worktree for a repository. */
   async isRegisteredWorktreePath(repoPath: string, worktreePath: string): Promise<boolean> {
-    const target = normalizeWorktreePath(worktreePath);
+    const target = await normalizeWorktreePath(worktreePath);
     const worktrees = await this.listWorktreesAt(repoPath);
-    return worktrees.some((worktree) => normalizeWorktreePath(worktree.path) === target);
+    const identities = await Promise.all(worktrees.map((worktree) => normalizeWorktreePath(worktree.path)));
+    return identities.includes(target);
   }
 
   /** Create a managed worktree and, unless detached, its branch when needed. */
@@ -115,13 +119,16 @@ export class GitWorktreeService {
     options: WorktreeCreationRequest["options"] = {},
   ): Effect.Effect<WorktreeInfo & { createdBranch: boolean; warnings: string[] }, GitWorktreeError> {
     return Effect.gen({ self: this }, function* () {
-      const request = yield* worktreeOperation(() => this.createWorktreeRequest(repoPath, name, branchName, options));
+      const request = yield* worktreePromise(() => this.createWorktreeRequest(repoPath, name, branchName, options));
       const createdBranch = yield* this.shouldCreateBranch(request);
       return yield* Effect.uninterruptibleMask((restore) => Effect.gen({ self: this }, function* () {
         // Claim and acknowledge together so recovery never loses an owned directory.
         if (options.onPathClaimed) {
           yield* worktreePromise(() => NodeFSPromises.mkdir(request.path));
           yield* worktreePromise(options.onPathClaimed);
+        } else {
+          // The branch lookup awaited Git, so the destination may have appeared since the first check.
+          yield* worktreePromise(() => assertDestinationAbsent(request.path));
         }
         yield* restore(this.execEffect(createWorktreeArgs(request, createdBranch), { timeout: WORKTREE_ADD_TIMEOUT_MS })).pipe(
           Effect.onInterrupt(() => this.rollbackInterruptedCreation(request, createdBranch)),
@@ -171,8 +178,8 @@ export class GitWorktreeService {
       // Once removal starts, finish registration cleanup before observing interruption.
       const removed = yield* Effect.uninterruptible(Effect.gen({ self: this }, function* () {
         yield* this.tryGitWorktreeRemoval(repoPath, request.path);
-        yield* this.tryFallbackWorktreeRemoval(request.path);
-        if (NodeFS.existsSync(request.path)) {
+        yield* this.tryFallbackWorktreeRemoval(request);
+        if (yield* worktreePromise(() => pathExists(request.path))) {
           logger.error("Worktree directory could not be removed", { wtPath: request.path });
           return false;
         }
@@ -216,23 +223,16 @@ export class GitWorktreeService {
 
   private listWorktreesEffect(repoPath: string) {
     return Effect.gen({ self: this }, function* () {
-      const worktreesDirectory = normalizeWorktreePath(getManagedWorktreeBaseDir(repoPath));
-      const normalizedRepository = normalizeWorktreePath(repoPath);
       const { stdout: output } = yield* this.execEffect(
         ["-C", repoPath, "worktree", "list", "--porcelain"],
       );
 
-      const worktrees: WorktreeInfo[] = [];
+      const listed: Array<{ path: string; branch: string }> = [];
       let currentPath = "";
       let currentBranch = "";
       const appendCurrentWorktree = () => {
         if (!currentPath || !currentBranch) return;
-        const normalizedPath = normalizeWorktreePath(currentPath);
-        if (normalizedPath !== normalizedRepository) {
-          const name = currentPath.replace(/\\/g, "/").split("/").pop() || currentPath;
-          const managed = normalizedPath.startsWith(`${worktreesDirectory}/`);
-          worktrees.push({ name, path: currentPath, branch: currentBranch, managed });
-        }
+        listed.push({ path: currentPath, branch: currentBranch });
       };
 
       for (const line of output.split("\n")) {
@@ -251,6 +251,20 @@ export class GitWorktreeService {
         }
       }
       appendCurrentWorktree();
+
+      const [worktreesDirectory, normalizedRepository, identities] = yield* worktreePromise(() => Promise.all([
+        normalizeWorktreePath(getManagedWorktreeBaseDir(repoPath)),
+        normalizeWorktreePath(repoPath),
+        Promise.all(listed.map((worktree) => normalizeWorktreePath(worktree.path))),
+      ]));
+      const worktrees: WorktreeInfo[] = [];
+      listed.forEach(({ path, branch }, index) => {
+        const normalizedPath = identities[index]!;
+        if (normalizedPath === normalizedRepository) return;
+        const name = path.replace(/\\/g, "/").split("/").pop() || path;
+        const managed = normalizedPath.startsWith(`${worktreesDirectory}/`);
+        worktrees.push({ name, path, branch, managed });
+      });
       return worktrees;
     });
   }
@@ -268,27 +282,30 @@ export class GitWorktreeService {
       const isManagedPath = !(relativePath.startsWith("..") || NodePath.isAbsolute(relativePath));
       if (isManagedPath) return;
 
-      const target = normalizeWorktreePath(worktreePath);
+      const target = yield* worktreePromise(() => normalizeWorktreePath(worktreePath));
       const worktrees = yield* this.listWorktreesEffect(repoPath);
-      if (!worktrees.some((worktree) => normalizeWorktreePath(worktree.path) === target)) {
+      const identities = yield* worktreePromise(() => Promise.all(
+        worktrees.map((worktree) => normalizeWorktreePath(worktree.path)),
+      ));
+      if (!identities.includes(target)) {
         return yield* Effect.fail(new GitWorktreeError({ cause: new Error(`worktreePath is not a managed or registered worktree: ${worktreePath}`) }));
       }
     });
   }
 
-  private createWorktreeRequest(
+  private async createWorktreeRequest(
     repoPath: string,
     name: string,
     branchName: string | undefined,
     options: WorktreeCreationRequest["options"],
-  ): WorktreeCreationRequest {
+  ): Promise<WorktreeCreationRequest> {
     validateWorktreeName(name);
-    if (!NodeFS.existsSync(repoPath)) throw new Error(`Repository path does not exist: ${repoPath}`);
+    if (!(await pathExists(repoPath))) throw new Error(`Repository path does not exist: ${repoPath}`);
     const branch = branchName ?? `mcode/${name}`;
     validateBranchName(branch);
     if (options.baseRef) validateBranchName(options.baseRef);
-    const path = NodePath.join(ensureManagedWorktreeBaseDir(repoPath), name);
-    if (!options.onPathClaimed && NodeFS.existsSync(path)) throw new Error(`Worktree directory already exists: ${path}`);
+    const path = NodePath.join(await ensureManagedWorktreeBaseDir(repoPath), name);
+    if (!options.onPathClaimed) await assertDestinationAbsent(path);
     return { branch, name, path, repoPath, options };
   }
 
@@ -302,16 +319,24 @@ export class GitWorktreeService {
   private rollbackInterruptedCreation(request: WorktreeCreationRequest, createdBranch: boolean) {
     return Effect.gen({ self: this }, function* () {
       // A concurrent Git client may have created the branch before our add started.
-      const ownsCheckout = (yield* this.listWorktreesEffect(request.repoPath)).some((worktree) =>
-        normalizeWorktreePath(worktree.path) === normalizeWorktreePath(request.path)
+      const worktrees = yield* this.listWorktreesEffect(request.repoPath);
+      const [target, identities] = yield* worktreePromise(() => Promise.all([
+        normalizeWorktreePath(request.path),
+        Promise.all(worktrees.map((worktree) => normalizeWorktreePath(worktree.path))),
+      ]));
+      const ownsCheckout = worktrees.some((worktree, index) =>
+        identities[index] === target
         && worktree.branch === (request.options.branchless ? "(detached)" : request.branch),
       );
       if (!ownsCheckout) {
         if (request.options.onPathClaimed) yield* worktreePromise(() => removeClaimedDirectory(request.path));
         return;
       }
+      const removalRequest = yield* this.createWorktreeRemovalRequest(request.repoPath, request.name, {
+        worktreePath: request.path, deleteBranch: false,
+      });
       yield* this.tryGitWorktreeRemoval(request.repoPath, request.path);
-      yield* this.tryFallbackWorktreeRemoval(request.path);
+      yield* this.tryFallbackWorktreeRemoval(removalRequest);
       if (request.options.onPathClaimed) yield* worktreePromise(() => removeClaimedDirectory(request.path));
       yield* this.tryPruneWorktrees(request.repoPath);
       if (createdBranch) yield* this.tryDeleteWorktreeBranch(request.repoPath, request.branch, true);
@@ -324,7 +349,7 @@ export class GitWorktreeService {
     return Effect.gen({ self: this }, function* () {
       const { id, worktreePath, checkoutCreated } = move;
       const { stdout } = yield* this.execEffect(["-C", repoPath, "worktree", "list", "--porcelain", "-z"]);
-      const checkout = findCheckoutRecord(stdout, worktreePath);
+      const checkout = yield* worktreePromise(() => findCheckoutRecord(stdout, worktreePath));
       if (!checkout) return "unowned";
       const lock = checkout.find((field) => field === "locked" || field.startsWith("locked "));
       const lockReason = moveWorktreeLockReason(id);
@@ -381,7 +406,21 @@ export class GitWorktreeService {
         : requestedPath;
       const branch = yield* worktreeOperation(() => resolveWorktreeBranch(name, options));
       yield* this.assertRemovableWorktreePath(repoPath, path, managedCanonicalOnly);
-      return { branch, forceDeleteBranch: options.forceDeleteBranch === true, path };
+      return { branch, forceDeleteBranch: options.forceDeleteBranch === true, path, requestedPath, managedCanonicalOnly };
+    });
+  }
+
+  private assertRemovalPathUnchanged(request: WorktreeRemovalRequest) {
+    return Effect.gen({ self: this }, function* () {
+      if (!request.managedCanonicalOnly) return;
+      const current = yield* worktreePromise(() =>
+        this.worktreeSafety.resolveManagedWorktreeRemovalPath(request.requestedPath),
+      );
+      if (current !== request.path) {
+        return yield* Effect.fail(new GitWorktreeError({
+          cause: new NonCanonicalManagedWorktreePathError(request.requestedPath),
+        }));
+      }
     });
   }
 
@@ -394,9 +433,10 @@ export class GitWorktreeService {
     })));
   }
 
-  private tryFallbackWorktreeRemoval(worktreePath: string) {
+  private tryFallbackWorktreeRemoval(request: WorktreeRemovalRequest) {
     return Effect.gen({ self: this }, function* () {
-      if (!NodeFS.existsSync(worktreePath)) return;
+      const worktreePath = request.path;
+      if (!(yield* worktreePromise(() => pathExists(worktreePath)))) return;
       logger.warn(
         "Worktree directory still exists after git remove, falling back to bounded child removal",
         { wtPath: worktreePath },
@@ -406,7 +446,11 @@ export class GitWorktreeService {
           Effect.mapError((error) => new GitWorktreeError({ cause: error.cause })),
         )
         : worktreePromise(() => this.worktreeDirectoryRemover.remove(worktreePath));
-      yield* removal.pipe(
+      yield* Effect.gen({ self: this }, function* () {
+        // Git removal awaited up to its timeout; prove the path still resolves where it did before deleting it.
+        yield* this.assertRemovalPathUnchanged(request);
+        yield* removal;
+      }).pipe(
         Effect.tapError((error) => Effect.sync(() => {
           logger.error("Fallback worktree removal failed", { wtPath: worktreePath, error: gitErrorMessage(error.cause) });
         })),
@@ -494,9 +538,10 @@ export class GitWorktreeService {
   }
 }
 
-function normalizeWorktreePath(path: string): string {
+async function normalizeWorktreePath(path: string): Promise<string> {
   const resolvedPath = NodePath.resolve(path);
-  const identityPath = NodeFS.existsSync(resolvedPath) ? NodeFS.realpathSync.native(resolvedPath) : resolvedPath;
+  // A path that cannot be resolved keeps its lexical identity, as a missing path always has.
+  const identityPath = await NodeFSPromises.realpath(resolvedPath).catch(() => resolvedPath);
   return identityPath.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
 }
 
@@ -512,8 +557,8 @@ function matchesMoveCheckout(checkout: string[], { branch, detachedCommit }: Pro
     : checkout.includes("detached") && checkout.includes(`HEAD ${detachedCommit}`);
 }
 
-function findCheckoutRecord(output: string, worktreePath: string): string[] | undefined {
-  const realPath = NodeFS.realpathSync.native(worktreePath);
+async function findCheckoutRecord(output: string, worktreePath: string): Promise<string[] | undefined> {
+  const realPath = await NodeFSPromises.realpath(worktreePath);
   for (const record of output.split("\0\0")) {
     const [entry, ...checkout] = record.split("\0");
     if (!entry?.startsWith("worktree ")) continue;
@@ -555,6 +600,10 @@ function managedParentRemovalOutcome(error: unknown): "stop" | "continue" | "fai
 function errorCode(error: unknown): string {
   if (!error || typeof error !== "object" || !("code" in error)) return "";
   return String((error as NodeJS.ErrnoException).code);
+}
+
+async function assertDestinationAbsent(path: string): Promise<void> {
+  if (await pathExists(path)) throw new Error(`Worktree directory already exists: ${path}`);
 }
 
 async function statIfPresent(path: string) {

@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openAgentStorageTestDatabase as openMemoryDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../../agents/__tests__/agent-storage-fixture.js";
 import { WorkspaceRepo } from "../../persistence/workspace-repo.js";
 import { FakeGitExecutor } from "../execution/fake-git-executor.js";
@@ -31,8 +31,11 @@ const source: PullRequestReviewGitSource = {
 class WorktreeCreatingGitExecutor extends FakeGitExecutor {
   readonly createdPaths: string[] = [];
   failWorktreeAdd = false;
+  /** Runs while a Review branch name is being validated, which is after the destination was first checked. */
+  onBranchNameCheck: (() => void) | undefined;
 
   override async exec(args: string[], opts?: GitExecOptions): Promise<GitExecResult> {
+    if (args.includes("check-ref-format")) this.onBranchNameCheck?.();
     const worktreeIndex = args.indexOf("worktree");
     if (worktreeIndex >= 0 && args[worktreeIndex + 1] === "add") {
       const hasBranch = args[worktreeIndex + 2] === "-b";
@@ -185,6 +188,56 @@ describe("PullRequestReviewGitService", () => {
     expect(NodeFS.existsSync(executor.createdPaths[0]!)).toBe(true);
   });
 
+  it("refuses a destination that appears while the branch is chosen and leaves it untouched", async () => {
+    const worktreeName = `appears-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    const precious = NodePath.join(destination, "precious.txt");
+    executor.onBranchNameCheck = () => {
+      NodeFS.mkdirSync(destination, { recursive: true });
+      NodeFS.writeFileSync(precious, "user work");
+    };
+
+    try {
+      await expect(service.provisionPullRequestReviewWorktree(
+        repoPath, source, { action: "create_new", worktreeName },
+      )).rejects.toMatchObject({ code: "path_collision", message: "The Review worktree destination already exists." });
+
+      expect(NodeFS.readFileSync(precious, "utf8")).toBe("user work");
+      expect(executor.calls.some((call) => call.args.includes("worktree"))).toBe(false);
+    } finally {
+      NodeFS.rmSync(destination, { recursive: true, force: true });
+    }
+  });
+
+  it("runs two preparations on one repository one after the other with the Git timeouts intact", async () => {
+    let enterFirstCommit!: () => void;
+    const firstCommitEntered = new Promise<void>((resolveEntered) => { enterFirstCommit = resolveEntered; });
+    let releaseFirstCommit!: () => void;
+    const firstCommitGate = new Promise<void>((resolveGate) => { releaseFirstCommit = resolveGate; });
+
+    const first = service.provisionPullRequestReviewWorktreeAndCommit(
+      repoPath, source, { action: "create_new", worktreeName: `serial-a-${Date.now()}` },
+      async () => { enterFirstCommit(); await firstCommitGate; return "first"; },
+    );
+    const second = service.provisionPullRequestReviewWorktreeAndCommit(
+      repoPath, source, { action: "create_new", worktreeName: `serial-b-${Date.now()}` },
+      async () => "second",
+    );
+    await firstCommitEntered;
+    const callsWhileFirstHolds = executor.calls.length;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+
+    expect(executor.calls).toHaveLength(callsWhileFirstHolds);
+    releaseFirstCommit();
+    await expect(Promise.all([first, second])).resolves.toMatchObject([
+      { kind: "committed", value: "first" },
+      { kind: "committed", value: "second" },
+    ]);
+    expect(executor.calls.length).toBeGreaterThan(callsWhileFirstHolds);
+    const adds = executor.calls.filter((call) => call.args.includes("worktree") && call.args.includes("add"));
+    expect(adds.map((call) => call.opts?.timeout)).toEqual([60_000, 60_000]);
+  });
+
   it("serializes cleanup work behind a repository provisioning transaction", async () => {
     const events: string[] = [];
     let releaseProvision!: () => void;
@@ -196,11 +249,12 @@ describe("PullRequestReviewGitService", () => {
       await provisionGate;
       events.push("provision-end");
     });
-    await Promise.resolve();
     const cleanup = service.withReviewWorktreeMutationLock(repoPath, async () => {
       events.push("cleanup");
     });
-    await Promise.resolve();
+    // The repository identity resolves asynchronously, so give a mistaken early cleanup time to show itself.
+    await vi.waitFor(() => expect(events).toEqual(["provision-start"]));
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
 
     expect(events).toEqual(["provision-start"]);
     releaseProvision();
@@ -316,7 +370,7 @@ describe("PullRequestReviewGitService", () => {
   });
 
   it("canonicalizes a junction before deciding whether a reused worktree is managed", async () => {
-    const destination = service.getReviewWorktreeDestination(
+    const destination = await service.getReviewWorktreeDestination(
       repoPath,
       `junction-${Date.now()}`,
     );

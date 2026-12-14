@@ -409,7 +409,7 @@ export class GitRepositoryService {
       if (refs.stderr.trim()) return yield* Effect.fail(new GitRepositoryError({
         cause: Object.assign(new Error("Git could not list every ref"), { stderr: refs.stderr }),
       }));
-      return yield* Effect.try({
+      return yield* Effect.tryPromise({
         try: () => buildRefPage(refs.stdout, worktrees.stdout, repoPath, options, defaultBranch),
         catch: (cause) => new GitRepositoryError({ cause }),
       });

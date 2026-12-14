@@ -2,9 +2,11 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import { getMcodeDir, logger, validateWorktreeName } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
-import { normalizePathForComparison } from "../../../shared/filesystem/path-identity.js";
+import { pathExists } from "../../../shared/filesystem/path-existence.js";
+import { normalizePathForComparisonAsync } from "../../../shared/filesystem/path-identity.js";
 import { WorktreeDirectoryRemover } from "../worktrees/worktree-directory-remover.js";
 import type { GitExecOptions, GitExecutor } from "./execution/index.js";
 import {
@@ -189,6 +191,14 @@ function isReusableReviewBranch(
     && branch.upstream === `${remoteName}/${source.headRef}`;
 }
 
+/**
+ * Awaited form of `fs.realpathSync`. The promise API resolves through libuv and expands Windows 8.3 aliases,
+ * which would change the path an existing Review candidate shows and reuses.
+ */
+function realpathKeepingShortNames(path: string): Promise<string> {
+  return NodeUtil.promisify(NodeFS.realpath)(path);
+}
+
 function unavailableReviewBranchError(sawDivergence: boolean): PullRequestReviewGitError {
   return new PullRequestReviewGitError(
     sawDivergence ? "branch_diverged" : "branch_occupied",
@@ -219,15 +229,16 @@ export class PullRequestReviewGitService {
   }
 
   /** Resolve a server-owned Review worktree leaf beneath the managed worktree root. */
-  getReviewWorktreeDestination(repoPath: string, worktreeName: string): string {
+  async getReviewWorktreeDestination(repoPath: string, worktreeName: string): Promise<string> {
     validateWorktreeName(worktreeName);
     const base = NodePath.resolve(getManagedWorktreeBaseDir(repoPath));
     const destination = NodePath.resolve(base, worktreeName);
-    if (
-      !isPathWithin(base, destination, this.hostRuntime.platform)
-      || normalizePathForComparison(base, this.hostRuntime.platform)
-        === normalizePathForComparison(destination, this.hostRuntime.platform)
-    ) {
+    const [within, baseIdentity, destinationIdentity] = await Promise.all([
+      isPathWithin(base, destination, this.hostRuntime.platform),
+      normalizePathForComparisonAsync(base, this.hostRuntime.platform),
+      normalizePathForComparisonAsync(destination, this.hostRuntime.platform),
+    ]);
+    if (!within || baseIdentity === destinationIdentity) {
       throw new PullRequestReviewGitError(
         "path_collision",
         "The Review worktree destination is outside managed storage.",
@@ -500,9 +511,10 @@ export class PullRequestReviewGitService {
     branches: ReviewBranchRecord[],
     observer?: PullRequestReviewGitObserver,
   ): Promise<Extract<PullRequestReviewGitProvisionResult, { kind: "ready" }>> {
-    const destination = this.getReviewWorktreeDestination(repoPath, request.worktreeName);
-    await this.assertFreshManagedReviewDestination(repoPath, destination);
+    const destination = await this.getReviewWorktreeDestination(repoPath, request.worktreeName);
     const selected = await this.selectReviewBranch(repoPath, source, attempt.remoteName, branches, observer);
+    // Branch selection awaited Git. Check the destination last so a directory that appears meanwhile is refused, not adopted.
+    await this.assertFreshManagedReviewDestination(repoPath, destination);
     const canonicalDestination = await this.addReviewWorktree(repoPath, source, attempt, destination, selected, observer);
     await this.deleteReviewImmutableRef(attempt, observer);
     return this.reviewWorktreeReadyResult("created", source, attempt, {
@@ -547,7 +559,7 @@ export class PullRequestReviewGitService {
   private async assertReviewWorktreeDestination(repoPath: string, destination: string): Promise<string> {
     const canonicalDestination = await NodeFSPromises.realpath(destination);
     const canonicalBase = await NodeFSPromises.realpath(getManagedWorktreeBaseDir(repoPath));
-    if (!isPathWithin(canonicalBase, canonicalDestination, this.hostRuntime.platform)) {
+    if (!(await isPathWithin(canonicalBase, canonicalDestination, this.hostRuntime.platform))) {
       throw new PullRequestReviewGitError("path_collision", "The created Review worktree escaped managed storage.");
     }
     return canonicalDestination;
@@ -623,17 +635,20 @@ export class PullRequestReviewGitService {
     remoteName: string,
     branch: ReviewBranchRecord,
   ): Promise<PullRequestReviewGitCandidate | null> {
-    if (!branch.worktreePath || !NodeFS.existsSync(branch.worktreePath)) return null;
+    if (!branch.worktreePath) return null;
     let canonicalPath: string;
     try {
-      canonicalPath = NodeFS.realpathSync(branch.worktreePath);
+      canonicalPath = await realpathKeepingShortNames(branch.worktreePath);
     } catch {
       return null;
     }
-    const normalizedPath = normalizePathForComparison(canonicalPath, this.hostRuntime.platform);
+    const [normalizedPath, normalizedRepoPath] = await Promise.all([
+      normalizePathForComparisonAsync(canonicalPath, this.hostRuntime.platform),
+      normalizePathForComparisonAsync(repoPath, this.hostRuntime.platform),
+    ]);
     const candidateId = NodeCrypto.createHash("sha256")
       .update([
-        normalizePathForComparison(repoPath, this.hostRuntime.platform),
+        normalizedRepoPath,
         source.repositoryNodeId,
         String(source.pullRequestNumber),
         source.headOid.toLowerCase(),
@@ -644,13 +659,11 @@ export class PullRequestReviewGitService {
       .digest("base64url");
     let managed = false;
     const managedRoot = getManagedWorktreeBaseDir(repoPath);
-    if (NodeFS.existsSync(managedRoot)) {
-      try {
-        const canonicalManagedRoot = await NodeFSPromises.realpath(managedRoot);
-        managed = isPathWithin(canonicalManagedRoot, canonicalPath, this.hostRuntime.platform);
-      } catch {
-        managed = false;
-      }
+    try {
+      const canonicalManagedRoot = await NodeFSPromises.realpath(managedRoot);
+      managed = await isPathWithin(canonicalManagedRoot, canonicalPath, this.hostRuntime.platform);
+    } catch {
+      managed = false;
     }
     return {
       candidateId,
@@ -666,7 +679,7 @@ export class PullRequestReviewGitService {
     source: PullRequestReviewGitSource,
     observer?: PullRequestReviewGitObserver,
   ): Promise<ReviewProvisionAttempt> {
-    this.assertReviewRepositoryAvailable(repoPath);
+    await this.assertReviewRepositoryAvailable(repoPath);
     observer?.output("Resolving a remote for the pull request head.\n");
     const remotes = await this.gitRepository.listNormalizedRemotes(
       repoPath,
@@ -680,8 +693,8 @@ export class PullRequestReviewGitService {
     return this.fetchPullRequestReviewHead(attempt, source, observer);
   }
 
-  private assertReviewRepositoryAvailable(repoPath: string): void {
-    if (!NodeFS.existsSync(repoPath)) {
+  private async assertReviewRepositoryAvailable(repoPath: string): Promise<void> {
+    if (!(await pathExists(repoPath))) {
       throw new PullRequestReviewGitError(
         "workspace_mapping_missing",
         "The mapped Workspace repository is unavailable.",
@@ -926,26 +939,28 @@ export class PullRequestReviewGitService {
     repoPath: string,
     destination: string,
   ): Promise<void> {
-    if (NodeFS.existsSync(destination)) {
-      throw new PullRequestReviewGitError(
-        "path_collision",
-        "The Review worktree destination already exists.",
-      );
-    }
     const managedRoot = NodePath.resolve(getMcodeDir(), "worktrees");
-    NodeFS.mkdirSync(managedRoot, { recursive: true });
-    const base = ensureManagedWorktreeBaseDir(repoPath);
+    await NodeFSPromises.mkdir(managedRoot, { recursive: true });
+    const base = await ensureManagedWorktreeBaseDir(repoPath);
     const [realManagedRoot, realBase] = await Promise.all([
       NodeFSPromises.realpath(managedRoot),
       NodeFSPromises.realpath(base),
     ]);
-    if (
-      !isPathWithin(realManagedRoot, realBase, this.hostRuntime.platform)
-      || !isPathWithin(realBase, destination, this.hostRuntime.platform)
-    ) {
+    const [baseInRoot, destinationInBase] = await Promise.all([
+      isPathWithin(realManagedRoot, realBase, this.hostRuntime.platform),
+      isPathWithin(realBase, destination, this.hostRuntime.platform),
+    ]);
+    if (!baseInRoot || !destinationInBase) {
       throw new PullRequestReviewGitError(
         "path_collision",
         "The Review worktree destination escapes managed storage.",
+      );
+    }
+    // Last, so no await separates this check from the checkout it guards.
+    if (await pathExists(destination)) {
+      throw new PullRequestReviewGitError(
+        "path_collision",
+        "The Review worktree destination already exists.",
       );
     }
   }
@@ -1011,7 +1026,7 @@ export class PullRequestReviewGitService {
           observer,
         );
       } catch {
-        if (isPathWithin(
+        if (await isPathWithin(
           getManagedWorktreeBaseDir(attempt.repoPath),
           attempt.createdWorktreePath,
           this.hostRuntime.platform,
