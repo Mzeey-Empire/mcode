@@ -5,10 +5,14 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import { openSession } from "../../../../scripts/agent/drive/session.mjs";
+import { MANAGED_DESKTOP_SESSION_FILE } from "../../../../scripts/agent/managed-desktop.mjs";
+import { openRuntimeVerificationSocket } from "./runtime.mjs";
 import {
   assertInsideDevDir,
   getRuntimePaths,
   readPortsFile,
+  readRecordedRuntimeMode,
   resolveRepoRoot,
 } from "../../../../scripts/agent/runtime-contract.mjs";
 
@@ -60,7 +64,7 @@ Commands:
   inspect
       Summarize the active run and captured evidence without exposing runtime credentials.
   cleanup --confirm-cleanup
-      Remove only state and evidence created by this verifier.
+      Remove only generated state; preserve receipts and captures.
 
 The live proof confirms completion and its scheduled deletion. Retention expiry has a one-day minimum, so focused integration tests prove the later cleanup-worker removal.`;
 
@@ -200,7 +204,7 @@ async function prove(repoRoot) {
     throw error;
   } finally {
     await proof.socket?.close();
-    await closeDesktop(proof.desktop, repoRoot);
+    await proof.desktop?.close();
   }
 }
 
@@ -221,9 +225,9 @@ function createProofContext(repoRoot) {
 
 async function prepareProof(proof) {
   await health(proof.repoRoot);
-  proof.desktop = await openDesktop(proof.repoRoot);
-  proof.record.desktopRuntimeDirectory = proof.desktop.runtimeDirectory;
-  proof.socket = await openDesktopSocket(proof.repoRoot, proof.desktop.runtimeDirectory);
+  proof.desktop = await openSession({ repoRoot: proof.repoRoot, host: "electron", visible: false });
+  proof.record.desktopRuntimeDirectory = NodePath.join(getRuntimePaths(proof.repoRoot).devDir, MANAGED_DESKTOP_SESSION_FILE.slice(0, -".json".length), "runtime");
+  proof.socket = await openRuntimeVerificationSocket(proof.repoRoot);
   const prepared = await createProofThread(proof.socket, proof.record, proof.evidenceDirectory, proof.record.id, proof.repoRoot);
   Object.assign(proof, prepared);
   writeActiveRun(proof.evidenceDirectory, proof.record);
@@ -287,7 +291,7 @@ async function captureCompletionProof(proof) {
   return {
     completedAt: completed.user_completed_at,
     scheduledDeletionAt: completed.scheduled_deletion_at,
-    screenshotPath: relativePath(proof.desktop.session.repoRoot, proof.screenshotPath),
+    screenshotPath: relativePath(proof.repoRoot, proof.screenshotPath),
     threadId: proof.thread.id,
     worktreePath: proof.thread.worktree_path,
     workspaceId: proof.workspace.id,
@@ -320,8 +324,8 @@ async function inspect(repoRoot) {
 
 async function inspectActiveThread(repoRoot, activeRun) {
   if (!activeRun.workspaceId || !activeRun.threadId) return null;
-  const runtimeDirectory = resolveDesktopRuntimeDirectory(repoRoot, activeRun.desktopRuntimeDirectory);
-  const socket = await openDesktopSocket(repoRoot, runtimeDirectory);
+  resolveDesktopRuntimeDirectory(repoRoot, activeRun.desktopRuntimeDirectory);
+  const socket = await openRuntimeVerificationSocket(repoRoot);
   try {
     return await findThread(socket, activeRun.workspaceId, activeRun.threadId);
   } finally {
@@ -335,8 +339,7 @@ async function cleanup(repoRoot) {
   let activeRunRemoved = false;
   if (activeRun) {
     await health(repoRoot);
-    const desktop = await openDesktop(repoRoot);
-    const socket = await openDesktopSocket(repoRoot, desktop.runtimeDirectory);
+    const socket = await openRuntimeVerificationSocket(repoRoot);
     try {
       await validateActiveRunOwnership(socket, repoRoot, evidenceDirectory, activeRun);
       await cleanupRun(socket, evidenceDirectory, activeRun);
@@ -344,10 +347,9 @@ async function cleanup(repoRoot) {
       activeRunRemoved = true;
     } finally {
       await socket.close();
-      await closeDesktop(desktop, repoRoot);
     }
   }
-  return { activeRunRemoved, ...cleanupKnownEvidence(evidenceDirectory) };
+  return { activeRunRemoved };
 }
 
 function requireRuntimePorts(repoRoot) {
@@ -360,11 +362,13 @@ function requireRuntimePorts(repoRoot) {
 }
 
 function requireDesktopBundle(repoRoot) {
+  const managedDesktop = readRecordedRuntimeMode(repoRoot) === "desktop";
   const artifacts = [
     requiredDesktopArtifact(repoRoot, ["apps", "desktop", "dist", "main", "main.cjs"], "Electron main bundle"),
-    requiredDesktopArtifact(repoRoot, ["apps", "desktop", "dist", "renderer", "index.html"], "Electron renderer output"),
+    ...(managedDesktop ? [] : [requiredDesktopArtifact(repoRoot, ["apps", "desktop", "dist", "renderer", "index.html"], "Electron renderer output")]),
   ];
-  const staleSources = desktopWorkflowSourceFiles(repoRoot).filter((source) => artifacts.some((artifact) => source.modifiedMs > artifact.modifiedMs + FRESHNESS_TOLERANCE_MS));
+  // Managed Electron reads the renderer from the live web server.
+  const staleSources = desktopWorkflowSourceFiles(repoRoot, managedDesktop).filter((source) => artifacts.some((artifact) => source.modifiedMs > artifact.modifiedMs + FRESHNESS_TOLERANCE_MS));
   if (staleSources.length === 0) return;
   const paths = staleSources.slice(0, 3).map((source) => relativePath(repoRoot, source.path)).join(", ");
   throw actionable(`${staleSources.length} desktop workflow source file(s) are newer than the Electron build artifacts: ${paths}`, `Run ${DESKTOP_BUILD_COMMAND}, then retry.`);
@@ -378,8 +382,9 @@ function requiredDesktopArtifact(repoRoot, parts, label) {
   return { path, modifiedMs: NodeFS.statSync(path).mtimeMs };
 }
 
-function desktopWorkflowSourceFiles(repoRoot) {
-  return DESKTOP_WORKFLOW_SOURCE_DIRECTORIES.flatMap((parts) => sourceFilesUnder(NodePath.join(repoRoot, ...parts)));
+function desktopWorkflowSourceFiles(repoRoot, managedDesktop) {
+  const directories = managedDesktop ? DESKTOP_WORKFLOW_SOURCE_DIRECTORIES.slice(0, 1) : DESKTOP_WORKFLOW_SOURCE_DIRECTORIES;
+  return directories.flatMap((parts) => sourceFilesUnder(NodePath.join(repoRoot, ...parts)));
 }
 
 function sourceFilesUnder(directory) {
@@ -633,18 +638,20 @@ async function captureDesktopDiagnostic(proof) {
 
 async function completeThreadInDesktop(page, workspaceName, title, screenshotPath) {
   await page.reload({ waitUntil: "domcontentloaded" });
+  const scope = page.getByRole("radiogroup", { name: "Thread scope" });
+  await activateControl(scope.getByRole("radio", { name: "Open", exact: true }));
   const expand = page.getByRole("button", { name: `Toggle threads for ${workspaceName}` });
   await expand.waitFor({ state: "visible", timeout: WORKFLOW_TIMEOUT_MS });
   if ((await expand.getAttribute("aria-expanded")) !== "true") await activateControl(expand);
 
-  const complete = page.getByRole("button", { exact: true, name: `Complete ${title}` });
+  const complete = page.getByRole("button", { exact: true, name: `Close ${title}` });
   await complete.waitFor({ state: "visible", timeout: WORKFLOW_TIMEOUT_MS });
   await activateControl(complete);
 
-  const completedView = page.getByRole("radiogroup", { name: "Thread scope" }).getByRole("radio", { name: /^Completed/ });
+  const completedView = scope.getByRole("radio", { name: "Closed", exact: true });
   await completedView.waitFor({ state: "visible", timeout: WORKFLOW_TIMEOUT_MS });
   await activateControl(completedView);
-  const reopen = page.getByRole("button", { exact: true, name: `Reopen ${title}` });
+  const reopen = page.getByRole("button", { exact: true, name: `Restore ${title}` });
   await reopen.waitFor({ state: "visible", timeout: WORKFLOW_TIMEOUT_MS });
   await page.screenshot({ path: screenshotPath });
 }
@@ -655,8 +662,8 @@ async function activateControl(control) {
 }
 
 async function findThread(socket, workspaceId, threadId) {
-  const threads = await socket.rpc("thread.list", { workspaceId });
-  return Array.isArray(threads) ? threads.find((thread) => thread.id === threadId) ?? null : null;
+  const threads = await socket.rpc("thread.listAll", {});
+  return Array.isArray(threads) ? threads.find((thread) => thread.id === threadId && thread.workspace_id === workspaceId) ?? null : null;
 }
 
 async function validateActiveRunOwnership(socket, repoRoot, evidenceDirectory, record) {
