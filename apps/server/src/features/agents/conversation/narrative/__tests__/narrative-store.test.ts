@@ -197,6 +197,29 @@ describe("NarrativeStore sub-agent identity persistence", () => {
     ]);
   });
 
+  it("keeps the subject recorded for a subagent when a later update carries none of its own", () => {
+    const store = new NarrativeStore(
+      {} as MessageRepo,
+      { bulkCreate: () => undefined } as unknown as ToolCallRecordRepo,
+      { bulkCreate: () => undefined } as unknown as ThoughtSegmentRepo,
+      { bulkCreate: () => undefined } as unknown as HookExecutionRepo,
+    );
+    store.beginTurn("thread-1");
+    store.resetTurnCounters("thread-1");
+
+    store.bufferToolCall("thread-1", {
+      toolCallId: "agent", toolName: "Agent", kind: "subagent", subject: { description: "Review security" },
+      toolInput: { description: "Review security" },
+    });
+    store.bufferToolCall("thread-1", {
+      toolCallId: "agent", toolName: "Agent", kind: "subagent", subject: {}, toolInput: { model: "gpt-5.3-codex" },
+    });
+
+    expect(store.getBufferedToolCalls("thread-1").map(({ kind, subject }) => ({ kind, subject }))).toEqual([
+      { kind: "subagent", subject: { description: "Review security" } },
+    ]);
+  });
+
   it("persists a bounded logical-agent key only for Codex spawnAgent input", () => {
     const store = new NarrativeStore(
       {} as MessageRepo,

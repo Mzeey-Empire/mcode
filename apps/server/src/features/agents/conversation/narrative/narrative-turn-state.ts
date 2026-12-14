@@ -513,7 +513,8 @@ export class NarrativeTurnState {
     const existing = this.mutableBufferedToolCall(threadId, event.toolCallId);
     if (existing) {
       existing.kind = event.kind ?? existing.kind;
-      existing.subject = event.subject ?? existing.subject;
+      // A partial update, such as model enrichment, carries an empty subject and must not erase the original.
+      existing.subject = event.subject ? { ...existing.subject, ...event.subject } : existing.subject;
       const parent = this.updateExistingBufferedToolCall(existing, event, parentToolCallId);
       this.recordRecoveryChange(this.toolCallRecoveryItem(existing));
       return parent;
