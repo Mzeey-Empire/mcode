@@ -1,4 +1,5 @@
 import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
+import { isMcodeTool } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall } from "@/transport/types";
 import { isCancelledCall } from "./narrative-builder-helpers";
 import { parallelCallIds } from "./parallel-calls";
@@ -21,6 +22,8 @@ export type StepChild =
 function mergedKindOf(call: ToolCall, parallel: ReadonlySet<string>): MergedKind | undefined {
   // Concurrency is the record of the step: a settled group is never coalesced into a name list.
   if (parallel.has(call.id)) return undefined;
+  // A merged row lists file paths; Mcode's thread and worktree tools share these kinds but name no files.
+  if (isMcodeTool(call.toolName)) return undefined;
   const toolKind = toolKindOf(call);
   const kind = MERGED_KINDS.find((candidate) => candidate === toolKind);
   // A failure, a cancellation or a call still running keeps its own row, where its outcome is readable.
