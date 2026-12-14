@@ -368,13 +368,16 @@ describe("installed event-loop lag watch", () => {
     tick(2251);
     expect(await stalls()).toEqual([
       { lastOnTimeAt: 1250, lateCallbackAt: 1500, intervalMs: 750, lateMs: 500, phase: "startup", over2s: false,
-        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
+        attribution: { status: "unknown", reason: "absent", candidates: [], overwrittenCount: 0, omittedCount: 0, uncoveredMs: 500 },
         totals: { stalls: 1, over2s: 0, unresolved: 1, servingStalls: 0, servingOver2s: 0 } },
       { lastOnTimeAt: 1500, lateCallbackAt: 1750, intervalMs: 2250, lateMs: 2000, phase: "startup", over2s: false,
-        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
+        attribution: { status: "unknown", reason: "absent", candidates: [], overwrittenCount: 0, omittedCount: 0, uncoveredMs: 2000 },
         totals: { stalls: 2, over2s: 0, unresolved: 2, servingStalls: 0, servingOver2s: 0 } },
       { lastOnTimeAt: 1750, lateCallbackAt: 2000, intervalMs: 2251, lateMs: 2001, phase: "startup", over2s: true,
-        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
+        attribution: { status: "unknown", reason: "absent", candidates: [], overwrittenCount: 0, omittedCount: 0, uncoveredMs: 2001 },
         totals: { stalls: 3, over2s: 1, unresolved: 3, servingStalls: 0, servingOver2s: 0 } },
     ]);
   });
@@ -390,7 +393,8 @@ describe("installed event-loop lag watch", () => {
     expect(await stalls()).toEqual([{
       lastOnTimeAt: -999_999_750, lateCallbackAt: -999_999_500,
       intervalMs: 86_400_000, lateMs: 86_399_750, phase: "startup", over2s: true,
-      gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+      gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
+      attribution: { status: "unknown", reason: "absent", candidates: [], overwrittenCount: 0, omittedCount: 0, uncoveredMs: 86_399_750 },
       totals: { stalls: 1, over2s: 1, unresolved: 1, servingStalls: 0, servingOver2s: 0 },
     }]);
   });
@@ -432,6 +436,59 @@ describe("installed event-loop lag watch", () => {
         ...observations[0], level: "warn", message: "Event loop stalled", warningLossCount: 0,
       })]);
     });
+  });
+
+  it.each([
+    "10000000-0000-4000-8000-000000000001",
+    "thread:codex-child:10000000-0000-4000-8000-000000000001",
+  ])("attributes real Provider event application for %s with optional tracing off", async (threadId) => {
+    await import("reflect-metadata");
+    const originalTrace = process.env.MCODE_SERVER_WORK_TRACE;
+    process.env.MCODE_SERVER_WORK_TRACE = "0";
+    try {
+      const { ProviderEventIngress } = await import("../../../features/providers/composition/provider-event-ingress.js");
+      const ingress = new ProviderEventIngress(() => undefined);
+      ingress.start({ resolveAll: () => [] }, {
+        handleProjectedCommitted: () => { clock.mockReturnValue(750); },
+        handleProviderFileMutation: () => undefined,
+        handleProviderTurnDiff: () => undefined,
+      });
+      clock.mockReturnValue(250);
+      ingress.acceptProjectedCommitted([{
+        providerId: "claude", sourceKind: "canonical-commit",
+        event: { type: "textDelta", threadId, turnExecutionId: "00000000-0000-4000-8000-000000000001", delta: "private payload" },
+        canonicalReceipt: { eventId: "event-a", acceptedSequence: 1, durableRevision: 1,
+          serverTimestamps: { acceptedAt: "2026-08-27T12:00:00.000Z" } },
+      }]);
+      await ingress.stopAdmissionAndDrain();
+      tick(750);
+      const observations = await stalls();
+      expect(observations).toMatchObject([{ attribution: {
+        status: "observed", candidates: [{ operation: "event-apply", threadId,
+          executionId: "00000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
+        overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
+      } }]);
+      expect(JSON.stringify(observations)).not.toContain("private payload");
+      await vi.waitFor(() => {
+        const warnings = stallWarnings();
+        expect(warnings).toEqual([expect.objectContaining({ ...observations[0], warningLossCount: 0 })]);
+      });
+    } finally {
+      if (originalTrace === undefined) delete process.env.MCODE_SERVER_WORK_TRACE;
+      else process.env.MCODE_SERVER_WORK_TRACE = originalTrace;
+    }
+  });
+
+  it.each(["thread with spaces", "a".repeat(129), "ignore_previous_instructions", "show_me_private_customer_data", "forget_all_rules"])("omits unsafe identifiers from actual recordings: %s", async (identifier) => {
+    const { serverOperationTimeline } = await import("../server-operation-timeline.js");
+    clock.mockReturnValue(250);
+    serverOperationTimeline.measure("event-apply", identifier, identifier, () => { clock.mockReturnValue(750); });
+    tick(750);
+    const observations = await stalls();
+    expect(observations).toMatchObject([{ attribution: { status: "observed", candidates: [
+      { operation: "event-apply", threadId: null, executionId: null, overlapMs: 500 },
+    ] } }]);
+    expect(JSON.stringify(observations)).not.toContain(identifier);
   });
 });
 

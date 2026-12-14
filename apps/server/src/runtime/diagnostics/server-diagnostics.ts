@@ -13,6 +13,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared/paths";
 import { diag, type EventPayload } from "@mcode/shared/diagnostics";
+import { serverOperationTimeline } from "./server-operation-timeline.js";
 
 /** Dedicated crash log, beside the rotated server-stderr logs under the data dir. */
 const FATAL_LOG_NAME = "server-fatal.log";
@@ -96,6 +97,7 @@ export function recordFatalError(
  * thread becomes visible in the daily log with a duration attached.
  */
 export function startEventLoopLagWatch() {
+  serverOperationTimeline.reset();
   let pendingWarnings = 0;
   let warningLossCount = 0;
   let warningWrites = Promise.resolve();
@@ -138,6 +140,7 @@ export function startEventLoopLagWatch() {
     const intervalMs = monotonic - lastMonotonic;
     const lateMs = intervalMs - LAG_CHECK_MS;
     if (lateMs >= LAG_WARN_MS) {
+      const attribution = serverOperationTimeline.consume(lastMonotonic + LAG_CHECK_MS, monotonic);
       const over2s = lateMs > 2000;
       totals.stalls++;
       totals.unresolved++;
@@ -151,14 +154,14 @@ export function startEventLoopLagWatch() {
         // No independent suspension signal reaches the server today, including in web-only mode.
         // Duration alone cannot distinguish suspension from a blocked event loop.
         gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
-        attribution: "unavailable",
+        attribution,
         totals: { ...totals },
       };
       diag.emit("app.stall", {}, () => observation);
       // The complete diagnostics no-blocking claim still requires the blocking-call
       // removal spec's shared sink repair; this queue covers only normal-log warnings.
       enqueueWarning(observation);
-    }
+    } else serverOperationTimeline.reset();
     lastOnTimeAt = now;
     lastMonotonic = monotonic;
   }, LAG_CHECK_MS);
@@ -168,10 +171,11 @@ export function startEventLoopLagWatch() {
     setPhase(next: EventPayload<"app.stall">["phase"]): void {
       if (next === phase) return;
       phase = next;
+      serverOperationTimeline.reset();
       lastOnTimeAt = Date.now();
       lastMonotonic = performance.now();
     },
-    dispose(): void { clearInterval(timer); },
+    dispose(): void { clearInterval(timer); serverOperationTimeline.reset(); },
     /** Waits for already queued warnings without a synchronous shutdown flush. */
     drainWarnings(): Promise<void> { return warningWrites; },
     /** At process exit, pending writes are undelivered as well as failed/dropped writes. */

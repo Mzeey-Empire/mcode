@@ -6,6 +6,7 @@ import { isTurnDiffSource, type IProviderRegistry, type ProviderFileMutationStar
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { inject, injectable } from "tsyringe";
 import { eventApplyType, serverWorkTrace } from "../../agents/diagnostics/server-work-trace.js";
+import { serverOperationTimeline } from "../../../runtime/diagnostics/server-operation-timeline.js";
 import type { ProjectedCommittedProviderEvent } from "../../agents/execution/execution-worker-handler.js";
 
 const MAX_PENDING_NON_TERMINAL_EVENTS = 8_192;
@@ -329,13 +330,16 @@ export class ProviderEventIngress {
     for (let delivered = 0; delivered < MAX_PROVIDER_EVENTS_PER_DRAIN; delivered += 1) {
       const queued = this.takeNextPendingEvent();
       if (!queued) break;
-      if (serverWorkTrace) {
-        serverWorkTrace.record("mailbox-wait", queued.event.event.threadId,
-          queued.event.event.turnExecutionId, NodePerfHooks.performance.now() - queued.traceQueuedAt);
-        serverWorkTrace.measure("event-apply", queued.event.event.threadId,
-          queued.event.event.turnExecutionId, () => this.deliverQueuedEvent(queued.event),
-          eventApplyType(queued.event.event.type));
-      } else this.deliverQueuedEvent(queued.event);
+      serverOperationTimeline.measure("event-apply", queued.event.event.threadId,
+        queued.event.event.turnExecutionId, () => {
+          if (serverWorkTrace) {
+            serverWorkTrace.record("mailbox-wait", queued.event.event.threadId,
+              queued.event.event.turnExecutionId, NodePerfHooks.performance.now() - queued.traceQueuedAt);
+            serverWorkTrace.measure("event-apply", queued.event.event.threadId,
+              queued.event.event.turnExecutionId, () => this.deliverQueuedEvent(queued.event),
+              eventApplyType(queued.event.event.type));
+          } else this.deliverQueuedEvent(queued.event);
+        });
     }
     if (this.pendingEventCount > 0) this.scheduleYieldedDrain();
   }

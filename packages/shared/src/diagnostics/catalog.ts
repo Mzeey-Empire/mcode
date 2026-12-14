@@ -162,7 +162,15 @@ export const DIAG_CATALOG = {
     phase: "startup" | "serving" | "shutdown";
     gap: { classification: "unresolved" | "suspension"; reason: string };
     over2s: boolean;
-    attribution: "unavailable";
+    attribution: "unavailable" | {
+      status: "observed" | "candidates" | "unknown";
+      reason?: "absent" | "incomplete" | "overwritten" | "inconclusive";
+      candidates: Array<{
+        operation: string; threadId: string | null; executionId: string | null;
+        startedAt: number; endedAt: number; nestingDepth: number; overlapMs: number;
+      }>;
+      overwrittenCount: number; omittedCount: number; uncoveredMs: number;
+    };
     totals: { stalls: number; over2s: number; unresolved: number; servingStalls: number; servingOver2s: number };
   }>()(
     [],
