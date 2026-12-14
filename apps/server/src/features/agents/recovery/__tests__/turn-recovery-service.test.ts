@@ -1369,6 +1369,13 @@ describe("TurnRecoveryService", () => {
       executionId: EXECUTION_ID, threadId: THREAD_ID, turnId: TURN_ID,
       sequence: 1, text: "stale checkpoint text",
     }]);
+    const journalPath = NodePath.join(
+      NodePath.dirname(db.filename),
+      NodePath.basename(db.filename) + ".recovery",
+      "parent-assistant-text",
+      EXECUTION_ID + ".journal",
+    );
+    expect(NodeFS.existsSync(journalPath)).toBe(true);
     const completed = messageRepo.createAssistantIdempotent({
       id: "completed-canonical-message",
       threadId: THREAD_ID,
@@ -1413,6 +1420,7 @@ describe("TurnRecoveryService", () => {
       outcome: "completed",
     });
     expect(checkpoints.restore(EXECUTION_ID)).toBe("");
+    expect(NodeFS.existsSync(journalPath)).toBe(false);
   });
 
   it("marks an unresolved child delivery unknown before interrupting its parent execution", async () => {
