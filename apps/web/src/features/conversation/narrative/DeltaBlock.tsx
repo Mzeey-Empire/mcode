@@ -1,6 +1,7 @@
 import { Suspense, useMemo } from "react";
 import { committedStreamingText, splitStreamingBlocks } from "./streaming-blocks";
 import { TURN_PROSE_CLASS } from "./narrative-layout";
+import { useSubagentThreadId } from "./subagent-provider";
 import { useSentenceFades } from "./useSentenceFades";
 import { stripPlanFences } from "@/lib/plan-fences";
 
@@ -21,7 +22,7 @@ interface DeltaBlockProps {
    * Defaults to `isStreaming`; the turn can still be running after the text's own stream ended.
    */
   textMayContinue?: boolean;
-  /** Thread that owns the text, so a reveal in progress carries over when this block is replaced. */
+  /** Thread that owns the text, so a reveal in progress carries over when this block is replaced. Defaults to the enclosing thread. */
   revealThreadId?: string;
 }
 
@@ -101,7 +102,8 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
  */
 export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStreaming, revealThreadId }: DeltaBlockProps) {
   const { content, skeletons } = useRevealedBlocks(text, isStreaming, textMayContinue);
-  const { text: shown, fades, finish } = useSentenceFades(content, isStreaming, { threadId: revealThreadId, watchedArrival: true });
+  const scopeThreadId = useSubagentThreadId();
+  const { text: shown, fades, finish } = useSentenceFades(content, isStreaming, { threadId: revealThreadId ?? scopeThreadId, watchedArrival: true });
   return (
     <div className={TURN_PROSE_CLASS} onClick={finish}>
       {shown !== "" && (

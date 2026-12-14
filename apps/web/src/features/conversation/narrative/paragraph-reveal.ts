@@ -4,12 +4,16 @@ import { useSyncExternalStore } from "react";
 const REVEAL_STEP_MS = 120;
 /** The longest one jump's reveal may take, so long answers shorten the step. */
 const REVEAL_CAP_MS = 1200;
-/** A reveal nobody has advanced for this long was abandoned, such as by leaving the thread, and is not continued. */
+/** A reveal nobody has advanced for this long was abandoned and is not continued. */
 const ABANDONED_MS = 1000;
+/** How long a thread may have no mounted row before it counts as left; rows of one turn replacing each other fit inside. */
+const DEPARTURE_MS = 100;
 
 interface Reveal {
   /** Text the reveal has shown so far. */
   readonly text: string;
+  /** The step the reveal was paced with, so a row that continues it keeps its deadline. */
+  readonly stepMs: number;
   readonly updatedAt: number;
 }
 
@@ -21,12 +25,13 @@ interface ThreadReveals {
   readonly watched: boolean;
   /** Mounted rows reading this thread's reveals. */
   readonly observers: number;
-  /** When the last of them unmounted. */
-  readonly leftAt: number;
+  /** The last text a reveal showed in full, so a row that remounts after it ended does not reveal it again. */
+  readonly revealed: string;
 }
 
-const NONE: ThreadReveals = { reveals: [], epoch: 0, watched: false, observers: 0, leftAt: -Infinity };
+const NONE: ThreadReveals = { reveals: [], epoch: 0, watched: false, observers: 0, revealed: "" };
 const threads = new Map<string, ThreadReveals>();
+const departures = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
@@ -48,45 +53,58 @@ export function revealStepMs(steps: number): number {
 }
 
 /**
- * Text a reveal in this thread already showed that `content` continues, so a row that remounts
- * mid-reveal (streaming row, persisted row) picks up where the last one stopped.
+ * What a reveal in this thread already showed of `content`, so a row that remounts mid-reveal
+ * (streaming row, persisted row) picks up where the last one stopped, at the pace it had.
  */
-export function resumeParagraphReveal(threadId: string, content: string): string | undefined {
+export function resumeParagraphReveal(threadId: string, content: string): { text: string; stepMs: number } | undefined {
   const now = Date.now();
-  let resumed: string | undefined;
-  for (const { text, updatedAt } of threads.get(threadId)?.reveals ?? NONE.reveals) {
-    if (now - updatedAt < ABANDONED_MS && content.startsWith(text) && text.length > (resumed?.length ?? 0)) resumed = text;
+  let resumed: Reveal | undefined;
+  for (const reveal of threads.get(threadId)?.reveals ?? NONE.reveals) {
+    if (now - reveal.updatedAt < ABANDONED_MS && content.startsWith(reveal.text) && reveal.text.length > (resumed?.text.length ?? 0)) resumed = reveal;
   }
-  return resumed;
+  return resumed && { text: resumed.text, stepMs: resumed.stepMs };
 }
 
-/** Moves a reveal from the text it had shown to the text it shows now; `undefined` ends it. */
-export function trackParagraphReveal(threadId: string, previous: string | undefined, next: string | undefined): void {
+/** Moves a reveal from the text it had shown to the text it shows now. */
+export function trackParagraphReveal(threadId: string, previous: string | undefined, next: string, stepMs: number): void {
+  update(threadId, (current) => ({
+    ...current,
+    reveals: [...current.reveals.filter(({ text }) => text !== previous), { text: next, stepMs, updatedAt: Date.now() }],
+  }));
+}
+
+/** Ends a reveal, and records `shown` as text that was revealed in full when the row that showed it was watching it arrive. */
+export function endParagraphReveal(threadId: string, previous: string | undefined, shown: string | undefined): void {
   update(threadId, (current) => {
     const reveals = current.reveals.filter(({ text }) => text !== previous);
-    if (next !== undefined) reveals.push({ text: next, updatedAt: Date.now() });
-    return { ...current, reveals };
+    const revealed = shown ?? current.revealed;
+    return reveals.length === current.reveals.length && revealed === current.revealed ? current : { ...current, reveals, revealed };
   });
 }
 
 /** Makes every row of the thread show its full text at once and ends the thread's reveals. */
 export function finishParagraphReveals(threadId: string): void {
-  update(threadId, (current) => ({ ...current, reveals: [], epoch: current.epoch + 1 }));
+  update(threadId, (current) => (current.reveals.length === 0 ? current : { ...current, reveals: [], epoch: current.epoch + 1 }));
 }
 
-/** Registers a mounted row; the returned function unregisters it. */
+/** Registers a mounted row; the returned function unregisters it. Leaving the thread empty ends its reveals and watching. */
 export function observeParagraphThread(threadId: string): () => void {
+  window.clearTimeout(departures.get(threadId));
   update(threadId, (current) => ({ ...current, observers: current.observers + 1 }));
-  return () => update(threadId, (current) => ({ ...current, observers: current.observers - 1, leftAt: current.observers === 1 ? Date.now() : current.leftAt }));
+  return () => {
+    update(threadId, (current) => ({ ...current, observers: current.observers - 1 }));
+    if (threads.get(threadId)?.observers !== 0) return;
+    departures.set(threadId, window.setTimeout(() => {
+      departures.delete(threadId);
+      if (threads.get(threadId)?.observers === 0) threads.delete(threadId);
+    }, DEPARTURE_MS));
+  };
 }
 
-/**
- * Whether this client is watching the thread's live text. Leaving the thread ends it, so history opened later
- * mounts settled; the short grace covers the rows of one turn replacing each other.
- */
-export function isParagraphThreadWatched(threadId: string | undefined): boolean {
+/** Whether `content` is text this client is watching arrive: the thread is watched and `content` was not revealed already. */
+export function isParagraphArrival(threadId: string | undefined, content: string): boolean {
   const thread = threadId ? threads.get(threadId) : undefined;
-  return Boolean(thread?.watched && (thread.observers > 0 || Date.now() - thread.leftAt < ABANDONED_MS));
+  return Boolean(thread?.watched && thread.revealed !== content);
 }
 
 /** Records that text arrived live in this thread while a row was mounted to see it. */
@@ -99,9 +117,9 @@ export function useParagraphRevealEpoch(threadId: string | undefined): number {
   return useSyncExternalStore(subscribe, () => (threadId ? threads.get(threadId)?.epoch ?? 0 : 0));
 }
 
-/** Whether a row in the thread has seen text arrive live. */
-export function useParagraphThreadWatched(threadId: string | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => isParagraphThreadWatched(threadId));
+/** Whether `content` is text this client is watching arrive in the thread. */
+export function useParagraphArrival(threadId: string | undefined, content: string): boolean {
+  return useSyncExternalStore(subscribe, () => isParagraphArrival(threadId, content));
 }
 
 /** Whether a reveal in the thread is still showing a prefix of `content`. */

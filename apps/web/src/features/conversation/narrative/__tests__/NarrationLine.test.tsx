@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NarrationLine, narrationLineText } from "../NarrationLine";
 import { SubagentProviderScope } from "../subagent-provider";
+import { createEmptyThreadRecord } from "@/stores/thread-record";
+import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 
 const THREE_PARAGRAPHS = "One sentence.\n\nTwo sentence.\n\nThree sentence.\n\n";
 const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
@@ -11,6 +13,7 @@ const inThread = (threadId: string, line: ReturnType<typeof NarrationLine>) => (
 
 afterEach(() => {
   cleanup();
+  resetThreadStoreForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -118,6 +121,17 @@ describe("NarrationLine", () => {
     const { container, rerender } = render(<NarrationLine text="" isStreaming />);
     rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
     fireEvent.click(container.firstElementChild!);
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("shows the rest at once when the turn is stopped, with no answer on screen", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(inThread("narration-stopped", <NarrationLine text="" isStreaming />));
+    rerender(inThread("narration-stopped", <NarrationLine text={THREE_PARAGRAPHS} isStreaming />));
+    expect(shown(container)).toBe("One sentence.");
+    act(() => resetThreadStoreForTests({ records: new Map([["narration-stopped", { ...createEmptyThreadRecord(), runtimePhase: "interrupted" }]]) }));
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+    act(() => vi.advanceTimersByTime(120));
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
