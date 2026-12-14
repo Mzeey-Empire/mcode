@@ -1,6 +1,18 @@
+import "reflect-metadata";
 import type { ProviderEventDraft } from "@mcode/providers";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import { openMigratedTestDatabase } from "../../../../runtime/persistence/sqlite/testing/migrated-test-database.js";
+import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
+import { ProviderEventIngress } from "../../../providers/composition/provider-event-ingress.js";
+import { CanonicalAgentWriterClient } from "../../canonical/canonical-agent-writer-client.js";
+import { CanonicalExecutionWriterPort } from "../../canonical/canonical-execution-writer-port.js";
+import { ExecutionLivePublicationRelease } from "../../canonical/execution-live-publication-release.js";
 
 import type {
   DataOnlyParentTurnFinishInput,
@@ -119,6 +131,111 @@ function eventDraft(): ProviderEventDraft {
 }
 
 describe("ExecutionThreadWorkerPort", () => {
+  it.each([false, true])("keeps delayed real writer work out of ingress attribution (Streaming checkpoint: %s)", async (parentLive) => {
+    const directory = NodeFS.mkdtempSync(NodePath.resolve("../../.dev/stall-writer-"));
+    const dbPath = NodePath.join(directory, "app.sqlite");
+    const db = openMigratedTestDatabase(dbPath);
+    const nowIso = "2026-09-24T12:00:00.000Z";
+    db.prepare("INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+      .run("fixture-workspace", "Attribution", directory, nowIso, nowIso);
+    db.prepare("INSERT INTO threads (id, workspace_id, title, branch, provider, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(EXECUTION.threadId, "fixture-workspace", "Attribution", "main", "codex", nowIso, nowIso);
+    const owner = new ApplicationDatabaseWriter(dbPath);
+    const writer = new CanonicalAgentWriterClient(owner);
+    const published: AgentEvent[] = [];
+    const durable = new CanonicalExecutionWriterPort(writer, () => {}, new ExecutionLivePublicationRelease({
+      isBound: () => true, publish: (event) => published.push(event),
+    }));
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const provider = new EventEmitter();
+    const ingress = new ProviderEventIngress();
+    const delivered: AgentEvent[] = [];
+    ingress.start({ resolveAll: () => [provider as unknown as IAgentProvider] }, {
+      handleProjectedCommitted: ({ event }) => { delivered.push(event); now += 5; },
+      handleProviderFileMutation: () => { now += 5; },
+      handleProviderTurnDiff: () => {},
+    });
+    const requested = Promise.withResolvers<void>();
+    let delayWrite = false;
+    const { scheduler, lease } = fixture({ transact: (operation) => {
+      const pending = durable.transact(operation);
+      if (delayWrite) {
+        now = 255;
+        requested.resolve();
+      }
+      return pending.then((receipt) => {
+        if (receipt.kind === "committed") ingress.acceptProjectedCommitted(receipt.providerEvents ?? []);
+        return receipt;
+      });
+    } });
+    const observation = (sequence: number, event: AgentEvent): ExecutionWorkCommand => ({
+      kind: "event", phase: "running", nativeCursor: null, events: [{
+        eventId: `attribution-event-${sequence}`, routing: { ...EXECUTION, itemId: `attribution-item-${sequence}` },
+        sourceProviderId: "codex", sourceSequence: sequence, sourceIdentities: [],
+        payload: { type: "item.recorded", item: { id: `attribution-item-${sequence}`, threadId: EXECUTION.threadId,
+          turnId: EXECUTION.turnId, kind: "system", providerIdentities: [], createdAt: nowIso, updatedAt: nowIso,
+          payload: { projection: "providerRuntimeEvent", runtimeEvent: { event } } } },
+      }],
+    });
+    try {
+      await expect(submit(scheduler, lease, { kind: "start", providerId: "codex",
+        input: { ...START_INPUT, userMessage: { kind: "create", messageId: "attribution-user", content: "Test", sequence: 1 } },
+        ...(parentLive ? { parentLive: { planFeature: "none", precedingMessageId: "attribution-user" } } : {}) }))
+        .resolves.toMatchObject({ kind: "reply", result: { kind: "committed" } });
+      await expect(submit(scheduler, lease, observation(1, {
+        type: "turnStarted", threadId: EXECUTION.threadId, turnExecutionId: EXECUTION.executionId,
+      }))).resolves.toMatchObject({ kind: "reply", result: { kind: "committed" } });
+      await ingress.waitForThread(EXECUTION.threadId);
+      delivered.length = 0;
+      serverOperationTimeline.reset();
+      db.run("BEGIN IMMEDIATE");
+      delayWrite = true;
+      now = 250;
+      let completed = false;
+      const pending = submit(scheduler, lease, observation(2, {
+        type: "textDelta", threadId: EXECUTION.threadId, turnExecutionId: EXECUTION.executionId,
+        delta: "Checkpointed answer", isFinalResponse: true,
+      })).then((reply) => { completed = true; return reply; });
+      await requested.promise;
+      provider.emit("file_mutation_start", { threadId: EXECUTION.threadId, turnExecutionId: EXECUTION.executionId,
+        toolCallId: "tool", toolName: "Write", toolInput: {} });
+      now = 750;
+      expect(completed).toBe(false);
+      expect(delivered).toEqual([]);
+      expect(serverOperationTimeline.consume(250, 750)).toEqual({
+        status: "unknown", reason: "inconclusive", uncoveredMs: 495, overwrittenCount: 0, omittedCount: 0,
+        candidates: [{ operation: "provider-callback", threadId: null, executionId: EXECUTION.executionId,
+          startedAt: 255, endedAt: 260, nestingDepth: 0, overlapMs: 5 }],
+      });
+      db.run("COMMIT");
+      await expect(pending).resolves.toMatchObject({ kind: "reply", result: { kind: "committed" } });
+      await ingress.waitForThread(EXECUTION.threadId);
+      if (parentLive) {
+        expect(db.query("SELECT text FROM parent_assistant_text_checkpoint_chunks WHERE execution_id = ?").all(EXECUTION.executionId))
+          .toEqual([{ text: "Checkpointed answer" }]);
+        expect(published.filter((event) => event.type === "textDelta")).toMatchObject([{ delta: "Checkpointed answer" }]);
+        expect(serverOperationTimeline.consume(750, 1250)).toMatchObject({ status: "unknown", reason: "absent", candidates: [] });
+      } else {
+        expect(delivered).toMatchObject([{ type: "textDelta", delta: "Checkpointed answer", turnExecutionId: EXECUTION.executionId }]);
+        expect(serverOperationTimeline.consume(750, 1250)).toMatchObject({
+          status: "unknown", reason: "inconclusive", uncoveredMs: 495,
+          candidates: [{ operation: "event-apply", executionId: EXECUTION.executionId, overlapMs: 5 }],
+        });
+      }
+    } finally {
+      if (db.inTransaction) db.run("ROLLBACK");
+      scheduler.shutdown();
+      ingress.shutdown();
+      await writer.close();
+      await owner.close();
+      db.close(true);
+      clock.mockRestore();
+      serverOperationTimeline.reset();
+      NodeFS.rmSync(directory, { recursive: true, force: true });
+    }
+  }, 10_000);
+
   it("checkpoints a rejected observation across real worker IPC and still completes", async () => {
     const writer = new AcknowledgingWriter();
     let rejectNext = false;
