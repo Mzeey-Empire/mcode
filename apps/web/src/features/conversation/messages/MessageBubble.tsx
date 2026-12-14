@@ -23,7 +23,7 @@ import { usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { Button } from "@/components/ui/button";
 import { DeltaBlock } from "../narrative/DeltaBlock";
-import { finishParagraphReveals, startsParagraphReveal, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
+import { finishParagraphReveals, observeParagraphThread, startsParagraphReveal, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
@@ -786,12 +786,16 @@ function AssistantGoalNotice({ goal }: { goal: NonNullable<ReturnType<typeof par
 function useRevealedResponse(message: Message, agentDisplayState: AgentDisplayState | undefined): boolean {
   const { thread_id: threadId } = message;
   const content = stripPlanFences(message.content);
-  const revealing = useParagraphRevealing(threadId, content);
+  // A settled answer keeps its thread on screen, so a later answer that arrives whole with no narration before it still reveals.
+  useEffect(() => observeParagraphThread(threadId), [threadId]);
+  const isLatest = useThreadRecord(threadId, (record) => record.messages.at(-1)?.id === message.id);
+  // An earlier answer that opens the same way as the one revealing stays whole: only a message nothing follows continues a reveal.
+  const followed = useThreadRecord(threadId, (record) => (record.messages.at(-1)?.sequence ?? -Infinity) > message.sequence);
+  const revealing = useParagraphRevealing(threadId, content) && !followed;
   const stopped = agentDisplayState?.phase === "interrupted" || agentDisplayState?.phase === "cancelled" || agentDisplayState?.phase === "errored";
   useEffect(() => {
     if (stopped) finishParagraphReveals(threadId);
   }, [stopped, threadId]);
-  const isLatest = useThreadRecord(threadId, (record) => record.messages.at(-1)?.id === message.id);
   // Decided once at mount: the store records the answer as shown when its reveal ends, which settles it.
   const [startsReveal] = useState(() => isLatest && startsParagraphReveal(threadId, content));
   const arriving = useParagraphArrival(threadId, content);

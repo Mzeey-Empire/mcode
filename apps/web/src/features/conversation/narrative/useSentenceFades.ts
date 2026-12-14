@@ -5,6 +5,7 @@ import { useThreadRecord } from "@/stores/thread-selectors";
 import {
   endParagraphReveal,
   finishParagraphReveals,
+  isParagraphThreadOnScreen,
   isParagraphThreadWatched,
   markParagraphThreadWatched,
   observeParagraphThread,
@@ -82,6 +83,13 @@ function startReveal(state: FadeState): FadeState {
   return { ...showThrough(state, ends[0]!, true), paced: true, paragraphIntervalMs: interval, stepAt: Date.now() + interval };
 }
 
+// Text that grows again mid-reveal is a new jump, so its paragraphs still finish within the cap.
+function repace(state: FadeState): FadeState {
+  const steps = blockEnds(state.target).filter((end) => end > state.text.length).length;
+  const interval = Math.min(state.paragraphIntervalMs, paragraphIntervalMs(steps));
+  return { ...state, paragraphIntervalMs: interval, stepAt: Math.min(state.stepAt, Date.now() + interval) };
+}
+
 function grownFadeState(caughtUp: FadeState, content: string, flags: Pick<FadeState, "live" | "streaming">, animate: boolean): FadeState {
   if (!content.startsWith(caughtUp.target)) {
     return { ...caughtUp, ...flags, text: content, target: content, ranges: [], paced: false };
@@ -89,7 +97,8 @@ function grownFadeState(caughtUp: FadeState, content: string, flags: Pick<FadeSt
   const pending = caughtUp.text.length < caughtUp.target.length;
   const grown = { ...caughtUp, ...flags, target: content };
   if (!animate) return showThrough(grown, content.length, false);
-  return pending || content === caughtUp.target ? grown : startReveal(grown);
+  if (content === caughtUp.target) return grown;
+  return pending ? repace(grown) : startReveal(grown);
 }
 
 function isUpToDate(state: FadeState, content: string, flags: Pick<FadeState, "live" | "streaming" | "epoch">, showing: boolean): boolean {
@@ -115,16 +124,21 @@ function nextTick(state: FadeState, now: number): FadeState {
 }
 
 /**
- * A row that replaces one mid-reveal continues that reveal on its schedule. A row that replaces a live row
- * starts from the text that row showed, so only text it never showed can reveal. In a thread nobody watched
- * text arrive in, such as one just opened or reloaded mid-turn, a row starts with all its text shown.
+ * A row that replaces one mid-reveal continues that reveal on its schedule, with its fades. A row that replaces
+ * a live row starts from the text that row showed, so only text it never showed can reveal. In a thread nobody
+ * watched text arrive in, a row starts with all its text shown unless it is live and its thread was already on
+ * screen: then its text just arrived, as in a turn with no narration before its answer.
  */
 function initialFadeState(threadId: string | undefined, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean): FadeState {
   const idle = { text: "", target: "", ranges: [], live: false, streaming: isStreaming, paced: false, stepAt: 0, paragraphIntervalMs: 0, epoch };
   if (!threadId) return idle;
   const resumed = resumeParagraphReveal(threadId, content);
-  if (resumed) return { ...idle, text: resumed.text, target: content, live: true, paced: true, stepAt: resumed.nextStepAt, paragraphIntervalMs: resumed.paragraphIntervalMs };
-  if (!isParagraphThreadWatched(threadId)) return { ...idle, text: content, target: content, live: isStreaming };
+  if (resumed) {
+    const ranges = resumed.ranges.filter((range) => range.startedAt + FADE_MS > Date.now());
+    return { ...idle, text: resumed.text, target: content, ranges, live: true, paced: true, stepAt: resumed.nextStepAt, paragraphIntervalMs: resumed.paragraphIntervalMs };
+  }
+  const arrives = isStreaming && isParagraphThreadOnScreen(threadId);
+  if (!isParagraphThreadWatched(threadId) && !arrives) return { ...idle, text: content, target: content, live: isStreaming };
   const shown = watchedArrival ? shownParagraphText(threadId, content) : "";
   return shown ? { ...idle, text: shown, target: shown, live: true } : idle;
 }
@@ -151,7 +165,7 @@ function useSharedReveal(threadId: string | undefined, state: FadeState, watched
     if (!threadId) return;
     if (isRevealing(state)) {
       if (state.text !== registered.current) {
-        trackParagraphReveal(threadId, registered.current, { text: state.text, paragraphIntervalMs: state.paragraphIntervalMs, nextStepAt: state.stepAt });
+        trackParagraphReveal(threadId, registered.current, { text: state.text, paragraphIntervalMs: state.paragraphIntervalMs, nextStepAt: state.stepAt, ranges: state.ranges });
       }
       registered.current = state.text;
       return;

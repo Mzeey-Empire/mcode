@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { blockEnds } from "./streaming-blocks";
+import type { SentenceFade } from "./useSentenceFades";
 
 /** Gap between revealed paragraphs. */
 const REVEAL_STEP_MS = 120;
@@ -9,6 +10,8 @@ const REVEAL_CAP_MS = 1200;
 const ABANDONED_MS = 1000;
 /** How long a thread may have no mounted row before it counts as left; rows of one turn replacing each other fit inside. */
 const DEPARTURE_MS = 100;
+/** Rows that mount this soon after their thread came on screen belong to opening it, which can take a few render passes. */
+const OPENING_MS = 500;
 
 interface Reveal {
   /** Text the reveal has shown so far. */
@@ -16,6 +19,8 @@ interface Reveal {
   readonly paragraphIntervalMs: number;
   /** When the next paragraph is due, so a row that continues the reveal keeps its schedule. */
   readonly nextStepAt: number;
+  /** Sentences still fading in, so a row that continues the reveal keeps their clocks. */
+  readonly ranges: readonly SentenceFade[];
   readonly updatedAt: number;
 }
 
@@ -29,9 +34,11 @@ interface ThreadReveals {
   readonly observers: number;
   /** The last text a live row showed in full, so a row that replaces it starts from there instead of revealing it again. */
   readonly revealed: string;
+  /** When a row of this thread first mounted since the thread was last left. */
+  readonly onScreenSince: number | undefined;
 }
 
-const NONE: ThreadReveals = { reveals: [], epoch: 0, watched: false, observers: 0, revealed: "" };
+const NONE: ThreadReveals = { reveals: [], epoch: 0, watched: false, observers: 0, revealed: "", onScreenSince: undefined };
 const threads = new Map<string, ThreadReveals>();
 const departures = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -56,15 +63,15 @@ export function paragraphIntervalMs(steps: number): number {
 
 /**
  * What a reveal in this thread already showed of `content`, so a row that remounts mid-reveal
- * (streaming row, persisted row) picks up where the last one stopped, at the pace it had.
+ * (streaming row, persisted row) picks up where the last one stopped, at the pace it had, with its fades.
  */
-export function resumeParagraphReveal(threadId: string, content: string): Pick<Reveal, "text" | "paragraphIntervalMs" | "nextStepAt"> | undefined {
+export function resumeParagraphReveal(threadId: string, content: string): Pick<Reveal, "text" | "paragraphIntervalMs" | "nextStepAt" | "ranges"> | undefined {
   const now = Date.now();
   let resumed: Reveal | undefined;
   for (const reveal of threads.get(threadId)?.reveals ?? NONE.reveals) {
     if (now - reveal.updatedAt < ABANDONED_MS && content.startsWith(reveal.text) && reveal.text.length > (resumed?.text.length ?? 0)) resumed = reveal;
   }
-  return resumed && { text: resumed.text, paragraphIntervalMs: resumed.paragraphIntervalMs, nextStepAt: resumed.nextStepAt };
+  return resumed && { text: resumed.text, paragraphIntervalMs: resumed.paragraphIntervalMs, nextStepAt: resumed.nextStepAt, ranges: resumed.ranges };
 }
 
 /** The part of `content` a live row in this thread already showed in full, or "" when none of it was. */
@@ -95,12 +102,18 @@ export function finishParagraphReveals(threadId: string): void {
   update(threadId, (current) => (current.reveals.length === 0 ? current : { ...current, reveals: [], epoch: current.epoch + 1 }));
 }
 
+// Observer counts change no hook's snapshot, so they skip the listeners that every mounted row has.
+function countObserver(threadId: string, change: 1 | -1): void {
+  const current = threads.get(threadId) ?? NONE;
+  threads.set(threadId, { ...current, observers: current.observers + change, onScreenSince: current.onScreenSince ?? Date.now() });
+}
+
 /** Registers a mounted row; the returned function unregisters it. Leaving the thread empty ends its reveals and watching. */
 export function observeParagraphThread(threadId: string): () => void {
   window.clearTimeout(departures.get(threadId));
-  update(threadId, (current) => ({ ...current, observers: current.observers + 1 }));
+  countObserver(threadId, 1);
   return () => {
-    update(threadId, (current) => ({ ...current, observers: current.observers - 1 }));
+    countObserver(threadId, -1);
     if (threads.get(threadId)?.observers !== 0) return;
     departures.set(threadId, window.setTimeout(() => {
       departures.delete(threadId);
@@ -120,6 +133,15 @@ export function startsParagraphReveal(threadId: string, content: string): boolea
   if (!isParagraphArrival(threadId, content)) return false;
   const shown = shownParagraphText(threadId, content).length;
   return blockEnds(content).filter((end) => end > shown).length > 1;
+}
+
+/**
+ * Whether the thread was already on screen before this render, so a live row mounting now holds text that
+ * just arrived rather than text that was there when the thread was opened or reloaded.
+ */
+export function isParagraphThreadOnScreen(threadId: string): boolean {
+  const thread = threads.get(threadId);
+  return thread?.onScreenSince !== undefined && thread.observers > 0 && Date.now() - thread.onScreenSince >= OPENING_MS;
 }
 
 /** Whether a row in this thread saw text arrive live while it was mounted. */
