@@ -128,8 +128,10 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
     expect(result.error, result.stderr).toBeUndefined();
     const fatalPath = NodePath.join(dataDir, "server-fatal.log");
     const fatal = NodeFS.existsSync(fatalPath) ? NodeFS.readFileSync(fatalPath, "utf8") : "";
-    expect(result.status, result.stdout + result.stderr + fatal).toBe(0);
-    const observations = readRecordings(dataDir, { kind: "threads", threadIds: [] })
+    const recordings = readRecordings(dataDir, { kind: "threads", threadIds: [] });
+    const exits = recordings.filter((row) => row.ch === "app.exit");
+    expect(result.status, result.stdout + result.stderr + fatal + JSON.stringify(exits)).toBe(0);
+    const observations = recordings
       .filter((row) => row.ch === "app.stall").map((row) => row.d);
     expect(observations).toMatchObject([
       { phase: "serving", intervalMs: 2251, lateMs: 2001,
