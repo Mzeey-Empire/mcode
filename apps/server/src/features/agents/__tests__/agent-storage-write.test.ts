@@ -170,6 +170,14 @@ describe("agent storage through the application writer", () => {
     });
   });
 
+  it("stores SQL NULL for a tool call recorded without a subject", async () => {
+    const messages = new MessageRepo(reader, writer);
+    const tools = new ToolCallRecordRepo(reader, writer);
+    const message = await messages.create("thread", "assistant", "Answer", 1);
+    await tools.bulkCreate([{ toolCallId: "unclassified-tool", messageId: message.id, toolName: "Read", inputSummary: "file", outputSummary: "", status: "running", sortOrder: 1 }]);
+    expect(reader.query("SELECT kind, subject FROM tool_call_records WHERE id = 'unclassified-tool'").get()).toEqual({ kind: null, subject: null });
+  });
+
   it("rolls back every recovered narrative table when the last projection fails", async () => {
     const messages = new MessageRepo(reader, writer);
     const tools = new ToolCallRecordRepo(reader, writer);

@@ -278,7 +278,8 @@ export class ToolCallRecordStore {
       parentToolCallId: nullIfUndefined(input.parentToolCallId),
       toolName: input.toolName,
       kind: input.kind ?? null,
-      subject: input.subject ?? null,
+      // undefined binds SQL NULL; the JSON column would store null as the text "null".
+      subject: input.subject,
       displayName: nullIfUndefined(input.displayName),
       providerAgentKey: nullIfUndefined(input.providerAgentKey),
       subagentIdentityKey: nullIfUndefined(input.subagentIdentityKey),
