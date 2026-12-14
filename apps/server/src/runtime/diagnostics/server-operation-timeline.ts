@@ -1,6 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import type { EventPayload } from "@mcode/shared/diagnostics";
-import { safeId, type ServerWorkPhase } from "./server-work-trace.js";
+import type { ServerWorkPhase } from "./server-work-trace.js";
 
 /** Completed scopes retained between lag observations, independent of Thread/event counts. */
 export const STALL_TIMELINE_CAPACITY = 256;
@@ -12,9 +12,8 @@ type Attribution = Exclude<EventPayload<"app.stall">["attribution"], string>;
 type Operation = Attribution["candidates"][number];
 
 function attributionId(value: string | undefined): string | null {
-  const identifier = safeId(value);
-  if (!identifier || /(?:ignore|instructions?|prompts?|system|assistant|secrets?|password|tokens?)/i.test(identifier)) return null;
-  return identifier;
+  // Thread and execution IDs are generated UUIDs; arbitrary text is never evidence.
+  return value && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value : null;
 }
 
 /** Retains only synchronous main-thread intervals; recording waits never enters this timeline. */
@@ -78,7 +77,7 @@ export class ServerOperationTimeline {
     if (this.overwrittenCount > 0) reason = "overwritten";
     else if (this.depth > 0) reason = "incomplete";
     else if (candidates.length === 0) reason = "absent";
-    else if (candidates.length === 1 && coveredMs < endedAt - startedAt) reason = "inconclusive";
+    else if (coveredMs < endedAt - startedAt) reason = "inconclusive";
     let status: Attribution["status"] = "unknown";
     if (!reason) status = candidates.length === 1 ? "observed" : "candidates";
     const result: Attribution = {

@@ -453,7 +453,7 @@ describe("installed event-loop lag watch", () => {
       clock.mockReturnValue(250);
       ingress.acceptProjectedCommitted([{
         providerId: "claude", sourceKind: "canonical-commit",
-        event: { type: "textDelta", threadId: "thread-safe", turnExecutionId: "00000000-0000-4000-8000-000000000001", delta: "private payload" },
+        event: { type: "textDelta", threadId: "10000000-0000-4000-8000-000000000001", turnExecutionId: "00000000-0000-4000-8000-000000000001", delta: "private payload" },
         canonicalReceipt: { eventId: "event-a", acceptedSequence: 1, durableRevision: 1,
           serverTimestamps: { acceptedAt: "2026-08-27T12:00:00.000Z" } },
       }]);
@@ -461,7 +461,7 @@ describe("installed event-loop lag watch", () => {
       tick(750);
       const observations = await stalls();
       expect(observations).toMatchObject([{ attribution: {
-        status: "observed", candidates: [{ operation: "event-apply", threadId: "thread-safe",
+        status: "observed", candidates: [{ operation: "event-apply", threadId: "10000000-0000-4000-8000-000000000001",
           executionId: "00000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
         overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
       } }]);
@@ -476,7 +476,7 @@ describe("installed event-loop lag watch", () => {
     }
   });
 
-  it.each(["thread with spaces", "a".repeat(129), "ignore_previous_instructions"])("omits unsafe identifiers from actual recordings: %s", async (identifier) => {
+  it.each(["thread with spaces", "a".repeat(129), "ignore_previous_instructions", "show_me_private_customer_data", "forget_all_rules"])("omits unsafe identifiers from actual recordings: %s", async (identifier) => {
     const { serverOperationTimeline } = await import("../server-operation-timeline.js");
     clock.mockReturnValue(250);
     serverOperationTimeline.measure("event-apply", identifier, identifier, () => { clock.mockReturnValue(750); });
