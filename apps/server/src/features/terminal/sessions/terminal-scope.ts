@@ -1,4 +1,4 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { TerminalScopeSchema, type TerminalScope } from "@mcode/contracts/models/terminal";
 
@@ -14,7 +14,7 @@ export interface TerminalScopeResolverDependencies {
     } | null;
   };
   readonly resolveWorkingDir: (workspacePath: string, mode: string, worktreePath: string | null) => string;
-  readonly validateWorkingDirectory?: (path: string) => boolean;
+  readonly validateWorkingDirectory?: (path: string) => Promise<boolean>;
 }
 
 /** Raised when a Terminal scope cannot resolve to an existing checkout. */
@@ -29,10 +29,10 @@ export class TerminalScopeResolutionError extends Error {
  * Resolves a validated Terminal scope to the current workspace or Thread checkout.
  * The home scope has no checkout, so it is rejected here.
  */
-export function resolveTerminalScope(
+export async function resolveTerminalScope(
   scope: TerminalScope,
   deps: TerminalScopeResolverDependencies,
-): string {
+): Promise<string> {
   const parsed = TerminalScopeSchema().parse(scope);
   if (parsed.kind === "home") throw new TerminalScopeResolutionError();
   const workspace = deps.workspaces.findById(parsed.workspaceId);
@@ -46,14 +46,14 @@ export function resolveTerminalScope(
     cwd = deps.resolveWorkingDir(workspace.path, thread.mode, thread.worktree_path);
   }
   const validate = deps.validateWorkingDirectory ?? isExistingAbsoluteDirectory;
-  if (!validate(cwd)) throw new TerminalScopeResolutionError();
+  if (!await validate(cwd)) throw new TerminalScopeResolutionError();
   return cwd;
 }
 
-function isExistingAbsoluteDirectory(path: string): boolean {
-  if (!NodePath.isAbsolute(path) || !NodeFS.existsSync(path)) return false;
+async function isExistingAbsoluteDirectory(path: string): Promise<boolean> {
+  if (!NodePath.isAbsolute(path)) return false;
   try {
-    return NodeFS.statSync(path).isDirectory();
+    return (await NodeFSPromises.stat(path)).isDirectory();
   } catch {
     return false;
   }

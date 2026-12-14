@@ -59,7 +59,7 @@ function service(overrides: Partial<ConstructorParameters<typeof TerminalCommand
       workspaces: { findById: (id) => id === workspaceId ? { id, path: "C:\\workspace" } : null },
       threads: { findById: (id) => id === threadId ? { id, workspace_id: workspaceId, mode: "direct", worktree_path: null } : null },
       resolveWorkingDir: (path) => path,
-      validateWorkingDirectory: () => true,
+      validateWorkingDirectory: async () => true,
       spawn,
       ...overrides,
     }),
