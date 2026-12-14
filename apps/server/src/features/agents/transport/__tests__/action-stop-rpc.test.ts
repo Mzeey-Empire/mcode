@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { expect, it, vi } from "vitest";
