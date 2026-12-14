@@ -1,9 +1,18 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NarrationLine, narrationLineText } from "../NarrationLine";
+import { SubagentProviderScope } from "../subagent-provider";
+
+const THREE_PARAGRAPHS = "One sentence.\n\nTwo sentence.\n\nThree sentence.\n\n";
+const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
+const inThread = (threadId: string, line: ReturnType<typeof NarrationLine>) => (
+  <SubagentProviderScope threadId={threadId}>{line}</SubagentProviderScope>
+);
 
 afterEach(() => {
+  cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("NarrationLine", () => {
@@ -39,6 +48,77 @@ describe("NarrationLine", () => {
     const { container } = render(<NarrationLine text="Earlier sentence. Done." isStreaming={false} />);
     expect(container.textContent).toBe("Earlier sentence. Done.");
     expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+  });
+
+  it("shows a chunk that arrives whole one paragraph per step", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
+    expect(shown(container)).toBe("One sentence.");
+    expect(screen.getByText("One sentence.")).toHaveClass("animate-sentence-fade");
+    act(() => vi.advanceTimersByTime(119));
+    expect(shown(container)).toBe("One sentence.");
+    act(() => vi.advanceTimersByTime(1));
+    expect(shown(container)).toBe("One sentence. Two sentence.");
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("keeps the pace when the chunk closes mid-reveal", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
+    rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} />);
+    expect(shown(container)).toBe("One sentence.");
+    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("continues from what a row it replaces had shown", () => {
+    vi.useFakeTimers();
+    const first = render(inThread("narration-continues", <NarrationLine text="" isStreaming />));
+    first.rerender(inThread("narration-continues", <NarrationLine text={THREE_PARAGRAPHS} isStreaming />));
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(first.container)).toBe("One sentence. Two sentence.");
+    first.unmount();
+    const second = render(inThread("narration-continues", <NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} />));
+    expect(shown(second.container)).toBe("One sentence. Two sentence.");
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(second.container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("shows a chunk that mounts settled at once", () => {
+    vi.useFakeTimers();
+    const { container } = render(<NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} />);
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+  });
+
+  it("shows history at once even in a thread this client is watching", () => {
+    vi.useFakeTimers();
+    render(inThread("narration-watched", <NarrationLine text="Working on it. " isStreaming />));
+    const { container } = render(inThread("narration-watched", <NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} />));
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("shows a chunk that arrives whole at once with reduced motion", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", (query: string): MediaQueryList => ({
+      matches: true, media: query, onchange: null,
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
+    }));
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("shows the rest at once when the line is clicked", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
+    fireEvent.click(container.firstElementChild!);
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
   it("flattens markdown into plain text", () => {

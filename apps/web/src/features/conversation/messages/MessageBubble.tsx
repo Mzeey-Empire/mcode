@@ -23,6 +23,7 @@ import { usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { Button } from "@/components/ui/button";
 import { DeltaBlock } from "../narrative/DeltaBlock";
+import { finishParagraphReveals, isParagraphThreadWatched, useParagraphRevealing } from "../narrative/paragraph-reveal";
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
@@ -781,6 +782,19 @@ function AssistantGoalNotice({ goal }: { goal: NonNullable<ReturnType<typeof par
   return <GoalPill label={goal.label} condition={goal.condition} hint={goal.hint} />;
 }
 
+/** Whether the response keeps its paragraph reveal going, which Stop ends at once. */
+function useRevealedResponse(message: Message, agentDisplayState: AgentDisplayState | undefined): boolean {
+  const revealing = useParagraphRevealing(message.thread_id, stripPlanFences(message.content));
+  const stopped = agentDisplayState?.phase === "interrupted" || agentDisplayState?.phase === "cancelled" || agentDisplayState?.phase === "errored";
+  useEffect(() => {
+    if (stopped) finishParagraphReveals(message.thread_id);
+  }, [stopped, message.thread_id]);
+  const isLatest = useThreadRecord(message.thread_id, (record) => record.messages.at(-1)?.id === message.id);
+  // A newest message that mounts while this client watches its thread arrived whole, so it reveals; history never did.
+  const [arrivedWhole] = useState(() => isLatest && isParagraphThreadWatched(message.thread_id));
+  return (revealing || arrivedWhole) && !stopped;
+}
+
 /** Renders the assistant response text without metadata or action controls. */
 function AssistantResponseText({
   message,
@@ -795,13 +809,15 @@ function AssistantResponseText({
   textIsStreaming?: boolean;
   isAgentResponseComplete: boolean;
 }) {
+  const revealed = useRevealedResponse(message, agentDisplayState);
   if (assistantContentEmpty) return null;
   const isStreaming = textIsStreaming ?? agentDisplayState?.phase === "streaming";
-  const renderDelta = textIsStreaming !== undefined || isStreaming || agentDisplayState?.phase === "finalizing";
+  // A settled message keeps showing its paragraphs until the reveal that started on the streaming row ends.
+  const renderDelta = textIsStreaming !== undefined || isStreaming || agentDisplayState?.phase === "finalizing" || revealed;
   return (
     <div className={`pt-1 ${TURN_PROSE_CLASS}`} data-testid="assistant-response-text" data-selected-text-content data-selected-text-eligible={isAgentResponseComplete ? "true" : "false"}>
       {renderDelta ? (
-        <DeltaBlock text={message.content} isStreaming={isStreaming}
+        <DeltaBlock text={message.content} isStreaming={isStreaming} revealThreadId={message.thread_id}
           textMayContinue={isTextStillArriving(textIsStreaming, agentDisplayState)} />
       ) : (
         <Suspense fallback={<p className="whitespace-pre-wrap">{stripPlanFences(message.content)}</p>}>
