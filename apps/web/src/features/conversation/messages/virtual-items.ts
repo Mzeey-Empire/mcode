@@ -1,4 +1,4 @@
-import { isSubagentLaunchToolName } from "@mcode/contracts/models/subagent-roster";
+import { isSubagentLaunch } from "@mcode/contracts/compat/tool-kind";
 import type { AgentTurnStatus } from "@mcode/contracts/compat/agent-model";
 import type { ApprovalReceiptRecord } from "@mcode/contracts/models/approval-receipt";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
@@ -802,10 +802,10 @@ function narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts, answering
   const running = topLevelTools.filter(isTurnWorkRunning);
   const status = deriveRunStatus({
     ...signals,
-    activeTool: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)).at(-1),
-    activeTools: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)),
+    activeTool: running.filter((toolCall) => !isSubagentLaunch(toolCall)).at(-1),
+    activeTools: running.filter((toolCall) => !isSubagentLaunch(toolCall)),
     thoughts,
-    subagentsRunning: running.some((toolCall) => isSubagentLaunchToolName(toolCall.toolName)),
+    subagentsRunning: running.some(isSubagentLaunch),
     answering,
     summaryHeading: currentActivityHeading(thoughts),
   });

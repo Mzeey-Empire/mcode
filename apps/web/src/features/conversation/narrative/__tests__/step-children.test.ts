@@ -11,13 +11,28 @@ const read = (id: string, file: string, over: Partial<ToolCall> = {}) => call(id
 const reasoning: ThoughtSegment = { text: "Which file?", startedAt: 5, kind: "reasoning" };
 
 describe("stepChildren", () => {
+  it("merges a Codex read command with a Claude Read and shows its subject path", () => {
+    const children = stepChildren({ calls: [
+      call("codex", "command_execution", { command: "cat src/codex.ts" }, {
+        kind: "read", subject: { paths: ["src/codex.ts"] },
+      }),
+      read("claude", "src/claude.ts"),
+    ] });
+
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({ kind: "merged", callKind: "read" });
+    if (children[0]?.kind !== "merged") throw new Error("Expected a merged read step");
+    expect(children[0].calls.map((entry) => entry.id)).toEqual(["codex", "claude"]);
+    expect(mergedNames(children[0].calls)).toEqual(["src/codex.ts", "src/claude.ts"]);
+  });
+
   it("merges every settled read of a step into one row at the first read", () => {
     const children = stepChildren({ calls: [
       read("a", "src/a.ts"), call("b", "Bash", { command: "ls" }), read("c", "src/c.ts"),
     ] });
 
     expect(children.map((child) => child.kind)).toEqual(["merged", "call"]);
-    expect(children[0]).toMatchObject({ kind: "merged", callKind: "Read" });
+    expect(children[0]).toMatchObject({ kind: "merged", callKind: "read" });
     expect(children[0]?.kind === "merged" && children[0].calls.map((entry) => entry.id)).toEqual(["a", "c"]);
   });
 

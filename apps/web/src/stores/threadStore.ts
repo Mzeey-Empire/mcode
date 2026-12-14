@@ -28,9 +28,9 @@ import { CONTEXT_COMPACTED_NOTICE, MessageSchema } from "@mcode/contracts/models
 import { PERMISSION_MODES, INTERACTION_MODES } from "@mcode/contracts/models/enums";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { isGoalOpen } from "@mcode/contracts/models/goal";
-import { isTaskListToolName } from "@mcode/contracts/models/task-list-tools";
+import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import { CONVERSATION_HISTORY_PAGE_MAX_BYTES } from "@mcode/contracts/models/conversation-history-page";
-import { isSubagentLaunchToolName } from "@mcode/contracts/models/subagent-roster";
+import { isSubagentLaunch, toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import { mergeSubagentPresentation } from "@mcode/contracts/models/tool-call-record";
 import { providerFailureOutcome } from "@mcode/contracts/models/turn-failure";
 import { previewAnnotationPageSnapshotName, readPreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
@@ -1054,7 +1054,7 @@ export function countActiveSubagentCalls(calls: ToolCall[] | undefined): number 
   if (!calls?.length) return 0;
   let n = 0;
   for (const tc of calls) {
-    if (isSubagentLaunchToolName(tc.toolName) && !tc.isComplete) n++;
+    if (isSubagentLaunch(tc) && !tc.isComplete) n++;
   }
   return n;
 }
@@ -2127,13 +2127,13 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
   const projectTaskToolUse = (
     threadId: string,
     toolCallId: string,
-    toolName: string,
+    tool: { kind?: ToolKind; toolName: string },
     toolInput: Record<string, unknown>,
     toolCalls: readonly ToolCall[],
     parentToolCallId: string | undefined,
   ): void => {
-    if (!isTaskListToolName(toolName)) return;
-    switch (toolName) {
+    if (toolKindOf(tool) !== "task-list") return;
+    switch (tool.toolName) {
       case "TodoWrite":
         projectTodoWriteTasks(threadId, toolInput, toolCalls, parentToolCallId);
         return;
@@ -2151,10 +2151,10 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
     }
   };
 
-  const shouldMergeToolUse = (existing: ToolCall, toolName: string): boolean => {
-    if (isSubagentLaunchToolName(toolName) && existing.toolName === toolName) return true;
+  const shouldMergeToolUse = (existing: ToolCall, tool: { kind?: ToolKind; toolName: string }): boolean => {
+    if (isSubagentLaunch(tool) && existing.toolName === tool.toolName) return true;
     return !existing.isComplete
-      && (Object.keys(existing.toolInput ?? {}).length === 0 || existing.toolName !== toolName);
+      && (Object.keys(existing.toolInput ?? {}).length === 0 || existing.toolName !== tool.toolName);
   };
 
   const mergeToolUse = (
@@ -2165,17 +2165,25 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
   ): void => {
     const mergedInput = { ...existing.toolInput, ...toolInput };
     const presentation = event.subagentPresentation
-      ?? createSubagentLaunchPresentation(toolName, toolInput, event.toolCallId);
+      ?? createSubagentLaunchPresentation({ kind: event.kind, toolName }, toolInput, event.toolCallId);
     const subagentPresentation = presentation
       ? mergeSubagentPresentation(existing.subagentPresentation, presentation, event.toolCallId)
       : existing.subagentPresentation;
     const parentToolCallId = existing.parentToolCallId ?? event.parentToolCallId;
     patchRec(event.threadId, (record) => ({
       toolCalls: record.toolCalls.map((toolCall) => toolCall.id === event.toolCallId
-        ? { ...toolCall, toolName, toolInput: mergedInput, subagentPresentation, parentToolCallId: toolCall.parentToolCallId ?? parentToolCallId }
+        ? {
+          ...toolCall,
+          toolName,
+          ...(event.kind ? { kind: event.kind } : {}),
+          ...(event.subject ? { subject: { ...toolCall.subject, ...event.subject } } : {}),
+          toolInput: mergedInput,
+          subagentPresentation,
+          parentToolCallId: toolCall.parentToolCallId ?? parentToolCallId,
+        }
         : toolCall),
     }));
-    projectTaskToolUse(event.threadId, event.toolCallId, toolName, mergedInput, getRec(event.threadId).toolCalls, parentToolCallId);
+    projectTaskToolUse(event.threadId, event.toolCallId, { kind: event.kind, toolName }, mergedInput, getRec(event.threadId).toolCalls, parentToolCallId);
   };
 
   const toolUseStatus = (event: Extract<AgentEvent, { type: "toolUse" }>): ToolCall["status"] => event.phase ?? event.status;
@@ -2195,8 +2203,10 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
     return {
       id,
       toolName,
+      ...(event.kind ? { kind: event.kind } : {}),
+      ...(event.subject ? { subject: event.subject } : {}),
       toolInput,
-      ...(isSubagentLaunchToolName(toolName) ? { subagentPresentation: event.subagentPresentation ?? createSubagentLaunchPresentation(toolName, toolInput, id) } : {}),
+      ...(isSubagentLaunch({ kind: event.kind, toolName }) ? { subagentPresentation: event.subagentPresentation ?? createSubagentLaunchPresentation({ kind: event.kind, toolName }, toolInput, id) } : {}),
       output: null,
       isError: false,
       isComplete: false,
@@ -2237,13 +2247,13 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
         : call) }));
       return;
     }
-    if (existing && shouldMergeToolUse(existing, toolName)) {
+    if (existing && shouldMergeToolUse(existing, { kind: event.kind, toolName })) {
       mergeToolUse(event, existing, toolName, toolInput);
       return;
     }
     if (existing) return;
     const toolCall = newToolCall(event, toolName, toolInput);
-    projectTaskToolUse(event.threadId, toolCall.id, toolName, toolInput, getRec(event.threadId).toolCalls, event.parentToolCallId);
+    projectTaskToolUse(event.threadId, toolCall.id, { kind: event.kind, toolName }, toolInput, getRec(event.threadId).toolCalls, event.parentToolCallId);
     appendToolCall(event.threadId, toolCall);
   };
 
@@ -2364,7 +2374,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
       const canMatch = !matched
         && !toolCall.isComplete
         && !toolCall.background
-        && !(isSubagentLaunchToolName(toolCall.toolName) && hasActiveToolChildren(toolCalls, toolCall.id));
+        && !(isSubagentLaunch(toolCall) && hasActiveToolChildren(toolCalls, toolCall.id));
       if (!canMatch) return toolCall;
       matched = true;
       return completedToolCall(toolCall, event, toolInput);
@@ -2548,6 +2558,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
       hookName: event.hookName || "unknown",
       hookType: event.hookType || "stop",
       toolName: event.toolName,
+      ...(event.kind ? { kind: event.kind } : {}),
       status: "running",
       outputLines: [],
       fullOutput: [],

@@ -935,9 +935,9 @@ describe("buildVirtualItems (combined)", () => {
     const done = makeToolCall({ id: "a1", toolName: "Agent", isComplete: true });
     const child = makeToolCall({ id: "read-1", toolName: "Read", parentToolCallId: "a2", isComplete: false });
     const running = makeToolCall({ id: "a2", toolName: "Agent", isComplete: false });
-    expect(status([done, running, child])).toEqual({ label: "Waiting on subagents", icon: "layers", kind: "Agent" });
+    expect(status([done, running, child])).toEqual({ label: "Waiting on subagents", icon: "layers", kind: "subagent" });
     expect(status([done])).toEqual({ label: "Thinking", icon: "layers", kind: "thinking" });
-    expect(status([running, makeToolCall({ id: "grep", toolName: "Grep", isComplete: false })])).toEqual({ label: "Searching the codebase", icon: "layers", kind: "Grep" });
+    expect(status([running, makeToolCall({ id: "grep", toolName: "Grep", isComplete: false })])).toEqual({ label: "Searching the codebase", icon: "layers", kind: "search" });
   });
 
   it("does not let a backgrounded Agent call hold the turn's indicator or answer", () => {

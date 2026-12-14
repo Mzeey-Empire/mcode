@@ -6,6 +6,8 @@ export function recordToToolCall(record: ToolCallRecord): ToolCall {
   return {
     id: record.id,
     toolName: record.tool_name,
+    ...(record.kind ? { kind: record.kind } : {}),
+    ...(record.subject ? { subject: record.subject } : {}),
     toolInput: { summary: record.input_summary },
     output: record.output_summary || null,
     isError: record.status === "failed",

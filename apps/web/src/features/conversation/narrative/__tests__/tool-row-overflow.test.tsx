@@ -7,7 +7,7 @@ import { describe, it, expect } from "vitest";
 import { ActiveToolRow } from "../ActiveToolRow";
 import { ToolSummaryLine } from "../ToolSummaryLine";
 import { buildPersistedNarrativeItems } from "../build-persisted-narrative";
-import { buildToolSummaryText, isShellTool, resolveToolName } from "@/components/chat/tool-renderers/constants";
+import { buildToolSummaryText, toolPresentation } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall, ToolCallRecord } from "@/transport/types";
 import type { ToolGroup } from "../types";
 import { SubagentProviderScope } from "../subagent-provider";
@@ -37,11 +37,16 @@ function makeBashCall(overrides: Partial<ToolCall> = {}): ToolCall {
   };
 }
 
-describe("resolveToolName", () => {
-  it("maps provider shell aliases to Bash", () => {
-    expect(resolveToolName("Shell")).toBe("Bash");
-    expect(resolveToolName("command_execution")).toBe("Bash");
-    expect(resolveToolName("Read")).toBe("Read");
+describe("toolPresentation", () => {
+  it("reads provider shell aliases as one shell command", () => {
+    const bash = toolPresentation({ toolName: "Bash" });
+    expect(toolPresentation({ toolName: "Shell" })).toEqual(bash);
+    expect(toolPresentation({ toolName: "command_execution" })).toEqual(bash);
+    expect(toolPresentation({ toolName: "Read" }).label).toBe("Read file");
+  });
+
+  it("follows an explicit kind over the native name", () => {
+    expect(toolPresentation({ toolName: "command_execution", kind: "read" }).label).toBe("Read file");
   });
 
   it("groups shell aliases in buildToolSummaryText", () => {
@@ -52,9 +57,9 @@ describe("resolveToolName", () => {
     expect(text).toBe("Ran 2 commands");
   });
 
-  it("treats shell aliases as shell tools for output blocks", () => {
-    expect(isShellTool("Shell")).toBe(true);
-    expect(isShellTool("Read")).toBe(false);
+  it("renders shell aliases as terminal cards for output blocks", () => {
+    render(<ActiveToolRow toolCall={makeBashCall({ toolName: "Shell" })} />);
+    expect(screen.getByRole("button", { name: /Running command/ })).toBeInTheDocument();
   });
 });
 
@@ -455,9 +460,9 @@ function seedTaskRoster(title: string): void {
 }
 
 describe.each(MCODE_MCP_SPELLINGS)("Mcode MCP task tools named %s*", (prefix) => {
-  it("resolves to the bare tool name", () => {
-    expect(resolveToolName(`${prefix}task_status`)).toBe("task_status");
-    expect(resolveToolName(`${prefix}delegate_task`)).toBe("delegate_task");
+  it("reads as the bare tool", () => {
+    expect(toolPresentation({ toolName: `${prefix}task_status` }).label).toBe("Check task");
+    expect(toolPresentation({ toolName: `${prefix}delegate_task` }).label).toBe("Delegate task");
   });
 
   it("summarizes polls and cancels with task verbs", () => {

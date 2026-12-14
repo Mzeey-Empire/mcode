@@ -5,7 +5,7 @@ import { Button, IconButton } from "@/components/ui/button";
 import { PanelHeaderSlot, PanelTitle } from "@/components/panels/shell/PanelHeader";
 import { ProviderIcon } from "@/components/ui/provider-icon";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { DEFAULT_ICON, TOOL_ICONS, TOOL_LABELS, resolveToolName } from "@/components/chat/tool-renderers/constants";
+import { toolPresentation } from "@/components/chat/tool-renderers/constants";
 import { getConversationResidency, MessageList } from "@/features/conversation";
 import { TURN_PROSE_CLASS } from "@/features/conversation/narrative/narrative-layout";
 import { projectCanonicalMessageList } from "@/features/conversation/messages/canonical-message-projection";
@@ -225,15 +225,10 @@ function SubagentReply({ text }: { readonly text: string }) {
   );
 }
 
-/** "Read file" reads as "Read <target>" in a step row, so the label's first word is the verb. */
-function stepVerb(toolName: string): string {
-  return TOOL_LABELS[toolName]?.split(" ")[0] ?? toolName;
-}
-
 function StepRow({ step }: { readonly step: SubagentDetail["steps"][number] }) {
-  const toolName = resolveToolName(step.toolName);
-  const Icon = TOOL_ICONS[toolName] ?? DEFAULT_ICON;
-  const verb = stepVerb(toolName);
+  const { icon: Icon, label } = toolPresentation({ toolName: step.toolName });
+  // "Read file" reads as "Read <target>" in a step row, so the label's first word is the verb.
+  const verb = label.split(" ")[0];
   return (
     <li data-testid="subagent-step" className="flex h-7 min-w-0 items-center gap-2 text-body-small">
       <Icon size={14} aria-hidden className={cn("shrink-0", step.status === "failed" ? "text-error" : "text-muted")} />

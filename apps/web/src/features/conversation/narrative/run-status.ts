@@ -1,10 +1,11 @@
+import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import type { ToolCall } from "@/transport/types";
 import { statusPhrase } from "../turn-ending/provider-retry";
 import { runningActivityKind, runningActivityLabel, toolActivityLabel } from "./activity-label";
 import type { ThoughtSegment } from "./types";
 
 /** Single source for the status line label and icon. `dot` marks a turn held on the user, with no step count or clock. */
-export type RunStatus = { label: string; icon: "layers" | "spinner" | "dot"; kind?: string };
+export type RunStatus = { label: string; icon: "layers" | "spinner" | "dot"; kind?: ToolKind | "tool" | "thinking" };
 
 /** A provider retry holding the turn; `errorStatus` is the HTTP status that triggered it, absent for connection errors. */
 export type RunRetry = { kind: "rate-limited" } | { kind: "retrying"; errorStatus?: number };
@@ -39,7 +40,7 @@ export interface RunStatusInput extends RunHoldingSignals {
 
 interface RunStatusRule {
   icon: RunStatus["icon"];
-  kind?: (input: RunStatusInput) => string;
+  kind?: (input: RunStatusInput) => NonNullable<RunStatus["kind"]>;
   label: (input: RunStatusInput) => string | undefined;
 }
 
@@ -61,7 +62,7 @@ const RUN_STATUS_RULES: readonly RunStatusRule[] = [
     kind: (input) => runningActivityKind(input.activeTools?.length ? input.activeTools : input.activeTool ? [input.activeTool] : []),
     label: (input) => input.activeTools?.length ? runningActivityLabel(input.activeTools, input.thoughts) : input.activeTool ? toolActivityLabel(input.activeTool, input.thoughts) : undefined,
   },
-  { icon: "layers", kind: () => "Agent", label: (input) => (input.subagentsRunning ? "Waiting on subagents" : undefined) },
+  { icon: "layers", kind: () => "subagent", label: (input) => (input.subagentsRunning ? "Waiting on subagents" : undefined) },
   { icon: "layers", label: (input) => (input.planning ? "Planning" : undefined) },
   { icon: "layers", label: (input) => (input.answering ? "Answering" : undefined) },
 ];

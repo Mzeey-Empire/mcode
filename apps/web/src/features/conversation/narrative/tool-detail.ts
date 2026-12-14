@@ -1,17 +1,20 @@
 import type { ApprovalSubject } from "@mcode/contracts/models/approval";
-import { resolveToolName, toolDisplayLabel } from "@/components/chat/tool-renderers/constants";
+import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
+import type { ToolKind, ToolSubject } from "@mcode/contracts/models/tool-kind";
+import { toolPresentation } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall } from "@/transport/types";
 
-/** Tools whose stored summary is the path they touched. */
-const FILE_SUMMARY_TOOLS = new Set(["Read", "Edit", "Write"]);
+/** Kinds whose stored summary is the path they touched. */
+const FILE_SUMMARY_KINDS: ReadonlySet<ToolKind> = new Set(["read", "edit", "write"]);
 
 /**
- * Short label derived from tool input for narrative rows (path tail, pattern, command, etc.).
- * Undefined when the input names nothing worth showing, such as an empty object.
+ * Short label derived from the call's subject, or its tool input where the provider sent no subject
+ * (path tail, pattern, command, etc.). Undefined when neither names anything worth showing.
  */
 export function extractToolInputDetail(tc: ToolCall): string | undefined {
   const input = tc.toolInput;
-  return pathTail(input.file_path)
+  return subjectDetail(tc.subject)
+    ?? pathTail(input.file_path)
     ?? pathTail(input.path)
     ?? pathTail(singleFile(input.files))
     ?? fileSummaryTail(tc)
@@ -28,7 +31,8 @@ export function extractToolInputDetail(tc: ToolCall): string | undefined {
  */
 export function extractToolInputPath(tc: ToolCall): string | undefined {
   const input = tc.toolInput;
-  return stringDetail(input.file_path) ?? stringDetail(input.path) ?? singleFile(input.files) ?? fileSummaryPath(tc);
+  return singleSubjectPath(tc.subject)
+    ?? stringDetail(input.file_path) ?? stringDetail(input.path) ?? singleFile(input.files) ?? fileSummaryPath(tc);
 }
 
 /**
@@ -36,7 +40,7 @@ export function extractToolInputPath(tc: ToolCall): string | undefined {
  * way its tool row does; other subjects are already plain, such as a command.
  */
 export function approvalSubjectLabel(kind: ApprovalSubject["kind"], subjectLabel: string): string {
-  return kind === "tool" ? toolDisplayLabel(subjectLabel) : subjectLabel;
+  return kind === "tool" ? toolPresentation({ toolName: subjectLabel }).label : subjectLabel;
 }
 
 /**
@@ -55,6 +59,24 @@ export function delegatedTaskId(tc: ToolCall): string | undefined {
     // The server truncates long summaries, so stored JSON can be cut off.
     return undefined;
   }
+}
+
+/** A lone path names the file a row shows; several paths belong to a merged row's list instead. */
+function singleSubjectPath(subject: ToolSubject | undefined): string | undefined {
+  return subject?.paths?.length === 1 ? subject.paths[0] : undefined;
+}
+
+/** Every path a call's subject names, so a merged row lists each file a Codex command read. */
+export function subjectPaths(tc: ToolCall): readonly string[] | undefined {
+  return tc.subject?.paths?.length ? tc.subject.paths : undefined;
+}
+
+function subjectDetail(subject: ToolSubject | undefined): string | undefined {
+  return pathTail(singleSubjectPath(subject))
+    ?? quotedDetail(subject?.pattern)
+    ?? stringDetail(subject?.command)
+    ?? stringDetail(subject?.url)
+    ?? stringDetail(subject?.description);
 }
 
 function pathTail(value: unknown): string | undefined {
@@ -76,7 +98,7 @@ function fileSummaryTail(tc: ToolCall): string | undefined {
 }
 
 function fileSummaryPath(tc: ToolCall): string | undefined {
-  if (!FILE_SUMMARY_TOOLS.has(resolveToolName(tc.toolName))) return undefined;
+  if (!FILE_SUMMARY_KINDS.has(toolKindOf(tc))) return undefined;
   const summary = tc.toolInput._summary ?? tc.toolInput.summary;
   if (typeof summary !== "string" || summary.startsWith("{")) return undefined;
   return singleFile(summary) || undefined;
