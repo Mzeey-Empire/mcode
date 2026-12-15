@@ -282,6 +282,7 @@ describe("ProjectIconService.candidates", () => {
     expect(await service.candidates(workspace.id, query)).toEqual({ files, total: files.length });
   });
 
+  // Each of the 205 indexed files costs a path validation and a stat; that exceeds the 5s default on a loaded Windows disk.
   it("limits returned files after filtering and counts all matches", async () => {
     for (let index = 0; index < 205; index += 1) write(`icon-${String(index).padStart(3, "0")}.svg`);
 
@@ -296,7 +297,7 @@ describe("ProjectIconService.candidates", () => {
     expect(capped.files[199]).toBe("icon-199.svg");
     expect(capped.total).toBe(205);
     expect(await service.candidates(workspace.id, "204", 1)).toEqual({ files: ["icon-204.svg"], total: 1 });
-  });
+  }, 30_000);
 
   it("uses the requested workspace root instead of another checkout", async () => {
     write("root.svg");

@@ -23,6 +23,9 @@ const icon: ProjectIcon = {
   url: "/workspace-images/workspace-1?path=brand.svg&use=icon&v=0123456789abcdef",
 };
 
+// Each of these tests opens a real SQLite database and a git probe; that outlasts the 5s default on a loaded Windows disk.
+const REAL_DATABASE_TIMEOUT_MS = 30_000;
+
 describe("project icon RPC", () => {
   it("returns the stored icon and pushes it to every client", async () => {
     const projectIconService = { resolve: vi.fn(), set: vi.fn().mockResolvedValue(icon), candidates: vi.fn() };
@@ -71,7 +74,7 @@ describe("project icon RPC", () => {
       await database.close();
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, REAL_DATABASE_TIMEOUT_MS);
 
   it("returns resolved files through the contract and publishes only successful selections", async () => {
     broadcast.mockClear();
@@ -104,7 +107,7 @@ describe("project icon RPC", () => {
       await database.close();
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, REAL_DATABASE_TIMEOUT_MS);
 
   it.each([0, -1, 1.5, 201])("rejects an invalid candidate limit of %s", (limit) => {
     const result = WS_METHODS()["workspace.icon.candidates"].params.safeParse({ workspaceId: "workspace-1", limit });
