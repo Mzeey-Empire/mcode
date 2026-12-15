@@ -127,7 +127,7 @@ export class ReplayEngine {
         if (command.type === "play" || command.type === "setSpeed" || command.type === "setLoop" || command.type === "clearLoop") {
           this.settle(playback, settledAt);
         }
-        this.execute(playback, command);
+        this.execute(playback, command, settledAt);
         playback.status.error = null;
       } catch {
         playback.status.playing = false;
@@ -162,13 +162,13 @@ export class ReplayEngine {
     return playback;
   }
 
-  private execute(playback: Playback, command: ReplayCommand): void {
+  private execute(playback: Playback, command: ReplayCommand, settledAt: number): void {
     const { status, fixture } = playback;
     switch (command.type) {
       case "play":
         this.play(playback);
         break;
-      case "pause": status.playing = false; break;
+      case "pause": this.pause(playback, settledAt); break;
       case "setSpeed": status.speed = command.speed; break;
       case "seek": {
         const offset = Math.max(0, Math.min(status.durationMs, command.offsetMs));
@@ -180,6 +180,16 @@ export class ReplayEngine {
       case "setLoop": status.loop = { a: command.a, b: command.b }; break;
       case "clearLoop": status.loop = null; break;
     }
+  }
+
+  /** Pausing publishes nothing: it freezes the clock where it stands and leaves due events for the next play to commit. */
+  private pause(playback: Playback, settledAt: number): void {
+    const { status } = playback;
+    if (status.playing) {
+      status.offsetMs = Math.min(this.elapsedOffset(playback, settledAt), status.loop?.b.offsetMs ?? status.durationMs);
+      status.replayTime = new Date(playback.timestampAnchor + status.offsetMs).toISOString();
+    }
+    status.playing = false;
   }
 
   private step(playback: Playback, direction: 1 | -1): void {
@@ -199,7 +209,7 @@ export class ReplayEngine {
   private settle(playback: Playback, settledAt: number): void {
     const { status, fixture } = playback;
     if (!status.playing) return;
-    const offset = Math.min(status.durationMs, playback.anchorOffset + (settledAt - playback.anchorTime) * status.speed);
+    const offset = this.elapsedOffset(playback, settledAt);
     let cursor = this.cursorAt(fixture, offset);
     const loop = status.loop;
     const loopToRestart = loop && cursor >= loop.b.cursor && offset >= loop.b.offsetMs ? loop : null;
@@ -213,6 +223,10 @@ export class ReplayEngine {
       return;
     }
     if (cursor === fixture.events.length) status.playing = false;
+  }
+
+  private elapsedOffset(playback: Playback, settledAt: number): number {
+    return Math.min(playback.status.durationMs, playback.anchorOffset + (settledAt - playback.anchorTime) * playback.status.speed);
   }
 
   private rebuild(playback: Playback, cursor: number, offsetMs: number): void {

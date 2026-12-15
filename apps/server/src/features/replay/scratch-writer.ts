@@ -129,6 +129,25 @@ function firstRecordedItem(fixture: ReplayFixtureV1, itemId: string | undefined)
   return undefined;
 }
 
+/** The item a later response binding names: the execution's response item, else its last text item before the binding. */
+function finalResponseItemId(fixture: ReplayFixtureV1, index: number): string | undefined {
+  const source = fixture.events[index]?.envelope.routing;
+  if (!source) return undefined;
+  const sameTurn = (routing: typeof source) => routing.threadId === source.threadId && routing.turnId === source.turnId
+    && routing.executionId === source.executionId;
+  const boundAt = fixture.events.findIndex((event, position) => position > index && sameTurn(event.envelope.routing)
+    && event.envelope.payload.type === "turn.response-bound");
+  if (boundAt < 0) return undefined;
+  const responseId = `assistant-response-text:${source.executionId}`;
+  const texts: string[] = [];
+  for (const event of fixture.events.slice(0, boundAt)) {
+    const payload = event.envelope.payload;
+    if (payload.type !== "item.recorded" || !sameTurn(event.envelope.routing) || texts.includes(payload.item.id)) continue;
+    if (payload.item.payload.projection === "assistantText") texts.push(payload.item.id);
+  }
+  return texts.includes(responseId) ? responseId : texts.at(-1);
+}
+
 function liveTextContent(fixture: ReplayFixtureV1, index: number): string | undefined {
   const event = fixture.events[index];
   if (!event) return undefined;
@@ -345,11 +364,9 @@ export class ReplayScratchWriter {
     const previousEvent = fixture.events[index - 1];
     const previous = previousEvent ? previousEvent.atMs : 0;
     const mapped = envelopeMapper(fixture, generation, anchor)(source, 1, 1);
-    // Response binding names the saved message, while the text checkpoint belongs to its execution.
-    const isFinalResponse = fixture.events.slice(index + 1).some((event) => event.envelope.routing.threadId === source.envelope.routing.threadId
-      && event.envelope.routing.turnId === source.envelope.routing.turnId
-      && event.envelope.routing.executionId === source.envelope.routing.executionId && event.envelope.payload.type === "turn.response-bound");
     if (!itemId) throw new Error("Missing replay text item");
+    // Narration before tool calls shares the execution but is not the response, so only the bound item streams as final.
+    const isFinalResponse = finalResponseItemId(fixture, index) === itemId;
     let piece = delivered.get(index) ?? 0;
     for (const delta of pieces.slice(piece)) {
       const atMs = previous + (source.atMs - previous) * (piece + 1) / pieces.length;

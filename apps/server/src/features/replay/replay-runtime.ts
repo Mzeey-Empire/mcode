@@ -5,13 +5,26 @@ import { applySQLiteConnectionPolicy } from "../../runtime/persistence/sqlite/sq
 import { broadcast, registerReplayChannels } from "../../application/transport/push.js";
 import { ReplayChannels } from "@mcode/contracts/ws/channels";
 import type { ReplayGeneration } from "@mcode/contracts/models/replay";
-import { ThreadAttentionSchema } from "@mcode/contracts/models/thread-attention";
+import { ThreadAttentionSchema, foldDescendants } from "@mcode/contracts/models/thread-attention";
+import { isLiveSubagentStatus } from "@mcode/contracts/models/subagent-roster";
+import { canonicalChildStatus } from "../agents/collaboration/subagent-roster-projection.js";
 import { CanonicalAgentStore } from "../agents/canonical/canonical-agent-store.js";
 import { notifyCommittedCanonicalEvents } from "../agents/canonical/committed-canonical-events.js";
-import { ReplayEngine } from "./replay-engine.js";
+import { ReplayEngine, type ReplayClock } from "./replay-engine.js";
 import { ReplayScratchWriter } from "./scratch-writer.js";
 import { loadReplayFixtures } from "./fixture-loader.js";
 import { routeReplayMessage } from "./replay-rpc.js";
+
+/** A batch changes its own threads and the descendants of each one's owner, and nothing else in the fixture. */
+function attentionThreads(db: Database, events: readonly { routing: { threadId: string } }[]): Set<string> {
+  const threadIds = new Set(events.map((event) => event.routing.threadId));
+  for (const threadId of [...threadIds]) {
+    const owner = db.query<{ owner: string | null }, [string]>(
+      "SELECT COALESCE(owning_parent_thread_id, parent_thread_id) AS owner FROM canonical_agent_threads WHERE id = ?").get(threadId)?.owner;
+    if (owner) threadIds.add(owner);
+  }
+  return threadIds;
+}
 
 function publishReplayAttention(db: Database, canonical: CanonicalAgentStore, threadId: string): void {
   const row = db.query<{ outcome: string | null; endedAt: string | null; sequence: number | null;
@@ -22,9 +35,10 @@ function publishReplayAttention(db: Database, canonical: CanonicalAgentStore, th
         WHERE s.thread_id = threads.id AND m.sequence = threads.last_turn_sequence LIMIT 1) AS changedFileCount
     FROM threads WHERE id = ? AND deleted_at IS NULL`).get(threadId);
   if (!row) return;
-  // Replay has no provider workload; only recorded children can hold its parent open.
+  // Replay has no provider workload or approvals; only recorded children the roster calls live can hold its parent open.
+  const statuses = canonical.loadLiveSubagentChildren(threadId).map(canonicalChildStatus).filter(isLiveSubagentStatus);
   broadcast("thread.attention", ThreadAttentionSchema().parse({ threadId, waiting: null,
-    descendants: canonical.loadLiveSubagentChildren(threadId).length > 0 ? "running" : "none",
+    descendants: foldDescendants(statuses),
     lastTurn: row.outcome === null || row.sequence === null ? null : {
       outcome: row.outcome, endedAt: row.endedAt, sequence: row.sequence, changedFileCount: row.changedFileCount,
     }, seen: { sequence: row.seenSequence, at: row.seenAt }, restartFailure: null }));
@@ -35,6 +49,7 @@ export async function createReplayRuntime(options: {
   nodeEnv?: string;
   databasePath?: string;
   fixturesDirectory?: string;
+  clock?: ReplayClock;
   rosterChanged?: (threadId: string, generation: ReplayGeneration) => void;
 } = {}) {
   if ((options.nodeEnv ?? process.env.NODE_ENV) !== "development") return undefined;
@@ -51,14 +66,14 @@ export async function createReplayRuntime(options: {
       const fixture = fixtures.find((candidate) => candidate.threads.some((thread) => engine.threadId(candidate.id, thread.id) === first.routing.threadId));
       if (!fixture) throw new Error("Missing replay publication owner");
       notifyCommittedCanonicalEvents(events, { replay: { fixtureId: fixture.id, generation } });
-      for (const thread of fixture.threads) publishReplayAttention(db, canonical, engine.threadId(fixture.id, thread.id));
+      for (const threadId of attentionThreads(db, events)) publishReplayAttention(db, canonical, threadId);
     }, (fixtureId, generation, threadIds) => {
       for (const threadId of threadIds) {
         options.rosterChanged?.(threadId, { fixtureId, generation });
         publishReplayAttention(db, canonical, threadId);
       }
     }, (frame) => broadcast("agent.canonical", frame));
-    const engine = new ReplayEngine(fixtures, scratch, undefined, (status) => broadcast("replay.status", status));
+    const engine = new ReplayEngine(fixtures, scratch, options.clock, (status) => broadcast("replay.status", status));
     await engine.initialize();
     return { engine, route: routeReplayMessage, dispose: () => { engine.dispose(); unregisterChannels(); db.close(true); } };
   } catch (error) {

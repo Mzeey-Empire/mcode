@@ -2,6 +2,7 @@ import { createSubagentPresentation, formatSubagentDisplayName, type SubagentPre
 import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { isLiveSubagentStatus, type SubagentDetail, type SubagentRosterEntry, type SubagentStatus } from "@mcode/contracts/models/subagent-roster";
 import type { CreateToolCallRecordInput } from "../tools/persistence/tool-call-record-store.js";
+import type { CanonicalChildActivity } from "../canonical/canonical-child-roster.js";
 
 /** Narrative evidence, retaining the provider and outcome of its owning message. */
 export interface RosterToolCall extends CreateToolCallRecordInput {
@@ -37,6 +38,12 @@ export function subagentStatusFrom(status: string | null, parentStopped = false)
   // Unrecognized persisted outcomes must not keep the active count stuck forever.
   const normalized = NORMALIZED_STATUS.get(status?.toLowerCase() ?? "") ?? "failed";
   return parentStopped && normalized !== "finished" ? "stopped" : normalized;
+}
+
+/** Status of a canonical child before any pending approval or question can turn a live one into needs-you. */
+export function canonicalChildStatus(row: CanonicalChildActivity): SubagentStatus {
+  const awaitingFirstTurn = row.latestTurnStatus === null && row.endedAt === null && row.activityState === "Idle";
+  return awaitingFirstTurn ? "setting-up" : subagentStatusFrom(row.latestTurnStatus ?? row.activityState);
 }
 
 const NORMALIZED_STATUS = new Map<string, SubagentStatus>([

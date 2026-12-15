@@ -228,6 +228,59 @@ describe("server replay engine", () => {
       .map((event) => event.type === "textDelta" ? event.delta : "").join("")).toBe("one two three four");
   });
 
+  /** Two text items in one execution: narration recorded with content, then the response item appended and bound. */
+  function textRecording(narration: string, response: string, bound = true) {
+    const recording = fixture();
+    const first = recording.events[3];
+    if (!first || first.envelope.payload.type !== "item.recorded") throw new Error("Missing synthetic item");
+    const item = first.envelope.payload.item;
+    const narrationId = "assistant-text:narration";
+    const responseId = `assistant-response-text:${first.envelope.routing.executionId}`;
+    first.envelope.routing.itemId = narrationId;
+    first.envelope.payload.item = { ...item, id: narrationId, payload: { projection: "assistantText", content: narration, isStreaming: true } };
+    const routing = { ...first.envelope.routing, itemId: responseId };
+    recording.events.push(
+      { atMs: 450, order: 14, envelope: { ...first.envelope, eventId: "response-item", acceptedSequence: 7, routing,
+        payload: { type: "item.recorded", item: { ...item, id: responseId, payload: { projection: "assistantText", content: "", isStreaming: true } } } } },
+      { atMs: 500, order: 15, envelope: { ...first.envelope, eventId: "response-append", acceptedSequence: 8, routing,
+        payload: { type: "item.content-appended", text: response, offset: 0, updatedAt: NOW } } },
+    );
+    if (bound) {
+      recording.events.push({ atMs: 500, order: 16, envelope: { ...first.envelope, eventId: "response-bound", acceptedSequence: 9, routing,
+        payload: { type: "turn.response-bound", messageId: "response", outcome: "completed", endedAt: NOW } } });
+    }
+    return recording;
+  }
+
+  async function liveDeltas(recording: ReturnType<typeof fixture>) {
+    const { engine, clock, frames } = await harness(undefined, undefined, recording);
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(500);
+    await engine.idle();
+    return frames.filter((frame) => frame.phase === "live").flatMap((frame) => frame.events)
+      .flatMap((event) => event.type === "textDelta" ? [event] : []);
+  }
+
+  it("marks only the item bound as the response final while narration streams as non-final", async () => {
+    const deltas = await liveDeltas(textRecording("alpha beta", "gamma delta"));
+    expect(deltas.map((delta) => [delta.delta, delta.isFinalResponse])).toEqual([
+      ["alpha ", false], ["beta", false], ["gamma ", true], ["delta", true]]);
+    expect(new Set(deltas.map((delta) => delta.textItemId)).size).toBe(2);
+  });
+
+  it("streams no final response text when the execution never binds a response", async () => {
+    const deltas = await liveDeltas(textRecording("alpha beta", "gamma delta", false));
+    expect(deltas.map((delta) => delta.isFinalResponse)).toEqual([false, false, false, false]);
+  });
+
+  it.each([[21, 11], [100, 20], [401, 20]])("splits %i words into %i pieces at most 20 and keeps every character", async (count, pieces) => {
+    const separators = [" ", "  ", "\n\n", "\t"];
+    const text = `  ${Array.from({ length: count }, (_, index) => `w${index}${separators[index % separators.length]}`).join("")}`;
+    const deltas = await liveDeltas(textRecording("", text));
+    expect(deltas).toHaveLength(pieces);
+    expect(deltas.map((delta) => delta.delta).join("")).toBe(text);
+  });
+
   it("resets positions silently on seek and recovers a mid-play subscriber at the committed cut", async () => {
     const { engine, clock, frames, recover } = await harness();
     await engine.command("synthetic", { type: "play" });
@@ -245,18 +298,46 @@ describe("server replay engine", () => {
     expect(frames[count]).toMatchObject({ phase: "accepted", epoch: `replay:synthetic:${sought.generation}`, from: 0, through: 1 });
   });
 
-  it("publishes nothing for a failed rebuild or pause", async () => {
-    const { engine, clock, frames, db } = await harness();
+  it("pauses at the elapsed offset without publishing, and the next play commits what came due", async () => {
+    const { engine, clock, frames } = await harness();
     await engine.command("synthetic", { type: "play" });
     clock.advance(1);
     await engine.idle();
     const count = frames.length;
+    const before = await engine.status("synthetic");
     clock.time = 250;
-    await engine.command("synthetic", { type: "pause" });
+    const paused = await engine.command("synthetic", { type: "pause" });
     expect(frames).toHaveLength(count);
+    expect(paused).toMatchObject({ playing: false, offsetMs: 250, cursor: before.cursor });
+    expect(Date.parse(paused.replayTime) - Date.parse(before.replayTime)).toBe(249);
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(1);
+    await engine.idle();
+    expect(frames.length).toBeGreaterThan(count);
+    expect(await engine.status("synthetic")).toMatchObject({ offsetMs: 251 });
+  });
+
+  it("keeps the committed position, epoch and frames when a rebuild fails", async () => {
+    const { engine, clock, frames, db, recover } = await harness();
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(250);
+    await engine.idle();
+    const parent = engine.threadId("synthetic", "parent");
+    const playing = await engine.status("synthetic");
+    const epoch = `replay:synthetic:${playing.generation}`;
+    const count = frames.length;
     db.exec("CREATE TRIGGER fail_progress_rebuild BEFORE INSERT ON canonical_agent_events BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END");
-    expect(await engine.command("synthetic", { type: "seek", offsetMs: 400 })).toMatchObject({ error: "Replay write failed" });
+    expect(await engine.command("synthetic", { type: "seek", offsetMs: 400 }))
+      .toMatchObject({ error: "Replay write failed", generation: playing.generation, cursor: playing.cursor });
     expect(frames).toHaveLength(count);
+    expect(engine.positionForThread(parent)).toBe(6);
+    expect(recover(parent)).toMatchObject({ canonicalRecoveries: [{ epoch, acceptedThrough: 6, savedThrough: 6, retained: [] }] });
+    db.exec("DROP TRIGGER fail_progress_rebuild");
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(250);
+    await engine.idle();
+    expect(frames.slice(count).find((frame) => frame.phase === "accepted" && frame.threadId === engine.threadId("synthetic", "left")))
+      .toMatchObject({ epoch, from: 3, through: 4 });
   });
 
   it("pushes descendants from recorded children and ignores an unfinished background tool", async () => {
@@ -281,6 +362,58 @@ describe("server replay engine", () => {
       await runtime.engine.command("synthetic", { type: "seek", offsetMs: 400 });
       expect(broadcast.mock.calls.filter(([channel]) => channel === "thread.attention").map(([, attention]) => attention))
         .toContainEqual(expect.objectContaining({ threadId: runtime.engine.threadId("synthetic", "parent"), descendants: "none" }));
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  async function replayRuntime(recording: ReturnType<typeof fixture>, clock: ReplayClock) {
+    const db = openAgentStorageTestDatabase();
+    const directory = NodePath.join(NodePath.dirname(db.filename), "synthetic-replay-fixtures");
+    NodeFS.mkdirSync(directory, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(directory, "synthetic.json"), JSON.stringify(recording));
+    const runtime = await createReplayRuntime({ nodeEnv: "development", databasePath: db.filename, fixturesDirectory: directory, clock });
+    if (!runtime) throw new Error("Missing development replay runtime");
+    return { runtime, db };
+  }
+
+  function attentions(broadcast: { mock: { calls: unknown[][] } }) {
+    return broadcast.mock.calls.filter(([channel]) => channel === "thread.attention")
+      .map(([, attention]) => attention as { threadId: string; descendants: string });
+  }
+
+  it("pushes attention only for threads a committed batch touched and the owner of a child", async () => {
+    const clock = new Clock();
+    const { runtime } = await replayRuntime(fixture(), clock);
+    const broadcast = vi.spyOn(push, "broadcast");
+    try {
+      await runtime.engine.command("synthetic", { type: "play" });
+      clock.advance(150);
+      await runtime.engine.idle();
+      const threadId = (original: string) => runtime.engine.threadId("synthetic", original);
+      const pushed = attentions(broadcast);
+      expect(pushed.length).toBeGreaterThan(0);
+      expect(new Set(pushed.map((attention) => attention.threadId))).toEqual(new Set([threadId("parent"), threadId("left")]));
+      expect(pushed.at(-1)).toMatchObject({ threadId: threadId("parent"), descendants: "running" });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it("counts a child toward descendants only when the roster would call its status live", async () => {
+    const clock = new Clock();
+    const { runtime, db } = await replayRuntime(fixture(), clock);
+    // The SQL filter keeps any turn without an end time, but the roster reads an interrupted one as stopped.
+    for (const event of ["INSERT", "UPDATE"]) {
+      db.exec(`CREATE TRIGGER interrupted_open_turn_${event.toLowerCase()} AFTER ${event} ON canonical_agent_turns
+        WHEN NEW.ended_at IS NULL AND NEW.status = 'Running'
+        BEGIN UPDATE canonical_agent_turns SET status = 'Interrupted' WHERE id = NEW.id; END`);
+    }
+    const broadcast = vi.spyOn(push, "broadcast");
+    try {
+      expect(await runtime.engine.command("synthetic", { type: "seek", offsetMs: 150 })).toMatchObject({ error: null });
+      expect(attentions(broadcast)).toContainEqual(expect.objectContaining({
+        threadId: runtime.engine.threadId("synthetic", "parent"), descendants: "none" }));
     } finally {
       runtime.dispose();
     }

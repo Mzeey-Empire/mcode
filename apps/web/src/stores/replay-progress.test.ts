@@ -72,4 +72,27 @@ describe("replay progress uses live turn delivery", () => {
     expect(getTestThreadStreaming(THREAD)).toBe("Hello world");
     expect(useThreadStore.getState().records.get(THREAD)?.canonicalAgent.recoveryRequired).toBe(false);
   });
+
+  // The server streams every piece of an append before the accepted frame that holds the whole appended text.
+  it("shows text once when its content-appended checkpoint follows the live pieces", async () => {
+    const started = envelope(1, { type: "publication.recorded", publicationId: "1", event: {
+      type: "turnStarted", threadId: THREAD, turnExecutionId: EXECUTION } });
+    const recorded = envelope(2, { type: "item.recorded", item: { id: ITEM, threadId: THREAD, turnId: "turn", kind: "message",
+      providerIdentities: [], payload: { projection: "assistantText", content: "", isStreaming: true }, createdAt: NOW, updatedAt: NOW } });
+    const appended = envelope(3, { type: "item.content-appended", text: "one two", offset: 0, updatedAt: NOW });
+    accept([started, recorded]);
+    for (const [index, delta] of ["one ", "two"].entries()) {
+      useThreadStore.getState().handleCanonicalProgress({ phase: "live", threadId: THREAD, epoch: EPOCH, replay, after: 2,
+        liveSequence: index + 1, events: [{ type: "textDelta", threadId: THREAD, turnExecutionId: EXECUTION, textItemId: ITEM, delta, isFinalResponse: true }] });
+    }
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+    expect(getTestThreadStreaming(THREAD)).toBe("one two");
+    accept([appended]);
+    useThreadStore.getState().handleCanonicalProgress({ phase: "saved", threadId: THREAD, epoch: EPOCH, replay, through: 3,
+      revision: { conversationRevision: 3, rosterRevision: 0 },
+      events: [started, recorded, appended].map((event) => ({ ...event, durableRevision: event.acceptedSequence })) });
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+    expect(getTestThreadStreaming(THREAD)).toBe("one two");
+    expect(useThreadStore.getState().records.get(THREAD)?.canonicalAgent.recoveryRequired).toBe(false);
+  });
 });

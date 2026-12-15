@@ -19,7 +19,7 @@ import { and, eq, inArray, ne, or } from "drizzle-orm";
 import { canonicalAgentThreads, messages, threads, toolCallRecords } from "../../../runtime/persistence/sqlite/schema.js";
 import { NarrativeStore } from "../conversation/narrative/narrative-store.js";
 import { broadcast } from "../../../application/transport/push.js";
-import { narrativeRosterEntry, narrativeSubagentDetail, rootAgent, subagentStatusFrom, subagentTitle, type RosterToolCall } from "./subagent-roster-projection.js";
+import { canonicalChildStatus, narrativeRosterEntry, narrativeSubagentDetail, rootAgent, subagentTitle, type RosterToolCall } from "./subagent-roster-projection.js";
 import { observesChildActivity, type CanonicalChildActivity, type CanonicalChildRow } from "../canonical/canonical-child-roster.js";
 import { subscribeCommittedCanonicalEvents } from "../canonical/committed-canonical-events.js";
 import type { DelegatedTaskService } from "../../thread-control/delegation/delegated-task-service.js";
@@ -292,8 +292,7 @@ export class SubagentRosterService {
   }
 
   private canonicalStatus(row: CanonicalChildActivity): SubagentStatus {
-    const awaitingFirstTurn = row.latestTurnStatus === null && row.endedAt === null && row.activityState === "Idle";
-    const status = awaitingFirstTurn ? "setting-up" : subagentStatusFrom(row.latestTurnStatus ?? row.activityState);
+    const status = canonicalChildStatus(row);
     if (!isLiveSubagentStatus(status) || row.endedAt !== null) return status;
     return this.hasPendingInput(row.id) ? "needs-you" : status;
   }
