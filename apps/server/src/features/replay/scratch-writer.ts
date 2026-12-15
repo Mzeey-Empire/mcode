@@ -5,6 +5,8 @@ import * as NodePath from "node:path";
 import { z } from "zod";
 import { CanonicalAgentEventEnvelopeSchema, type AgentItem, type CanonicalAgentEventEnvelope, type AcceptedCanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type { ReplayFixtureV1 } from "@mcode/contracts/models/replay";
+import type { CanonicalAgentProgressFrame } from "@mcode/contracts/models/canonical-agent-progress";
+import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import { CanonicalAgentStore, type CanonicalAgentEventDraft } from "../agents/canonical/canonical-agent-store.js";
 import { DelegatedTaskPlanSchema } from "../thread-control/delegation/delegated-task-store.js";
 
@@ -38,6 +40,9 @@ function isReferenceField(field: string): boolean {
 
 function mapIdentity(fixtureId: string, generation: number, executionIds: ReadonlySet<string>, value: string, originalField: string): string {
   const field = originalField.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+  if (value.startsWith("assistant-response-text:")) {
+    return `assistant-response-text:${executionIdentity(fixtureId, generation, value.slice("assistant-response-text:".length))}`;
+  }
   if (value.startsWith("assistant-text:")) return `assistant-text:${generationIdentity(fixtureId, generation, value)}`;
   if (field === "workspaceId") return PROJECT_ID;
   if (field === "eventId") return `replay-event:${generationIdentity(fixtureId, generation, value)}`;
@@ -75,12 +80,12 @@ function envelopeMapper(fixture: ReplayFixtureV1, generation: number, anchor: nu
     }
     return mapReference(value, field);
   }
-  return (event: ReplayFixtureV1["events"][number], acceptedSequence: number): AcceptedCanonicalAgentEventEnvelope => {
+  return (event: ReplayFixtureV1["events"][number], acceptedSequence: number, progressSequence: number): AcceptedCanonicalAgentEventEnvelope => {
     const mapped = CanonicalAgentEventEnvelopeSchema.parse(map(event.envelope, ""));
     return { eventId: mapped.eventId, routing: mapped.routing, sourceProviderId: mapped.sourceProviderId,
       sourceIdentities: mapped.sourceIdentities, sourceSequence: mapped.sourceSequence, payload: mapped.payload,
       acceptedSequence, serverTimestamps: { acceptedAt: new Date(anchor + event.atMs).toISOString() },
-      progressPosition: { epoch: `replay:${fixture.id}:${generation}`, sequence: event.order + 1 } };
+      progressPosition: { epoch: `replay:${fixture.id}:${generation}`, sequence: progressSequence } };
   };
 }
 
@@ -116,11 +121,55 @@ function recordedItems(payload: CanonicalAgentEventDraft["payload"]): AgentItem[
   });
 }
 
+function firstRecordedItem(fixture: ReplayFixtureV1, itemId: string | undefined): AgentItem | undefined {
+  for (const event of fixture.events) {
+    const payload = event.envelope.payload;
+    if (payload.type === "item.recorded" && payload.item.id === itemId) return payload.item;
+  }
+  return undefined;
+}
+
+function liveTextContent(fixture: ReplayFixtureV1, index: number): string | undefined {
+  const event = fixture.events[index];
+  if (!event) return undefined;
+  const payload = event.envelope.payload;
+  const itemId = payload.type === "item.recorded" ? payload.item.id : event.envelope.routing.itemId;
+  const first = firstRecordedItem(fixture, itemId);
+  if (!first || first.payload.projection !== "assistantText") return undefined;
+  if (payload.type === "item.content-appended") return payload.text;
+  if (payload.type !== "item.recorded" || payload.item !== first) return undefined;
+  return typeof payload.item.payload.content === "string" ? payload.item.payload.content : undefined;
+}
+
+function liveTextPieces(fixture: ReplayFixtureV1, index: number): string[] {
+  const text = liveTextContent(fixture, index);
+  if (text === undefined) return [];
+  const words = text.match(/\s*\S+\s*|\s+$/g) ?? [];
+  const size = Math.max(1, Math.ceil(words.length / 20));
+  const pieces: string[] = [];
+  for (let start = 0; start < words.length; start += size) pieces.push(words.slice(start, start + size).join(""));
+  return pieces;
+}
+
+function sequencesBefore(fixture: ReplayFixtureV1, cursor: number): Map<string, number> {
+  const sequences = new Map<string, number>();
+  for (const event of fixture.events.slice(0, cursor)) {
+    const executionId = event.envelope.routing.executionId;
+    sequences.set(executionId, (sequences.get(executionId) ?? 0) + 1);
+  }
+  return sequences;
+}
+
 /** Owns the only destructive replay boundary; SQLite isolation stages a complete thread family. */
 export class ReplayScratchWriter {
+  private readonly positions = new Map<string, number>();
+  private readonly livePieces = new Map<string, Map<number, number>>();
+  private readonly liveSequences = new Map<string, number>();
+
   constructor(private readonly db: Database,
     private readonly publish: (generation: number, events: readonly CanonicalAgentEventEnvelope[]) => void,
-    private readonly rosterChanged: (fixtureId: string, generation: number, threadIds: readonly string[]) => void = () => {}) {
+    private readonly rosterChanged: (fixtureId: string, generation: number, threadIds: readonly string[]) => void = () => {},
+    private readonly publishProgress: (frame: CanonicalAgentProgressFrame) => void = () => {}) {
     const directory = NodePath.resolve(NodePath.dirname(db.filename), "replays");
     NodeFS.mkdirSync(directory, { recursive: true });
     const now = new Date().toISOString();
@@ -182,6 +231,23 @@ export class ReplayScratchWriter {
     ).get(toolCallId)?.thread_id;
   }
 
+  /** Recovery reads the same committed cut used by accepted and saved frames. */
+  positionForThread(threadId: string): number {
+    return this.positions.get(threadId) ?? 0;
+  }
+
+  /** Wake playback for a text piece even when its checkpoint is farther away. */
+  nextLiveAt(fixture: ReplayFixtureV1, index: number): number | undefined {
+    const event = fixture.events[index];
+    if (!event) return undefined;
+    const pieces = liveTextPieces(fixture, index);
+    const delivered = this.livePieces.get(fixture.id)?.get(index) ?? 0;
+    if (delivered >= pieces.length) return undefined;
+    const previousEvent = fixture.events[index - 1];
+    const previous = previousEvent ? previousEvent.atMs : 0;
+    return previous + (event.atMs - previous) * (delivered + 1) / pieces.length;
+  }
+
   /** Atomically replaces all family projections; a throw restores the old readable generation. */
   rebuild(fixture: ReplayFixtureV1, generation: number, cursor: number, offsetMs: number, anchor: number): void {
     this.db.transaction(() => {
@@ -210,6 +276,9 @@ export class ReplayScratchWriter {
         .run(fixture.id, generation);
       this.savedStatuses(fixture, cursor);
     }).immediate();
+    for (const thread of fixture.threads) this.positions.delete(replayIdentity(fixture.id, thread.id));
+    this.livePieces.set(fixture.id, new Map());
+    this.liveSequences.set(fixture.id, 0);
     this.rosterChanged(fixture.id, generation, fixture.threads.map((thread) => replayIdentity(fixture.id, thread.id)));
   }
 
@@ -227,24 +296,83 @@ export class ReplayScratchWriter {
     }).immediate();
     if (changed.length) this.rosterChanged(fixture.id, generation, changed);
     // Publication follows the outer commit so a failed later batch cannot leak a partial prefix.
+    this.publishCommitted(fixture, generation, from, committed, anchor);
+    this.publishLive(fixture, generation, to, offsetMs, anchor);
+  }
+
+  private publishCommitted(fixture: ReplayFixtureV1, generation: number, from: number,
+    committed: readonly CanonicalAgentEventEnvelope[], anchor: number): void {
     for (let start = 0; start < committed.length;) {
       const first = committed[start];
       if (!first) break;
       let end = start + 1;
       while (end < committed.length && end - start < 256 && committed[end]?.routing.threadId === first.routing.threadId) end++;
-      this.publish(generation, committed.slice(start, end));
+      for (let index = start; index < end; index++) this.publishLive(fixture, generation, from + index, Number.POSITIVE_INFINITY, anchor);
+      this.publishBatch(fixture, generation, committed.slice(start, end));
       start = end;
     }
+  }
+
+  private publishBatch(fixture: ReplayFixtureV1, generation: number, events: CanonicalAgentEventEnvelope[]): void {
+    const first = events[0];
+    const last = events.at(-1);
+    if (!first || !last?.progressPosition) throw new Error("Missing replay progress batch");
+    const through = last.progressPosition.sequence;
+    const threadId = first.routing.threadId;
+    const epoch = `replay:${fixture.id}:${generation}`;
+    const replay = { fixtureId: fixture.id, generation };
+    this.publishProgress({ phase: "accepted", threadId, epoch, replay, from: this.positionForThread(threadId), through,
+      events: events.map((event) => {
+        if (!event.progressPosition) throw new Error("Missing replay progress position");
+        const { durableRevision: _revision, rosterRevision: _roster, ...accepted } = event;
+        return { ...accepted, progressPosition: event.progressPosition };
+      }) });
+    this.positions.set(threadId, through);
+    this.publishProgress({ phase: "saved", threadId, epoch, replay, through,
+      revision: { conversationRevision: last.durableRevision, rosterRevision: last.rosterRevision ?? 0 }, events });
+    this.publish(generation, events);
+  }
+
+  private publishLive(fixture: ReplayFixtureV1, generation: number, index: number, offsetMs: number, anchor: number): void {
+    const source = fixture.events[index];
+    if (!source) return;
+    const payload = source.envelope.payload;
+    const itemId = payload.type === "item.recorded" ? payload.item.id : source.envelope.routing.itemId;
+    const pieces = liveTextPieces(fixture, index);
+    if (pieces.length === 0) return;
+    const delivered = this.livePieces.get(fixture.id);
+    if (!delivered) throw new Error("Replay live generation is not initialized");
+    const previousEvent = fixture.events[index - 1];
+    const previous = previousEvent ? previousEvent.atMs : 0;
+    const mapped = envelopeMapper(fixture, generation, anchor)(source, 1, 1);
+    // Response binding names the saved message, while the text checkpoint belongs to its execution.
+    const isFinalResponse = fixture.events.slice(index + 1).some((event) => event.envelope.routing.threadId === source.envelope.routing.threadId
+      && event.envelope.routing.turnId === source.envelope.routing.turnId
+      && event.envelope.routing.executionId === source.envelope.routing.executionId && event.envelope.payload.type === "turn.response-bound");
+    if (!itemId) throw new Error("Missing replay text item");
+    let piece = delivered.get(index) ?? 0;
+    for (const delta of pieces.slice(piece)) {
+      const atMs = previous + (source.atMs - previous) * (piece + 1) / pieces.length;
+      if (atMs > offsetMs) break;
+      this.publishLivePiece(fixture.id, generation, { type: "textDelta", threadId: mapped.routing.threadId, turnExecutionId: mapped.routing.executionId,
+          textItemId: `assistant-text:${generationIdentity(fixture.id, generation, itemId)}`,
+          delta, isFinalResponse });
+      delivered.set(index, ++piece);
+    }
+  }
+
+  private publishLivePiece(fixtureId: string, generation: number, event: Extract<AgentEvent, { type: "textDelta" }>): void {
+    const liveSequence = (this.liveSequences.get(fixtureId) ?? 0) + 1;
+    this.liveSequences.set(fixtureId, liveSequence);
+    this.publishProgress({ phase: "live", threadId: event.threadId, epoch: `replay:${fixtureId}:${generation}`,
+      after: this.positionForThread(event.threadId), liveSequence, events: [event], replay: { fixtureId, generation } });
   }
 
   private apply(store: CanonicalAgentStore, fixture: ReplayFixtureV1, generation: number, from: number, to: number, anchor: number,
     committed?: CanonicalAgentEventEnvelope[]): void {
     const mapEnvelope = envelopeMapper(fixture, generation, anchor);
-    const sequences = new Map<string, number>();
-    for (const event of fixture.events.slice(0, from)) {
-      const executionId = event.envelope.routing.executionId;
-      sequences.set(executionId, (sequences.get(executionId) ?? 0) + 1);
-    }
+    const sequences = sequencesBefore(fixture, from);
+    const progressSequences = committed ? new Map(this.positions) : new Map<string, number>();
     for (let start = from; start < to;) {
       const first = fixture.events[start];
       if (!first) throw new Error("Replay cursor outside fixture");
@@ -253,7 +381,10 @@ export class ReplayScratchWriter {
         const executionId = event.envelope.routing.executionId;
         const sequence = (sequences.get(executionId) ?? 0) + 1;
         sequences.set(executionId, sequence);
-        return mapEnvelope(event, sequence);
+        const threadId = replayIdentity(fixture.id, event.envelope.routing.threadId);
+        const progressSequence = (progressSequences.get(threadId) ?? 0) + 1;
+        progressSequences.set(threadId, progressSequence);
+        return mapEnvelope(event, sequence, progressSequence);
       });
       const draft = drafts[0];
       if (!draft) throw new Error("Missing replay batch");

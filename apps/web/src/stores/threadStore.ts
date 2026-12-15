@@ -3521,9 +3521,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
   };
 
   const canonicalProgressProjection = (frame: CanonicalAgentProgressFrame, record: ThreadRecord): Partial<ThreadRecord> => {
-    // Replay publishes saved facts without the live provider events that normally paint a running turn.
-    const replaySaved = frame.phase === "saved" && frame.replay !== undefined;
-    if (frame.phase !== "recovery" && !replaySaved) return terminalCanonicalProjection(frame.threadId, record);
+    if (frame.phase !== "recovery") return terminalCanonicalProjection(frame.threadId, record);
     if (frame.phase === "recovery" && frame.loss === "runtime-restarted") {
       useApprovalStore.getState().clearThread(frame.threadId);
       const cleared = discardLostProgress(record);

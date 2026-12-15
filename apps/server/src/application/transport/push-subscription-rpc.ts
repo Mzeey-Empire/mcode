@@ -45,13 +45,21 @@ const pushSubscriptionHandlers: PushSubscriptionHandlerMap = {
   },
 };
 
+function recoverReplay(deps: PushSubscriptionRouterDeps, threadId: string): CanonicalAgentProgressRecovery | undefined {
+  const engine = deps.replay?.engine;
+  const replay = engine?.generationForThread(threadId);
+  if (!replay || !engine) return undefined;
+  const through = engine.positionForThread(threadId);
+  return { phase: "recovery", threadId, replay, epoch: `replay:${replay.fixtureId}:${replay.generation}`,
+    acceptedThrough: through, savedThrough: through,
+    durable: deps.canonicalSink.recoverThread(threadId, { conversationRevision: Number.MAX_SAFE_INTEGER, rosterRevision: 0 }),
+    retained: [], loss: "none" };
+}
+
 function recoverSubscriptions(deps: PushSubscriptionRouterDeps, params: SetThreadSubscriptionsInput): CanonicalAgentProgressRecovery[] {
   return params.threadIds.map((threadId) => {
-    const replay = deps.replay?.engine.generationForThread(threadId);
-    if (replay) return { phase: "recovery", threadId, replay, epoch: `replay:${replay.fixtureId}:${replay.generation}`,
-      acceptedThrough: 0, savedThrough: 0,
-      durable: deps.canonicalSink.recoverThread(threadId, { conversationRevision: Number.MAX_SAFE_INTEGER, rosterRevision: 0 }),
-      retained: [], loss: "none" };
+    const replay = recoverReplay(deps, threadId);
+    if (replay) return replay;
     const revision = params.revisions?.[threadId] ?? { conversationRevision: 0, rosterRevision: 0 };
     if (deps.canonicalProgress) return deps.canonicalProgress.recover(threadId, revision, params.progressCursors?.[threadId]);
     return { phase: "recovery", threadId, epoch: `durable:${threadId}`, acceptedThrough: 0, savedThrough: 0,

@@ -80,6 +80,11 @@ export class ReplayEngine {
     return undefined;
   }
 
+  /** Replay has no unsaved suffix: both recovery cursors share this committed position. */
+  positionForThread(threadId: string): number {
+    return this.scratch.positionForThread(threadId);
+  }
+
   /** Ordinary mutations cannot start providers or alter a replay-owned scratch thread. */
   assertMutable(threadId: string): void {
     if (this.scratch.owns(threadId)) throw new Error("Replay threads are read-only");
@@ -119,7 +124,9 @@ export class ReplayEngine {
       const settledAt = this.clock.now();
       const generation = playback.status.generation;
       try {
-        this.settle(playback, settledAt);
+        if (command.type === "play" || command.type === "setSpeed" || command.type === "setLoop" || command.type === "clearLoop") {
+          this.settle(playback, settledAt);
+        }
         this.execute(playback, command);
         playback.status.error = null;
       } catch {
@@ -242,7 +249,8 @@ export class ReplayEngine {
     if (!playback.status.playing) return;
     const epoch = playback.timerEpoch;
     const generation = playback.status.generation;
-    const next = playback.fixture.events[playback.status.cursor]?.atMs ?? playback.status.durationMs;
+    const nextEvent = playback.fixture.events[playback.status.cursor]?.atMs ?? playback.status.durationMs;
+    const next = Math.min(nextEvent, this.scratch.nextLiveAt(playback.fixture, playback.status.cursor) ?? nextEvent);
     const boundary = playback.status.loop?.b.offsetMs ?? playback.status.durationMs;
     const delay = Math.max(1, Math.min(50, (Math.min(next, boundary) - playback.status.offsetMs) / playback.status.speed));
     playback.cancel = this.clock.schedule(() => {

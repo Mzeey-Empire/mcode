@@ -32,7 +32,7 @@ const status: ReplayStatus = {
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-it("renders saved playback narration without a seek, including after replacing the generation", async () => {
+it("renders replay publications without a seek, including after replacing the generation", async () => {
   resetThreadStoreForTests({ currentThreadId: "root" });
   useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
   const client = createReplayClient(async () => [status]);
@@ -66,8 +66,12 @@ it("renders saved playback narration without a seek, including after replacing t
         } } },
       } });
       const deliver = (events: CanonicalAgentEventEnvelope[]) => act(() => {
-        useThreadStore.getState().handleCanonicalProgress({ phase: "saved", threadId: "root", epoch, through: 0,
-          replay: { fixtureId: "fixture", generation }, revision: { conversationRevision: revision, rosterRevision: 0 }, events });
+        const positioned = events.map((event, index) => ({ ...event, progressPosition: { epoch, sequence: index + 1 } }));
+        useThreadStore.getState().handleCanonicalProgress({ phase: "accepted", threadId: "root", epoch,
+          from: 0, through: positioned.length, replay: { fixtureId: "fixture", generation },
+          events: positioned.map(({ durableRevision: _revision, rosterRevision: _roster, ...accepted }) => accepted) });
+        useThreadStore.getState().handleCanonicalProgress({ phase: "saved", threadId: "root", epoch, through: positioned.length,
+          replay: { fixtureId: "fixture", generation }, revision: { conversationRevision: revision, rosterRevision: 0 }, events: positioned });
       });
       const initial = [
         event({ type: "thread.recorded", thread: { id: "root", workspaceId: "project", rootThreadId: "root",
@@ -85,7 +89,9 @@ it("renders saved playback narration without a seek, including after replacing t
         acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none", durable: { mode: "snapshot", threadId: "root",
           snapshot: { revision: { conversationRevision: revision, rosterRevision: 0 }, state: reduced.state } } }));
       await waitFor(() => expect(screen.getByRole("list", { name: "Replay rows" })).toHaveTextContent("Inspecting files"));
-      deliver([event(narration("Inspecting files and dependencies"))]);
+      deliver([event(narration("Inspecting files and dependencies")), event({ type: "publication.recorded", publicationId: "1",
+        event: { type: "textDelta", threadId: "root", turnExecutionId: executionId,
+          delta: " and dependencies", isFinalResponse: false } })]);
       await waitFor(() => expect(screen.getByRole("listitem")).toHaveTextContent(/^Inspecting files and dependencies$/));
     }
   } finally {

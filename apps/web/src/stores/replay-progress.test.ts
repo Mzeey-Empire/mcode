@@ -1,0 +1,75 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AcceptedCanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import type { CanonicalAgentProgressFrame } from "@mcode/contracts/models/canonical-agent-progress";
+import { useThreadStore } from "./threadStore";
+import { getTestThreadStreaming, resetThreadStoreForTests, seedThreadRecord } from "./thread-store-test-utils";
+import { clearRecordCache } from "@/features/conversation/hydration/record-cache";
+import { mockTransport } from "../__tests__/mocks/transport";
+
+vi.mock("@/transport", async () => ({ ...(await vi.importActual("@/transport")), getTransport: () => mockTransport }));
+
+const THREAD = "replay-progress-thread";
+const EXECUTION = "00000000-0000-4000-8000-000000000001";
+const EPOCH = "replay:synthetic:1";
+const NOW = "2000-01-01T00:00:00.000Z";
+const ITEM = `assistant-text:${"a".repeat(64)}`;
+const replay = { fixtureId: "synthetic", generation: 1 };
+
+function envelope(sequence: number, payload: AcceptedCanonicalAgentEventEnvelope["payload"]): AcceptedCanonicalAgentEventEnvelope {
+  return { eventId: `event-${sequence}`, routing: { threadId: THREAD, turnId: "turn", executionId: EXECUTION, itemId: ITEM },
+    sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: sequence, serverTimestamps: { acceptedAt: NOW },
+    progressPosition: { epoch: EPOCH, sequence }, payload };
+}
+
+function accept(events: AcceptedCanonicalAgentEventEnvelope[]): void {
+  const frame: CanonicalAgentProgressFrame = { phase: "accepted", threadId: THREAD, epoch: EPOCH, replay,
+    from: (events[0]?.progressPosition.sequence ?? 1) - 1, through: events.at(-1)?.progressPosition.sequence ?? 0, events };
+  useThreadStore.getState().handleCanonicalProgress(frame);
+}
+
+describe("replay progress uses live turn delivery", () => {
+  beforeEach(() => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      queueMicrotask(() => callback(0));
+      return 1;
+    });
+    clearRecordCache();
+    resetThreadStoreForTests({ currentThreadId: THREAD });
+    useThreadStore.setState({ records: seedThreadRecord(THREAD, { runtimePhase: "idle" }) });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("dispatches replay turn and tool publications and exits running on its ending", () => {
+    accept([envelope(1, { type: "publication.recorded", publicationId: "1", event: {
+      type: "turnStarted", threadId: THREAD, turnExecutionId: EXECUTION,
+    } }), envelope(2, { type: "publication.recorded", publicationId: "2", event: {
+      type: "toolUse", threadId: THREAD, turnExecutionId: EXECUTION, toolCallId: "call", toolName: "Read", toolInput: {},
+    } })]);
+    expect(useThreadStore.getState().records.get(THREAD)?.runtimePhase).toBe("running");
+    expect(useThreadStore.getState().records.get(THREAD)?.toolCalls.map((tool) => tool.id)).toEqual(["call"]);
+    accept([envelope(3, { type: "publication.recorded", publicationId: "3", event: {
+      type: "ended", threadId: THREAD, turnExecutionId: EXECUTION, reason: "completed", outcome: "completed",
+    } })]);
+    expect(useThreadStore.getState().records.get(THREAD)?.runtimePhase).toBe("completed");
+  });
+
+  it("keeps the live suffix once when its replay text checkpoint is saved", async () => {
+    accept([envelope(1, { type: "publication.recorded", publicationId: "1", event: {
+      type: "turnStarted", threadId: THREAD, turnExecutionId: EXECUTION,
+    } })]);
+    const checkpoint = envelope(2, { type: "item.recorded", item: { id: ITEM, threadId: THREAD, turnId: "turn", kind: "message",
+      providerIdentities: [], payload: { projection: "assistantText", content: "Hello", isStreaming: true }, createdAt: NOW, updatedAt: NOW } });
+    useThreadStore.getState().handleCanonicalProgress({ phase: "live", threadId: THREAD, epoch: EPOCH, replay,
+      after: 1, liveSequence: 1, events: [{ type: "textDelta", threadId: THREAD, turnExecutionId: EXECUTION, textItemId: ITEM, delta: "Hello", isFinalResponse: true }] });
+    accept([checkpoint]);
+    useThreadStore.getState().handleCanonicalProgress({ phase: "live", threadId: THREAD, epoch: EPOCH, replay,
+      after: 2, liveSequence: 2, events: [{ type: "textDelta", threadId: THREAD, turnExecutionId: EXECUTION, textItemId: ITEM, delta: " world", isFinalResponse: true }] });
+    useThreadStore.getState().handleCanonicalProgress({ phase: "saved", threadId: THREAD, epoch: EPOCH, replay, through: 2,
+      revision: { conversationRevision: 2, rosterRevision: 0 }, events: [envelope(1, { type: "publication.recorded", publicationId: "1",
+        event: { type: "turnStarted", threadId: THREAD, turnExecutionId: EXECUTION } }), checkpoint].map((event) => ({ ...event, durableRevision: event.acceptedSequence })) });
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+    expect(getTestThreadStreaming(THREAD)).toBe("Hello world");
+    expect(useThreadStore.getState().records.get(THREAD)?.canonicalAgent.recoveryRequired).toBe(false);
+  });
+});
