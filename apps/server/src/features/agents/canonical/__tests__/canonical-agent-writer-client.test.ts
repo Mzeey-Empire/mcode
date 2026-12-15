@@ -983,6 +983,7 @@ describe("canonical SQLite writer", () => {
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_agent_events").get()).toEqual({ count: 3 });
   });
 
+  // These replay cases each start three real workers, as do the bounded worker-restart tests below.
   it("replays a classification after its reset committed but the reply was lost", async () => {
     writer = new CanonicalAgentWriterClient(dbPath);
     await writer.commit("classification-start", {
@@ -1005,7 +1006,7 @@ describe("canonical SQLite writer", () => {
       .get(EXECUTION_ID)).toEqual({ count: 0 });
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_agent_items WHERE id = ?")
       .get("toolCall:writer-recovery-tool")).toEqual({ count: 1 });
-  });
+  }, 30_000);
 
   it("replays a recovery discard after its reply was lost", async () => {
     writer = new CanonicalAgentWriterClient(dbPath);
@@ -1026,7 +1027,7 @@ describe("canonical SQLite writer", () => {
     expect(created).toBe(2);
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_agent_items WHERE id = ?")
       .get("toolCall:writer-recovery-tool")).toEqual({ count: 0 });
-  });
+  }, 30_000);
 
   // Waits on four writer-worker starts in a row, each 0.2 to 1.6 s, which overran 5 s on loaded CI
   // runners. The six other worker-heavy tests in this file carry the same limit.
@@ -1414,7 +1415,7 @@ describe("canonical SQLite writer", () => {
     expect(writer.pendingAcknowledgementCount).toBe(0);
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_writer_operation_receipts").get()).toEqual({ count: 0 });
     expect(db.prepare("SELECT event_id FROM canonical_agent_events").all()).toEqual(before);
-  });
+  }, 30_000);
 
   it("retries failed acknowledgements on close", async () => {
     writer = new CanonicalAgentWriterClient(dbPath);
