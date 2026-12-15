@@ -433,8 +433,10 @@ export type ChatVirtualItem =
       messageId: string;
       steps: number;
       subagents: number;
-      /** Tool-free provider continuations still show their elapsed work. */
+      /** Elapsed work of a tool-free provider continuation, shown by the header variant. */
       durationMs?: number;
+      /** Set on the header variant, which sits above the answer; absent on the closing step counts. */
+      header?: true;
     }
   | {
       key: string;
@@ -624,12 +626,19 @@ function workFoldItem(message: Message, input: StableItemInput, summary: TurnSum
   };
 }
 
-function turnMetaLineItem(message: Message, summary: TurnSummary, input: StableItemInput, folded: boolean): ChatVirtualItem | undefined {
+/** The step and sub-agent counts that close a worked turn. */
+function turnMetaLineItem(message: Message, summary: TurnSummary): ChatVirtualItem | undefined {
   const { steps, subagents } = summary.counts;
-  // A tool-free continuation has no other place to show its time, unless its thoughts fold under "Worked for".
-  const durationMs = input.providerContinuationMessageIds?.has(message.id) && steps === 0 && !folded ? summary.durationMs : null;
-  return steps > 0 || subagents > 0 || durationMs !== null
-    ? { key: `turn-meta-line:${message.id}`, type: "turn-meta-line", messageId: message.id, steps, subagents, ...(durationMs !== null ? { durationMs } : {}) }
+  return steps > 0 || subagents > 0
+    ? { key: `turn-meta-line:${message.id}`, type: "turn-meta-line", messageId: message.id, steps, subagents }
+    : undefined;
+}
+
+/** A tool-free continuation has no fold to carry its time, so its time opens the turn in the fold's place. */
+function continuationTimeHeaderItem(message: Message, summary: TurnSummary, input: StableItemInput): ChatVirtualItem | undefined {
+  const { durationMs } = summary;
+  return input.providerContinuationMessageIds?.has(message.id) && summary.counts.steps === 0 && durationMs !== null
+    ? { key: `turn-meta-line:${message.id}`, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, durationMs, header: true }
     : undefined;
 }
 
@@ -663,13 +672,33 @@ function fileEvidenceNoticeItem(message: Message, ending: TurnEnding | undefined
     : undefined;
 }
 
+/**
+ * One settled response in reading order. Every row of a turn is placed here, so no later step has to
+ * move one: what opens the turn, what happened during it, the answer, then what closes it.
+ */
+interface TurnRows {
+  /** The work fold, or a tool-free continuation's time line, above everything else of the turn. */
+  header?: ChatVirtualItem;
+  /** Notices that happened during the turn and have no fold to sit in. */
+  notices: readonly ChatVirtualItem[];
+  visuals: readonly ChatVirtualItem[];
+  answer: ChatVirtualItem;
+  /** Step counts, still-running work, changes, end notice and file evidence. */
+  footer: ReadonlyArray<ChatVirtualItem | undefined>;
+}
+
+function flattenTurnRows(rows: TurnRows): ChatVirtualItem[] {
+  return definedItems([rows.header, ...rows.notices, ...rows.visuals, rows.answer, ...rows.footer]);
+}
+
 /** The work fold above an answer, or, when the turn has none, its notices as their own rows. */
-function turnWorkItems(message: Message, input: StableItemInput, summary: TurnSummary | undefined, ending: TurnEnding | undefined): ChatVirtualItem[] {
+function turnHeaderRows(message: Message, input: StableItemInput, summary: TurnSummary | undefined, ending: TurnEnding | undefined): Pick<TurnRows, "header" | "notices"> {
   const notices = input.turnNoticesByResponseId?.[message.id] ?? EMPTY_NOTICE_MESSAGES;
   // A turn the provider never started has no work to fold, whatever the records hold.
   const fold = summary && ending?.view.foldLabel !== null ? workFoldItem(message, input, summary, notices) : undefined;
+  if (fold) return { header: fold, notices: [] };
   // Without a fold there are no rows for the notices to sit among.
-  return fold ? [fold] : notices.map((notice) => messageVirtualItem(notice, input));
+  return { header: summary && continuationTimeHeaderItem(message, summary, input), notices: notices.map((notice) => messageVirtualItem(notice, input)) };
 }
 
 function stableItemsForMessage(message: Message, input: StableItemInput): ChatVirtualItem[] {
@@ -680,19 +709,19 @@ function stableItemsForMessage(message: Message, input: StableItemInput): ChatVi
   const currentTurnMember = belongsToCurrentTurn(message, input);
   const settled = !(currentTurnMember && isAgentDisplayActive(input.currentAgentDisplayState));
   const summary = headerSummary(message, input, settled);
-  const workItems = turnWorkItems(message, input, summary, ending);
-  const visualItems = (input.turnVisualsByResponseId?.[message.id] ?? EMPTY_NOTICE_MESSAGES).map((visual) => messageVirtualItem(visual, input));
   const changes = turnChangesItem(message, input);
-  return definedItems([
-    ...workItems,
-    ...visualItems,
-    messageVirtualItem(message, input),
-    summary && turnMetaLineItem(message, summary, input, workItems.some((item) => item.type === "work-fold")),
-    stillRunningItem(message, input, settled),
-    changes,
-    turnEndNoticeItem(message, ending),
-    fileEvidenceNoticeItem(message, ending, input, changes !== undefined),
-  ]);
+  return flattenTurnRows({
+    ...turnHeaderRows(message, input, summary, ending),
+    visuals: (input.turnVisualsByResponseId?.[message.id] ?? EMPTY_NOTICE_MESSAGES).map((visual) => messageVirtualItem(visual, input)),
+    answer: messageVirtualItem(message, input),
+    footer: [
+      summary && turnMetaLineItem(message, summary),
+      stillRunningItem(message, input, settled),
+      changes,
+      turnEndNoticeItem(message, ending),
+      fileEvidenceNoticeItem(message, ending, input, changes !== undefined),
+    ],
+  });
 }
 
 function headerSummary(message: Message, input: StableItemInput, settled: boolean): TurnSummary | undefined {
@@ -879,7 +908,7 @@ function sameLiveWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): bo
 }
 
 function sameTurnMetaLineItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs;
+  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs && left.header === right.header;
 }
 
 function sameStillRunningItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
@@ -1029,6 +1058,12 @@ function isNarrativeHeadItem(item: ChatVirtualItem): boolean {
   return item.type === "message" && item.message.role === "assistant" && isAgentDisplayActive(item.agentDisplayState);
 }
 
+/** Rows that close a settled response, which the live status goes below. */
+function isTurnFooterItem(item: ChatVirtualItem | undefined, messageId: string): boolean {
+  return (item?.type === "turn-meta-line" || item?.type === "still-running" || item?.type === "turn-changes" || item?.type === "turn-end-notice")
+    && item.messageId === messageId;
+}
+
 function spliceNarrativeItems(stableItems: readonly ChatVirtualItem[], volatileItems: readonly ChatVirtualItem[], assistantIndex: number): ChatVirtualItem[] | undefined {
   const assistantItem = stableItems[assistantIndex];
   const replyStart = replyStartIndex(stableItems, assistantIndex);
@@ -1036,13 +1071,17 @@ function spliceNarrativeItems(stableItems: readonly ChatVirtualItem[], volatileI
   const headItems = volatileItems.filter(isNarrativeHeadItem);
   const indicatorItems = volatileItems.filter((item) => item.type === "narrative-indicator");
   const tailItems = volatileItems.filter((item) => !isNarrativeHeadItem(item) && item.type !== "narrative-indicator");
+  // A status under the answer but above its meta line would sit inside the turn it reports on, above its hairline.
+  let footerEnd = assistantIndex + 1;
+  while (assistantItem.type === "message" && isTurnFooterItem(stableItems[footerEnd], assistantItem.message.id)) footerEnd += 1;
   return [
     ...stableItems.slice(0, replyStart),
     ...headItems,
     ...stableItems.slice(replyStart, assistantIndex),
     assistantItem,
+    ...stableItems.slice(assistantIndex + 1, footerEnd),
     ...indicatorItems,
-    ...stableItems.slice(assistantIndex + 1),
+    ...stableItems.slice(footerEnd),
     ...tailItems,
   ];
 }

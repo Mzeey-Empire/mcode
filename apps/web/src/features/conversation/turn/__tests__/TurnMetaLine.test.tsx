@@ -16,9 +16,13 @@ describe("turnMetaLabel", () => {
 });
 
 describe("TurnMetaLine", () => {
-  it("shows the duration and zero steps for a tool-free continuation", () => {
+  it("shows only the duration for a tool-free continuation, never a zero step count", () => {
     const { getByTestId } = render(<TurnMetaLine steps={0} subagents={0} durationMs={3_000} />);
-    expect(getByTestId("turn-meta-line").textContent).toBe("Worked for 3s · 0 steps");
+    expect(getByTestId("turn-meta-line").textContent).toBe("Worked for 3s");
+  });
+  it("keeps counts out of the header variant", () => {
+    const { getByTestId } = render(<TurnMetaLine steps={3} subagents={1} durationMs={3_000} header />);
+    expect(getByTestId("turn-meta-line").textContent).toBe("Worked for 3s");
   });
   it("shows only the counts", () => {
     const { getByTestId } = render(<TurnMetaLine steps={4} subagents={1} />);

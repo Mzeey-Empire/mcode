@@ -426,6 +426,8 @@ const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
 
 function transcriptRowPadding(item: MessageListItem): string | undefined {
   if (item.type === "narrative-row") return narrativeRowMargin(item.index);
+  // Above its answer, a continuation's time takes a work fold's lead-in instead of the closing line's trailing space.
+  if (item.type === "turn-meta-line" && item.header) return "pt-2 pb-1";
   if (item.type === "tool-row") return undefined;
   return ROW_PADDING_BY_TYPE[item.type] ?? "py-2";
 }

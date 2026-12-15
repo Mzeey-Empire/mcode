@@ -1,5 +1,5 @@
 import { createMockMessage } from "@mcode/contracts/testing";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentTurn } from "@mcode/contracts/compat/agent-model";
 import type { Message } from "@mcode/contracts/models/message";
@@ -14,6 +14,7 @@ import { useMessageListItems } from "../useMessageListItems";
 import { buildStableItems, type PersistedNarrativeRecordsByMessage } from "../virtual-items";
 import { entry, seed } from "../../narrative/__tests__/subagent-fixtures";
 import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
+import { TranscriptItemRenderer } from "../timeline/TranscriptItemRenderer";
 
 const THREAD = "lifecycle-thread";
 const EXECUTION = "current-execution";
@@ -133,12 +134,13 @@ describe("one lifecycle for the current turn", () => {
     act(() => seed([]));
   });
 
-  it("closes a tool-free provider continuation with its wall time and zero steps", () => {
+  it("opens a tool-free provider continuation with its note as a tool row, then its wall time, then the answer", () => {
     const record = createEmptyThreadRecord();
     const saved = { ...answer("continuation-answer", EXECUTION), outcome: "completed" as const };
     const notice = createMockMessage({ id: "continuation-notice", thread_id: THREAD, role: "user",
-      content: "Claude continued after a background task finished", systemNotice: { kind: "provider-turn", presentation: "timeline" } });
-    record.messages = [saved];
+      content: "Claude continued after a background task finished", sequence: 0, timestamp: NOW,
+      systemNotice: { kind: "provider-turn", presentation: "timeline" } });
+    record.messages = [notice, saved];
     record.canonicalAgent.state.turns["canonical-turn"] = {
       ...canonicalTurn("Completed", { kind: "user" }), executionId: EXECUTION,
       endedAt: "2026-01-01T00:00:03Z", updatedAt: "2026-01-01T00:00:03Z",
@@ -148,9 +150,22 @@ describe("one lifecycle for the current turn", () => {
       payload: { projection: "message", message }, providerIdentities: [], createdAt: NOW, updatedAt: NOW,
     };
     resetThreadStoreForTests({ records: new Map([[THREAD, record]]) });
+    useThreadStore.setState({ loadNarrativeForMessage: async () => undefined });
     const { result } = renderHook(useLifecycle);
-    expect(result.current.items.filter((item) => item.type === "turn-meta-line"))
-      .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: "continuation-answer", steps: 0, subagents: 0, durationMs: 3_000 }]);
+    expect(timelineOrder(result.current.items)).toEqual([
+      "message:continuation-notice",
+      "turn-meta-line:continuation-answer",
+      "message:continuation-answer",
+    ]);
+    const rows = result.current.items.flatMap((item) => item.type === "message" || item.type === "turn-meta-line" ? [item] : []);
+    const view = render(<>{rows.map((item) => <TranscriptItemRenderer key={item.key} item={item}
+      currentTurnMessageIdByThread={{}} threadId={THREAD} showParentAgentProvenance={false} />)}</>);
+    const text = view.container.textContent ?? "";
+    const positions = ["Claude continued after a background task finished", "Worked for 3s", "Saved answer"].map((part) => text.indexOf(part));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((left, right) => left - right));
+    expect(view.queryByRole("note")).toBeNull();
+    expect(text).not.toMatch(/\bsteps?\b/);
   });
 
   it("shows a thought-only continuation's wall time once without a fold", () => {
@@ -162,7 +177,8 @@ describe("one lifecycle for the current turn", () => {
     const rows = buildStableItems([saved], undefined, undefined, undefined, records, summaries, undefined, undefined, undefined,
       undefined, undefined, new Set([saved.id]));
     expect(rows.filter((row) => row.type === "work-fold" || row.type === "turn-meta-line"))
-      .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: saved.id, steps: 0, subagents: 0, durationMs: 1_000 }]);
+      .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: saved.id, steps: 0, subagents: 0, durationMs: 1_000, header: true }]);
+    expect(rows.map((row) => row.type)).toEqual(["turn-meta-line", "message"]);
   });
 
   it.each<TurnRuntimePhase>(["running", "finalizing"])("keeps %s active despite a stale saved outcome", (phase) => {

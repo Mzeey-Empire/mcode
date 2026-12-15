@@ -8,18 +8,21 @@ export interface TurnMetaLineProps {
   subagents: number;
   /** Elapsed work for a provider continuation with no tool steps. */
   durationMs?: number;
+  /** The variant above the answer: it carries a tool-free continuation's time, never counts. */
+  header?: boolean;
 }
 
-/** Formats "7 steps · 1 sub-agent", omitting zero counts. */
-export function turnMetaLabel({ steps, subagents, durationMs }: TurnMetaLineProps): string {
+/** Formats "7 steps · 1 sub-agent", omitting zero counts, or "Worked for 3s" for the header variant. */
+export function turnMetaLabel({ steps, subagents, durationMs, header }: TurnMetaLineProps): string {
   const labels: string[] = [];
   if (durationMs !== undefined) labels.push(workFoldLabel("completed", durationMs));
-  if (steps > 0 || durationMs !== undefined) labels.push(`${steps} ${steps === 1 ? "step" : "steps"}`);
+  if (header) return labels.join(" · ");
+  if (steps > 0) labels.push(`${steps} ${steps === 1 ? "step" : "steps"}`);
   if (subagents > 0) labels.push(`${subagents} ${subagents === 1 ? "sub-agent" : "sub-agents"}`);
   return labels.join(" · ");
 }
 
-/** Closes a settled turn with its counts, plus elapsed work for a tool-free continuation. */
+/** Closes a worked turn with its counts, or, as the header variant, opens a tool-free continuation with its time. */
 export function TurnMetaLine(props: TurnMetaLineProps) {
   const label = turnMetaLabel(props);
   if (!label) return null;
