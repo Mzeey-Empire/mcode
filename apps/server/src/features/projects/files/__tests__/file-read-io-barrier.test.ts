@@ -37,10 +37,6 @@ function isUnder(root: string, path: string): boolean {
   return path === root || path.startsWith(root + NodePath.sep);
 }
 
-/**
- * Holds one promise-based filesystem call for a directory until released, the way a stalled
- * network mount or a slow disk would. Calls for other directories run untouched.
- */
 function holdIo(api: HeldApi, heldRoot: string) {
   const original = NodeFS.promises[api] as (...args: unknown[]) => Promise<unknown>;
   const gate = deferred();
@@ -136,7 +132,6 @@ afterEach(async () => {
   NodeFS.rmSync(temp, { recursive: true, force: true });
 });
 
-/** Everything an unrelated Thread does while another Thread's file work is stuck on the disk. */
 async function otherThreadStaysResponsive(): Promise<void> {
   await expect(within(routeFileRpc("file.read", { workspaceId: "workspace-1", relativePath: "b.txt", threadId: "thread-b" }, { fileService: service }), "unrelated read stalled"))
     .resolves.toMatchObject({ kind: "text", path: "b.txt", content: "bravo" });
