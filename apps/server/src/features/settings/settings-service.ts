@@ -256,10 +256,7 @@ class SettingsState {
   private debounceTimer: (() => void) | null = null;
   private disposed = false;
 
-  /**
-   * Text of the settings file when this owner last read or replaced it; null when it found none.
-   * A watcher event whose file still holds this text is this owner's own write, not a replacement.
-   */
+  /** Text of the settings file when this owner last read or wrote it; null when it found none. */
   private persistedText: string | null = null;
 
   /** Settings the owner last committed: the persisted document, or defaults when the file is missing or unusable. */
@@ -288,7 +285,15 @@ class SettingsState {
    */
   load(): Promise<void> {
     return this.serialize(async () => {
-      this.snapshot = await this.settingsFromText(await this.readSettingsText());
+      const read = await this.readSettingsFile();
+      if (read.ok) {
+        this.snapshot = await this.adoptSettingsText(read.text);
+      } else {
+        // An unreadable file must stay untouched until it is repaired or reset.
+        this.persistedText = null;
+        this.blockTerminalMigration("malformed");
+        this.snapshot = getSettingsDefaults();
+      }
       await this.startWatching();
     });
   }
@@ -426,24 +431,25 @@ class SettingsState {
     }
   }
 
-  private async readSettingsText(): Promise<string | null> {
+  /** Reads the settings file; `text` is null when the file does not exist. */
+  private async readSettingsFile(): Promise<
+    { readonly ok: true; readonly text: string | null } | { readonly ok: false; readonly error: unknown }
+  > {
     try {
-      this.persistedText = await this.fs.readFile(this.filePath, "utf-8");
+      return { ok: true, text: await this.fs.readFile(this.filePath, "utf-8") };
     } catch (error) {
-      this.persistedText = null;
-      // A missing file means first run; an unreadable one must stay untouched.
-      if (errorCode(error) === "ENOENT") {
-        this.terminalMigrationStatus = { status: "current" };
-        this.clearBlockedTerminalRecovery();
-      } else {
-        this.blockTerminalMigration("malformed");
-      }
+      return errorCode(error) === "ENOENT" ? { ok: true, text: null } : { ok: false, error };
     }
-    return this.persistedText;
   }
 
-  private async settingsFromText(raw: string | null): Promise<Settings> {
-    if (raw === null) return getSettingsDefaults();
+  /** Validates and migrates `raw` as the file's current text; a missing file (null) means first run. */
+  private async adoptSettingsText(raw: string | null): Promise<Settings> {
+    this.persistedText = raw;
+    if (raw === null) {
+      this.terminalMigrationStatus = { status: "current" };
+      this.clearBlockedTerminalRecovery();
+      return getSettingsDefaults();
+    }
     if (Buffer.byteLength(raw, "utf8") > SETTINGS_MAX_BYTES) {
       this.blockTerminalMigration("malformed");
       return getSettingsDefaults();
@@ -655,6 +661,8 @@ class SettingsState {
   private async startWatching(): Promise<void> {
     if (this.disposed) return;
     const watchTarget = await this.fileExists() ? this.filePath : NodePath.dirname(this.filePath);
+    // dispose() may have run during the probe; a watcher created now would never be closed.
+    if (this.disposed) return;
     // Loading can arm the watcher from inside a migration write; never leave a second one running.
     this.stopWatching();
 
@@ -708,11 +716,17 @@ class SettingsState {
       return;
     }
 
-    const previousText = this.persistedText;
-    const raw = await this.readSettingsText();
-    // The reload runs after any queued write, so an unchanged text is that write landing, not a replacement.
-    if (raw === null || raw !== previousText) {
-      const settings = await this.settingsFromText(raw);
+    const read = await this.readSettingsFile();
+    if (!read.ok) {
+      // Editors and scanners briefly hold the file on Windows; keep the committed settings
+      // rather than falling back to defaults, and let the next file event reload.
+      logger.warn("Failed to read the settings file after an external change, keeping the current settings", {
+        code: errorCode(read.error),
+        error: read.error instanceof Error ? read.error.message : String(read.error),
+      });
+    } else if (read.text === null || read.text !== this.persistedText) {
+      // The snapshot already reflects persistedText, so only different text is adopted and published.
+      const settings = await this.adoptSettingsText(read.text);
       this.snapshot = settings;
       this.publish(settings);
     }

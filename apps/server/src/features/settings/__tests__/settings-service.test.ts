@@ -9,6 +9,23 @@ vi.mock("../../../application/transport/push.js", () => ({
   broadcast: vi.fn(),
 }));
 
+const openWatchers = vi.hoisted(() => new Set<unknown>());
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const watch = ((...args: Parameters<typeof actual.watch>) => {
+    const watcher = actual.watch(...args);
+    openWatchers.add(watcher);
+    const close = watcher.close.bind(watcher);
+    watcher.close = () => {
+      openWatchers.delete(watcher);
+      close();
+    };
+    return watcher;
+  }) as typeof actual.watch;
+  return { ...actual, watch, default: { ...actual, watch } };
+});
+
 import { SettingsService, SettingsWriteBlockedError, type SettingsFileSystem } from "../settings-service.js";
 import { broadcast } from "../../../application/transport/push.js";
 
@@ -179,6 +196,31 @@ describe("SettingsService defaults", () => {
     expect(NodeFS.readFileSync(settingsPath, "utf-8")).toBe(raw);
   });
 
+  it("leaves no watcher running when disposed while load probes the settings file", async () => {
+    writeSettingsFile(getDefaultSettings());
+    const probing = deferred();
+    const released = deferred();
+    const service = new SettingsService({
+      fileSystem: {
+        ...realFileSystem(),
+        async stat(path) {
+          probing.resolve();
+          await released.promise;
+          return NodeFSPromises.stat(path);
+        },
+      },
+    });
+    const loading = service.load();
+    await probing.promise;
+    const watchersBefore = openWatchers.size;
+
+    service.dispose();
+    released.resolve();
+    await loading;
+
+    expect(openWatchers.size).toBe(watchersBefore);
+  });
+
   it("refuses to read before load finishes", () => {
     const service = new SettingsService();
     services.push(service);
@@ -330,6 +372,35 @@ describe("SettingsService external replacement", () => {
     expect(published.map((settings) => settings.appearance.theme)).toEqual(["dark"]);
 
     await service.update({ agent: { defaults: { mode: "plan" } } });
+    expect(readSettingsFile()).toMatchObject({ appearance: { theme: "dark" }, agent: { defaults: { mode: "plan" } } });
+  }, 10_000);
+
+  it("keeps the current settings and accepts updates when a reload read fails transiently", async () => {
+    writeSettingsFile({ ...getDefaultSettings(), appearance: { theme: "dark" } });
+    const readFailed = deferred();
+    let failNextRead = false;
+    const service = await loaded({
+      ...realFileSystem(),
+      async readFile(path, encoding) {
+        if (failNextRead) {
+          failNextRead = false;
+          readFailed.resolve();
+          throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+        }
+        return NodeFSPromises.readFile(path, encoding);
+      },
+    });
+    const published: Settings[] = [];
+    service.on("change", (next) => published.push(next));
+
+    failNextRead = true;
+    replaceSettingsFile({ ...getDefaultSettings(), appearance: { theme: "light" } });
+    await readFailed.promise;
+    const updated = await service.update({ agent: { defaults: { mode: "plan" } } });
+
+    expect(service.getTerminalMigrationStatus()).toEqual({ status: "current" });
+    expect(updated.appearance.theme).toBe("dark");
+    expect(published).toEqual([updated]);
     expect(readSettingsFile()).toMatchObject({ appearance: { theme: "dark" }, agent: { defaults: { mode: "plan" } } });
   }, 10_000);
 });
