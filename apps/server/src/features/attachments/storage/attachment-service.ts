@@ -10,7 +10,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
-import { getMcodeDir } from "@mcode/shared";
+import { getMcodeDir, logger } from "@mcode/shared";
 import { DraftImageMissingError } from "./draft-image-missing-error.js";
 import { AttachmentStorageError, attachmentFileOperation, attachmentOperation, runAttachmentEffect } from "./attachment-effects.js";
 import type { AttachmentMeta, StoredAttachment } from "@mcode/contracts/models/attachment";
@@ -31,6 +31,13 @@ export { DraftImageMissingError };
 
 function isMissingFile(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+function attachmentExistsEffect(path: string) {
+  return attachmentFileOperation(() => NodeFSPromises.access(path)).pipe(
+    Effect.as(true),
+    Effect.catchIf((error) => isMissingFile(error.cause), () => Effect.succeed(false)),
+  );
 }
 
 function isMcodeTempFile(sourcePath: string): boolean {
@@ -175,15 +182,17 @@ export class AttachmentService {
             if (!service.draftLeases.has(`${threadId}/${stagingId}`)) throw new Error("Draft image must be leased before reading");
           });
           const attachment = yield* service.readDraftImageEffect(threadId, stagingId);
-          const { destination, existed } = yield* attachmentOperation(() => {
-            const destination = resolveStoredAttachmentPath(NodePath.join(getAttachmentsDir(), threadId), stagingId, attachment.mimeType);
-            return { destination, existed: NodeFS.existsSync(destination) };
-          });
+          const destination = yield* attachmentOperation(() =>
+            resolveStoredAttachmentPath(NodePath.join(getAttachmentsDir(), threadId), stagingId, attachment.mimeType));
+          const existed = yield* attachmentExistsEffect(destination);
           if (!existed) created.push(destination);
-          const result = yield* service.persistEffect(threadId, [attachment]).pipe(Effect.mapError((error) => {
-            if (!NodeFS.existsSync(attachment.sourcePath)) return new AttachmentStorageError({ cause: new DraftImageMissingError(stagingId) });
-            return error;
-          }));
+          const result = yield* service.persistEffect(threadId, [attachment]).pipe(Effect.catch((error) =>
+            Effect.gen(function* () {
+              const exists = yield* attachmentExistsEffect(attachment.sourcePath);
+              if (!exists) return yield* Effect.fail(new AttachmentStorageError({ cause: new DraftImageMissingError(stagingId) }));
+              return yield* Effect.fail(error);
+            }),
+          ));
           stored.push(...result.stored);
           persisted.push(...result.persisted);
           if (existed) reused.push(stagingId);
@@ -242,24 +251,31 @@ export class AttachmentService {
    * Rebuild outbound attachment metadata from Mcode-owned stored files for an explicit Retry. Each copy gets a
    * new id, unless `keepIds` says the retry reuses the original message and so its stored attachment rows.
    */
-  prepareRetryAttachments(
+  async prepareRetryAttachments(
     threadId: string,
     attachments: readonly StoredAttachment[],
     options: { readonly keepIds?: boolean } = {},
-  ): AttachmentMeta[] {
+  ): Promise<AttachmentMeta[]> {
     assertSafeId("thread ID", threadId);
     const baseDir = NodePath.join(getAttachmentsDir(), threadId);
-    return attachments.map((attachment) => {
+    const prepared: AttachmentMeta[] = [];
+    for (const attachment of attachments) {
       assertSafeId("attachment ID", attachment.id);
       if (shouldPersistAttachmentWithoutFile({ ...attachment, sourcePath: "" })) {
-        return { ...attachment, id: options.keepIds ? attachment.id : NodeCrypto.randomUUID(), sourcePath: "" };
+        prepared.push({ ...attachment, id: options.keepIds ? attachment.id : NodeCrypto.randomUUID(), sourcePath: "" });
+        continue;
       }
       const sourcePath = resolveStoredAttachmentPath(baseDir, attachment.id, attachment.mimeType);
-      if (!NodeFS.existsSync(sourcePath) || !NodeFS.statSync(sourcePath).isFile()) {
+      const stat = await NodeFSPromises.stat(sourcePath).catch((error: unknown) => {
+        if (isMissingFile(error)) return null;
+        throw error;
+      });
+      if (!stat?.isFile()) {
         throw new Error(`Stored attachment file not found: ${attachment.id}`);
       }
-      return { ...attachment, id: options.keepIds ? attachment.id : NodeCrypto.randomUUID(), sourcePath };
-    });
+      prepared.push({ ...attachment, id: options.keepIds ? attachment.id : NodeCrypto.randomUUID(), sourcePath });
+    }
+    return prepared;
   }
 
   /**
@@ -278,72 +294,107 @@ export class AttachmentService {
 
   /** Copy attachments with rollback of newly created files after failure or interruption. */
   persistEffect(threadId: string, attachments: AttachmentMeta[]) {
-    return Effect.suspend(() => {
+    const service = this;
+    return Effect.gen(function* () {
+      if (attachments.length === 0) return { stored: [], persisted: [] };
+      const baseDir = yield* attachmentOperation(() => {
+        assertSafeId("thread ID", threadId);
+        return NodePath.join(getAttachmentsDir(), threadId);
+      });
+      yield* attachmentFileOperation(() => NodeFSPromises.mkdir(baseDir, { recursive: true }));
+      const stored: StoredAttachment[] = [];
+      const persisted: AttachmentMeta[] = [];
+      const copies: { source: string; pending: string; destination: string; existed: boolean }[] = [];
       const created: string[] = [];
-      return Effect.gen(function* () {
-        if (attachments.length === 0) return { stored: [], persisted: [] };
-        const baseDir = yield* attachmentOperation(() => {
-          assertSafeId("thread ID", threadId);
-          return NodePath.join(getAttachmentsDir(), threadId);
-        });
-        yield* attachmentFileOperation(() => NodeFSPromises.mkdir(baseDir, { recursive: true }));
-        const results = yield* Effect.forEach(attachments, (att) => Effect.gen(function* () {
+      let pendingDir: string | undefined;
+      yield* Effect.gen(function* () {
+        // Interruption must wait until the acquired path belongs to the cleanup finalizer.
+        const directory = yield* Effect.gen(function* () {
+          const directory = yield* attachmentFileOperation(() => NodeFSPromises.mkdtemp(NodePath.join(baseDir, ".pending-")));
+          pendingDir = directory;
+          return directory;
+        }).pipe(Effect.uninterruptible);
+        for (const att of attachments) {
           if (shouldPersistAttachmentWithoutFile(att)) {
             yield* attachmentOperation(() => assertSafeId("attachment ID", att.id));
             const mime = isVirtualBrowserContextAttachment(att.mimeType)
               ? att.mimeType.trim()
               : MCODE_BROWSER_CONTEXT_ATTACHMENT_MIME;
-            return {
-              stored: {
-                id: att.id,
-                name: att.name,
-                mimeType: mime,
-                sizeBytes: 0,
-              },
-              persisted: null,
-            };
+            stored.push({ id: att.id, name: att.name, mimeType: mime, sizeBytes: 0 });
+            continue;
           }
 
-          const { actualSize, destPath } = yield* attachmentOperation(() => {
-            if (!NodeFS.existsSync(att.sourcePath)) throw new Error(`Attachment file not found: ${att.sourcePath}`);
-            const actualSize = NodeFS.statSync(att.sourcePath).size;
-            const maxSize = getAttachmentMaxSizeForMime(att.mimeType);
-            if (actualSize > maxSize) throw new Error(`Attachment "${att.name}" exceeds ${maxSize} byte limit (actual: ${actualSize})`);
-            assertSafeId("attachment ID", att.id);
-            const destPath = resolveStoredAttachmentPath(baseDir, att.id, att.mimeType);
-            if (!NodeFS.existsSync(destPath)) created.push(destPath);
-            return { actualSize, destPath };
-          });
-          yield* attachmentFileOperation(() => NodeFSPromises.copyFile(att.sourcePath, destPath));
+          const pending = NodePath.join(directory, String(copies.length));
+          const result = yield* service.copyAttachmentEffect(baseDir, att, pending);
+          const destination = result.persisted.sourcePath;
+          const existed = yield* attachmentExistsEffect(destination);
+          copies.push({ source: att.sourcePath, pending, destination, existed });
+          stored.push(result.stored);
+          persisted.push(result.persisted);
+        }
 
-          // Clean up temp file if it came from a known temp location
-          const tempDir = NodePath.resolve(getMcodeDir(), "temp", "attachments");
-          const resolvedSource = NodePath.resolve(att.sourcePath);
-          const tempRel = NodePath.relative(tempDir, resolvedSource);
-          if (!tempRel.startsWith("..") && !NodePath.resolve(tempDir, tempRel).includes("..")) {
-            yield* attachmentFileOperation(() => NodeFSPromises.unlink(att.sourcePath)).pipe(Effect.ignore);
-          }
+        // Earlier message files must stay intact if any source copy fails.
+        for (const copy of copies) {
+          yield* Effect.gen(function* () {
+            yield* attachmentFileOperation(() => NodeFSPromises.rename(copy.pending, copy.destination));
+            if (!copy.existed) created.push(copy.destination);
+          }).pipe(Effect.uninterruptible);
+        }
+      }).pipe(
+        Effect.onExit((exit) => Exit.isFailure(exit) ? removeCreatedFiles(created) : Effect.void),
+        Effect.onExit(() => {
+          const directory = pendingDir;
+          return directory
+            ? attachmentFileOperation(() => NodeFSPromises.rm(directory, { recursive: true, force: true }))
+            : Effect.void;
+        }),
+      );
 
-          return {
-            stored: {
-              id: att.id,
-              name: att.name,
-              mimeType: att.mimeType,
-              sizeBytes: actualSize,
-            },
-            persisted: {
-              ...att,
-              sourcePath: destPath,
-              sizeBytes: actualSize,
-            },
-          };
-        }), { concurrency: "unbounded" });
-        return {
-          stored: results.map((r) => r.stored),
-          persisted: results.map((r) => r.persisted).filter((p): p is AttachmentMeta => p != null),
-        };
-      }).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? removeCreatedFiles(created) : Effect.void));
+      // Published copies are final, so source cleanup cannot roll them back.
+      for (const copy of copies) yield* service.removeTemporarySourceEffect(copy.source);
+      return { stored, persisted };
     });
+  }
+
+  private copyAttachmentEffect(baseDir: string, attachment: AttachmentMeta, pending: string) {
+    return Effect.gen(function* () {
+      const stat = yield* attachmentFileOperation(() => NodeFSPromises.stat(attachment.sourcePath)).pipe(
+        Effect.catchIf((error) => isMissingFile(error.cause), () => Effect.succeed(null)),
+      );
+      const { destination, actualSize } = yield* attachmentOperation(() => {
+        if (!stat) throw new Error(`Attachment file not found: ${attachment.sourcePath}`);
+        const maxSize = getAttachmentMaxSizeForMime(attachment.mimeType);
+        if (stat.size > maxSize) {
+          throw new Error(`Attachment "${attachment.name}" exceeds ${maxSize} byte limit (actual: ${stat.size})`);
+        }
+        assertSafeId("attachment ID", attachment.id);
+        return {
+          destination: resolveStoredAttachmentPath(baseDir, attachment.id, attachment.mimeType),
+          actualSize: stat.size,
+        };
+      });
+      yield* attachmentFileOperation(() => NodeFSPromises.copyFile(attachment.sourcePath, pending));
+      return {
+        stored: { id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: actualSize },
+        persisted: { ...attachment, sourcePath: destination, sizeBytes: actualSize },
+      };
+    });
+  }
+
+  private removeTemporarySourceEffect(source: string) {
+    const tempDir = NodePath.resolve(getMcodeDir(), "temp", "attachments");
+    const tempRel = NodePath.relative(tempDir, NodePath.resolve(source));
+    if (tempRel.startsWith("..") || NodePath.resolve(tempDir, tempRel).includes("..")) return Effect.void;
+    return attachmentFileOperation(() => NodeFSPromises.unlink(source)).pipe(Effect.catch((error) =>
+      Effect.sync(() => {
+        if (!isMissingFile(error.cause)) {
+          logger.warn("Attachment temporary source was not removed", {
+            source,
+            error: error.cause instanceof Error ? error.cause.message : String(error.cause),
+          });
+        }
+      }),
+    ));
   }
 
   /** Remove only the Mcode-owned files for the specified stored attachments. */

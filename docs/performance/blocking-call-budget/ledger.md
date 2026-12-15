@@ -1,6 +1,22 @@
 # Blocking-call ledger (#2905)
 
-Status: provisional audit, NOT approved allowances or a final zero claim. No production, CI or policy changes. All raw counts retain proposed exemptions; tracing and provenance gaps remain.
+Status: provisional audit, not approved allowances or a final zero claim. The primitive ledger and totals retain the original snapshot, including proposed exemptions. Ticket-specific updates record later conversions; tracing and provenance gaps remain.
+
+## Attachment conversion (#2983)
+
+The primitive rows below retain the audit snapshot. The #2983 implementation converts `persistDraftImages`, `persist`, `prepareRetryAttachments` and HTTP `serveAttachment` to awaited filesystem work, including all retry callers. Request-owned `.pending-*` directories hold copies until every copy completes, so failed copies leave prior public content intact and public references never expose partial copy bytes.
+
+Counting method: `bun run check:server-blocking` uses the TypeScript parser, resolved bindings and configured server reachability. Counts are invocation sites, not measured runtime operations. `attachment-service.ts` decreases from 19 to 13: `existsSync` 8 to 4, `statSync` 4 to 2; `copyFileSync` 1, `lstatSync` 1, `mkdirSync` 1, `readdirSync` 2, `rmSync` 1 and `unlinkSync` 1 stay unchanged. `ws-server.ts` decreases from 1 to 0 (`existsSync` 1 to 0). The touched recovery service has zero filesystem/process blocking calls before and after. All touched files have zero process blocking calls.
+
+Remaining calls are counted, not exempted:
+
+| Owner | Context and calls | Reason / follow-up |
+|---|---|---|
+| Attachments / Codex adapter (`persistGeneratedImageFromPath`, `mapGeneratedImageEvents`) | Serving provider notification: `existsSync`, `statSync`, `mkdirSync`, `copyFileSync`, one each | Explicit #2983 scope decision keeps this interface synchronous. Awaiting it would reorder Codex notifications against interrupt and turn-start listeners. Notification ordering must be addressed before conversion. The held-copy publication test covers `persist`, not this deferred Codex interface. |
+| #3010 (`removeExpiredDraftImages`, `sweepDraftDirectory`) | Startup pruning: `existsSync` 2, `readdirSync` 2, `lstatSync` 1, `statSync` 1, `unlinkSync` 1 | Stale draft pruning belongs to the supervised cleanup work. |
+| Spec 05 cleanup ticket 05 (`removeForThread`) | Serving Thread/workspace deletion and cleanup worker: `existsSync` 1, `rmSync` 1 | Thread attachment deletion belongs to the cleanup child. |
+
+These 13 residual calls prevent a whole-file or epic zero claim; the converted interfaces contain zero synchronous filesystem/process calls. The workflow owner posts issue count evidence after opening the pull request.
 
 ## Method and totals
 

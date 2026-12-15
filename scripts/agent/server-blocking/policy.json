@@ -59,12 +59,6 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/application/transport/ws-server.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/agents/recovery/planned-restart/planned-restart-store.ts": {
         "readFileSync": {
           "count": 1,
@@ -157,8 +151,8 @@
       },
       "apps/server/src/features/attachments/storage/attachment-service.ts": {
         "existsSync": {
-          "count": 9,
-          "reason": "Eight existing validation, draft-reuse, retention and removal checks stay counted. AttachmentService.persistEffect also checks the destination before copyFile so interruption rollback removes only newly created files and preserves attachments used by earlier messages."
+          "count": 4,
+          "reason": "Retained and counted: draft pruning (#3010), Codex generated-image notification ordering (attachments/Codex owner), and Thread deletion (spec 05 cleanup ticket 05). See the #2983 ledger update; no execution exemption subtracted."
         },
         "readdirSync": {
           "count": 2,
@@ -169,8 +163,8 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         },
         "statSync": {
-          "count": 4,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "count": 2,
+          "reason": "Retained and counted: draft pruning (#3010) and Codex generated-image notification ordering (attachments/Codex owner). See the #2983 ledger update; no execution exemption subtracted."
         },
         "unlinkSync": {
           "count": 1,

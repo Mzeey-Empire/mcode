@@ -341,7 +341,7 @@ describe("TurnRecoveryService", () => {
         quoted_text: "quoted input", mentions, previewAnnotations: { schemaVersion: 2, pages: [], annotations: annotation.annotations } });
       expect(retryMessage?.attachments?.map(({ name, mimeType, sizeBytes }) => ({ name, mimeType, sizeBytes })))
         .toEqual([{ name: "input.txt", mimeType: "text/plain", sizeBytes: 14 }]);
-      const retryFile = attachments.prepareRetryAttachments(THREAD_ID, retryMessage?.attachments ?? [])[0];
+      const retryFile = (await attachments.prepareRetryAttachments(THREAD_ID, retryMessage?.attachments ?? []))[0];
       if (!retryFile) throw new Error("Retry attachment missing");
       expect(NodeFS.readFileSync(retryFile.sourcePath, "utf8")).toBe("original bytes");
       expect(sink.loadTurn(result.turnId)).toMatchObject({ status: "Running", attemptOf: TURN_ID });
