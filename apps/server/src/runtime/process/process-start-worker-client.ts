@@ -9,8 +9,11 @@
 
 import { serverModuleUrl } from "../environment/server-module-url.js";
 import { logger } from "@mcode/shared";
+import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { Context, Effect, Layer } from "effect";
+import { killProcessTree } from "./containment/process-kill.js";
 import {
+  PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS,
   restoreProcessStartFailure,
   type ProcessOutputObserver,
   type ProcessStartFailure,
@@ -83,11 +86,10 @@ function deliverLifecycle(session: OpenSession, reply: ProcessStartWorkerOutboun
   }
 }
 
-function endLostWorkerProcess(pid: number): void {
+async function endLostWorkerProcess(pid: number): Promise<void> {
   try {
-    process.kill(pid, "SIGKILL");
+    await killProcessTree(pid, { platform: hostRuntime.platform });
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
     logger.warn("Failed to end process after process worker loss", { pid, error: String(error) });
   }
 }
@@ -104,6 +106,7 @@ export class ProcessStartWorkerClient {
   private closed = false;
   private closing: Promise<void> | undefined;
   private resolveClose: (() => void) | undefined;
+  private closeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly createWorker: ProcessStartWorkerFactory = createProcessStartWorker) {}
 
@@ -182,7 +185,16 @@ export class ProcessStartWorkerClient {
     this.closed = true;
     const worker = this.worker;
     if (!worker) return this.closing = Promise.resolve();
-    this.closing = new Promise<void>((resolve) => { this.resolveClose = resolve; });
+    this.closing = new Promise<void>((resolve, reject) => {
+      this.resolveClose = resolve;
+      this.closeTimer = setTimeout(() => {
+        const error = Object.assign(new Error("Process worker shutdown timed out before child retirement"), {
+          code: "PROCESS_START_WORKER_SHUTDOWN_TIMEOUT",
+        });
+        reject(error);
+        this.fail(worker, error);
+      }, PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS);
+    });
     const error = new Error("Process worker exited");
     for (const [id, run] of this.pending) {
       run.cleanup();
@@ -206,7 +218,7 @@ export class ProcessStartWorkerClient {
       if (this.worker !== worker) return;
       if (event.data.id === PROCESS_START_WORKER_SHUTDOWN_ID && "exited" in event.data) {
         this.worker = null;
-        worker.terminate();
+        clearTimeout(this.closeTimer);
         this.resolveClose?.();
       } else this.settle(event.data);
     });
@@ -249,6 +261,7 @@ export class ProcessStartWorkerClient {
 
   private fail(worker: Worker, error: Error): void {
     if (this.worker !== worker) return;
+    clearTimeout(this.closeTimer);
     this.worker = null;
     worker.terminate();
     const runs = [...this.pending.values()];
@@ -262,8 +275,11 @@ export class ProcessStartWorkerClient {
     for (const session of this.sessions.values()) {
       if (session.state.phase === "starting") session.observer.onStartError?.(error.message);
       else if (session.state.phase === "running") {
-        endLostWorkerProcess(session.state.pid);
-        session.observer.onExit?.(null, null);
+        void endLostWorkerProcess(session.state.pid).then(() => {
+          session.observer.onExit?.(null, null);
+          session.resolve();
+        });
+        continue;
       }
       session.resolve();
     }

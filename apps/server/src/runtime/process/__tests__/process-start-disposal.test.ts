@@ -4,8 +4,161 @@ import { describe, expect, it, vi } from "vitest";
 import { ManagedRuntime } from "effect";
 import { makeBoundaryRunner } from "@mcode/shared/effect";
 import { createProcessStartWorker, ProcessStartWorkerClient, ProcessStartWorkerEffects } from "../process-start-worker-client.js";
+import { openProcessStart } from "../process-start.js";
+
+describe("interactive process retirement", () => {
+  it.runIf(process.platform === "win32")("kills the child tree without delivering stdin EOF before retirement", async () => {
+    const pids: number[] = [];
+    let output = "";
+    const session = openProcessStart({
+      command: "node",
+      args: ["-e", `
+        const child = require('node:child_process').spawn(
+          process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+          { stdio: ['ignore', process.stdout, process.stderr] },
+        );
+        console.log(child.pid);
+        process.stdin.resume();
+        process.stdin.on('end', () => process.stdout.write('eof\\n', () => process.exit(0)));
+      `],
+      timeout: 0,
+    }, { onSpawn: (pid) => pids.push(pid), onStdout: (chunk) => { output += chunk; } });
+    try {
+      await vi.waitFor(() => expect(output).toMatch(/^\d+\r?\n$/));
+      pids.push(Number(output.trim()));
+      for (const pid of pids) expect(process.kill(pid, 0)).toBe(true);
+      session.write("ready\n");
+      session.stop();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const retired = await Promise.race([
+          session.exited.then(() => true),
+          new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 5_000); }),
+        ]);
+        expect(retired).toBe(true);
+      } finally {
+        clearTimeout(timer);
+      }
+      for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+      expect(output).not.toContain("eof");
+    } finally {
+      for (const pid of pids) killRemainingProcess(pid);
+      await session.exited;
+    }
+  }, 10_000);
+
+  it.runIf(process.platform === "win32")("retires a real descendant tree when the worker shutdown acknowledgement times out", async () => {
+    const pids: number[] = [];
+    let output = "";
+    const processSession = openProcessStart({
+      command: "node",
+      args: ["-e", `
+        const child = require('node:child_process').spawn(
+          process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+          { stdio: ['ignore', process.stdout, process.stderr] },
+        );
+        console.log(child.pid);
+        process.stdin.resume();
+      `],
+      timeout: 0,
+    }, { onSpawn: (pid) => pids.push(pid), onStdout: (chunk) => { output += chunk; } });
+    const worker = Object.assign(new EventTarget(), { postMessage: vi.fn(), terminate: vi.fn() });
+    const client = new ProcessStartWorkerClient(() => worker as unknown as Worker);
+    try {
+      await vi.waitFor(() => expect(output).toMatch(/^\d+\r?\n$/));
+      pids.push(Number(output.trim()));
+      const lostSession = client.open({ command: "probe", args: [], timeout: 0 }, {});
+      worker.dispatchEvent(new MessageEvent("message", { data: { id: 1, pid: pids[0] } }));
+
+      await expect(client.close()).rejects.toMatchObject({ code: "PROCESS_START_WORKER_SHUTDOWN_TIMEOUT" });
+
+      await lostSession.exited;
+      await processSession.exited;
+      for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      for (const pid of pids) killRemainingProcess(pid);
+      await processSession.exited;
+    }
+  }, 25_000);
+});
 
 describe("process worker scope disposal", () => {
+  it("bounds an unacknowledged shutdown, reports cleanup failure, and terminates the worker once", async () => {
+    const worker = Object.assign(new EventTarget(), { postMessage: vi.fn(), terminate: vi.fn() });
+    const client = new ProcessStartWorkerClient(() => worker as unknown as Worker);
+    const session = client.open({ command: "probe", args: [], timeout: 0 }, {});
+    const failures: unknown[] = [];
+    vi.useFakeTimers();
+    try {
+      const closing = client.close();
+      const cleanup = closing.catch((error: unknown) => { failures.push(error); });
+      expect(client.close()).toBe(closing);
+      await vi.advanceTimersByTimeAsync(5_999);
+      expect(failures).toEqual([]);
+      expect(worker.terminate).toHaveBeenCalledTimes(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await cleanup;
+      await session.exited;
+
+      expect(failures).toMatchObject([{ code: "PROCESS_START_WORKER_SHUTDOWN_TIMEOUT" }]);
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      worker.dispatchEvent(new MessageEvent("message", { data: { id: 0, exited: true } }));
+      worker.dispatchEvent(new Event("close"));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      expect(client.close()).toBe(closing);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts child retirement and acknowledgement just before the shutdown deadline", async () => {
+    const worker = Object.assign(new EventTarget(), { postMessage: vi.fn(), terminate: vi.fn() });
+    const client = new ProcessStartWorkerClient(() => worker as unknown as Worker);
+    const session = client.open({ command: "probe", args: [], timeout: 0 }, {});
+    let retired = false;
+    let closed = false;
+    const failures: unknown[] = [];
+    void session.exited.then(() => { retired = true; });
+    vi.useFakeTimers();
+    try {
+      const closing = client.close().then(() => { closed = true; }, (error: unknown) => { failures.push(error); });
+      await vi.advanceTimersByTimeAsync(5_999);
+      expect(retired).toBe(false);
+      expect(closed).toBe(false);
+      worker.dispatchEvent(new MessageEvent("message", { data: { id: 1, exited: true } }));
+      worker.dispatchEvent(new MessageEvent("message", { data: { id: 0, exited: true } }));
+      await closing;
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(retired).toBe(true);
+      expect(closed).toBe(true);
+      expect(failures).toEqual([]);
+      expect(worker.terminate).toHaveBeenCalledTimes(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the shutdown deadline when the worker fails", async () => {
+    const worker = Object.assign(new EventTarget(), { postMessage: vi.fn(), terminate: vi.fn() });
+    const client = new ProcessStartWorkerClient(() => worker as unknown as Worker);
+    client.open({ command: "probe", args: [], timeout: 0 }, {});
+    vi.useFakeTimers();
+    try {
+      const closing = client.close();
+      worker.dispatchEvent(new Event("close"));
+      await closing;
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["buffered", "observed", "session", "cancelled"])("awaits a real %s child's exit before the worker exits", async (mode) => {
     const scratch = NodePath.resolve(".dev");
     NodeFS.mkdirSync(scratch, { recursive: true });
