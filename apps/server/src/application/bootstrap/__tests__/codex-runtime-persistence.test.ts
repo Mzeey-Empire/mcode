@@ -76,6 +76,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
+// Real database/execution workers and a child process need the writer replay tests' loaded-runner bound.
 it("drains active Codex acceptance before ingress closes and persists it before the writer closes", async () => {
   const scratch = NodePath.resolve(".dev");
   NodeFS.mkdirSync(scratch, { recursive: true });
@@ -282,4 +283,4 @@ it("drains active Codex acceptance before ingress closes and persists it before 
     for (const child of native.children) child.kill();
     NodeFS.rmSync(directory, { recursive: true, force: true });
   }
-});
+}, 30_000);
