@@ -255,6 +255,16 @@ function requireTask(result: DelegateTaskResult | TaskStatusResult) {
 
 type Fixture = Awaited<ReturnType<typeof harness>>;
 
+/**
+ * Waits until Setup has recorded its launched command. These tests interrupt the startup the way a
+ * restart does, but the in-process runner is still live: interrupting before its launch commit lands
+ * lets that commit revive the startup as running. The bound covers worktree creation on a loaded machine.
+ */
+async function setupLaunched(f: Fixture, taskId: string): Promise<void> {
+  await vi.waitFor(() => expect(f.startups.get(taskId)?.steps.find((step) => step.phase === "setup")?.detail)
+    .toMatchObject({ actions: [{ outcome: "running" }] }), { timeout: 10_000 });
+}
+
 async function startCoordinator(f: Fixture) {
   const turnId = NodeCrypto.randomUUID();
   f.canonicalStore.startParentTurn({
@@ -1255,7 +1265,7 @@ describe("delegated task lifecycle", { timeout: 30_000 }, () => {
   it.each(["interrupted", "failed"])("reports a delegated %s setup in the parent roster", async (state) => {
     const f = await harness("full", true);
     const task = requireTask(await f.service.delegate(f.source, f.input));
-    await vi.waitFor(() => expect(f.environment.getAutomaticSetup({ threadId: task.threadId ?? "" }).attempt?.state).toBe("running"));
+    await setupLaunched(f, task.taskId);
     if (state === "interrupted") await f.startups.interruptNonterminalOnStartup();
     else await f.startups.fail(task.taskId, { code: "SETUP_FAILED", message: "Setup failed", retryable: false });
     expect(f.startups.get(task.taskId)).toMatchObject({ state, phase: "setup" });
@@ -1272,7 +1282,7 @@ describe("delegated task lifecycle", { timeout: 30_000 }, () => {
     const f = await harness("full", true);
     const w = await wakeHarness(f);
     const task = requireTask(await f.service.delegate(f.source, f.input));
-    await vi.waitFor(() => expect(f.environment.getAutomaticSetup({ threadId: task.threadId ?? "" }).attempt?.state).toBe("running"));
+    await setupLaunched(f, task.taskId);
     await f.startups.interruptNonterminalOnStartup();
     if (delivered) {
       const startup = f.startups.get(task.taskId);
