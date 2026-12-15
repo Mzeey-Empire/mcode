@@ -37,7 +37,10 @@ it.each([true, false])("shares one authority between provider ports and MCP (run
   let server: NodeHTTP.Server | undefined;
   let mcode: McodeMcpServer | undefined;
   try {
-    await setupContainer(directory, withRuntime ? {
+    await setupContainer(directory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    }, withRuntime ? {
       effectRunner,
       resolveEffectServices: () => effectRunner.run(Effect.all({
         settingsService: SettingsEffects,
