@@ -23,7 +23,7 @@ const icon: ProjectIcon = {
   url: "/workspace-images/workspace-1?path=brand.svg&use=icon&v=0123456789abcdef",
 };
 
-// Both tests open a real SQLite database, and candidates also lists files through git; that outlasts the 5 s default on a loaded Windows disk.
+// Both tests open a real SQLite database, and candidates also starts git before walking the non-repository folder; that outlasts the 5 s default on a loaded Windows disk.
 const REAL_DATABASE_TIMEOUT_MS = 30_000;
 
 describe("project icon RPC", () => {
