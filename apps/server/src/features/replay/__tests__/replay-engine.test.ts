@@ -496,7 +496,7 @@ describe("server replay engine", () => {
   it.each(["seek", "play"])("keeps a staged delegate message after its user message during %s", async (mode) => {
     const db = openAgentStorageTestDatabase();
     const recordings = await loadReplayFixtures(NodeURL.fileURLToPath(new URL("../../../../../../fixtures/replays", import.meta.url)));
-    const recording = recordings[0];
+    const recording = recordings.find((candidate) => candidate.id === "codex-luna-repo-scan");
     if (!recording) throw new Error("Missing committed recording");
     const delegateIndex = recording.events.findIndex(({ envelope }) => {
       if (envelope.payload.type !== "item.recorded") return false;
@@ -720,9 +720,9 @@ describe("server replay engine", () => {
   it("loads the committed recording and rebuilds its complete family without provider sessions", async () => {
     const db = openAgentStorageTestDatabase();
     const recordings = await loadReplayFixtures(NodeURL.fileURLToPath(new URL("../../../../../../fixtures/replays", import.meta.url)));
-    expect(recordings.map((recording) => [recording.threads.length, recording.events.length])).toEqual([[4, 1327]]);
-    const recording = recordings[0];
+    const recording = recordings.find((candidate) => candidate.id === "codex-luna-repo-scan");
     if (!recording) throw new Error("Missing committed recording");
+    expect([recording.threads.length, recording.events.length]).toEqual([4, 1327]);
     const scratch = new ReplayScratchWriter(db, () => {});
     const engine = new ReplayEngine(recordings, scratch, new Clock());
     engines.push(engine);
@@ -730,6 +730,19 @@ describe("server replay engine", () => {
     expect(await engine.command(recording.id, { type: "seek", offsetMs: recording.durationMs }))
       .toMatchObject({ cursor: 1327, playing: false, error: null });
     expect(db.query("SELECT count(*) FROM canonical_agent_events").values()).toEqual([[1327]]);
+  });
+
+  it.each(["scan-haiku", "hey-claude"])("rebuilds the committed %s recording to its end", async (id) => {
+    const db = openAgentStorageTestDatabase();
+    const recordings = await loadReplayFixtures(NodeURL.fileURLToPath(new URL("../../../../../../fixtures/replays", import.meta.url)));
+    const recording = recordings.find((candidate) => candidate.id === id);
+    if (!recording) throw new Error("Missing committed recording");
+    const engine = new ReplayEngine(recordings, new ReplayScratchWriter(db, () => {}), new Clock());
+    engines.push(engine);
+    await engine.initialize();
+    expect(await engine.command(recording.id, { type: "seek", offsetMs: recording.durationMs }))
+      .toMatchObject({ cursor: recording.events.length, playing: false, error: null });
+    expect(db.query("SELECT count(*) FROM canonical_agent_events").values()).toEqual([[recording.events.length]]);
   });
 
   it("rebuilds the complete family across child creation with stable visible ids and the real roster", async () => {

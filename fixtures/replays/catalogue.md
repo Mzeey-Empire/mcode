@@ -1,6 +1,8 @@
 | File | Version | Synthetic title | Provider / model | Threads | Events | Delegated tasks | Coverage |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | codex-luna-repo-scan.json | 1 | Parallel repository inspection | Codex / allowlisted | 4 | 1,327 | 3 | Parallel tool calls, failed command, three overlapping delegated threads, saved interrupted children and paused root |
+| scan-haiku.json | 1 | Parallel filesystem inspection | Claude / replaced | 1 | 409 | 0 | Eight completed turns in one thread, seven provider-turn restarts after backgrounded Agent and PowerShell calls with their later results, permission hooks, rate-limit and quota updates |
+| hey-claude.json | 1 | Child agent collaboration | Codex / replaced | 4 | 680 | 0 | Root with three child threads, Agent and command calls, 120 parent collaboration observations carrying Codex child evidence, child-routing failure diagnostics; no background tool and no provider-turn restart |
 
 Absolute timestamps are shifted together to a synthetic epoch. Delegated task creation and state changes use offsets from the same event origin. Equal timestamps use fixture-local thread order, then execution and accepted sequence. The snapshot does not contain the original order between independent streams at the same time. Provider identities are replaced. Delegation providers, models and reasoning use allowlisted literals. Prose and command arguments use deterministic readable filler; paths are synthetic relative paths. Saved thread statuses are retained separately from canonical turn endings; no completion is fabricated.
 
