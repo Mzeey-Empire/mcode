@@ -26,14 +26,30 @@ const policies: Record<string, Policy> = {
   retries: { made: "number", max: "number" },
   item: { id: "id", threadId: "id", turnId: "id", parentItemId: "id", kind: "literal", providerIdentities: "drop", payload: "itemPayload", createdAt: "time", updatedAt: "time" },
   itemPayload: { content: "text", isStreaming: "boolean", projection: "literal", message: "message", narrative: "narrative", runtimeEvent: "runtimeEvent" },
-  runtimeEvent: { deliveryAttempt: "number", event: "event" },
-  message: { id: "id", thread_id: "id", role: "literal", sequence: "number", content: "text", timestamp: "time", model: "provider", provider: "provider", tokens_used: "zero", cost_usd: "zero", is_internal: "boolean", tool_call_count: "number", outcome: "literal", outcomeExecutionId: "id", reply_to_message_id: "id", quoted_text: "text", systemNotice: "notice", tool_calls: "empty", attachments: "empty", files_changed: "empty", mentions: "empty", previewAnnotations: "empty", selectedTextComments: "empty", pullRequestWake: "empty" },
-  narrative: { kind: "literal", record: "record" },
+  runtimeEvent: { deliveryAttempt: "number", event: "event", extension: "extension", parentEvidence: "parentEvidence" },
+  message: { id: "id", thread_id: "id", role: "literal", sequence: "number", content: "text", timestamp: "time", model: "provider", provider: "provider", tokens_used: "zero", cost_usd: "zero", is_internal: "boolean", tool_call_count: "number", outcome: "literal", outcomeExecutionId: "id", reply_to_message_id: "id", quoted_text: "text", systemNotice: "notice", parentAgentProvenance: "parentAgentProvenance", tool_calls: "empty", attachments: "empty", files_changed: "empty", mentions: "empty", previewAnnotations: "empty", selectedTextComments: "empty", pullRequestWake: "empty" },
+  boundThread: { id: "id", workspaceId: "id", parentThreadId: "id", rootThreadId: "id", owningParentThreadId: "id", providerId: "provider", providerIdentities: "array:providerIdentity", activityState: "literal", conversationRevision: "number", rosterRevision: "number", createdAt: "time", updatedAt: "time" },
+  hookRecord: { id: "id", message_id: "id", hook_name: "text", tool_name: "tool", phase: "literal", payload: "text", duration_ms: "number", did_block: "boolean", started_at: "time", ended_at: "time", sort_order: "number" },
+  subagentPresentation: { displayName: "text", task: "text", hasExplicitIdentity: "boolean", identityKey: "id", detail: "subagentDetail", providerAgentKey: "id", model: "provider", reasoningEffort: "text" },
+  subagentDetail: { kind: "literal", threadId: "id", identityKey: "id", providerName: "provider" },
+  extension: { providerId: "taskProvider", kind: "literal", childThread: "childThread", child: "codexChild", continuation: "codexContinuation", collaboration: "codexCollaboration" },
+  codexChild: { nativeThreadId: "id", nativeTurnId: "id", parentCollaborationItemId: "id", prompt: "text", nativeEventId: "id", nativeItemId: "id", itemEventKey: "id", outcome: "literal" },
+  codexContinuation: { sourceNativeThreadId: "id", sourceNativeTurnId: "id", sourceNativeItemId: "id", targetNativeThreadId: "id" },
+  codexCollaboration: { kind: "text", senderThreadId: "id", receiverThreadIds: "array:id", prompt: "text", agentName: "text", agentPath: "path", model: "taskModel", reasoningEffort: "text" },
+  parentAgentProvenance: { parentThreadId: "id", parentTurnId: "id", parentItemId: "id", providerIdentities: "drop" },
+  childThread: { role: "literal", path: "array:id", prompt: "text", title: "text", agentType: "text", nativeItemId: "id", final: "boolean" },
+  parentEvidence: { kind: "literal", identity: "providerIdentity" },
+  providerIdentity: { providerId: "taskProvider", scope: "literal", value: "id", provenance: "literal" },
+  execution: { threadId: "id", turnId: "id", executionId: "id" },
+  action: { id: "id", kind: "literal", source: "actionSource", target: "actionTarget", status: "literal", deliveryUnknown: "boolean", message: "text", providerIdentities: "drop", createdAt: "time", updatedAt: "time" },
+  actionSource: { threadId: "id", turnId: "id", itemId: "id" },
+  actionTarget: { threadId: "id", turnId: "id" },
+  quotaCategory: { label: "text", used: "zero", total: "zero", remainingPercent: "zero", resetDate: "time", isUnlimited: "boolean" },
   record: { id: "id", message_id: "id", kind: "literal", text: "text", is_final_response: "boolean", sort_order: "number", started_at: "time", ended_at: "time", completed_at: "time", tool_name: "tool", subject: "subject", display_name: "text", input_summary: "command", output_summary: "text", exit_code: "number", status: "literal", output_artifact_path: "path", output_total_bytes: "number", output_truncated: "boolean", parent_tool_call_id: "id", background_task_id: "id", model: "provider", provider_agent_key: "id", reasoning_effort: "text", subagent_agent_id: "id", subagent_identity_key: "id", subagent_prompt: "text", subagent_provider_name: "provider", subagent_type: "text", subagent_duration_ms: "number" },
   notice: { kind: "literal", presentation: "literal", scope: "literal", sessionId: "id", noticeKey: "id", delegatedTasks: "array:task" },
   task: { taskId: "id", threadId: "id", title: "text", providerId: "provider", status: "literal" },
   status: { state: "literal", modelId: "provider" },
-  toolInput: { command: "command", clientRequestId: "id", isolation: "literal", modelId: "provider", options: "options", permissionMode: "literal", providerId: "provider", title: "text", taskId: "id", taskIds: "array:id", threadIds: "array:id", waiting: "boolean" },
+  toolInput: { command: "command", description: "text", subagent_type: "text", subagentType: "text", model: "provider", run_in_background: "boolean", prompt: "text", reasoningEffort: "text", file_path: "path", timeout: "number", clientRequestId: "id", isolation: "literal", modelId: "provider", options: "options", permissionMode: "literal", providerId: "provider", title: "text", taskId: "id", taskIds: "array:id", threadIds: "array:id", waiting: "boolean" },
   options: { reasoningEffort: "text" },
   subject: { paths: "array:path", pattern: "text", command: "command", url: "text", description: "text" },
 };
@@ -53,13 +69,29 @@ const canonicalFields: Record<string, Policy> = {
   "item.recorded": { item: "item" },
   "item.content-appended": { offset: "number", text: "text", updatedAt: "time" },
   "publication.recorded": { publicationId: "publication", event: "event" },
+  "collaboration.observed": { changes: "array:collaborationChange" },
+};
+const collaborationChangeFields: Record<string, Policy> = {
+  "thread-recorded": { thread: "thread" },
+  "thread-bound": { parentThreadId: "id", childThread: "boundThread", identity: "providerIdentity" },
+  "turn-started": { turn: "turn" },
+  "turn-terminal": { turn: "turn", outcome: "literal", error: "text" },
+  "item-recorded": { item: "item" },
+  "action-recorded": { action: "action" },
+  diagnostic: { item: "item" },
 };
 const eventFields: Record<string, Policy> = {
   toolBackgrounded: { toolCallId: "id", kind: "literal", label: "text", taskId: "id" },
-  toolUse: { toolCallId: "id", toolName: "tool", kind: "literal", subject: "subject", toolInput: "toolInput", backgroundTaskId: "id", occurredAt: "time" },
-  toolResult: { toolCallId: "id", output: "text", isError: "boolean", exitCode: "number", occurredAt: "time", outputArtifactPath: "path", outputTotalBytes: "number", outputTruncated: "boolean" },
+  toolUse: { toolCallId: "id", toolName: "tool", kind: "literal", subject: "subject", toolInput: "toolInput", backgroundTaskId: "id", occurredAt: "time", parentToolCallId: "id", subagentPresentation: "subagentPresentation" },
+  toolProgress: { toolCallId: "id", parentToolCallId: "id", toolName: "tool", kind: "literal", subject: "subject", elapsedSeconds: "number" },
+  hookStarted: { hookName: "text", hookType: "literal", toolName: "tool", kind: "literal", subject: "subject" },
+  hookProgress: { hookName: "text", output: "text" },
+  hookCompleted: { hookName: "text", exitCode: "number", durationMs: "number", didBlock: "boolean", persistedMessageId: "id", persistedHookId: "id" },
+  rateLimited: { active: "boolean", retryAfterMs: "number", limitType: "text", utilization: "number" },
+  quotaUpdate: { providerId: "provider", categories: "array:quotaCategory", billingMode: "literal", sessionCostUsd: "zero", serviceTier: "literal", numTurns: "number", durationMs: "number" },
+  toolResult: { toolCallId: "id", output: "text", isError: "boolean", exitCode: "number", occurredAt: "time", outputArtifactPath: "path", outputTotalBytes: "number", outputTruncated: "boolean", parentToolCallId: "id", persistedMessageId: "id", toolInput: "toolInput", subagentPresentation: "subagentPresentation" },
   message: { content: "text", tokens: "zero", messageId: "id", provider: "provider" },
-  turnComplete: { reason: "text", costUsd: "zero", tokensIn: "zero", tokensOut: "zero", contextWindow: "zero", totalProcessedTokens: "zero", cacheReadTokens: "zero", providerId: "provider" },
+  turnComplete: { reason: "text", costUsd: "zero", tokensIn: "zero", tokensOut: "zero", contextWindow: "zero", totalProcessedTokens: "zero", cacheReadTokens: "zero", cacheWriteTokens: "zero", providerId: "provider" },
   contextEstimate: { tokensIn: "zero", tokensOut: "zero", contextWindow: "zero", totalProcessedTokens: "zero", cacheReadTokens: "zero" },
   system: { message: "text", messageId: "id", subtype: "text", systemNotice: "notice" },
   mcpServerStartupStatus: { name: "text", providerId: "provider", serverThreadId: "id", status: "literal", error: "text" },
@@ -69,8 +101,10 @@ const eventFields: Record<string, Policy> = {
   assistantMessageBoundary: { content: "text", textItemId: "id", isFinalResponse: "boolean" },
 };
 const literals = new Set("Starting Active Idle Closed Unavailable Pending Running Completed Cancelled Interrupted Errored user provider child supervised full manual automatic app_closed provider_exited saving_stopped usage_limit unknown retryable auth fatal mcode approval_unanswerable thread_control thread_deleted message reasoning tool-call tool-result system summary error completed cancelled interrupted errored assistant pending running succeeded failed success failed_check denied needs_input setup_blocked diagnostic warning security configuration deprecation model-rerouted authentication-recovered provider-turn turn-reverted turn-revert-undone turn-revert-interrupted delegated-task timeline toast turn session begin append-events narrative-delta live-event checkpoint stop-requested effect-result provider-outcome worker-lost finish-live-event post-terminal-event plan-answer canonical compatibility runtime-event text tool_call tool-call-record thinking shared worktree ready starting stopped disabled enabled unavailable".split(" "));
-const safeTools = new Set(["shell", "exec_command", "functions.exec_command", "functions.delegate_task", "functions.task_status", "functions.wait", "functions.send_message", "functions.close_agent", "functions.spawn_agent", "functions.wait_agent", "functions.task_wait", "functions.tasks", "functions.list_agents", "functions.t3_thread_read", "functions.t3_thread_wait", "functions.task_cancel", "functions.update_plan", "functions.apply_patch", "functions.request_user_input", "delegate_task", "task_status", "task_wait", "wait", "Agent", "Bash", "Read", "Grep", "Glob", "task", "update_plan"]);
+const safeTools = new Set(["shell", "exec_command", "functions.exec_command", "functions.delegate_task", "functions.task_status", "functions.wait", "functions.send_message", "functions.close_agent", "functions.spawn_agent", "functions.wait_agent", "functions.task_wait", "functions.tasks", "functions.list_agents", "functions.t3_thread_read", "functions.t3_thread_wait", "functions.task_cancel", "functions.update_plan", "functions.apply_patch", "functions.request_user_input", "delegate_task", "task_status", "task_wait", "wait", "Agent", "Bash", "Read", "Grep", "Glob", "task", "update_plan", "PowerShell"]);
 for (const kind of ["providerRuntimeEvent", "narrativeRecovery", "assistantText", "narrationSegment", "toolCall", "on", "off", "cooldown", ...ToolKindSchema.options, ...BackgroundCallKindSchema().options]) literals.add(kind);
+// Closed enums that Claude recordings add to the Codex-only set above.
+for (const value of ["permission", "stop", "generated", "native", "derived", "child-thread", "delegate", "absent", "root", "session", "thread", "item", "agent", "parentItem", "hook", "thread-recorded", "thread-bound", "turn-started", "turn-terminal", "item-recorded", "action-recorded", "diagnostic", "follow-up", "resume", "return-result", "clarification", "Dispatched", "Acknowledged", "Failed", "codex-collaboration", "codexSubagent", "codexChildToolCall", "codexChildToolResult", "codexChildRoutingFailure", "action-required", "retry-child-routing", "started", "stream", "stream-complete", "canonical-child", "canonical-alias", "transcript-unavailable", "api_key", "plan", "standard", "priority", "batch"]) literals.add(value);
 for (const tool of ["mcp:mcode/thread_target_list", "mcp:mcode/delegate_task", "command_execution", "mcp:mcode/task_status", "mcp:mcode/background_wait", "mcp:mcode/thread_wait", "mcp:mcode/task_cancel"]) safeTools.add(tool);
 policies.record!.is_final_response = "flag";
 policies.record!.output_truncated = "flag";
@@ -81,44 +115,55 @@ policies.record!.background_label = "text";
 const fixtureTitles: Record<string, string> = {
   "codex-luna-repo-scan": "Parallel repository inspection",
   "scan-haiku": "Parallel filesystem inspection",
-  "hey-claude": "Background task continuation",
+  "hey-claude": "Child agent collaboration",
 };
 const recordSchema = z.record(z.unknown());
 const projectionFields: Record<string, Policy> = {
-  message: { projection: "literal", message: "message" },
+  message: { projection: "literal", message: "message", nativeItemId: "id", eventKey: "literal" },
   assistantText: { projection: "literal", content: "text", isStreaming: "boolean" },
-  providerRuntimeEvent: { projection: "literal", runtimeEvent: "runtimeEvent" },
-  narrativeRecovery: { projection: "literal", narrative: "narrative" },
+  providerRuntimeEvent: { projection: "literal", runtimeEvent: "runtimeEvent", provenance: "literal" },
+  toolCall: { projection: "literal", record: "record" },
+  codexSubagent: { projection: "literal", toolName: "tool", childThreadId: "id", receiverThreadIds: "array:id", description: "text", identity: "text", model: "provider", reasoningEffort: "text" },
+  codexChildToolCall: { projection: "literal", nativeItemId: "id", eventKey: "literal", toolName: "tool", toolInput: "toolInput", kind: "literal", subject: "subject" },
+  codexChildToolResult: { projection: "literal", nativeItemId: "id", eventKey: "literal", output: "text", isError: "boolean" },
+  codexChildRoutingFailure: { projection: "literal", status: "literal", recovery: "literal", reason: "text", parentItemId: "id" },
+  narrativeRecovery: { projection: "literal", narrative: "narrative", toolName: "tool", childThreadId: "id", receiverThreadIds: "array:id", description: "text", identity: "text", model: "provider", reasoningEffort: "text" },
 };
 
 function fail(path: string): never {
   throw new Error(`Unclassified replay field: ${path}`);
 }
 
+/** Selects the field policy that a closed discriminant value names, rejecting every other value. */
+function selectFields(record: Record<string, unknown>, key: string, table: Record<string, Policy>, path: string): Policy {
+  const value = record[key];
+  if (typeof value !== "string") fail(`${path}.${key}`);
+  const fields = table[value];
+  if (!Object.hasOwn(table, value) || !fields) fail(`${path}.${key}`);
+  return fields;
+}
+
 function discriminatedFields(record: Record<string, unknown>, policy: string, path: string): Policy {
-  const type = record.type;
-  if (typeof type !== "string") fail(`${path}.type`);
-  const fieldPolicies = policy === "canonical" ? canonicalFields : eventFields;
-  const fields = fieldPolicies[type];
-  if (!Object.hasOwn(fieldPolicies, type) || !fields) fail(`${path}.type`);
-  return { ...fields, type: "discriminant", ...(policy === "event" ? { threadId: "id", turnExecutionId: "id" } : {}) };
+  const fields = selectFields(record, "type", policy === "canonical" ? canonicalFields : eventFields, path);
+  return { ...fields, type: "discriminant", ...(policy === "event" ? { threadId: "id", turnExecutionId: "id", publicationId: "publication" } : {}) };
+}
+
+function narrativeFields(record: Record<string, unknown>): Policy {
+  return { kind: "literal", record: record.kind === "hook" ? "hookRecord" : "record" };
 }
 
 function fieldsFor(record: Record<string, unknown>, policy: string, path: string): Policy {
   if (policy === "canonical" || policy === "event") return discriminatedFields(record, policy, path);
-  if (policy === "itemPayload") {
-    if (typeof record.projection !== "string") fail(`${path}.projection`);
-    const fields = projectionFields[record.projection];
-    if (!Object.hasOwn(projectionFields, record.projection) || !fields) fail(`${path}.projection`);
-    return fields;
-  }
+  if (policy === "narrative") return narrativeFields(record);
+  if (policy === "collaborationChange") return { kind: "literal", sourceExecution: "execution", parentExecution: "execution", ...selectFields(record, "kind", collaborationChangeFields, path) };
+  if (policy === "itemPayload") return selectFields(record, "projection", projectionFields, path);
   const fields = policies[policy];
   if (!Object.hasOwn(policies, policy) || !fields) fail(path);
   return fields;
 }
 
 function validateNarrative(record: Record<string, unknown>, policy: string, path: string): void {
-  if (policy === "narrative" && record.kind !== "narrationSegment" && record.kind !== "toolCall") fail(`${path}.kind`);
+  if (policy === "narrative" && record.kind !== "narrationSegment" && record.kind !== "toolCall" && record.kind !== "hook") fail(`${path}.kind`);
 }
 
 function textSources(fixture: ReplayFixtureV1): Map<ReplayFixtureV1["events"][number]["envelope"], string> {

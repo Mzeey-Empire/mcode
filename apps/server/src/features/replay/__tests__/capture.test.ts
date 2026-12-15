@@ -13,6 +13,17 @@ const directories: string[] = [];
 const recoveredToolRecordSchema = z.object({ narrative: z.object({ record: z.object({ kind: z.string(), subject: z.record(z.unknown()) }) }) });
 const backgroundEventSchema = z.object({ kind: z.string(), label: z.string(), toolCallId: z.string(), taskId: z.string() });
 const recoveredBackgroundRecordSchema = z.object({ narrative: z.object({ record: z.object({ id: z.string(), background: z.number(), background_kind: z.string(), background_label: z.string(), background_task_id: z.string() }) }) });
+const hookEventSchema = z.object({ event: z.object({ hookName: z.string(), hookType: z.string().optional(), toolName: z.string().optional(), exitCode: z.number().optional(), durationMs: z.number().optional(), didBlock: z.boolean().optional(), persistedHookId: z.string().optional() }) });
+const recoveredHookRecordSchema = z.object({ narrative: z.object({ record: z.object({ id: z.string(), hook_name: z.string(), phase: z.string(), duration_ms: z.number(), did_block: z.boolean() }) }) });
+const subagentEventSchema = z.object({ event: z.object({ toolCallId: z.string(), parentToolCallId: z.string().optional(), toolInput: z.record(z.unknown()).optional(),
+  subagentPresentation: z.object({ hasExplicitIdentity: z.boolean(), detail: z.object({ kind: z.string() }) }).optional() }) });
+const runtimeEvidenceSchema = z.object({ provenance: z.string(), runtimeEvent: z.object({ extension: z.object({ providerId: z.string(), kind: z.string(), childThread: z.object({ path: z.array(z.string()) }) }) }) });
+const collaborationEventSchema = z.object({ changes: z.tuple([
+  z.object({ kind: z.literal("thread-bound"), childThread: z.object({ providerIdentities: z.array(z.record(z.unknown())) }), identity: z.record(z.unknown()) }),
+  z.object({ kind: z.literal("thread-recorded"), thread: z.object({ id: z.string(), parentThreadId: z.string() }) }),
+  z.object({ kind: z.literal("action-recorded"), sourceExecution: z.object({ turnId: z.string() }),
+    action: z.object({ kind: z.string(), status: z.string(), deliveryUnknown: z.boolean(), source: z.object({ threadId: z.string() }), target: z.object({ threadId: z.string() }) }) }),
+]) });
 afterEach(() => {
   for (const directory of directories.splice(0)) NodeFS.rmSync(directory, { recursive: true, force: true });
 });
@@ -75,9 +86,110 @@ describe("recorded replay capture", () => {
     expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/Unclassified replay field/);
   });
 
+  it("sanitizes Claude hook events and recovery records, keeping their link and an adjacent unclassified field fatal", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const hook = { hookName: "Confidential guard", threadId: "root" };
+    const events = [
+      { type: "hookStarted", ...hook, hookType: "permission", toolName: "Bash" },
+      { type: "hookProgress", ...hook, output: "Confidential hook output" },
+      { type: "hookCompleted", ...hook, exitCode: 0, durationMs: 12, didBlock: false, persistedMessageId: "message", persistedHookId: "hook" },
+    ];
+    for (const [index, event] of events.entries()) {
+      capture.events[index]!.envelope.payload = { type: "publication.recorded", publicationId: String(index + 1), event };
+    }
+    const recovery = capture.events[3]!.envelope;
+    const record = { id: "hook", message_id: "message", hook_name: "Confidential guard", tool_name: "Bash", phase: "permission",
+      payload: "Confidential hook payload", duration_ms: 12, did_block: false, started_at: recovery.serverTimestamps.acceptedAt,
+      ended_at: null, sort_order: 0 };
+    recovery.payload = {
+      type: "item.recorded", item: { id: "item", threadId: "root", turnId: "turn", kind: "system", providerIdentities: [],
+        createdAt: recovery.serverTimestamps.acceptedAt, updatedAt: recovery.serverTimestamps.acceptedAt,
+        payload: { projection: "narrativeRecovery", narrative: { kind: "hook", record } } },
+    };
+
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const [started, progress, completed] = output.events.slice(0, 3).map((event) => hookEventSchema.parse(event.envelope.payload).event);
+    const item = output.events[3]!.envelope.payload;
+    if (item.type !== "item.recorded") throw new Error("Unexpected synthetic event");
+    const recovered = recoveredHookRecordSchema.parse(item.item.payload).narrative.record;
+    expect(started).toMatchObject({ hookType: "permission", toolName: "Bash" });
+    expect(completed).toMatchObject({ exitCode: 0, durationMs: 12, didBlock: false });
+    expect(recovered).toMatchObject({ phase: "permission", duration_ms: 12, did_block: false });
+    expect(completed?.persistedHookId).toBe(recovered.id);
+    expect(completed?.persistedHookId).not.toBe("hook");
+    expect(progress?.hookName).toBe(recovered.hook_name);
+    expect(JSON.stringify(output)).not.toContain("Confidential");
+    Object.assign(events[1]!, { unclassified: "do-not-echo" });
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/Unclassified replay field/);
+  });
+
+  it("keeps a sub-agent call's links across its presentation, child-thread evidence and parent tool call", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const toolInput = { description: "Confidential task", subagent_type: "confidential-type", prompt: "Confidential prompt", run_in_background: true };
+    const subagentPresentation = { displayName: "Confidential agent", task: "Confidential task", hasExplicitIdentity: true, identityKey: "agent-key",
+      detail: { kind: "canonical-child", threadId: "child" }, model: "model", reasoningEffort: "high" };
+    const toolUse = { type: "toolUse", threadId: "root", toolCallId: "call", toolName: "Agent", toolInput, subagentPresentation };
+    const result = { type: "toolResult", threadId: "root", toolCallId: "call", output: "Confidential result", isError: false, parentToolCallId: "parent" };
+    capture.events[0]!.envelope.payload = { type: "publication.recorded", publicationId: "1", event: toolUse };
+    capture.events[1]!.envelope.payload = { type: "publication.recorded", publicationId: "2", event: result };
+    const evidence = capture.events[2]!.envelope;
+    const extension = { providerId: "claude", kind: "child-thread", childThread: { role: "delegate", path: ["call"], prompt: "Confidential prompt", agentType: "confidential-type" } };
+    evidence.payload = {
+      type: "item.recorded", item: { id: "item", threadId: "root", turnId: "turn", kind: "system", providerIdentities: [],
+        createdAt: evidence.serverTimestamps.acceptedAt, updatedAt: evidence.serverTimestamps.acceptedAt,
+        payload: { projection: "providerRuntimeEvent", provenance: "generated", runtimeEvent: { event: toolUse, extension, parentEvidence: { kind: "absent" } } } },
+    };
+
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const outputToolUse = subagentEventSchema.parse(output.events[0]!.envelope.payload).event;
+    const outputResult = subagentEventSchema.parse(output.events[1]!.envelope.payload).event;
+    const item = output.events[2]!.envelope.payload;
+    if (item.type !== "item.recorded") throw new Error("Unexpected synthetic event");
+    const runtime = runtimeEvidenceSchema.parse(item.item.payload);
+    expect(outputToolUse.subagentPresentation?.detail.kind).toBe("canonical-child");
+    expect(outputToolUse.subagentPresentation?.hasExplicitIdentity).toBe(true);
+    expect(outputToolUse.toolInput?.run_in_background).toBe(true);
+    expect(outputResult.toolCallId).toBe(outputToolUse.toolCallId);
+    expect(outputResult.parentToolCallId).not.toBe("parent");
+    expect(runtime.provenance).toBe("generated");
+    expect(runtime.runtimeEvent.extension).toMatchObject({ providerId: "claude", kind: "child-thread" });
+    expect(runtime.runtimeEvent.extension.childThread.path).toEqual([outputToolUse.toolCallId]);
+    expect(JSON.stringify(output)).not.toContain("Confidential");
+    Object.assign(toolInput, { unclassified: "do-not-echo" });
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/Unclassified replay field/);
+  });
+
+  it("sanitizes a parent's collaboration observation and links its child thread, action and turn", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const at = capture.events[0]!.envelope.serverTimestamps.acceptedAt;
+    const execution = { threadId: "root", turnId: "turn", executionId: "00000000-0000-4000-8000-000000000009" };
+    const thread = { id: "child", workspaceId: "workspace", parentThreadId: "root", rootThreadId: "root", providerId: "codex",
+      providerIdentities: [], activityState: "Active", conversationRevision: 0, rosterRevision: 0, createdAt: at, updatedAt: at };
+    const action = { id: "action", kind: "delegate", source: { threadId: "root", turnId: "turn", itemId: "call" }, target: { threadId: "child" },
+      status: "Acknowledged", deliveryUnknown: false, message: "Confidential delegated prompt", providerIdentities: [], createdAt: at, updatedAt: at };
+    const identity = { providerId: "codex", scope: "thread", value: "native-child", provenance: "native" };
+    capture.events[0]!.envelope.payload = { type: "collaboration.observed", changes: [
+      { kind: "thread-bound", sourceExecution: execution, parentExecution: execution, parentThreadId: "root", childThread: { ...thread, providerIdentities: [identity] }, identity },
+      { kind: "thread-recorded", sourceExecution: execution, parentExecution: execution, thread },
+      { kind: "action-recorded", sourceExecution: execution, parentExecution: execution, action },
+    ] };
+
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const [bound, recorded, acted] = collaborationEventSchema.parse(output.events[0]!.envelope.payload).changes;
+    // The reducer refuses a binding whose child thread does not carry the bound identity.
+    expect(bound.childThread.providerIdentities).toEqual([bound.identity]);
+    expect(bound.identity).toMatchObject({ providerId: "codex", scope: "thread", provenance: "native" });
+    expect(bound.identity.value).not.toBe("native-child");
+    expect(acted.action.target.threadId).toBe(recorded.thread.id);
+    expect(acted.action.source.threadId).toBe(recorded.thread.parentThreadId);
+    expect(acted.action).toMatchObject({ kind: "delegate", status: "Acknowledged", deliveryUnknown: false });
+    expect(acted.sourceExecution.turnId).not.toBe("turn");
+    expect(JSON.stringify(output)).not.toContain("Confidential");
+  });
+
   it.each([
     ["scan-haiku", "Parallel filesystem inspection"],
-    ["hey-claude", "Background task continuation"],
+    ["hey-claude", "Child agent collaboration"],
   ])("selects a synthetic title for %s", (name, title) => {
     expect(obfuscateReplay(captureReplay(snapshot(), "root"), name, "test-key").title).toBe(title);
   });
