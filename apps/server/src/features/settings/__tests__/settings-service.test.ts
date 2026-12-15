@@ -53,7 +53,6 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
   return { promise, resolve };
 }
 
-/** Real filesystem whose operations a test can wrap one at a time. */
 function realFileSystem(): SettingsFileSystem {
   return {
     readFile: (path, encoding) => NodeFSPromises.readFile(path, encoding),
@@ -85,6 +84,32 @@ function writeBarrier() {
     },
   };
   return { fileSystem, entered: entered.promise, release: released.resolve, writes };
+}
+
+function replaceSettingsFile(document: unknown): void {
+  const staged = settingsPath + ".editor";
+  NodeFS.writeFileSync(staged, JSON.stringify(document), "utf-8");
+  NodeFS.renameSync(staged, settingsPath);
+}
+
+/** Runs `change`, then waits until a watcher of the data directory has seen settings.json change. */
+async function watchedChange(change: () => void): Promise<void> {
+  const seen = deferred();
+  const watcher = NodeFS.watch(directory, (_event, filename) => {
+    if (filename === "settings.json") seen.resolve();
+  });
+  try {
+    change();
+    await seen.promise;
+    // The service debounces its watcher for 100 ms; outwait it so the event reaches the service.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  } finally {
+    watcher.close();
+  }
+}
+
+function deniedAccess(): Promise<never> {
+  return Promise.reject(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }));
 }
 
 const legacySettings = (
@@ -141,6 +166,17 @@ describe("SettingsService defaults", () => {
     await expect(service.update({ appearance: { theme: "light" } })).rejects.toBeInstanceOf(SettingsWriteBlockedError);
     expect(NodeFS.readFileSync(settingsPath, "utf-8")).toBe(raw);
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("loads defaults and blocks writes when the settings file can be neither read nor stat'd", async () => {
+    const raw = writeSettingsFile({ ...getDefaultSettings(), appearance: { theme: "dark" } });
+
+    const service = await loaded({ ...realFileSystem(), readFile: deniedAccess, stat: deniedAccess });
+
+    expect(service.get()).toEqual(getDefaultSettings());
+    expect(service.getTerminalMigrationStatus()).toEqual({ status: "blocked", reason: "malformed" });
+    await expect(service.update({ appearance: { theme: "light" } })).rejects.toBeInstanceOf(SettingsWriteBlockedError);
+    expect(NodeFS.readFileSync(settingsPath, "utf-8")).toBe(raw);
   });
 
   it("refuses to read before load finishes", () => {
@@ -262,18 +298,40 @@ describe("SettingsService external replacement", () => {
     const service = await loaded();
     const published: Settings[] = [];
     service.on("change", (next) => published.push(next));
-    // The watcher ignores events inside the self-write window, so wait it out.
-    await new Promise((resolve) => setTimeout(resolve, 600));
 
-    const replacement = getDefaultSettings();
-    replacement.appearance.theme = "dark";
-    const staged = settingsPath + ".editor";
-    NodeFS.writeFileSync(staged, JSON.stringify(replacement), "utf-8");
-    NodeFS.renameSync(staged, settingsPath);
+    replaceSettingsFile({ ...getDefaultSettings(), appearance: { theme: "dark" } });
 
     await vi.waitFor(() => expect(service.get().appearance.theme).toBe("dark"), { timeout: 5_000 });
     expect(published.at(-1)?.appearance.theme).toBe("dark");
   });
+
+  it("loads a replacement that lands during a held write once that write's rename fails", async () => {
+    writeSettingsFile(getDefaultSettings());
+    const barrier = writeBarrier();
+    let renames = 0;
+    const service = await loaded({
+      ...barrier.fileSystem,
+      async rename(from, to) {
+        renames += 1;
+        if (renames === 1) throw Object.assign(new Error("EPERM: rename refused"), { code: "EPERM" });
+        await NodeFSPromises.rename(from, to);
+      },
+    });
+    const published: Settings[] = [];
+    service.on("change", (next) => published.push(next));
+
+    const update = service.update({ appearance: { theme: "light" } });
+    await barrier.entered;
+    await watchedChange(() => replaceSettingsFile({ ...getDefaultSettings(), appearance: { theme: "dark" } }));
+    barrier.release();
+
+    await expect(update).rejects.toThrow("EPERM: rename refused");
+    await vi.waitFor(() => expect(service.get().appearance.theme).toBe("dark"), { timeout: 5_000 });
+    expect(published.map((settings) => settings.appearance.theme)).toEqual(["dark"]);
+
+    await service.update({ agent: { defaults: { mode: "plan" } } });
+    expect(readSettingsFile()).toMatchObject({ appearance: { theme: "dark" }, agent: { defaults: { mode: "plan" } } });
+  }, 10_000);
 });
 
 describe("SettingsService migrations", () => {

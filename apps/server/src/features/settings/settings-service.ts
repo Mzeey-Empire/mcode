@@ -254,11 +254,13 @@ class SettingsState {
   private watcher: NodeFS.FSWatcher | null = null;
   private stopWatcher: (() => void) | null = null;
   private debounceTimer: (() => void) | null = null;
-  private selfWriteTimer: (() => void) | null = null;
   private disposed = false;
 
-  /** Whether the last write originated from this process (used to skip self-triggered watch events). */
-  private selfWrite = false;
+  /**
+   * Text of the settings file when this owner last read or replaced it; null when it found none.
+   * A watcher event whose file still holds this text is this owner's own write, not a replacement.
+   */
+  private persistedText: string | null = null;
 
   /** Settings the owner last committed: the persisted document, or defaults when the file is missing or unusable. */
   private snapshot: Settings | null = null;
@@ -286,7 +288,7 @@ class SettingsState {
    */
   load(): Promise<void> {
     return this.serialize(async () => {
-      this.snapshot = await this.readFromDisk();
+      this.snapshot = await this.settingsFromText(await this.readSettingsText());
       await this.startWatching();
     });
   }
@@ -424,22 +426,36 @@ class SettingsState {
     }
   }
 
-  private async readFromDisk(): Promise<Settings> {
+  private async readSettingsText(): Promise<string | null> {
     try {
-      const raw = await this.fs.readFile(this.filePath, "utf-8");
-      if (Buffer.byteLength(raw, "utf8") > SETTINGS_MAX_BYTES) {
-        this.blockTerminalMigration("malformed");
-        return getSettingsDefaults();
-      }
-      return (await this.readSettingsDocument(JSON.parse(raw) as unknown)) ?? getSettingsDefaults();
+      this.persistedText = await this.fs.readFile(this.filePath, "utf-8");
     } catch (error) {
-      // A missing file means first run; anything else (unreadable, unparsable) must stay untouched.
-      this.terminalMigrationStatus = errorCode(error) === "ENOENT"
-        ? { status: "current" }
-        : { status: "blocked", reason: "malformed" };
-      this.clearBlockedTerminalRecovery();
+      this.persistedText = null;
+      // A missing file means first run; an unreadable one must stay untouched.
+      if (errorCode(error) === "ENOENT") {
+        this.terminalMigrationStatus = { status: "current" };
+        this.clearBlockedTerminalRecovery();
+      } else {
+        this.blockTerminalMigration("malformed");
+      }
+    }
+    return this.persistedText;
+  }
+
+  private async settingsFromText(raw: string | null): Promise<Settings> {
+    if (raw === null) return getSettingsDefaults();
+    if (Buffer.byteLength(raw, "utf8") > SETTINGS_MAX_BYTES) {
+      this.blockTerminalMigration("malformed");
       return getSettingsDefaults();
     }
+    let document: unknown;
+    try {
+      document = JSON.parse(raw);
+    } catch {
+      this.blockTerminalMigration("malformed");
+      return getSettingsDefaults();
+    }
+    return (await this.readSettingsDocument(document)) ?? getSettingsDefaults();
   }
 
   private async readSettingsDocument(parsed: unknown): Promise<Settings | null> {
@@ -566,15 +582,11 @@ class SettingsState {
 
     // Atomic write: write to a temp file then rename to avoid partial reads.
     const tmpPath = this.filePath + ".tmp";
-    this.selfWrite = true;
+    const text = JSON.stringify(document, null, 2);
     try {
-      await this.fs.writeFile(tmpPath, JSON.stringify(document, null, 2), "utf-8");
+      await this.fs.writeFile(tmpPath, text, "utf-8");
       await this.fs.rename(tmpPath, this.filePath);
-      // Safety: clear selfWrite after a window in case fs.watch never fires.
-      this.selfWriteTimer?.();
-      this.selfWriteTimer = startTimeout(500, () => { this.selfWrite = false; this.selfWriteTimer = null; });
     } catch (err) {
-      this.selfWrite = false;
       try {
         await this.fs.rm(tmpPath, { force: true });
       } catch (cleanupError) {
@@ -584,15 +596,22 @@ class SettingsState {
       }
       throw err;
     }
+    this.persistedText = text;
   }
 
+  /** Like `existsSync`, any stat failure counts as absent, so the watcher falls back to the directory. */
   private async fileExists(): Promise<boolean> {
     try {
       await this.fs.stat(this.filePath);
       return true;
     } catch (error) {
-      if (errorCode(error) === "ENOENT") return false;
-      throw error;
+      if (errorCode(error) !== "ENOENT") {
+        logger.warn("Failed to stat the settings file, watching its directory instead", {
+          code: errorCode(error),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return false;
     }
   }
 
@@ -613,8 +632,6 @@ class SettingsState {
   dispose(): void {
     this.disposed = true;
     this.changeListeners = [];
-    this.selfWriteTimer?.();
-    this.selfWriteTimer = null;
     this.stopWatching();
   }
 
@@ -644,35 +661,29 @@ class SettingsState {
     this.stopWatcher = startBoundary(Effect.callback<void>((resume) => {
       try {
         const watcher = NodeFS.watch(watchTarget, (_eventType, filename) => {
-        // When watching the directory, only react to the settings file.
-        // `filename` can be null on some platforms (e.g. Linux inotify edge cases);
-        // treat null as "unknown file" and let it through rather than silently dropping.
-        if (
-          watchTarget !== this.filePath &&
-          filename !== null &&
-          filename !== "settings.json"
-        ) {
-          return;
-        }
-
-        if (this.debounceTimer) {
-          this.debounceTimer();
-        }
-
-        this.debounceTimer = startTimeout(100, () => {
-          this.debounceTimer = null;
-          // Skip events triggered by our own writes
-          if (this.selfWrite) {
-            this.selfWrite = false;
+          // When watching the directory, only react to the settings file.
+          // `filename` can be null on some platforms (e.g. Linux inotify edge cases);
+          // treat null as "unknown file" and let it through rather than silently dropping.
+          if (
+            watchTarget !== this.filePath &&
+            filename !== null &&
+            filename !== "settings.json"
+          ) {
             return;
           }
-          // A timer cannot await; the queue orders the reload, and its failure is reported here.
-          this.serialize(() => this.reloadAfterExternalChange(watchTarget)).catch((error: unknown) => {
-            logger.warn("Failed to reload settings after an external change", {
-              error: error instanceof Error ? error.message : String(error),
+
+          if (this.debounceTimer) {
+            this.debounceTimer();
+          }
+
+          this.debounceTimer = startTimeout(100, () => {
+            this.debounceTimer = null;
+            this.serialize(() => this.reloadAfterExternalChange(watchTarget)).catch((error: unknown) => {
+              logger.warn("Failed to reload settings after an external change", {
+                error: error instanceof Error ? error.message : String(error),
+              });
             });
           });
-        });
         });
         this.watcher = watcher;
         return Effect.sync(() => watcher.close());
@@ -697,9 +708,14 @@ class SettingsState {
       return;
     }
 
-    const settings = await this.readFromDisk();
-    this.snapshot = settings;
-    this.publish(settings);
+    const previousText = this.persistedText;
+    const raw = await this.readSettingsText();
+    // The reload runs after any queued write, so an unchanged text is that write landing, not a replacement.
+    if (raw === null || raw !== previousText) {
+      const settings = await this.settingsFromText(raw);
+      this.snapshot = settings;
+      this.publish(settings);
+    }
 
     // If we started watching the directory and the file now exists,
     // switch to watching the file directly for more precise events.
@@ -771,13 +787,13 @@ export class SettingsService {
       try: () => this.update(partial),
       catch: (error) => error,
     }).pipe(Effect.catch((error) => {
-        if (error instanceof SettingsWriteBlockedError) {
-          return Effect.fail(new SettingsWritesBlocked({ message: error.message }));
-        }
-        if (error instanceof InvalidSettings || error instanceof EveryProviderDisabled || error instanceof SettingsWriteFailed) {
-          return Effect.fail<SettingsUpdateError>(error);
-        }
-        return Effect.die(error);
+      if (error instanceof SettingsWriteBlockedError) {
+        return Effect.fail(new SettingsWritesBlocked({ message: error.message }));
+      }
+      if (error instanceof InvalidSettings || error instanceof EveryProviderDisabled || error instanceof SettingsWriteFailed) {
+        return Effect.fail<SettingsUpdateError>(error);
+      }
+      return Effect.die(error);
     }));
   }
 }
