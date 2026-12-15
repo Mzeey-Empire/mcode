@@ -3,6 +3,7 @@ import { makeBoundaryRunner, type BoundaryRunner } from "@mcode/shared/effect";
 import { Clock, Context, Data, Effect, Fiber, Layer, ManagedRuntime, Scope } from "effect";
 import { reportLaunchMark, reportLaunchResponse } from "./launch-marks";
 import type { TerminalDataServerFrame } from "@mcode/contracts/ws/terminal-data-channel";
+import { decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import { projectConnected, invalidateLiveTurnDiff } from "./ws-projections";
 /** Retained plain projection helpers for existing callers. */
 export { hydrateRunningThreadsFromServer, resolveSelectedTerminalId, shouldReattachSelectedTerminal } from "./ws-projections";
@@ -479,8 +480,20 @@ function makeWsTransport(
   }
 
   function handleSocketMessage(data: unknown): void {
-    // Terminal output travels on the data socket; this socket carries only JSON.
-    if (closed || typeof data !== "string") return;
+    if (closed) return;
+    // Older servers send terminal envelopes on this socket. Decode them inline
+    // so terminal output stays ordered with JSON lifecycle pushes.
+    if (data instanceof ArrayBuffer) {
+      let frame;
+      try {
+        frame = decodeTerminalDataFrame(new Uint8Array(data));
+      } catch {
+        return;
+      }
+      pushEmitter.emit("terminal.data", frame);
+      return;
+    }
+    if (typeof data !== "string") return;
     const message = parseSocketMessage(data);
     if (!message || handleRpcResponse(message)) return;
     emitPushMessage(message);
