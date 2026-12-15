@@ -855,6 +855,26 @@ describe("Copilot public factory", () => {
     expect(session.abort).toHaveBeenCalled();
   });
 
+  it.each([false, true])("settles cancelled client startup while preserving cleanup failures: %s", async (cleanupFails) => {
+    const started = Promise.withResolvers<void>();
+    const startup = Promise.withResolvers<void>();
+    const startupFailure = new Error("SDK startup cancelled");
+    const cleanupFailure = new Error("SDK cleanup failed");
+    sdk.start.mockImplementationOnce(() => { started.resolve(); return startup.promise; });
+    sdk.forceStop.mockImplementationOnce(async () => {
+      startup.reject(startupFailure);
+      if (cleanupFails) throw cleanupFailure;
+    });
+    const sent = Promise.allSettled([provider.sendTurn(request())]);
+    await started.promise;
+    const closed = await Promise.allSettled([provider.shutdown()]);
+    expect(await sent).toMatchObject([{ status: "rejected", reason: { name: "AbortError" } }]);
+    expect(closed).toEqual(cleanupFails
+      ? [{ status: "rejected", reason: cleanupFailure }]
+      : [{ status: "fulfilled", value: undefined }]);
+    expect(sdk.create).not.toHaveBeenCalled();
+  });
+
   it("stops a late spawn and rejects new turns during idempotent shutdown", async () => {
     let release!: (session: FakeSession) => void;
     sdk.create.mockImplementationOnce(() => new Promise<FakeSession>((resolve) => { release = resolve; }));

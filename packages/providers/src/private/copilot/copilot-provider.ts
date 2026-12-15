@@ -779,9 +779,13 @@ export class CopilotProvider implements NativeCompletionCapable<CopilotFailure>,
       yield* Effect.gen({ self: this }, function* () {
         const turnScopes = this.runtime.states().flatMap((state) => state.turn ? [state.turn.scope] : []);
         const admissionsClosed = [...this.admissions.values()].map((admission) => this.effectRunner.run(Scope.close(admission.scope, Exit.void)));
+        const startup = this.clientTask;
         const startingClient = this.startingClient;
         if (startingClient) yield* this.io("shutdown", () => this.bounded(startingClient.forceStop(), 5_000, "Copilot startup shutdown"));
-        const results = yield* Effect.promise(() => Promise.allSettled([this.runtime.shutdown(), this.clientTask, ...admissionsClosed]));
+        const results = yield* Effect.promise(() => Promise.allSettled([this.runtime.shutdown(), ...admissionsClosed]));
+        // Startup belongs to its requesting operation; shutdown has stopped its partial client.
+        // Await settlement without counting the cancelled startup as a cleanup failure.
+        yield* Effect.promise(() => Promise.allSettled([startup]));
         results.push(...yield* Effect.promise(() => Promise.allSettled(turnScopes.map((scope) => this.effectRunner.run(Scope.close(scope, Exit.void))))));
         results.push(...yield* Effect.promise(() => Promise.allSettled(this.tasks)));
         results.push(...yield* Effect.promise(() => Promise.allSettled([this.publisher.stopAdmissionAndDrain()])));
