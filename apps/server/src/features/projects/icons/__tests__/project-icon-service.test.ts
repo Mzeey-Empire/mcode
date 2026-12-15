@@ -50,6 +50,61 @@ function expireCache(): void {
 }
 
 describe("ProjectIconService.resolve", () => {
+  it("tries root icons before public icons and HTML links", async () => {
+    write("favicon.png", "png");
+    write("favicon.ico", "ico");
+    write("favicon.svg");
+    write("public/favicon.svg");
+    write("index.html", `<link rel="icon" href="brand.svg">`);
+    write("brand.svg");
+
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "favicon.svg" });
+    NodeFS.rmSync(NodePath.join(root, "favicon.svg"));
+    expireCache();
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "favicon.ico" });
+    NodeFS.rmSync(NodePath.join(root, "favicon.ico"));
+    expireCache();
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "favicon.png" });
+    NodeFS.rmSync(NodePath.join(root, "favicon.png"));
+    expireCache();
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "public/favicon.svg" });
+    NodeFS.rmSync(NodePath.join(root, "public/favicon.svg"));
+    expireCache();
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "brand.svg" });
+  });
+
+  it("returns no icon when the chosen file disappears without an automatic replacement", async () => {
+    write("brand.svg");
+    await service.set(workspace.id, "brand.svg");
+    NodeFS.rmSync(NodePath.join(root, "brand.svg"));
+    expireCache();
+
+    expect(await resolveOne()).toEqual({ workspaceId: workspace.id, source: "none", chosenMissing: true });
+  });
+
+  it("keeps HTML link order and tries public before root for site-absolute links", async () => {
+    write("index.html", `<link rel="icon" href="missing.svg"><link rel="icon" href="/brand.svg"><link rel="icon" href="later.svg">`);
+    write("public/brand.svg");
+    write("brand.svg");
+    write("later.svg");
+
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "public/brand.svg" });
+    NodeFS.rmSync(NodePath.join(root, "public/brand.svg"));
+    expireCache();
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "brand.svg" });
+  });
+
+  it("stops after 32 probes even when a later HTML link has an icon", async () => {
+    const missing = Array.from({ length: 10 }, (_, index) => `<link rel="icon" href="missing-${index}.svg">`);
+    write("index.html", [...missing, `<link rel="icon" href="brand.svg">`].join("\n"));
+    write("brand.svg");
+
+    expect(await resolveOne()).toEqual({ workspaceId: workspace.id, source: "none", chosenMissing: false });
+    write("index.html", [...missing.slice(0, 9), `<link rel="icon" href="brand.svg">`].join("\n"));
+    expireCache();
+    expect(await resolveOne()).toMatchObject({ source: "automatic", path: "brand.svg" });
+  });
+
   it("prefers the chosen file over a detected favicon", async () => {
     write("public/favicon.svg");
     write("brand/mark.png", "png");
