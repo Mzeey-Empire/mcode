@@ -11,6 +11,8 @@ import { scanReplay } from "../scan.js";
 
 const directories: string[] = [];
 const recoveredToolRecordSchema = z.object({ narrative: z.object({ record: z.object({ kind: z.string(), subject: z.record(z.unknown()) }) }) });
+const backgroundEventSchema = z.object({ kind: z.string(), label: z.string(), toolCallId: z.string(), taskId: z.string() });
+const recoveredBackgroundRecordSchema = z.object({ narrative: z.object({ record: z.object({ id: z.string(), background: z.number(), background_kind: z.string(), background_label: z.string(), background_task_id: z.string() }) }) });
 afterEach(() => {
   for (const directory of directories.splice(0)) NodeFS.rmSync(directory, { recursive: true, force: true });
 });
@@ -39,6 +41,47 @@ function snapshot() {
 }
 
 describe("recorded replay capture", () => {
+  it.each(["subagent", "command"])("sanitizes background %s events and recovery records without allowing adjacent fields", (kind) => {
+    const capture = captureReplay(snapshot(), "root");
+    capture.events[0]!.envelope.payload = {
+      type: "publication.recorded", publicationId: "1", event: {
+        type: "toolBackgrounded", threadId: "root", toolCallId: "call", kind, label: "Confidential background activity", taskId: "task",
+      },
+    };
+    const recovery = capture.events[1]!.envelope;
+    const record = { id: "call", message_id: "message", tool_name: "Bash", kind: "shell",
+      background: 1, background_kind: kind, background_label: "Confidential background activity", background_task_id: "task" };
+    recovery.payload = {
+      type: "item.recorded", item: { id: "item", threadId: "root", turnId: "turn", kind: "tool-call", providerIdentities: [],
+        createdAt: recovery.serverTimestamps.acceptedAt, updatedAt: recovery.serverTimestamps.acceptedAt,
+        payload: { projection: "narrativeRecovery", narrative: { kind: "toolCall", record } } },
+    };
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const publication = output.events[0]!.envelope.payload;
+    const item = output.events[1]!.envelope.payload;
+    if (publication.type !== "publication.recorded" || item.type !== "item.recorded") throw new Error("Unexpected synthetic event");
+    const background = backgroundEventSchema.parse(publication.event);
+    const recovered = recoveredBackgroundRecordSchema.parse(item.item.payload).narrative.record;
+    expect(background.kind).toBe(kind);
+    expect(background.label).toMatch(/^[A-Z][a-z]+ [a-z]+ [a-z]+$/);
+    expect(background.label).not.toContain("Confidential");
+    expect(recovered.background).toBe(1);
+    expect(recovered.background_kind).toBe(kind);
+    expect(recovered.background_label).toBe(background.label);
+    expect(recovered.id).toBe(background.toolCallId);
+    expect(recovered.background_task_id).toBe(background.taskId);
+    expect(background.taskId).not.toBe("task");
+    Object.assign(record, { unclassified: "do-not-echo" });
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/Unclassified replay field/);
+  });
+
+  it.each([
+    ["scan-haiku", "Parallel filesystem inspection"],
+    ["hey-claude", "Background task continuation"],
+  ])("selects a synthetic title for %s", (name, title) => {
+    expect(obfuscateReplay(captureReplay(snapshot(), "root"), name, "test-key").title).toBe(title);
+  });
+
   it("captures a delegated child with linked identities and ordered state changes", () => {
     const path = snapshot();
     const db = new Database(path);

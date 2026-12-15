@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import { z } from "zod";
 import { ReplayFixtureV1Schema, type ReplayFixtureV1 } from "@mcode/contracts/models/replay";
 import { ToolKindSchema } from "@mcode/contracts/models/tool-kind";
+import { BackgroundCallKindSchema } from "@mcode/contracts/models/tool-call-record";
 import { scanReplay } from "./scan.js";
 import { readableFiller } from "./readable-filler.js";
 
@@ -54,6 +55,7 @@ const canonicalFields: Record<string, Policy> = {
   "publication.recorded": { publicationId: "publication", event: "event" },
 };
 const eventFields: Record<string, Policy> = {
+  toolBackgrounded: { toolCallId: "id", kind: "literal", label: "text", taskId: "id" },
   toolUse: { toolCallId: "id", toolName: "tool", kind: "literal", subject: "subject", toolInput: "toolInput", backgroundTaskId: "id", occurredAt: "time" },
   toolResult: { toolCallId: "id", output: "text", isError: "boolean", exitCode: "number", occurredAt: "time", outputArtifactPath: "path", outputTotalBytes: "number", outputTruncated: "boolean" },
   message: { content: "text", tokens: "zero", messageId: "id", provider: "provider" },
@@ -68,10 +70,19 @@ const eventFields: Record<string, Policy> = {
 };
 const literals = new Set("Starting Active Idle Closed Unavailable Pending Running Completed Cancelled Interrupted Errored user provider child supervised full manual automatic app_closed provider_exited saving_stopped usage_limit unknown retryable auth fatal mcode approval_unanswerable thread_control thread_deleted message reasoning tool-call tool-result system summary error completed cancelled interrupted errored assistant pending running succeeded failed success failed_check denied needs_input setup_blocked diagnostic warning security configuration deprecation model-rerouted authentication-recovered provider-turn turn-reverted turn-revert-undone turn-revert-interrupted delegated-task timeline toast turn session begin append-events narrative-delta live-event checkpoint stop-requested effect-result provider-outcome worker-lost finish-live-event post-terminal-event plan-answer canonical compatibility runtime-event text tool_call tool-call-record thinking shared worktree ready starting stopped disabled enabled unavailable".split(" "));
 const safeTools = new Set(["shell", "exec_command", "functions.exec_command", "functions.delegate_task", "functions.task_status", "functions.wait", "functions.send_message", "functions.close_agent", "functions.spawn_agent", "functions.wait_agent", "functions.task_wait", "functions.tasks", "functions.list_agents", "functions.t3_thread_read", "functions.t3_thread_wait", "functions.task_cancel", "functions.update_plan", "functions.apply_patch", "functions.request_user_input", "delegate_task", "task_status", "task_wait", "wait", "Agent", "Bash", "Read", "Grep", "Glob", "task", "update_plan"]);
-for (const kind of ["providerRuntimeEvent", "narrativeRecovery", "assistantText", "narrationSegment", "toolCall", "on", "off", "cooldown", ...ToolKindSchema.options]) literals.add(kind);
+for (const kind of ["providerRuntimeEvent", "narrativeRecovery", "assistantText", "narrationSegment", "toolCall", "on", "off", "cooldown", ...ToolKindSchema.options, ...BackgroundCallKindSchema().options]) literals.add(kind);
 for (const tool of ["mcp:mcode/thread_target_list", "mcp:mcode/delegate_task", "command_execution", "mcp:mcode/task_status", "mcp:mcode/background_wait", "mcp:mcode/thread_wait", "mcp:mcode/task_cancel"]) safeTools.add(tool);
 policies.record!.is_final_response = "flag";
 policies.record!.output_truncated = "flag";
+policies.record!.background = "flag";
+policies.record!.background_kind = "literal";
+policies.record!.background_label = "text";
+
+const fixtureTitles: Record<string, string> = {
+  "codex-luna-repo-scan": "Parallel repository inspection",
+  "scan-haiku": "Parallel filesystem inspection",
+  "hey-claude": "Background task continuation",
+};
 const recordSchema = z.record(z.unknown());
 const projectionFields: Record<string, Policy> = {
   message: { projection: "literal", message: "message" },
@@ -264,7 +275,7 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
     return result;
   }
   const result = ReplayFixtureV1Schema().safeParse({
-    version: 1, id: name, title: "Parallel repository inspection", rootThreadId: identity(fixture.rootThreadId), durationMs: fixture.durationMs,
+    version: 1, id: name, title: fixtureTitles[name] ?? "Recorded replay", rootThreadId: identity(fixture.rootThreadId), durationMs: fixture.durationMs,
     threads: fixture.threads.map((thread) => ({ id: identity(thread.id), savedStatus: thread.savedStatus, parentThreadId: thread.parentThreadId === null ? null : identity(thread.parentThreadId), delegationCoordinatorThreadId: thread.delegationCoordinatorThreadId === null ? null : identity(thread.delegationCoordinatorThreadId) })),
     events: fixture.events.map((event) => ({ atMs: event.atMs, order: event.order, envelope: transformEnvelope(event.envelope) })),
     delegatedTasks: fixture.delegatedTasks.map((task) => transform(task, "delegatedTask", "delegatedTask")),
