@@ -273,6 +273,33 @@ describe("server replay engine", () => {
     expect(deltas.map((delta) => delta.isFinalResponse)).toEqual([false, false, false, false]);
   });
 
+  it("classifies narration a clear removes apart from the answer later written to the same item", async () => {
+    const recording = fixture();
+    const first = recording.events[3];
+    if (!first || first.envelope.payload.type !== "item.recorded") throw new Error("Missing synthetic item");
+    const item = first.envelope.payload.item;
+    const itemId = `assistant-response-text:${first.envelope.routing.executionId}`;
+    const routing = { ...first.envelope.routing, itemId };
+    first.envelope.routing = routing;
+    first.envelope.payload.item = { ...item, id: itemId, payload: { projection: "assistantText", content: "", isStreaming: true } };
+    const recorded = (content: string, isStreaming: boolean) =>
+      ({ type: "item.recorded" as const, item: { ...item, id: itemId, payload: { projection: "assistantText", content, isStreaming } } });
+    const at = (atMs: number, order: number, payload: CanonicalAgentEvent) =>
+      ({ atMs, order, envelope: { ...first.envelope, eventId: `same-item-${order}`, acceptedSequence: order - 7, routing, payload } });
+    // One execution's response item: narration, a non-final clear, then the answer opened by a whole write and bound.
+    recording.events.push(
+      at(420, 14, { type: "item.content-appended", text: "alpha beta", offset: 0, updatedAt: NOW }),
+      at(440, 15, recorded("", false)),
+      at(460, 16, recorded("gamma delta", true)),
+      at(480, 17, { type: "item.content-appended", text: " epsilon", offset: 11, updatedAt: NOW }),
+      at(500, 18, { type: "turn.response-bound", messageId: "response", outcome: "completed", endedAt: NOW }),
+    );
+    const deltas = await liveDeltas(recording);
+    expect(deltas.map((delta) => [delta.delta, delta.isFinalResponse])).toEqual([
+      ["alpha ", undefined], ["beta", undefined], ["gamma ", true], ["delta", true], [" epsilon", true]]);
+    expect(new Set(deltas.map((delta) => delta.textItemId)).size).toBe(1);
+  });
+
   it.each([[21, 11], [100, 20], [401, 20]])("splits %i words into %i pieces at most 20 and keeps every character", async (count, pieces) => {
     const separators = [" ", "  ", "\n\n", "\t"];
     const text = `  ${Array.from({ length: count }, (_, index) => `w${index}${separators[index % separators.length]}`).join("")}`;

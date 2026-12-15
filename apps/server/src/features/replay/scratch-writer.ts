@@ -121,53 +121,121 @@ function recordedItems(payload: CanonicalAgentEventDraft["payload"]): AgentItem[
   });
 }
 
-function firstRecordedItem(fixture: ReplayFixtureV1, itemId: string | undefined): AgentItem | undefined {
-  for (const event of fixture.events) {
-    const payload = event.envelope.payload;
-    if (payload.type === "item.recorded" && payload.item.id === itemId) return payload.item;
-  }
-  return undefined;
+interface LiveTextSpan {
+  readonly itemId: string;
+  readonly text: string;
+  /** Unset while open or once a later clear removes the text; set when its execution binds a response or the recording ends. */
+  isFinalResponse?: boolean;
 }
 
-/** The item a later response binding names: the execution's response item, else its last text item before the binding. */
-function finalResponseItemId(fixture: ReplayFixtureV1, index: number): string | undefined {
-  const source = fixture.events[index]?.envelope.routing;
-  if (!source) return undefined;
-  const sameTurn = (routing: typeof source) => routing.threadId === source.threadId && routing.turnId === source.turnId
-    && routing.executionId === source.executionId;
-  const boundAt = fixture.events.findIndex((event, position) => position > index && sameTurn(event.envelope.routing)
-    && event.envelope.payload.type === "turn.response-bound");
-  if (boundAt < 0) return undefined;
-  const responseId = `assistant-response-text:${source.executionId}`;
-  const texts: string[] = [];
-  for (const event of fixture.events.slice(0, boundAt)) {
-    const payload = event.envelope.payload;
-    if (payload.type !== "item.recorded" || !sameTurn(event.envelope.routing) || texts.includes(payload.item.id)) continue;
-    if (payload.item.payload.projection === "assistantText") texts.push(payload.item.id);
-  }
-  return texts.includes(responseId) ? responseId : texts.at(-1);
+type FixtureRouting = ReplayFixtureV1["events"][number]["envelope"]["routing"];
+
+function commonPrefixLength(left: string, right: string): number {
+  let length = 0;
+  while (length < left.length && length < right.length && left[length] === right[length]) length++;
+  return length;
 }
 
-function liveTextContent(fixture: ReplayFixtureV1, index: number): string | undefined {
-  const event = fixture.events[index];
-  if (!event) return undefined;
-  const payload = event.envelope.payload;
-  const itemId = payload.type === "item.recorded" ? payload.item.id : event.envelope.routing.itemId;
-  const first = firstRecordedItem(fixture, itemId);
-  if (!first || first.payload.projection !== "assistantText") return undefined;
-  if (payload.type === "item.content-appended") return payload.text;
-  if (payload.type !== "item.recorded" || payload.item !== first) return undefined;
-  return typeof payload.item.payload.content === "string" ? payload.item.payload.content : undefined;
+/**
+ * Classifies the text each event adds to an assistant-text item by what later happens to it on that item.
+ * Executions reuse one response item: narration is written, cleared by a non-final boundary, then the answer is
+ * written to the same id and bound. Classification therefore follows each stretch, not the item identity.
+ */
+class LiveTextSpans {
+  readonly spans = new Map<number, LiveTextSpan>();
+  private readonly items = new Map<string, { content: string; open: { index: number; end: number }[] }>();
+  private readonly textItemsByExecution = new Map<string, string[]>();
+
+  record(routing: FixtureRouting, item: AgentItem, index: number): void {
+    const state = this.items.get(item.id) ?? this.track(routing, item.id);
+    const content = typeof item.payload.content === "string" ? item.payload.content : "";
+    this.write(item.id, state, index, commonPrefixLength(state.content, content), content);
+  }
+
+  append(itemId: string, index: number, offset: number, text: string): void {
+    const state = this.items.get(itemId);
+    if (state) this.write(itemId, state, index, offset, state.content.slice(0, offset) + text);
+  }
+
+  /** Only the item the binding names holds the answer; its sibling text items were narration. */
+  bind(routing: FixtureRouting): void {
+    const texts = this.textItemsByExecution.get(executionKey(routing)) ?? [];
+    const responseId = `assistant-response-text:${routing.executionId}`;
+    const bound = texts.includes(responseId) ? responseId : texts.at(-1);
+    for (const itemId of texts) this.close(itemId, itemId === bound);
+  }
+
+  /** Text never bound stays narration; text a clear removed keeps no classification, as an unknown live delta. */
+  finish(): void {
+    for (const itemId of this.items.keys()) this.close(itemId, false);
+  }
+
+  private track(routing: FixtureRouting, itemId: string) {
+    const state = { content: "", open: [] as { index: number; end: number }[] };
+    this.items.set(itemId, state);
+    const key = executionKey(routing);
+    this.textItemsByExecution.set(key, [...(this.textItemsByExecution.get(key) ?? []), itemId]);
+    return state;
+  }
+
+  private write(itemId: string, state: { content: string; open: { index: number; end: number }[] }, index: number, keep: number,
+    content: string): void {
+    // A stretch the item no longer holds was never the answer, whichever item is bound later.
+    state.open = state.open.filter((span) => span.end <= keep);
+    if (content.length > keep) {
+      this.spans.set(index, { itemId, text: content.slice(keep) });
+      state.open.push({ index, end: content.length });
+    }
+    state.content = content;
+  }
+
+  private close(itemId: string, isFinalResponse: boolean): void {
+    const state = this.items.get(itemId);
+    if (!state) return;
+    for (const open of state.open) {
+      const span = this.spans.get(open.index);
+      if (span) span.isFinalResponse = isFinalResponse;
+    }
+    state.open = [];
+  }
+}
+
+function executionKey(routing: FixtureRouting): string {
+  return JSON.stringify([routing.threadId, routing.turnId, routing.executionId]);
+}
+
+const liveTextSpanCache = new WeakMap<ReplayFixtureV1, ReadonlyMap<number, LiveTextSpan>>();
+
+function liveTextSpans(fixture: ReplayFixtureV1): ReadonlyMap<number, LiveTextSpan> {
+  const cached = liveTextSpanCache.get(fixture);
+  if (cached) return cached;
+  const classifier = new LiveTextSpans();
+  fixture.events.forEach((event, index) => {
+    const { payload, routing } = event.envelope;
+    if (payload.type === "item.recorded" && payload.item.payload.projection === "assistantText") classifier.record(routing, payload.item, index);
+    else if (payload.type === "item.content-appended" && routing.itemId) classifier.append(routing.itemId, index, payload.offset, payload.text);
+    else if (payload.type === "turn.response-bound") classifier.bind(routing);
+  });
+  classifier.finish();
+  liveTextSpanCache.set(fixture, classifier.spans);
+  return classifier.spans;
 }
 
 function liveTextPieces(fixture: ReplayFixtureV1, index: number): string[] {
-  const text = liveTextContent(fixture, index);
+  const text = liveTextSpans(fixture).get(index)?.text;
   if (text === undefined) return [];
   const words = text.match(/\s*\S+\s*|\s+$/g) ?? [];
   const size = Math.max(1, Math.ceil(words.length / 20));
   const pieces: string[] = [];
   for (let start = 0; start < words.length; start += size) pieces.push(words.slice(start, start + size).join(""));
   return pieces;
+}
+
+/** Pieces spread evenly between the previous event and the one whose checkpoint holds the text. */
+function livePieceAt(fixture: ReplayFixtureV1, index: number, piece: number, count: number): number {
+  const previous = fixture.events[index - 1]?.atMs ?? 0;
+  const at = fixture.events[index]?.atMs ?? previous;
+  return previous + (at - previous) * (piece + 1) / count;
 }
 
 function sequencesBefore(fixture: ReplayFixtureV1, cursor: number): Map<string, number> {
@@ -257,14 +325,10 @@ export class ReplayScratchWriter {
 
   /** Wake playback for a text piece even when its checkpoint is farther away. */
   nextLiveAt(fixture: ReplayFixtureV1, index: number): number | undefined {
-    const event = fixture.events[index];
-    if (!event) return undefined;
     const pieces = liveTextPieces(fixture, index);
     const delivered = this.livePieces.get(fixture.id)?.get(index) ?? 0;
     if (delivered >= pieces.length) return undefined;
-    const previousEvent = fixture.events[index - 1];
-    const previous = previousEvent ? previousEvent.atMs : 0;
-    return previous + (event.atMs - previous) * (delivered + 1) / pieces.length;
+    return livePieceAt(fixture, index, delivered, pieces.length);
   }
 
   /** Atomically replaces all family projections; a throw restores the old readable generation. */
@@ -354,26 +418,18 @@ export class ReplayScratchWriter {
 
   private publishLive(fixture: ReplayFixtureV1, generation: number, index: number, offsetMs: number, anchor: number): void {
     const source = fixture.events[index];
-    if (!source) return;
-    const payload = source.envelope.payload;
-    const itemId = payload.type === "item.recorded" ? payload.item.id : source.envelope.routing.itemId;
+    const span = liveTextSpans(fixture).get(index);
+    if (!source || !span) return;
     const pieces = liveTextPieces(fixture, index);
-    if (pieces.length === 0) return;
     const delivered = this.livePieces.get(fixture.id);
     if (!delivered) throw new Error("Replay live generation is not initialized");
-    const previousEvent = fixture.events[index - 1];
-    const previous = previousEvent ? previousEvent.atMs : 0;
     const mapped = envelopeMapper(fixture, generation, anchor)(source, 1, 1);
-    if (!itemId) throw new Error("Missing replay text item");
-    // Narration before tool calls shares the execution but is not the response, so only the bound item streams as final.
-    const isFinalResponse = finalResponseItemId(fixture, index) === itemId;
+    const classification = span.isFinalResponse === undefined ? {} : { isFinalResponse: span.isFinalResponse };
     let piece = delivered.get(index) ?? 0;
     for (const delta of pieces.slice(piece)) {
-      const atMs = previous + (source.atMs - previous) * (piece + 1) / pieces.length;
-      if (atMs > offsetMs) break;
+      if (livePieceAt(fixture, index, piece, pieces.length) > offsetMs) break;
       this.publishLivePiece(fixture.id, generation, { type: "textDelta", threadId: mapped.routing.threadId, turnExecutionId: mapped.routing.executionId,
-          textItemId: `assistant-text:${generationIdentity(fixture.id, generation, itemId)}`,
-          delta, isFinalResponse });
+          textItemId: `assistant-text:${generationIdentity(fixture.id, generation, span.itemId)}`, delta, ...classification });
       delivered.set(index, ++piece);
     }
   }
