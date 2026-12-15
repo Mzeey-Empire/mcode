@@ -76,7 +76,9 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-// Real database/execution workers and a child process need the writer replay tests' loaded-runner bound.
+// Real database/execution workers plus a child process: CI 2.574 s, local 2.398 s;
+// earlier loaded CI exceeded 5 s. Main has no equivalent case, but its real-worker
+// restart checks already allow 30 s. This bounds cleanup, not a product deadline.
 it("drains active Codex acceptance before ingress closes and persists it before the writer closes", async () => {
   const scratch = NodePath.resolve(".dev");
   NodeFS.mkdirSync(scratch, { recursive: true });
