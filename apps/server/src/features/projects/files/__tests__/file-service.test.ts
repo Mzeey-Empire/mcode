@@ -225,7 +225,6 @@ describe("FileService.list non-git fallback", () => {
 
     await expect(service.refresh("workspace-1")).resolves.toBeNull();
     await expect(service.changes("workspace-1")).rejects.toThrow("git exploded");
-    // The failed refresh kept the baseline, so only the new path is a delta.
     await expect(service.refresh("workspace-1")).resolves.toEqual({ changedPaths: ["b.ts"], wholeWorkspace: false });
   });
 
