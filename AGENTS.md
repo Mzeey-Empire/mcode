@@ -32,7 +32,7 @@ Other agents and dev servers run on this machine.
 ## Verifying
 
 - Read [docs/internals/testing/writing-tests.md](docs/internals/testing/writing-tests.md) before you write or keep a test.
-- Before you commit, run `bun run check:changed` and act on the notes it prints. Rerun chosen tests with `bun run test:files <path>...`; typecheck one workspace with `bun run --cwd <workspace> typecheck`.
+- Before you commit, run `bun run check:changed` and act on the notes it prints. It runs the change's own tests, typecheck, and lint, and lists the tests it leaves to CI. Run it once per change; the full suite runs in CI, not locally. Rerun chosen tests with `bun run test:files <path>...`; typecheck one workspace with `bun run --cwd <workspace> typecheck`.
 - Lint rules carry the UI and test conventions; their messages name the fix.
 - When a CI job fails, find the failing tests with [docs/agents/ci-failures.md](docs/agents/ci-failures.md) instead of downloading the whole log.
 
