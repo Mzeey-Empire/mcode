@@ -10,6 +10,7 @@ import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { type ParentNarrativeRecoveryItem } from "@mcode/contracts/models/narrative-recovery";
 import { openDatabase } from "../../../../runtime/persistence/sqlite/database.js";
 import { openMigratedTestDatabase } from "../../../../runtime/persistence/sqlite/testing/migrated-test-database.js";
+import { leaseWriterWorker } from "../../../../runtime/persistence/sqlite/testing/reusable-writer-worker.js";
 import type { CanonicalAgentEventDraft } from "../canonical-agent-boundary.js";
 import { CanonicalAgentWriterClient as SharedCanonicalAgentWriterClient, CanonicalWriterAcknowledgementCapacity } from "../canonical-agent-writer-client.js";
 import { ApplicationDatabaseWriter, DatabaseWriterAdmissionFull } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -35,7 +36,7 @@ class CanonicalAgentWriterClient extends SharedCanonicalAgentWriterClient {
   private readonly pathExists: boolean;
 
   constructor(dbPath: string, createWorker?: () => Worker) {
-    const owner = new ApplicationDatabaseWriter(dbPath, createWorker);
+    const owner = new ApplicationDatabaseWriter(dbPath, createWorker ?? leaseWriterWorker);
     super(owner);
     this.owner = owner;
     this.pathExists = NodeFS.existsSync(dbPath);
