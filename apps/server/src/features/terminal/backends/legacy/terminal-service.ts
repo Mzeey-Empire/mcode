@@ -60,7 +60,6 @@ interface ActionState {
   ran: boolean;
 }
 
-/** A create admitted by the caller but still awaiting its move check. */
 interface PendingReservation {
   readonly scopeId: string;
   readonly action: boolean;
