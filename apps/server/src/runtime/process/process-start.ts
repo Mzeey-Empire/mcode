@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
+import { killProcessTree } from "./containment/process-kill.js";
 /** Buffered UTF-8 output from a short-lived process. */
 export interface ProcessStartResult {
   readonly stdout: string;
@@ -22,6 +23,8 @@ export interface ProcessStartRequest {
   readonly env?: NodeJS.ProcessEnv;
   /** Kill the process after this many milliseconds. */
   readonly timeout: number;
+  /** Cancels a run, including descendants of shell shims. */
+  readonly signal?: AbortSignal;
   /** When observed, false drops stdout from the result after handing each chunk to the observer. */
   readonly retainStdout?: boolean;
   /** Written to stdin, which is then closed. */
@@ -72,8 +75,8 @@ export const openProcessStart: ProcessStartOpener = (request, observer) => {
     child.stdin.end();
     // With shell:true, killing cmd.exe alone would orphan the actual process.
     if (hostRuntime.platform === "win32" && child.pid !== undefined) {
-      NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true, timeout: 5_000 }, (error) => {
-        if (error && !ended) {
+      terminateProcessStartTree(child.pid, () => {
+        if (!ended) {
           stopping = false;
           child.kill("SIGKILL");
         }
@@ -135,7 +138,27 @@ export const runProcessStart: ProcessStartRunner = (request, observer) =>
     : runBufferedProcessStart(request);
 
 async function runBufferedProcessStart(request: ProcessStartRequest): Promise<ProcessStartResult> {
-  const result = await execFile(request.command, [...request.args], {
+  request.signal?.throwIfAborted();
+  const pending = execFile(request.command, [...request.args], bufferedExecOptions(request));
+  const abort = () => cancelProcessStart(pending.child, request.shell);
+  request.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    const result = await pending;
+    return {
+      stdout: typeof result.stdout === "string" ? result.stdout : String(result.stdout),
+      stderr: typeof result.stderr === "string" ? result.stderr : String(result.stderr),
+    };
+  } catch (error) {
+    if (request.signal?.aborted && error instanceof Error) Object.assign(error, { killed: true });
+    throw error;
+  } finally {
+    request.signal?.removeEventListener("abort", abort);
+  }
+}
+
+// Omit unset options instead of passing undefined, which would replace execFile's defaults (such as its maxBuffer cap).
+function bufferedExecOptions(request: ProcessStartRequest): NodeChildProcess.ExecFileOptionsWithStringEncoding {
+  return {
     timeout: request.timeout,
     windowsHide: true,
     ...(request.shell !== undefined ? { shell: request.shell } : {}),
@@ -143,14 +166,29 @@ async function runBufferedProcessStart(request: ProcessStartRequest): Promise<Pr
     ...(request.maxBuffer !== undefined ? { maxBuffer: request.maxBuffer } : {}),
     ...(request.env ? { env: request.env } : {}),
     ...(request.cwd ? { cwd: request.cwd } : {}),
-  });
-  return {
-    stdout: typeof result.stdout === "string" ? result.stdout : String(result.stdout),
-    stderr: typeof result.stderr === "string" ? result.stderr : String(result.stderr),
   };
 }
 
+function cancelProcessStart(child: NodeChildProcess.ChildProcess, shell: boolean | undefined): void {
+  if ((hostRuntime.platform === "win32" || shell) && child.pid !== undefined) {
+    terminateProcessStartTree(child.pid, () => child.kill("SIGKILL"));
+  } else {
+    child.kill("SIGKILL");
+  }
+}
+
+function terminateProcessStartTree(pid: number, onFailure: () => void): void {
+  if (hostRuntime.platform === "win32") {
+    NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 5_000 }, (error) => {
+      if (error) onFailure();
+    });
+  } else {
+    void killProcessTree(pid, { platform: hostRuntime.platform }).catch(onFailure);
+  }
+}
+
 function runObservedProcessStart(request: ProcessStartRequest, observer: ProcessOutputObserver): Promise<ProcessStartResult> {
+  request.signal?.throwIfAborted();
   const { timeout } = request;
   return new Promise<ProcessStartResult>((resolve, reject) => {
     const child = NodeChildProcess.spawn(request.command, [...request.args], {
@@ -164,6 +202,8 @@ function runObservedProcessStart(request: ProcessStartRequest, observer: Process
     const stdoutDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
     let settled = false;
     let timedOut = false;
+    const abort = () => cancelProcessStart(child, request.shell);
+    request.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
@@ -172,6 +212,7 @@ function runObservedProcessStart(request: ProcessStartRequest, observer: Process
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      request.signal?.removeEventListener("abort", abort);
       result();
     };
 
@@ -197,7 +238,7 @@ function runObservedProcessStart(request: ProcessStartRequest, observer: Process
       const tail = stdoutDecoder.decode();
       if (request.retainStdout !== false) stdout += tail;
       if (tail) observer.onStdout?.(tail);
-      if (timedOut) {
+      if (timedOut || request.signal?.aborted) {
         reject(Object.assign(new Error(`Process timed out after ${timeout} ms`), {
           code: null,
           signal,

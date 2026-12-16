@@ -14,10 +14,15 @@ function forwardOutput(id: number, observe: ProcessStartObservedStreams): Proces
 }
 
 const sessions = new Map<number, ProcessStartSession>();
+const runs = new Map<number, AbortController>();
 
 globalThis.onmessage = (event: MessageEvent<ProcessStartWorkerInbound>): void => {
   const message = event.data;
   const { id } = message;
+  if (message.kind === "cancel") {
+    runs.get(id)?.abort();
+    return;
+  }
   if (message.kind === "write") {
     sessions.get(id)?.write(message.text);
     return;
@@ -41,8 +46,16 @@ globalThis.onmessage = (event: MessageEvent<ProcessStartWorkerInbound>): void =>
     });
     return;
   }
-  runProcessStart(request, observe ? forwardOutput(id, observe) : undefined).then(
-    (result) => post({ id, ok: true, result }),
-    (error: unknown) => post({ id, ok: false, failure: describeProcessStartFailure(error) }),
+  const controller = new AbortController();
+  runs.set(id, controller);
+  runProcessStart({ ...request, signal: controller.signal }, observe ? forwardOutput(id, observe) : undefined).then(
+    (result) => {
+      runs.delete(id);
+      post({ id, ok: true, result });
+    },
+    (error: unknown) => {
+      runs.delete(id);
+      post({ id, ok: false, failure: describeProcessStartFailure(error) });
+    },
   );
 };
