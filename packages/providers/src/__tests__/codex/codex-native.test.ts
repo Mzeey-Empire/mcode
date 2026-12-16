@@ -28,6 +28,8 @@ vi.mock("../../private/codex/codex-app-server.js", async (importOriginal) => ({
     pauseOutput() {}
     resumeOutput() {}
     releaseOutput() {}
+    setNotificationProjection() {}
+    async waitForNotifications() {}
   },
 }));
 
