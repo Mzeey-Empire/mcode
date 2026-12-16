@@ -1061,7 +1061,7 @@ codexCatalogService.onSkillsChanged((cwd) => {
 });
 
 // Create and start HTTP + WS server
-const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
+const { httpServer, wss, stopAdmissionAndDrain, close: closeTransport } = createWsServer({
   threadAttentionService,
   backgroundCommands,
   stopBackgroundCommand: (threadId, toolCallId) => {
@@ -1245,6 +1245,7 @@ function startPlannedRestartContinuations(): void {
  * timer does not fire after an externally-triggered shutdown.
  */
 let graceController: ReturnType<typeof createGraceController> | null = null;
+let stopObservingSessions: (() => void) | null = null;
 
 /** Start HTTP server and subscribe to session changes for grace period shutdown. */
 function startServerAndSubscribe(): void {
@@ -1266,7 +1267,7 @@ function startServerAndSubscribe(): void {
 
   // Subscribe to session changes after the server starts so the grace period
   // only activates once the server is ready to accept connections.
-  onSessionChange((count) => {
+  stopObservingSessions = onSessionChange((count) => {
     graceController?.handleSessionChange(count);
   });
 }
@@ -1427,6 +1428,8 @@ async function shutdown(): Promise<void> {
       // an externally-triggered shutdown (e.g. SIGTERM).
       graceController?.dispose();
       graceController = null;
+      stopObservingSessions?.();
+      stopObservingSessions = null;
 
       shutdownCoordinator.setPhase("drain admitted transport work");
       await drained;
@@ -1543,14 +1546,7 @@ async function shutdown(): Promise<void> {
   // 10. Await WS and HTTP server close so pending handshakes can finish
   shutdownCoordinator.setPhase("close HTTP and WebSocket servers");
   launchTelemetry.endNow();
-  const wssClose = new Promise<void>((res, rej) => {
-    wss.close((err) => (err ? rej(err) : res()));
-  });
-  const httpClose = new Promise<void>((res, rej) => {
-    httpServer.close((err) => (err ? rej(err) : res()));
-  });
-
-  await Promise.all([captureCleanupFailure(() => wssClose), captureCleanupFailure(() => httpClose)]);
+  await captureCleanupFailure(closeTransport);
 
   // 11. Close database
   shutdownCoordinator.setPhase("close database");

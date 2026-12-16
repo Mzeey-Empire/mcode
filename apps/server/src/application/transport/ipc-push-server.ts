@@ -1,6 +1,12 @@
 import * as NodeNet from "node:net";
 import type { MessagePortLike } from "./port-push.js";
 import { logger } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Scope } from "effect";
+
+class IpcListenFailed extends Data.TaggedError("IpcListenFailed")<{
+  readonly cause: unknown;
+}> {}
 
 /**
  * IPC push server using named pipes (Windows) or Unix domain sockets (macOS/Linux).
@@ -9,7 +15,7 @@ import { logger } from "@mcode/shared";
 export class IpcPushServer {
   private server: NodeNet.Server | null = null;
   private connectionHandler: ((port: MessagePortLike) => void) | null = null;
-  private sockets = new Set<NodeNet.Socket>();
+  private scope: Scope.Closeable | null = null;
 
   /** Whether the server is actively listening. */
   get isListening(): boolean {
@@ -23,45 +29,70 @@ export class IpcPushServer {
 
   /** Start listening on the given IPC path. */
   async listen(ipcPath: string): Promise<void> {
-    this.server = NodeNet.createServer((socket) => {
-      this.sockets.add(socket);
-      socket.on("close", () => this.sockets.delete(socket));
-      socket.on("error", (err) => {
-        logger.error("IPC socket error", { error: err instanceof Error ? err.message : String(err) });
-        this.sockets.delete(socket);
-      });
-
-      const adapter = createSocketAdapter(socket);
-      this.connectionHandler?.(adapter);
-    });
-
-    return new Promise<void>((resolve, reject) => {
-      this.server!.once("error", reject);
-      this.server!.listen(ipcPath, () => {
-        this.server!.removeListener("error", reject);
-        this.server!.on("error", (err) => {
-          logger.error("IPC server error", { error: err instanceof Error ? err.message : String(err) });
+    const scope = await runBoundary(Scope.make());
+    this.scope = scope;
+    const reply = await runBoundary(Effect.gen({ self: this }, function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() => NodeNet.createServer((socket) => {
+          void this.acceptSocket(socket, scope);
+        })),
+        (resource) => Effect.callback<void>((resume) => {
+          resource.close(() => {
+            this.server = null;
+            resume(Effect.void);
+          });
+        }),
+      );
+      this.server = server;
+      yield* Effect.callback<void, IpcListenFailed>((resume) => {
+        const onError = (cause: Error) => resume(Effect.fail(new IpcListenFailed({ cause })));
+        server.once("error", onError);
+        server.listen(ipcPath, () => {
+          server.removeListener("error", onError);
+          server.on("error", (err) => {
+            logger.error("IPC server error", { error: err.message });
+          });
+          logger.info("IPC push server started", { path: ipcPath });
+          resume(Effect.void);
         });
-        logger.info("IPC push server started", { path: ipcPath });
-        resolve();
+        return Effect.sync(() => { server.removeListener("error", onError); });
       });
-    });
+      return { ok: true } as const;
+    }).pipe(
+      Effect.provideService(Scope.Scope, scope),
+      Effect.onExit((exit) => {
+        if (Exit.isSuccess(exit)) return Effect.void;
+        this.scope = null;
+        return Scope.close(scope, exit);
+      }),
+      Effect.catchTag("IpcListenFailed", (error) => Effect.succeed({ ok: false, cause: error.cause } as const)),
+    ));
+    if (!reply.ok) {
+      this.scope = null;
+      throw reply.cause;
+    }
+  }
+
+  private acceptSocket(socket: NodeNet.Socket, serverScope: Scope.Scope): Promise<void> {
+    return runBoundary(Effect.gen({ self: this }, function* () {
+      const scope = yield* Scope.fork(serverScope);
+      yield* Effect.acquireRelease(
+        Effect.succeed(socket),
+        (resource) => Effect.sync(() => resource.destroy()),
+      ).pipe(Effect.provideService(Scope.Scope, scope));
+      socket.on("close", () => { void runBoundary(Scope.close(scope, Exit.void)); });
+      socket.on("error", (err) => {
+        logger.error("IPC socket error", { error: err.message });
+      });
+      if (!socket.destroyed) this.connectionHandler?.(createSocketAdapter(socket));
+    }));
   }
 
   /** Close the server and all connected sockets. */
   async close(): Promise<void> {
-    for (const socket of this.sockets) {
-      socket.destroy();
-    }
-    this.sockets.clear();
-
-    return new Promise<void>((resolve) => {
-      if (!this.server) { resolve(); return; }
-      this.server.close(() => {
-        this.server = null;
-        resolve();
-      });
-    });
+    const scope = this.scope;
+    this.scope = null;
+    if (scope) await runBoundary(Scope.close(scope, Exit.void));
   }
 }
 

@@ -8,6 +8,8 @@ import * as NodeHTTP from "node:http";
 import * as NodeCrypto from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { logger } from "@mcode/shared";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Latch, Scope } from "effect";
 import {
   type DisconnectedTerminalCreate,
 } from "../../features/terminal/backends/terminal-backend.js";
@@ -93,21 +95,48 @@ interface WsMessageContext {
 
 class RequestAdmission {
   private accepting = true;
-  private readonly pending = new Set<Promise<void>>();
+  private pending = 0;
+  private readonly drained = Latch.makeUnsafe(true);
+  private readonly scope = Scope.makeUnsafe();
+
+  constructor(private readonly runner: Pick<BoundaryRunner<never>, "run">) {}
 
   run(handler: () => Promise<void>): boolean {
     if (!this.accepting) return false;
-    const task = Promise.resolve().then(handler).catch((error: unknown) => {
-      logger.error("Admitted transport request failed", { error: describeError(error) });
-    }).finally(() => this.pending.delete(task));
-    this.pending.add(task);
+    // Reserve before the runtime can yield or shutdown can start draining.
+    this.pending += 1;
+    this.drained.closeUnsafe();
+    const task = Effect.tryPromise({ try: handler, catch: (error) => error }).pipe(
+      Effect.catch((error) => Effect.sync(() => {
+        logger.error("Admitted transport request failed", { error: describeError(error) });
+      })),
+      Effect.ensuring(Effect.sync(() => {
+        this.pending -= 1;
+        if (this.pending === 0) this.drained.openUnsafe();
+      })),
+    );
+    void this.runner.run(Effect.forkIn(task, this.scope));
     return true;
   }
 
-  async stopAdmissionAndDrain(): Promise<void> {
+  stopAdmissionAndDrain(): Promise<void> {
     this.accepting = false;
-    await Promise.all(this.pending);
+    return this.runner.run(this.drained.await.pipe(
+      Effect.andThen(Scope.close(this.scope, Exit.void)),
+    ));
   }
+}
+
+class TransportCloseFailed extends Data.TaggedError("TransportCloseFailed")<{
+  readonly cause: Error;
+}> {}
+
+function closeServer(server: NodeHTTP.Server | WebSocketServer) {
+  return Effect.callback<void, TransportCloseFailed>((resume) => {
+    server.close((error?: Error) => resume(error
+      ? Effect.fail(new TransportCloseFailed({ cause: error }))
+      : Effect.void));
+  });
 }
 
 /** Create and configure the HTTP + WebSocket server. */
@@ -116,10 +145,13 @@ export function createWsServer(deps: WsServerDeps): {
   wss: WebSocketServer;
   /** Refuses new routed requests and waits for admitted handlers and Terminal cleanup. */
   stopAdmissionAndDrain(): Promise<void>;
+  /** Joins both server close handshakes at the final transport shutdown phase. */
+  close(): Promise<void>;
 } {
-  const admission = new RequestAdmission();
+  const admission = new RequestAdmission(deps.effectRunner ?? { run: runBoundary });
   const terminalRelays = new Set<import("node:stream").Duplex>();
   let acceptingTerminalConnections = true;
+  const connections = Scope.makeUnsafe();
   let wss: WebSocketServer;
   const httpServer = NodeHTTP.createServer((req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse) => {
     const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -204,6 +236,8 @@ export function createWsServer(deps: WsServerDeps): {
     });
   });
 
+  wss.once("close", () => { void runBoundary(Scope.close(connections, Exit.void)); });
+
   wss.on("connection", (ws: WebSocket, req: NodeHTTP.IncomingMessage) => {
     const instanceCheck = validateInstanceAttachment(req, deps);
     if (!instanceCheck.ok) {
@@ -235,7 +269,7 @@ export function createWsServer(deps: WsServerDeps): {
     const conn = NodeCrypto.randomUUID().slice(0, 8);
     const client = requestClient(req);
     diag.emit("ws.connection", {}, () => ({ step: "opened", conn, client }));
-    addClient(ws, conn);
+    const scope = Scope.forkUnsafe(connections);
     let browserAutomationDesktopInstanceId: string | null = null;
 
     const resolveCurrentBrowserAutomationAuthorization = (): ReturnType<WsServerDeps["resolveBrowserAutomationHostAuthorization"]> => {
@@ -261,31 +295,56 @@ export function createWsServer(deps: WsServerDeps): {
       pendingUpload: null,
     };
 
-    ws.on("message", (data: Buffer | string, isBinary: boolean) => handleWsMessage(data, isBinary, messageContext));
+    const onMessage = (data: Buffer | string, isBinary: boolean) => handleWsMessage(data, isBinary, messageContext);
 
-    ws.on("close", (code: number) => {
+    const onClose = (code: number) => {
       diag.emit("ws.connection", {}, () => ({ step: "closed", conn, code }));
       logger.info("WebSocket client disconnected");
-      deps.browserAutomationBroker?.disconnect(ws);
-      deps.desktopHtmlPreviewRenderer?.disconnect(ws);
-      deps.terminalService.disconnectClient(ws);
-      removeClient(ws);
-    });
+      void runBoundary(Scope.close(scope, Exit.void));
+    };
 
-    ws.on("error", (err) => {
+    const onError = (err: Error) => {
       logger.error("WebSocket error", { error: err.message });
-      deps.browserAutomationBroker?.disconnect(ws);
-      deps.desktopHtmlPreviewRenderer?.disconnect(ws);
-      deps.terminalService.disconnectClient(ws);
-      removeClient(ws);
-    });
+      void runBoundary(Scope.close(scope, Exit.void));
+    };
+
+    void runBoundary(Effect.acquireRelease(
+      Effect.sync(() => {
+        addClient(ws, conn);
+        ws.on("message", onMessage);
+        ws.on("close", onClose);
+        ws.on("error", onError);
+      }),
+      () => Effect.sync(() => {
+        ws.removeListener("message", onMessage);
+        ws.removeListener("close", onClose);
+        ws.removeListener("error", onError);
+        deps.browserAutomationBroker?.disconnect(ws);
+        deps.desktopHtmlPreviewRenderer?.disconnect(ws);
+        deps.terminalService.disconnectClient(ws);
+        removeClient(ws);
+      }),
+    ).pipe(Effect.provideService(Scope.Scope, scope)));
   });
 
-  return { httpServer, wss, stopAdmissionAndDrain: async () => {
-    acceptingTerminalConnections = false;
-    await admission.stopAdmissionAndDrain();
-    for (const socket of terminalRelays) socket.destroy();
-  } };
+  return {
+    httpServer,
+    wss,
+    stopAdmissionAndDrain: async () => {
+      acceptingTerminalConnections = false;
+      await admission.stopAdmissionAndDrain();
+      for (const socket of terminalRelays) socket.destroy();
+    },
+    close: async () => {
+      // The application runtime is disposed before this phase; these effects need no services.
+      const results = await runBoundary(Effect.all([closeServer(wss), closeServer(httpServer)].map((close) => close.pipe(
+        Effect.catchTag("TransportCloseFailed", (error) => Effect.succeed(error)),
+      )), { concurrency: "unbounded" }));
+      for (const result of results) {
+        if (result) throw result.cause;
+      }
+    },
+  };
 }
 
 /** Routes authenticated HTTP endpoints that require an asynchronous handler. */
