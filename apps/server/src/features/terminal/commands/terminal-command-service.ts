@@ -87,6 +87,7 @@ export type TerminalCommandCloseResult =
 export interface PreparedTerminalCommand {
   readonly snapshot: TerminalCommandLaunchSnapshot;
   start(): Promise<TerminalCommandCompletion>;
+  /** Contains the process tree; rejects when a retry's exit record fails after start() has already settled. */
   close(): Promise<TerminalCommandCloseResult>;
   waitForRelease(): Promise<void>;
 }
@@ -213,7 +214,7 @@ export class TerminalCommandService {
     let child: TerminalCommandProcess | null = null;
     let startPromise: Promise<TerminalCommandCompletion> | null = null;
     let containmentPromise: Promise<TerminalCommandCloseResult> | null = null;
-    let completionResolve: ((result: TerminalCommandCompletion) => void) | null = null;
+    let completionResolve: ((result: Promise<TerminalCommandCompletion>) => void) | null = null;
     let timeout: ReturnType<typeof setTimeout> | null = null;
     let timedOut = false;
     let completionSettled = false;
@@ -223,6 +224,17 @@ export class TerminalCommandService {
     let released = false;
     let closedBeforeStart = false;
     let registeredCommandId: string | null = null;
+    // Start and exit records settle in registry order; the first failure is
+    // kept so completion can report it instead of an unhandled rejection.
+    let registryWrites: Promise<void> = Promise.resolve();
+    let registryFailure: { readonly error: unknown } | null = null;
+    const trackRegistryWrite = (write: Promise<void>): void => {
+      const tracked = write.then(
+        () => undefined,
+        (error: unknown) => { registryFailure ??= { error }; },
+      );
+      registryWrites = Promise.all([registryWrites, tracked]).then(() => undefined);
+    };
     const releasedPromise = new Promise<void>((resolve) => { releaseResolve = resolve; });
     const release = (): void => {
       if (released) return;
@@ -230,16 +242,21 @@ export class TerminalCommandService {
       child?.dispose?.();
       releaseResolve();
     };
-    const deregister = (): void => {
-      if (!registeredCommandId) return;
-      this.deps.pidRegistry?.deregister(registeredCommandId);
+    const deregister = (): Promise<void> | null => {
+      if (!registeredCommandId) return null;
+      const write = this.deps.pidRegistry?.deregister(registeredCommandId) ?? null;
+      if (write) trackRegistryWrite(write);
       registeredCommandId = null;
+      return write;
     };
     const settle = (result: TerminalCommandCompletion): void => {
       if (completionSettled || !completionResolve) return;
       completionSettled = true;
       if (timeout) this.cancel(timeout);
-      completionResolve(result);
+      completionResolve(registryWrites.then(() => {
+        if (registryFailure) throw registryFailure.error;
+        return result;
+      }));
     };
     const close = (): Promise<TerminalCommandCloseResult> => {
       if (released) {
@@ -267,12 +284,19 @@ export class TerminalCommandService {
           closeSettled = true;
           containmentInFlight = false;
           if (result.kind === "contained") {
+            const completionAlreadySettled = completionSettled;
             containmentFailed = false;
-            deregister();
+            const exitRecord = deregister();
             release();
             settle(timedOut
               ? { kind: "timeout", ...capture.result() }
               : { kind: "launch_failure", ...capture.result() });
+            // A retry after failed containment has no unsettled completion to
+            // carry a failed exit record, so this close reports it instead.
+            if (completionAlreadySettled && exitRecord) {
+              resolve(exitRecord.then(() => result));
+              return;
+            }
           } else {
             containmentFailed = true;
             settle({ kind: "containment_failure", ...capture.result() });
@@ -304,7 +328,7 @@ export class TerminalCommandService {
     const registerChild = (process: TerminalCommandProcess): void => {
       if (typeof process.pid !== "number" || process.pid <= 0 || !this.deps.pidRegistry) return;
       registeredCommandId = `terminal-command:${this.deps.createCommandId?.() ?? NodeCrypto.randomUUID()}`;
-      this.deps.pidRegistry.register(registeredCommandId, process.pid, terminal!.executable);
+      trackRegistryWrite(this.deps.pidRegistry.register(registeredCommandId, process.pid, terminal!.executable));
     };
     const observeChild = (process: TerminalCommandProcess): void => {
       if (!process.stdout || !process.stderr) {

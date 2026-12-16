@@ -99,7 +99,7 @@ export interface ReapOrphanedPtysDeps {
   platform: NodeJS.Platform;
 }
 
-type StalePtyEntry = ReturnType<PtyPidRegistry["loadStale"]>[number];
+type StalePtyEntry = Awaited<ReturnType<PtyPidRegistry["loadStale"]>>[number];
 
 interface ReapContext {
   processKill: (pid: number, signal: number | string) => void;
@@ -127,14 +127,22 @@ function createReapContext(deps: ReapOrphanedPtysDeps): ReapContext {
  * processes are killed immediately — these are orphaned shells, not a graceful
  * shutdown scenario.
  */
-export function reapOrphanedPtys(
+export async function reapOrphanedPtys(
   registry: PtyPidRegistry,
   logger: MinLogger,
   deps: ReapOrphanedPtysDeps,
-): void {
+): Promise<void> {
   const context = createReapContext(deps);
 
-  const stale = registry.loadStale();
+  let stale: StalePtyEntry[];
+  try {
+    stale = await registry.loadStale();
+  } catch (error) {
+    logger.warn("Could not read the PTY registry; skipping orphaned PTY reaping", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
   if (stale.length === 0) return;
 
   for (const entry of stale) reapOrphanedPty(entry, logger, context);
