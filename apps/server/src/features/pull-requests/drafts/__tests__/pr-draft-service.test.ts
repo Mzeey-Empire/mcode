@@ -1,17 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import * as NodeFSPromises from "node:fs/promises";
+import * as NodePath from "node:path";
 
-const { mockComplete, mockExistsSync, mockReadFileSync, mockStatSync } = vi.hoisted(() => ({
+const { mockComplete } = vi.hoisted(() => ({
   mockComplete: vi.fn(),
-  mockExistsSync: vi.fn().mockReturnValue(false),
-  mockReadFileSync: vi.fn(),
-  mockStatSync: vi.fn().mockReturnValue({ size: 1024 }),
-}));
-
-vi.mock("node:fs", () => ({
-  existsSync: mockExistsSync,
-  readFileSync: mockReadFileSync,
-  statSync: mockStatSync,
-  mkdirSync: vi.fn(),
 }));
 
 vi.mock("@mcode/shared", () => ({
@@ -142,31 +134,65 @@ describe("PrDraftService", () => {
     expect(mockGitService.listCommits).toHaveBeenNthCalledWith(2, "ws-1", "master", 50, undefined, "/repo");
   });
 
-  it("uses repo PR template when available", async () => {
-    mockWorkspaceRepo.findById.mockReturnValue({ path: "/repo" });
-    mockGitService.listCommits.mockResolvedValue([
-      { message: "feat: thing", sha: "aaa" },
-    ]);
-    mockGitService.readBranchComparisonDiffStat.mockResolvedValue("1 file changed");
-    mockMessageRepo.listByThread.mockReturnValue({
-      messages: [],
-      hasMore: false,
+  describe("repository templates", () => {
+    let repoPath: string;
+
+    beforeEach(async () => {
+      await NodeFSPromises.mkdir(NodePath.resolve("../../.dev"), { recursive: true });
+      repoPath = await NodeFSPromises.mkdtemp(NodePath.resolve("../../.dev/pr-template-"));
+      await NodeFSPromises.mkdir(NodePath.join(repoPath, ".github"));
+      mockGitService.resolveWorkingDir.mockReturnValue(repoPath);
+      mockWorkspaceRepo.findById.mockReturnValue({ path: repoPath });
+      mockGitService.listCommits.mockResolvedValue([{ message: "feat: thing", sha: "aaa" }]);
+      mockGitService.readBranchComparisonDiffStat.mockResolvedValue("1 file changed");
+      mockMessageRepo.listByThread.mockReturnValue({ messages: [], hasMore: false });
+      mockComplete.mockResolvedValue(JSON.stringify({ title: "feat: thing", body: "body" }));
     });
-    mockExistsSync.mockImplementation((p: string) =>
-      String(p).includes("PULL_REQUEST_TEMPLATE"),
-    );
-    mockReadFileSync.mockReturnValue(
-      "## Summary\n\n## Testing\n\n## Screenshots\n",
-    );
-    mockComplete.mockResolvedValue(JSON.stringify({
-      title: "feat: thing",
-      body: "## Summary\nDid thing\n\n## Testing\nUnit tests\n\n## Screenshots\nN/A",
-    }));
 
-    await service.generateDraft("ws-1", "thread-1", "main");
+    afterEach(async () => {
+      await NodeFSPromises.rm(repoPath, { recursive: true, force: true });
+    });
 
-    const promptArg = mockComplete.mock.calls[0][0];
-    expect(promptArg).toContain("## Summary");
+    it("uses the default structure when no template exists", async () => {
+      await service.generateDraft("ws-1", "thread-1", "main");
+
+      expect(mockComplete.mock.calls[0][0]).toContain("Use this structure:\n\n## What");
+    });
+
+    it("uses the first template with its original Unicode content and caches it", async () => {
+      await NodeFSPromises.writeFile(NodePath.join(repoPath, ".github/PULL_REQUEST_TEMPLATE.md"), "## Résumé\n\n验证\n");
+      await NodeFSPromises.writeFile(NodePath.join(repoPath, "PULL_REQUEST_TEMPLATE.md"), "## Lower priority\n");
+
+      await service.generateDraft("ws-1", "thread-1", "main");
+      await NodeFSPromises.rm(NodePath.join(repoPath, ".github/PULL_REQUEST_TEMPLATE.md"));
+      await service.generateDraft("ws-1", "thread-1", "main");
+
+      expect(mockComplete.mock.calls).toHaveLength(2);
+      for (const [prompt] of mockComplete.mock.calls) {
+        expect(prompt).toContain("Follow this PR template structure from the repository:\n\n## Résumé\n\n验证\n");
+        expect(prompt).not.toContain("## Lower priority");
+      }
+    });
+
+    it("skips an unreadable candidate and reads the next template", async () => {
+      await NodeFSPromises.mkdir(NodePath.join(repoPath, ".github/PULL_REQUEST_TEMPLATE.md"));
+      await NodeFSPromises.writeFile(NodePath.join(repoPath, "PULL_REQUEST_TEMPLATE.md"), "## Readable fallback\n");
+
+      await service.generateDraft("ws-1", "thread-1", "main");
+
+      expect(mockComplete.mock.calls[0][0]).toContain("Follow this PR template structure from the repository:\n\n## Readable fallback\n");
+    });
+
+    it("skips templates above 64 KiB and accepts one exactly at the byte limit", async () => {
+      await NodeFSPromises.writeFile(NodePath.join(repoPath, ".github/PULL_REQUEST_TEMPLATE.md"), "é".repeat(32768) + "!");
+      await NodeFSPromises.writeFile(NodePath.join(repoPath, "PULL_REQUEST_TEMPLATE.md"), "x".repeat(65536));
+
+      await service.generateDraft("ws-1", "thread-1", "main");
+
+      const prompt = mockComplete.mock.calls[0][0];
+      expect(prompt).toContain("Follow this PR template structure from the repository:\n\n" + "x".repeat(65536));
+      expect(prompt).not.toContain("é");
+    });
   });
 
   it("uses worktree path for git operations when thread is in worktree mode", async () => {

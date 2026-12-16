@@ -4,7 +4,7 @@
  * history, diff stats, and conversation context.
  */
 
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { logger } from "@mcode/shared";
 import { Effect } from "effect";
@@ -158,7 +158,7 @@ export class PrDraftService {
         workflowStep(() => this.messageRepo.listByThread(threadId, 100)),
       ], { concurrency: "unbounded" });
 
-      const repoTemplate = this.detectPrTemplate(repoPath);
+      const repoTemplate = yield* workflowStep(() => this.detectPrTemplate(repoPath));
       const conversationSummary = this.buildConversationSummary(messagesResult.messages);
       const commitLog = commits
         .map((c: { message: string }) => `- ${c.message}`)
@@ -205,25 +205,23 @@ export class PrDraftService {
   }
 
   /** Scan common template paths and return the first one found, or null. Results are cached per repoPath. */
-  private detectPrTemplate(repoPath: string): string | null {
+  private async detectPrTemplate(repoPath: string): Promise<string | null> {
     if (this.templateCache.has(repoPath)) {
       return this.templateCache.get(repoPath) ?? null;
     }
     for (const templatePath of PR_TEMPLATE_PATHS) {
       const fullPath = NodePath.join(repoPath, templatePath);
-      if (NodeFS.existsSync(fullPath)) {
-        try {
-          const { size } = NodeFS.statSync(fullPath);
-          if (size > MAX_TEMPLATE_BYTES) {
-            logger.warn("PR template file exceeds size limit, skipped", { fullPath, size });
-            continue;
-          }
-          const content = NodeFS.readFileSync(fullPath, "utf-8");
-          this.templateCache.set(repoPath, content);
-          return content;
-        } catch {
+      try {
+        const { size } = await NodeFSPromises.stat(fullPath);
+        if (size > MAX_TEMPLATE_BYTES) {
+          logger.warn("PR template file exceeds size limit, skipped", { fullPath, size });
           continue;
         }
+        const content = await NodeFSPromises.readFile(fullPath, "utf-8");
+        this.templateCache.set(repoPath, content);
+        return content;
+      } catch {
+        continue;
       }
     }
     this.templateCache.set(repoPath, null);
