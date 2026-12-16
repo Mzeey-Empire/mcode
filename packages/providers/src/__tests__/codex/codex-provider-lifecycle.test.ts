@@ -772,6 +772,46 @@ describe("Codex provider lifecycle through native transport", () => {
     }
   });
 
+  it("publishes nothing from an artifact projection that outlives the shutdown output drain", async () => {
+    const { provider, child, complete, events } = createProvider();
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const write = new Promise<void>((resolve) => { release = resolve; });
+    const mapValidated = CodexEventMapper.prototype.mapValidatedNotification;
+    let heldWrite: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      await provider.sendTurn(request);
+      await complete(1, request.turnExecutionId);
+      heldWrite = vi.spyOn(CodexEventMapper.prototype, "mapValidatedNotification").mockImplementationOnce(
+        async function (this: CodexEventMapper, ...args: Parameters<typeof mapValidated>) {
+          enter();
+          await write;
+          return mapValidated.apply(this, args);
+        },
+      );
+      child.stdout.write(JSON.stringify({ method: "configWarning", params: { summary: "Late config warning", details: null } }) + "\n");
+      await entered;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const shutdown = Promise.resolve(provider.shutdown());
+      await vi.advanceTimersByTimeAsync(20_000);
+      await shutdown;
+      vi.useRealTimers();
+      await provider.flushCanonicalEvents();
+      const afterTeardown = events.length;
+
+      release();
+      await vi.waitFor(() => expect(heldWrite).toHaveReturned());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await provider.flushCanonicalEvents();
+      expect(events.slice(afterTeardown)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      release();
+      heldWrite?.mockRestore();
+    }
+  });
+
   it("drops an unscoped nonretry diagnostic without ending the active canonical turn", async () => {
     const { provider, child, complete, events } = createProvider();
     try {

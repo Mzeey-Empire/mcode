@@ -232,6 +232,11 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     });
   }
 
+  /** True once the output drain expired or the client was disposed: a projection still pending then publishes nothing. */
+  get outputEnded(): boolean {
+    return this.outputDrainExpired || this.detached;
+  }
+
   /** Awaits notification projection before dispatching later wire messages. */
   setNotificationHandler(handler: (notification: unknown) => void | Promise<void>): void {
     this.notificationHandler = handler;
@@ -502,7 +507,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
       const projection = this.notificationHandler?.(message);
       if (projection instanceof Promise) {
         return projection.then(() => {
-          if (!this.outputDrainExpired) this.emit("notification", message);
+          if (!this.outputEnded) this.emit("notification", message);
         });
       }
     } catch (error: unknown) {

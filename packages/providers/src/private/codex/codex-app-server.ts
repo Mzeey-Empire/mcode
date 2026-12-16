@@ -1178,8 +1178,18 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       else this.emit("invalidNotification");
     };
     const projection = this.notificationProjection?.(notification);
-    if (projection instanceof Promise) return projection.then(publish);
+    if (projection instanceof Promise) {
+      return projection.then(() => {
+        // kill() stops waiting for a projection at the drain deadline, so a write that finishes later belongs to a torn-down server.
+        if (!this.outputEnded) publish();
+      });
+    }
     publish();
+  }
+
+  /** True once the RPC output drain expired or the client was disposed; a projection that outlives it publishes nothing. */
+  get outputEnded(): boolean {
+    return this.rpc?.outputEnded ?? false;
   }
 
   /** Projects artifact-backed events before native lifecycle listeners observe completion. */

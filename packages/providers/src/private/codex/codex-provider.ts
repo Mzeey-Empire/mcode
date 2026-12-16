@@ -1823,6 +1823,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       if (!notification) {
         if (!this.routesCodexServerOutput(context.sessionId, server)) return;
         return mapper.mapNotification(undefined).then((events) => {
+          if (!this.routesCodexServerOutput(context.sessionId, server)) return;
           for (const event of events) this.emitRuntimeEvent(event);
         });
       }
@@ -1885,7 +1886,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     const attemptBeforeMapping = this.codexNotificationAttempt(entry);
     const projection = this.mapCodexNotificationEvents(context.threadId, notification, mapper, rawNotification);
     const publish = (events: ProviderRuntimeEvent[]) => {
-      if (!this.canPublishCodexNotification(entry, attemptBeforeMapping, notification, mainNotification, nativeTurnId)) return;
+      if (!this.routesCodexServerOutput(context.sessionId, server)
+        || !this.canPublishCodexNotification(entry, attemptBeforeMapping, notification, mainNotification, nativeTurnId)) return;
       this.bindReceiverThreadExecution(entry, mapper, rawNotification.method, mainNotification, nativeThreadId, nativeTurnId);
       const executionId = this.codexNotificationExecutionId(entry, mainNotification, nativeThreadId, nativeTurnId);
       this.emitCodexTurnDiff(entry, rawNotification, mainNotification, nativeTurnId, executionId);
@@ -1922,11 +1924,13 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }
 
   /**
-   * A spawned server's output routes to its own session, pooled or not; a server emits nothing once
-   * its output ends, so the binding needs no removal. Before the session exists, only the server
-   * still being spawned for the session routes, so a failed spawn stays quiet.
+   * A spawned server's output routes to its own session, pooled or not, until its output ends, so
+   * the binding needs no removal. An artifact write can outlast kill's output drain, so projection
+   * checks again before it publishes. Before the session exists, only the server still being
+   * spawned for the session routes, so a failed spawn stays quiet.
    */
   private routesCodexServerOutput(sessionId: string, server: CodexAppServer): boolean {
+    if (server.outputEnded) return false;
     return this.codexServerSessions.has(server) || this.activeCodexServers.get(sessionId) === server;
   }
 
