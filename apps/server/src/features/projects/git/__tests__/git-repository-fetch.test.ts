@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { WorkspaceRepo } from "../../persistence/workspace-repo.js";
 import { RealGitExecutor } from "../execution/real-git-executor.js";
 import type { GitExecutor } from "../execution/types.js";
-import { GitRepositoryService } from "../git-repository-service.js";
+import { GitRepositoryService, OriginFetchError } from "../git-repository-service.js";
 
 const tempDirs: string[] = [];
 let template: Pick<RepoFixture, "root" | "remote"> | undefined;
@@ -109,6 +109,31 @@ function pushPullBranch(fixture: RepoFixture, branch: string, message: string): 
 }
 
 describe("GitRepositoryService.fetchPullRequestHeadAt", () => {
+  it("rethrows the exact Git failure at its Promise boundary", async () => {
+    const failure = Object.assign(new TypeError("checkout denied"), { code: 128, stderr: "fatal: checkout denied" });
+    const service = new GitRepositoryService(
+      { findById: () => undefined },
+      new RealGitExecutor(() => Promise.reject(failure)),
+    );
+
+    await expect(service.createBranch("/repo", "feature")).rejects.toBe(failure);
+    await expect(service.createBranch("/repo", "feature")).rejects.toMatchObject({
+      name: "TypeError", message: "checkout denied", code: 128, stderr: "fatal: checkout denied",
+    });
+  });
+
+  it("preserves the origin fetch error class, message and code when origin is missing", async () => {
+    const { root, service } = createRepo();
+    git(root, "remote", "remove", "origin");
+
+    const failure = await service.fetchOriginTrackingBranch(root, "main").catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(OriginFetchError);
+    expect(failure).toMatchObject({
+      name: "OriginFetchError", code: "no_origin", message: "This project has no origin remote.",
+    });
+  });
+
   it("preserves an existing local branch that is ahead of the fetched head", async () => {
     const fixture = createRepo();
     const { root, service } = fixture;

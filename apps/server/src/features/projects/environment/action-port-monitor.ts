@@ -1,6 +1,14 @@
 import type { WorkspaceEnvironmentActionPort } from "@mcode/contracts/models/workspace-environment";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { ActionPortDetector, type ActionPortCandidate } from "./action-port-detector.js";
-import { probeActionPort } from "./action-port-probe.js";
+import { probeActionPortEffect } from "./action-port-probe.js";
+
+/** Server-owned parent scope for the monitors of individual action commands. */
+export class ActionPortMonitors extends Context.Service<ActionPortMonitors, Scope.Scope>()("@mcode/server/ActionPortMonitors") {}
+
+/** Releases every command's probes and polling when the server runtime closes. */
+export const ActionPortMonitorsLive = Layer.effect(ActionPortMonitors, Effect.scope);
 
 /** Owns candidate and reachability probes for exactly one running command. */
 export class ActionPortMonitor {
@@ -8,7 +16,10 @@ export class ActionPortMonitor {
   private readonly candidates: ActionPortCandidate[] = [];
   private readonly probing = new Set<ActionPortCandidate>();
   private port: WorkspaceEnvironmentActionPort | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: Scope.Closeable | null = null;
+  private readonly scope: Scope.Closeable;
+  private readonly runner: BoundaryRunner<never>;
+  private readonly probePort: typeof probeActionPortEffect;
   private stopped = false;
   private pinned = false;
 
@@ -16,7 +27,17 @@ export class ActionPortMonitor {
     private readonly runId: string,
     private readonly timestamp: () => string,
     private readonly publish: (port: WorkspaceEnvironmentActionPort) => void,
-  ) {}
+    options: {
+      scope?: Scope.Scope;
+      runner?: BoundaryRunner<never>;
+      probe?: typeof probeActionPortEffect;
+    } = {},
+  ) {
+    this.scope = options.scope ? Scope.forkUnsafe(options.scope) : Scope.makeUnsafe();
+    this.runner = options.runner ?? { run: runBoundary, start: startBoundary };
+    this.probePort = options.probe ?? probeActionPortEffect;
+    this.runner.start(Scope.addFinalizer(this.scope, Effect.sync(() => { this.stopped = true; })));
+  }
 
   /**
    * Restricts the monitor to one configured URL and starts probing it now, so reachability is
@@ -26,8 +47,8 @@ export class ActionPortMonitor {
     if (this.stopped || this.pinned) return;
     this.pinned = true;
     this.candidates.push(candidate);
-    void this.probe(candidate);
     this.schedule(1_000);
+    this.probe(candidate);
   }
 
   /** Consumes only command output, never the terminal's synthesized echo. */
@@ -35,31 +56,44 @@ export class ActionPortMonitor {
     if (this.stopped || this.pinned) return;
     for (const candidate of this.detector.write(bytes)) {
       this.candidates.push(candidate);
-      void this.probe(candidate);
+      this.probe(candidate);
     }
     if (!this.timer && this.candidates.length > 0) this.schedule(1_000);
   }
 
+  /** Stops polling and interrupts in-flight TCP probes. */
   stop(): void {
     this.stopped = true;
-    if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.runner.start(Scope.close(this.scope, Exit.void));
   }
 
   private schedule(delay: number): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => {
-      if (this.port) void this.probe(this.port);
-      else for (const candidate of this.candidates) void this.probe(candidate);
-    }, delay);
-    this.timer.unref();
+    if (this.timer) this.runner.start(Scope.close(this.timer, Exit.void));
+    this.timer = Scope.forkUnsafe(this.scope);
+    this.runner.start(Effect.acquireRelease(
+      Effect.sync(() => {
+        const timer = setInterval(() => {
+        if (this.port) this.probe(this.port);
+        else for (const candidate of this.candidates) this.probe(candidate);
+        }, delay);
+        timer.unref?.();
+        return timer;
+      }),
+      (timer) => Effect.sync(() => clearInterval(timer)),
+    ).pipe(Scope.provide(this.timer)));
   }
 
-  private async probe(candidate: ActionPortCandidate): Promise<void> {
-    if (this.probing.has(candidate)) return;
+  private probe(candidate: ActionPortCandidate): void {
+    if (this.stopped || this.probing.has(candidate)) return;
     this.probing.add(candidate);
-    const reachable = await probeActionPort(candidate);
-    this.probing.delete(candidate);
+    this.runner.start(Effect.forkIn(this.probePort(candidate).pipe(
+      Effect.map((reachable) => this.acceptProbe(candidate, reachable)),
+      Effect.ensuring(Effect.sync(() => { this.probing.delete(candidate); })),
+    ), this.scope, { startImmediately: true }));
+  }
+
+  private acceptProbe(candidate: ActionPortCandidate, reachable: boolean): void {
     if (this.stopped) return;
     if (!this.port) {
       if (!reachable) return;

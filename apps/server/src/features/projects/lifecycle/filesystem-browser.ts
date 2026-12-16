@@ -4,7 +4,9 @@
  * a capped list of directory entries for display in the UI.
  */
 
-import { injectable } from "tsyringe";
+import { inject, injectable } from "tsyringe";
+import { Data, Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { FilesystemBrowseResult } from "@mcode/contracts/ws/methods";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeFS from "node:fs";
@@ -27,6 +29,15 @@ type BrowseTarget = {
   isDirectory: boolean;
   requestedPath: FilesystemBrowseResult["requestedPath"];
 };
+
+/** Browser failure retaining the filesystem error exposed to Promise callers. */
+export class FilesystemBrowserError extends Data.TaggedError("FilesystemBrowserError")<{
+  readonly cause: unknown;
+}> {}
+
+function browsePromise<A>(operation: () => Promise<A>) {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new FilesystemBrowserError({ cause }) });
+}
 
 /**
  * Probe `A:\` through `Z:\` synchronously and return the ones that exist.
@@ -54,6 +65,11 @@ function listWindowsDrives(): { name: string; isDir: boolean }[] {
 /** Browses the host filesystem for the project-selector palette's folder picker. */
 @injectable()
 export class FilesystemBrowser {
+  constructor(
+    @inject("EffectRunner", { isOptional: true })
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {}
+
   /**
    * List entries at the given path (or its nearest existing ancestor).
    *
@@ -65,30 +81,39 @@ export class FilesystemBrowser {
    * Returns at most 500 entries. Directories sort before files; both groups are sorted alphabetically.
    */
   async browse(input: string): Promise<FilesystemBrowseResult> {
-    if (isWindowsDrivePicker(input)) return windowsDrivePickerResponse();
+    const result = await this.effectRunner.run(Effect.result(this.browseEffect(input)));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
+  }
 
-    const target = await resolveBrowseTarget(input);
-    if (!target) return windowsDrivePickerResponse();
-    const dir = target.isDirectory ? target.path : NodePath.dirname(target.path);
+  /** Browse in the caller's fiber without changing path resolution or drive caching. */
+  browseEffect(input: string): Effect.Effect<FilesystemBrowseResult, FilesystemBrowserError> {
+    return browsePromise(async () => {
+      if (isWindowsDrivePicker(input)) return windowsDrivePickerResponse();
 
-    const dirents = await NodeFSPromises.readdir(dir, { withFileTypes: true });
-    const entries = dirents
-      .map((d) => ({ name: d.name, isDir: d.isDirectory() }))
-      .sort((a, b) => {
-        // Directories before files; ties broken alphabetically.
-        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      })
-      .slice(0, MAX_ENTRIES);
+      const target = await resolveBrowseTarget(input);
+      if (!target) return windowsDrivePickerResponse();
+      const dir = target.isDirectory ? target.path : NodePath.dirname(target.path);
 
-    const parentDir = NodePath.dirname(dir);
-    return {
-      path: dir,
-      parent: parentDir === dir ? null : parentDir,
-      entries,
-      requestedPath: target.requestedPath,
-      isTooBroad: await isTooBroadFolder(await NodeFSPromises.realpath(dir)),
-    };
+      const dirents = await NodeFSPromises.readdir(dir, { withFileTypes: true });
+      const entries = dirents
+        .map((d) => ({ name: d.name, isDir: d.isDirectory() }))
+        .sort((a, b) => {
+          // Directories before files; ties broken alphabetically.
+          if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        })
+        .slice(0, MAX_ENTRIES);
+
+      const parentDir = NodePath.dirname(dir);
+      return {
+        path: dir,
+        parent: parentDir === dir ? null : parentDir,
+        entries,
+        requestedPath: target.requestedPath,
+        isTooBroad: await isTooBroadFolder(await NodeFSPromises.realpath(dir)),
+      };
+    });
   }
 }
 

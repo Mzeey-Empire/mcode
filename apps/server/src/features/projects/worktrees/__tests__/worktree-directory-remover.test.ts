@@ -1,11 +1,15 @@
 import "reflect-metadata";
 import * as NodeEvents from "node:events";
-import type * as NodeChildProcess from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeStream from "node:stream";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { describe, expect, it, vi } from "vitest";
+import { Effect, Fiber, Result } from "effect";
+import { TestClock } from "effect/testing";
+import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";
 import {
   WorktreeDirectoryRemover,
   type WorktreeDirectoryRemoverDependencies,
@@ -16,6 +20,8 @@ import {
 function fakeChild() {
   const child = new NodeEvents.EventEmitter() as unknown as NodeChildProcess.ChildProcess;
   Object.defineProperty(child, "pid", { value: 42 });
+  Object.defineProperty(child, "stdout", { value: new NodeStream.PassThrough() });
+  Object.defineProperty(child, "stderr", { value: new NodeStream.PassThrough() });
   return child;
 }
 
@@ -130,6 +136,67 @@ describe("WorktreeDirectoryRemover", () => {
     } finally {
       NodeFS.rmSync(target, { recursive: true, force: true });
     }
+  });
+
+  it("kills once at the Effect clock deadline and removes all process listeners", async () => {
+    const child = fakeChild();
+    const killTree = vi.fn(() => { child.emit("close", null, "SIGKILL"); });
+    const started = Promise.withResolvers<void>();
+    const remover = new WorktreeDirectoryRemover({
+      spawn: (() => { started.resolve(); return child; }) as WorktreeDirectoryRemoverDependencies["spawn"],
+      killTree,
+      platform: "linux",
+    });
+
+    const result = await runWithLayer(Effect.gen(function* () {
+      const removing = yield* Effect.forkChild(Effect.result(remover.removeEffect("/tmp/test-fixtures/worktree")));
+      yield* Effect.promise(() => started.promise);
+      yield* TestClock.adjust("119 seconds");
+      expect(killTree).toHaveBeenCalledTimes(0);
+      yield* TestClock.adjust("1 second");
+      return yield* Fiber.join(removing);
+    }), TestClock.layer());
+
+    expect(Result.isFailure(result) ? result.failure : undefined).toMatchObject({
+      _tag: "WorktreeRemovalError",
+      cause: expect.objectContaining({ message: expect.stringMatching(/timed out/) }),
+    });
+    expect(killTree).toHaveBeenCalledExactlyOnceWith(child);
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
+    expect(child.stdout?.listenerCount("data")).toBe(0);
+    expect(child.stderr?.listenerCount("data")).toBe(0);
+  });
+
+  it("interrupts a real in-flight remover without leaving its process alive", async () => {
+    const started = Promise.withResolvers<NodeChildProcess.ChildProcess>();
+    const target = NodePath.resolve(NodeOS.tmpdir(), "mcode-interrupted-remover");
+    const remover = new WorktreeDirectoryRemover({
+      platform: hostRuntime.platform,
+      spawn: (() => {
+        const child = NodeChildProcess.spawn(process.execPath, ["-e", "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
+          detached: hostRuntime.platform !== "win32",
+          windowsHide: true,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        child.stdout.once("data", () => started.resolve(child));
+        return child;
+      }) as WorktreeDirectoryRemoverDependencies["spawn"],
+    });
+
+    const child = await runWithLayer(Effect.gen(function* () {
+      const removing = yield* Effect.forkChild(remover.removeEffect(target));
+      const child = yield* Effect.promise(() => started.promise);
+      yield* Fiber.interrupt(removing);
+      return child;
+    }), TestClock.layer());
+
+    expect(() => process.kill(child.pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
+    expect(child.stdout?.listenerCount("data")).toBe(0);
+    expect(child.stderr?.listenerCount("data")).toBe(0);
   });
 
   it("rejects invalid, protected, and ancestor targets before spawning", () => {

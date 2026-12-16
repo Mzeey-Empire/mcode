@@ -145,6 +145,12 @@ function registerMemoryPressureService(dependencies: DependencyContainer, servic
   }
 }
 
+function registerActionPortMonitors(dependencies: DependencyContainer, services?: { actionPortMonitors?: import("effect").Scope.Scope }): void {
+  if (services?.actionPortMonitors) {
+    dependencies.registerInstance("ActionPortMonitors", services.actionPortMonitors);
+  }
+}
+
 function registerWindowsProcessScopeFactory(dependencies: DependencyContainer, services?: { windowsProcessScopeFactory?: WindowsProcessScopeFactory }): void {
   if (services?.windowsProcessScopeFactory) {
     dependencies.registerInstance(WindowsProcessScopeFactory, services.windowsProcessScopeFactory);
@@ -181,10 +187,12 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     utilityCompletionService?: UtilityCompletionService;
     windowsProcessScopeFactory?: WindowsProcessScopeFactory;
     containmentPolling?: ContainmentPolling;
+    actionPortMonitors?: import("effect").Scope.Scope;
     diagnostics?: typeof ServerDiagnosticsEffects.Service;
   }>;
 } = {}): Promise<typeof container> {
   const effectRunner = options.effectRunner ?? { run: runBoundary, start: startBoundary };
+  container.registerInstance("EffectRunner", effectRunner);
   container.register<HostRuntime>("HostRuntime", { useValue: hostRuntime });
   container.register("McodeDir", { useValue: mcodeDir });
   container.register("ProcessStartRunner", { useValue: sharedProcessStartWorkerClient().run });
@@ -234,6 +242,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   container.register(SNAPSHOT_STORE_ID, { useValue: storeId });
   container.registerInstance(ApplicationDatabaseWriter, databaseWriter);
   const effectServices = await options.resolveEffectServices?.();
+  registerActionPortMonitors(container, effectServices);
   registerServerDiagnostics(container, effectServices);
   registerContainmentPolling(container, effectServices);
   registerWindowsProcessScopeFactory(container, effectServices);

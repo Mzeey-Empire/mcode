@@ -2,12 +2,14 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { inject, injectable } from "tsyringe";
+import { Data, Effect, Result } from "effect";
 import { getMcodeDir, logger, validateBranchName, validateWorktreeName } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import type { WorktreeInfo } from "@mcode/contracts/git";
 import { WorkspaceRepo } from "../persistence/workspace-repo.js";
 import { WorktreeDirectoryRemover } from "../worktrees/worktree-directory-remover.js";
-import type { GitExecutor } from "./execution/index.js";
+import type { GitExecOptions, GitExecutor, GitExecResult } from "./execution/index.js";
 import { GitRepositoryService } from "./git-repository-service.js";
 import {
   ensureManagedWorktreeBaseDir,
@@ -47,12 +49,30 @@ type WorktreeRemovalRequest = {
   path: string;
 };
 
+/** Worktree failure retaining the exact error exposed to Promise callers. */
+export class GitWorktreeError extends Data.TaggedError("GitWorktreeError")<{
+  readonly cause: unknown;
+}> {}
+
+async function runWorktreeEffect<A>(operation: Effect.Effect<A, GitWorktreeError>): Promise<A> {
+  const result = await runBoundary(Effect.result(operation));
+  if (Result.isFailure(result)) throw result.failure.cause;
+  return result.success;
+}
+
+function worktreeOperation<A>(operation: () => A) {
+  return Effect.try({ try: operation, catch: (cause) => new GitWorktreeError({ cause }) });
+}
+
+function worktreePromise<A>(operation: () => Promise<A>) {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new GitWorktreeError({ cause }) });
+}
+
 /** Creates, discovers, and removes Mcode-managed Git worktrees. */
 @injectable()
 export class GitWorktreeService {
   private readonly worktreeDirectoryRemover: WorktreeDirectoryRemover;
   private readonly worktreeSafety: WorktreeSafetyService;
-  private readonly gitRepository: GitRepositoryService;
 
   constructor(
     @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
@@ -63,12 +83,11 @@ export class GitWorktreeService {
     @inject(WorktreeSafetyService, { isOptional: true })
     worktreeSafety?: WorktreeSafetyService,
     @inject(GitRepositoryService, { isOptional: true })
-    gitRepository?: GitRepositoryService,
+    _gitRepository?: GitRepositoryService,
   ) {
     this.worktreeDirectoryRemover = worktreeDirectoryRemover
       ?? new WorktreeDirectoryRemover({ platform: this.hostRuntime.platform });
     this.worktreeSafety = worktreeSafety ?? new WorktreeSafetyService(gitExecutor, this.hostRuntime);
-    this.gitRepository = gitRepository ?? new GitRepositoryService(workspaceRepo, gitExecutor);
   }
 
   /** List Git worktrees registered for a workspace. */
@@ -90,44 +109,55 @@ export class GitWorktreeService {
     branchName?: string,
     options: WorktreeCreationRequest["options"] = {},
   ): Promise<WorktreeInfo & { createdBranch: boolean; warnings: string[] }> {
-    const request = this.createWorktreeRequest(repoPath, name, branchName, options);
-    const createdBranch = await this.shouldCreateBranch(request);
-    // Git accepts an existing empty directory. Claim a move's recorded path with mkdir first.
-    if (options.onPathClaimed) {
-      await NodeFSPromises.mkdir(request.path);
-      await options.onPathClaimed();
-    }
-    await this.createGitWorktree(request, createdBranch);
-    return {
-      name: request.name,
-      path: request.path,
-      branch: request.branch,
-      managed: true,
-      createdBranch,
-      warnings: [],
-    };
+    return runWorktreeEffect(this.createWorktreeEffect(repoPath, name, branchName, options));
+  }
+
+  /** Create a checkout in the caller's fiber, rolling back an interrupted Git add. */
+  createWorktreeEffect(
+    repoPath: string,
+    name: string,
+    branchName?: string,
+    options: WorktreeCreationRequest["options"] = {},
+  ): Effect.Effect<WorktreeInfo & { createdBranch: boolean; warnings: string[] }, GitWorktreeError> {
+    return Effect.gen({ self: this }, function* () {
+      const request = yield* worktreeOperation(() => this.createWorktreeRequest(repoPath, name, branchName, options));
+      const createdBranch = yield* this.shouldCreateBranch(request);
+      return yield* Effect.uninterruptibleMask((restore) => Effect.gen({ self: this }, function* () {
+        // Claim and acknowledge together so recovery never loses an owned directory.
+        if (options.onPathClaimed) {
+          yield* worktreePromise(() => NodeFSPromises.mkdir(request.path));
+          yield* worktreePromise(options.onPathClaimed);
+        }
+        yield* restore(this.execEffect(createWorktreeArgs(request, createdBranch), { timeout: WORKTREE_ADD_TIMEOUT_MS })).pipe(
+          Effect.onInterrupt(() => this.rollbackInterruptedCreation(request, createdBranch)),
+        );
+        return { name: request.name, path: request.path, branch: request.branch, managed: true, createdBranch, warnings: [] };
+      }));
+    });
   }
 
   /** Remove a clean checkout only when its Git registration proves the move owns it. */
   async removeProvisionedWorktree(
     repoPath: string | undefined, move: ProvisionedMoveCheckout, recordCheckoutCreated: () => Promise<void>,
   ): Promise<"unclaimed" | "missing" | "unowned" | "kept" | "removed"> {
-    if (!move.pathClaimed) return "unclaimed";
-    const { worktreePath } = move;
-    const entry = await statIfPresent(worktreePath);
-    if (!entry) return "missing";
-    if (!entry.isDirectory()) return "unowned";
-    if (!(await statIfPresent(NodePath.join(worktreePath, ".git")))?.isFile()) {
-      return move.checkoutCreated ? "unowned" : removeClaimedDirectory(worktreePath);
-    }
-    if (!repoPath) throw new Error("Destination repository is unavailable");
-
-    return this.removeRegisteredMoveCheckout(repoPath, move, recordCheckoutCreated);
+    return runWorktreeEffect(Effect.gen({ self: this }, function* () {
+      if (!move.pathClaimed) return "unclaimed";
+      const { worktreePath } = move;
+      const entry = yield* worktreePromise(() => statIfPresent(worktreePath));
+      if (!entry) return "missing";
+      if (!entry.isDirectory()) return "unowned";
+      const gitEntry = yield* worktreePromise(() => statIfPresent(NodePath.join(worktreePath, ".git")));
+      if (!gitEntry?.isFile()) {
+        return move.checkoutCreated ? "unowned" : yield* worktreePromise(() => removeClaimedDirectory(worktreePath));
+      }
+      if (!repoPath) return yield* Effect.fail(new GitWorktreeError({ cause: new Error("Destination repository is unavailable") }));
+      return yield* this.removeRegisteredMoveCheckout(repoPath, move, recordCheckoutCreated);
+    }));
   }
 
   /** Release the Git lock from a checkout after its ownership has been recorded. */
   async unlockWorktree(repoPath: string, worktreePath: string): Promise<void> {
-    await this.gitExecutor.exec(["-C", repoPath, "worktree", "unlock", worktreePath]);
+    await runWorktreeEffect(this.execEffect(["-C", repoPath, "worktree", "unlock", worktreePath]));
   }
 
   /** Remove a worktree and, when requested, its branch. */
@@ -136,20 +166,31 @@ export class GitWorktreeService {
     name: string,
     options: RemoveWorktreeOptions = {},
   ): Promise<boolean> {
-    const request = await this.createWorktreeRemovalRequest(repoPath, name, options);
-    await this.tryGitWorktreeRemoval(repoPath, request.path);
-    await this.tryFallbackWorktreeRemoval(request.path);
-    if (NodeFS.existsSync(request.path)) {
-      logger.error("Worktree directory could not be removed", { wtPath: request.path });
-      return false;
-    }
+    return runWorktreeEffect(this.removeWorktreeEffect(repoPath, name, options));
+  }
 
-    await this.tryPruneWorktrees(repoPath);
-    // A stuck empty parent dir is a cosmetic leftover; it must not report
-    // the already-removed worktree as a cleanup failure.
-    await this.removeEmptyManagedParentDirs(request.path);
-    await this.tryDeleteWorktreeBranch(repoPath, request.branch, request.forceDeleteBranch);
-    return true;
+  /** Remove a checkout in the caller's fiber, including its cancellable cosmetic retries. */
+  removeWorktreeEffect(repoPath: string, name: string, options: RemoveWorktreeOptions = {}) {
+    return Effect.gen({ self: this }, function* () {
+      const request = yield* this.createWorktreeRemovalRequest(repoPath, name, options);
+      // Once removal starts, finish registration cleanup before observing interruption.
+      const removed = yield* Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+        yield* this.tryGitWorktreeRemoval(repoPath, request.path);
+        yield* this.tryFallbackWorktreeRemoval(request.path);
+        if (NodeFS.existsSync(request.path)) {
+          logger.error("Worktree directory could not be removed", { wtPath: request.path });
+          return false;
+        }
+        yield* this.tryPruneWorktrees(repoPath);
+        return true;
+      }));
+      if (!removed) return false;
+      // A stuck empty parent dir is a cosmetic leftover; it must not report
+      // the already-removed worktree as a cleanup failure.
+      yield* this.removeEmptyManagedParentDirs(request.path);
+      yield* this.tryDeleteWorktreeBranch(repoPath, request.branch, request.forceDeleteBranch);
+      return true;
+    });
   }
 
   /** Resolve the working directory for a direct or worktree-backed thread. */
@@ -166,7 +207,7 @@ export class GitWorktreeService {
     const workspace = this.workspaceRepo.findById(workspaceId);
     if (!workspace) throw new Error("Source workspace was not found");
     const cwd = this.resolveWorkingDir(workspace.path, mode, worktreePath);
-    const { stdout } = await this.gitExecutor.exec(["-C", cwd, "rev-parse", "--verify", "HEAD^{commit}"]);
+    const { stdout } = await runWorktreeEffect(this.execEffect(["-C", cwd, "rev-parse", "--verify", "HEAD^{commit}"]));
     return stdout.trim();
   }
 
@@ -175,59 +216,69 @@ export class GitWorktreeService {
    * an empty list would tell callers that every worktree is gone.
    */
   async listWorktreesAt(repoPath: string): Promise<WorktreeInfo[]> {
-    const worktreesDirectory = normalizeWorktreePath(getManagedWorktreeBaseDir(repoPath));
-    const normalizedRepository = normalizeWorktreePath(repoPath);
-    const { stdout: output } = await this.gitExecutor.exec(
-      ["-C", repoPath, "worktree", "list", "--porcelain"],
-    );
-
-    const worktrees: WorktreeInfo[] = [];
-    let currentPath = "";
-    let currentBranch = "";
-    const appendCurrentWorktree = () => {
-      if (!currentPath || !currentBranch) return;
-      const normalizedPath = normalizeWorktreePath(currentPath);
-      if (normalizedPath !== normalizedRepository) {
-        const name = currentPath.replace(/\\/g, "/").split("/").pop() || currentPath;
-        const managed = normalizedPath.startsWith(`${worktreesDirectory}/`);
-        worktrees.push({ name, path: currentPath, branch: currentBranch, managed });
-      }
-    };
-
-    for (const line of output.split("\n")) {
-      if (line.startsWith("worktree ")) {
-        appendCurrentWorktree();
-        currentPath = line.slice("worktree ".length).trim();
-        currentBranch = "";
-      } else if (line.startsWith("branch ")) {
-        currentBranch = line.slice("branch ".length).trim().replace("refs/heads/", "");
-      } else if (line === "detached") {
-        currentBranch = "(detached)";
-      } else if (line.trim() === "") {
-        appendCurrentWorktree();
-        currentPath = "";
-        currentBranch = "";
-      }
-    }
-    appendCurrentWorktree();
-    return worktrees;
+    return runWorktreeEffect(this.listWorktreesEffect(repoPath));
   }
 
-  private async assertRemovableWorktreePath(
+  private listWorktreesEffect(repoPath: string) {
+    return Effect.gen({ self: this }, function* () {
+      const worktreesDirectory = normalizeWorktreePath(getManagedWorktreeBaseDir(repoPath));
+      const normalizedRepository = normalizeWorktreePath(repoPath);
+      const { stdout: output } = yield* this.execEffect(
+        ["-C", repoPath, "worktree", "list", "--porcelain"],
+      );
+
+      const worktrees: WorktreeInfo[] = [];
+      let currentPath = "";
+      let currentBranch = "";
+      const appendCurrentWorktree = () => {
+        if (!currentPath || !currentBranch) return;
+        const normalizedPath = normalizeWorktreePath(currentPath);
+        if (normalizedPath !== normalizedRepository) {
+          const name = currentPath.replace(/\\/g, "/").split("/").pop() || currentPath;
+          const managed = normalizedPath.startsWith(`${worktreesDirectory}/`);
+          worktrees.push({ name, path: currentPath, branch: currentBranch, managed });
+        }
+      };
+
+      for (const line of output.split("\n")) {
+        if (line.startsWith("worktree ")) {
+          appendCurrentWorktree();
+          currentPath = line.slice("worktree ".length).trim();
+          currentBranch = "";
+        } else if (line.startsWith("branch ")) {
+          currentBranch = line.slice("branch ".length).trim().replace("refs/heads/", "");
+        } else if (line === "detached") {
+          currentBranch = "(detached)";
+        } else if (line.trim() === "") {
+          appendCurrentWorktree();
+          currentPath = "";
+          currentBranch = "";
+        }
+      }
+      appendCurrentWorktree();
+      return worktrees;
+    });
+  }
+
+  private assertRemovableWorktreePath(
     repoPath: string,
     worktreePath: string,
     managedCanonicalOnly: boolean,
-  ): Promise<void> {
-    if (managedCanonicalOnly) return;
+  ) {
+    return Effect.gen({ self: this }, function* () {
+      if (managedCanonicalOnly) return;
 
-    const managedRoot = NodePath.resolve(getMcodeDir(), "worktrees");
-    const relativePath = NodePath.relative(managedRoot, NodePath.resolve(worktreePath));
-    const isManagedPath = !(relativePath.startsWith("..") || NodePath.isAbsolute(relativePath));
-    if (isManagedPath) return;
+      const managedRoot = NodePath.resolve(getMcodeDir(), "worktrees");
+      const relativePath = NodePath.relative(managedRoot, NodePath.resolve(worktreePath));
+      const isManagedPath = !(relativePath.startsWith("..") || NodePath.isAbsolute(relativePath));
+      if (isManagedPath) return;
 
-    if (!(await this.isRegisteredWorktreePath(repoPath, worktreePath))) {
-      throw new Error(`worktreePath is not a managed or registered worktree: ${worktreePath}`);
-    }
+      const target = normalizeWorktreePath(worktreePath);
+      const worktrees = yield* this.listWorktreesEffect(repoPath);
+      if (!worktrees.some((worktree) => normalizeWorktreePath(worktree.path) === target)) {
+        return yield* Effect.fail(new GitWorktreeError({ cause: new Error(`worktreePath is not a managed or registered worktree: ${worktreePath}`) }));
+      }
+    });
   }
 
   private createWorktreeRequest(
@@ -246,167 +297,199 @@ export class GitWorktreeService {
     return { branch, name, path, repoPath, options };
   }
 
-  private async shouldCreateBranch(request: WorktreeCreationRequest): Promise<boolean> {
-    if (request.options.branchless) return false;
-    return !(await this.gitRepository.branchExists(request.repoPath, request.branch));
+  private shouldCreateBranch(request: WorktreeCreationRequest) {
+    if (request.options.branchless) return Effect.succeed(false);
+    return this.execEffect(["-C", request.repoPath, "rev-parse", "--verify", request.branch]).pipe(
+      Effect.as(false), Effect.catch(() => Effect.succeed(true)),
+    );
   }
 
-  private async createGitWorktree(
-    request: WorktreeCreationRequest,
-    createdBranch: boolean,
-  ): Promise<void> {
-    await this.gitExecutor.exec(createWorktreeArgs(request, createdBranch), { timeout: WORKTREE_ADD_TIMEOUT_MS });
+  private rollbackInterruptedCreation(request: WorktreeCreationRequest, createdBranch: boolean) {
+    return Effect.gen({ self: this }, function* () {
+      // A concurrent Git client may have created the branch before our add started.
+      const ownsCheckout = (yield* this.listWorktreesEffect(request.repoPath)).some((worktree) =>
+        normalizeWorktreePath(worktree.path) === normalizeWorktreePath(request.path)
+        && worktree.branch === (request.options.branchless ? "(detached)" : request.branch),
+      );
+      if (!ownsCheckout) {
+        if (request.options.onPathClaimed) yield* worktreePromise(() => removeClaimedDirectory(request.path));
+        return;
+      }
+      yield* this.tryGitWorktreeRemoval(request.repoPath, request.path);
+      yield* this.tryFallbackWorktreeRemoval(request.path);
+      if (request.options.onPathClaimed) yield* worktreePromise(() => removeClaimedDirectory(request.path));
+      yield* this.tryPruneWorktrees(request.repoPath);
+      if (createdBranch) yield* this.tryDeleteWorktreeBranch(request.repoPath, request.branch, true);
+    }).pipe(Effect.orDie);
   }
 
-  private async removeRegisteredMoveCheckout(
+  private removeRegisteredMoveCheckout(
     repoPath: string, move: ProvisionedMoveCheckout, recordCheckoutCreated: () => Promise<void>,
-  ): Promise<"unowned" | "kept" | "removed"> {
-    const { id, worktreePath, checkoutCreated } = move;
-    const { stdout } = await this.gitExecutor.exec(["-C", repoPath, "worktree", "list", "--porcelain", "-z"]);
-    const checkout = findCheckoutRecord(stdout, worktreePath);
-    if (!checkout) return "unowned";
-    const lock = checkout.find((field) => field === "locked" || field.startsWith("locked "));
-    const lockReason = moveWorktreeLockReason(id);
-    const ownsLock = lock === `locked ${lockReason}`;
-    const matches = matchesMoveCheckout(checkout, move);
-    const ownsCheckout = lock ? ownsLock : checkoutCreated && matches;
-    if (!ownsCheckout) return "unowned";
+  ): Effect.Effect<"unowned" | "kept" | "removed", GitWorktreeError> {
+    return Effect.gen({ self: this }, function* () {
+      const { id, worktreePath, checkoutCreated } = move;
+      const { stdout } = yield* this.execEffect(["-C", repoPath, "worktree", "list", "--porcelain", "-z"]);
+      const checkout = findCheckoutRecord(stdout, worktreePath);
+      if (!checkout) return "unowned";
+      const lock = checkout.find((field) => field === "locked" || field.startsWith("locked "));
+      const lockReason = moveWorktreeLockReason(id);
+      const ownsLock = lock === `locked ${lockReason}`;
+      const matches = matchesMoveCheckout(checkout, move);
+      const ownsCheckout = lock ? ownsLock : checkoutCreated && matches;
+      if (!ownsCheckout) return "unowned";
 
-    const [{ stdout: expectedCommonDir }, { stdout: actualCommonDir }] = await Promise.all([
-      this.gitExecutor.exec(["-C", repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir"]),
-      this.gitExecutor.exec(["-C", worktreePath, "rev-parse", "--path-format=absolute", "--git-common-dir"]),
-    ]);
-    if (NodePath.relative(expectedCommonDir.trimEnd(), actualCommonDir.trimEnd()) !== "") return "unowned";
+      const [{ stdout: expectedCommonDir }, { stdout: actualCommonDir }] = yield* Effect.all([
+        this.execEffect(["-C", repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir"]),
+        this.execEffect(["-C", worktreePath, "rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      ]);
+      if (NodePath.relative(expectedCommonDir.trimEnd(), actualCommonDir.trimEnd()) !== "") return "unowned";
 
-    // Git's worktree remove also deletes ignored files, so check before giving up the move lock.
-    const { stdout: status } = await this.gitExecutor.exec([
-      "-C", worktreePath, "status", "--porcelain=v1", "-z",
-      "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none",
-    ]);
-    if (status.length > 0) return "kept";
+      // Git's worktree remove also deletes ignored files, so check before giving up the move lock.
+      const { stdout: status } = yield* this.execEffect([
+        "-C", worktreePath, "status", "--porcelain=v1", "-z",
+        "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none",
+      ]);
+      if (status.length > 0) return "kept";
 
-    if (ownsLock) {
-      // Keep ownership durable if removal fails or the server stops after unlocking.
-      if (!checkoutCreated) await recordCheckoutCreated();
-      await this.unlockWorktree(repoPath, worktreePath);
-    }
-    await this.gitExecutor.exec(["-C", repoPath, "worktree", "remove", worktreePath], { timeout: 30_000 })
-      .catch(async (error: unknown) => {
-        // An incomplete checkout may still need its lock to prove ownership on the next retry.
-        if (ownsLock && !matches) {
-          await this.gitExecutor.exec(["-C", repoPath, "worktree", "lock", "--reason", lockReason, worktreePath]);
+      // Preserve the acknowledged ownership across unlock, removal and relocking on failure.
+      yield* Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+        if (ownsLock) {
+          // Keep ownership durable if removal fails or the server stops after unlocking.
+          if (!checkoutCreated) yield* worktreePromise(recordCheckoutCreated);
+          yield* this.execEffect(["-C", repoPath, "worktree", "unlock", worktreePath]);
         }
-        throw error;
-      });
-    return "removed";
+        yield* this.execEffect(["-C", repoPath, "worktree", "remove", worktreePath], { timeout: 30_000 }).pipe(
+          Effect.catch((error) => Effect.gen({ self: this }, function* () {
+            // An incomplete checkout may still need its lock to prove ownership on the next retry.
+            if (ownsLock && !matches) {
+              yield* this.execEffect(["-C", repoPath, "worktree", "lock", "--reason", lockReason, worktreePath]);
+            }
+            return yield* Effect.fail(error);
+          })),
+        );
+      }));
+      return "removed";
+    });
   }
 
-  private async createWorktreeRemovalRequest(
+  private createWorktreeRemovalRequest(
     repoPath: string,
     name: string,
     options: RemoveWorktreeOptions,
-  ): Promise<WorktreeRemovalRequest> {
-    validateWorktreeName(name);
-    const managedCanonicalOnly = options.managedCanonicalOnly === true;
-    const requestedPath = options.worktreePath ?? NodePath.join(getManagedWorktreeBaseDir(repoPath), name);
-    const path = managedCanonicalOnly
-      ? await this.worktreeSafety.resolveManagedWorktreeRemovalPath(requestedPath)
-      : requestedPath;
-    const branch = resolveWorktreeBranch(name, options);
-    await this.assertRemovableWorktreePath(repoPath, path, managedCanonicalOnly);
-    return { branch, forceDeleteBranch: options.forceDeleteBranch === true, path };
+  ): Effect.Effect<WorktreeRemovalRequest, GitWorktreeError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* worktreeOperation(() => validateWorktreeName(name));
+      const managedCanonicalOnly = options.managedCanonicalOnly === true;
+      const requestedPath = options.worktreePath ?? NodePath.join(getManagedWorktreeBaseDir(repoPath), name);
+      const path = managedCanonicalOnly
+        ? yield* worktreePromise(() => this.worktreeSafety.resolveManagedWorktreeRemovalPath(requestedPath))
+        : requestedPath;
+      const branch = yield* worktreeOperation(() => resolveWorktreeBranch(name, options));
+      yield* this.assertRemovableWorktreePath(repoPath, path, managedCanonicalOnly);
+      return { branch, forceDeleteBranch: options.forceDeleteBranch === true, path };
+    });
   }
 
-  private async tryGitWorktreeRemoval(repoPath: string, worktreePath: string): Promise<void> {
-    try {
-      await this.gitExecutor.exec(
-        ["-C", repoPath, "worktree", "remove", worktreePath, "--force", "--force"],
-        { timeout: 30_000 },
+  private tryGitWorktreeRemoval(repoPath: string, worktreePath: string) {
+    return this.execEffect(
+      ["-C", repoPath, "worktree", "remove", worktreePath, "--force", "--force"],
+      { timeout: 30_000 },
+    ).pipe(Effect.asVoid, Effect.catch((error) => Effect.sync(() => {
+      logger.warn("git worktree remove failed", { wtPath: worktreePath, error: gitErrorMessage(error.cause) });
+    })));
+  }
+
+  private tryFallbackWorktreeRemoval(worktreePath: string) {
+    return Effect.gen({ self: this }, function* () {
+      if (!NodeFS.existsSync(worktreePath)) return;
+      logger.warn(
+        "Worktree directory still exists after git remove, falling back to bounded child removal",
+        { wtPath: worktreePath },
       );
-    } catch (error) {
-      logger.warn("git worktree remove failed", { wtPath: worktreePath, error: gitErrorMessage(error) });
-    }
+      const removal = this.worktreeDirectoryRemover.removeEffect
+        ? this.worktreeDirectoryRemover.removeEffect(worktreePath).pipe(
+          Effect.mapError((error) => new GitWorktreeError({ cause: error.cause })),
+        )
+        : worktreePromise(() => this.worktreeDirectoryRemover.remove(worktreePath));
+      yield* removal.pipe(
+        Effect.tapError((error) => Effect.sync(() => {
+          logger.error("Fallback worktree removal failed", { wtPath: worktreePath, error: gitErrorMessage(error.cause) });
+        })),
+      );
+    });
   }
 
-  private async tryFallbackWorktreeRemoval(worktreePath: string): Promise<void> {
-    if (!NodeFS.existsSync(worktreePath)) return;
-    logger.warn(
-      "Worktree directory still exists after git remove, falling back to bounded child removal",
-      { wtPath: worktreePath },
+  private tryPruneWorktrees(repoPath: string) {
+    return this.execEffect(["-C", repoPath, "worktree", "prune"], { timeout: 10_000 }).pipe(
+      Effect.asVoid, Effect.catch((error) => Effect.sync(() => {
+        logger.warn("git worktree prune failed", { error: gitErrorMessage(error.cause) });
+      })),
     );
-    try {
-      await this.worktreeDirectoryRemover.remove(worktreePath);
-    } catch (error) {
-      logger.error("Fallback worktree removal failed", { wtPath: worktreePath, error: gitErrorMessage(error) });
-      throw error;
-    }
   }
 
-  private async tryPruneWorktrees(repoPath: string): Promise<void> {
-    try {
-      await this.gitExecutor.exec(["-C", repoPath, "worktree", "prune"], { timeout: 10_000 });
-    } catch (error) {
-      logger.warn("git worktree prune failed", { error: gitErrorMessage(error) });
-    }
-  }
-
-  private async tryDeleteWorktreeBranch(
+  private tryDeleteWorktreeBranch(
     repoPath: string,
     branch: string | null,
     forceDeleteBranch: boolean,
-  ): Promise<void> {
-    if (!branch) return;
-    try {
-      await this.gitExecutor.exec(
-        ["-C", repoPath, "branch", forceDeleteBranch ? "-D" : "-d", branch],
-        { timeout: 10_000 },
-      );
-    } catch (error) {
-      logger.warn("Branch deletion failed (may not exist)", { branch, error: gitErrorMessage(error) });
-    }
+  ) {
+    if (!branch) return Effect.void;
+    return this.execEffect(
+      ["-C", repoPath, "branch", forceDeleteBranch ? "-D" : "-d", branch],
+      { timeout: 10_000 },
+    ).pipe(Effect.asVoid, Effect.catch((error) => Effect.sync(() => {
+      logger.warn("Branch deletion failed (may not exist)", { branch, error: gitErrorMessage(error.cause) });
+    })));
   }
 
-  private async removeEmptyManagedParentDirs(worktreePath: string): Promise<boolean> {
-    const managedRoot = NodePath.resolve(getMcodeDir(), "worktrees");
-    if (!isManagedWorktreeDescendant(managedRoot, worktreePath)) return true;
+  private removeEmptyManagedParentDirs(worktreePath: string) {
+    return Effect.gen({ self: this }, function* () {
+      const managedRoot = NodePath.resolve(getMcodeDir(), "worktrees");
+      if (!isManagedWorktreeDescendant(managedRoot, worktreePath)) return true;
 
-    let current = NodePath.dirname(NodePath.resolve(worktreePath));
-    while (current !== managedRoot) {
-      try {
-        await this.rmdirWithRetry(current);
-        logger.info("Removed empty managed worktree parent dir", { path: current });
-        current = NodePath.dirname(current);
-      } catch (error) {
-        const outcome = managedParentRemovalOutcome(error);
-        if (outcome === "stop") break;
-        if (outcome === "continue") {
+      let current = NodePath.dirname(NodePath.resolve(worktreePath));
+      while (current !== managedRoot) {
+        const result = yield* Effect.result(this.rmdirWithRetry(current));
+        if (Result.isSuccess(result)) {
+          logger.info("Removed empty managed worktree parent dir", { path: current });
           current = NodePath.dirname(current);
-          continue;
+        } else {
+          const error = result.failure.cause;
+          const outcome = managedParentRemovalOutcome(error);
+          if (outcome === "stop") break;
+          if (outcome === "continue") {
+            current = NodePath.dirname(current);
+            continue;
+          }
+          logger.warn("Failed to remove empty managed worktree parent dir", {
+            path: current,
+            error: gitErrorMessage(error),
+          });
+          return false;
         }
-        logger.warn("Failed to remove empty managed worktree parent dir", {
-          path: current,
-          error: gitErrorMessage(error),
-        });
-        return false;
       }
-    }
-    return true;
+      return true;
+    });
   }
 
-  private async rmdirWithRetry(directory: string): Promise<void> {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await NodeFSPromises.rmdir(directory);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code ?? "";
+  private rmdirWithRetry(directory: string) {
+    return Effect.gen(function* () {
+      for (let attempt = 0; ; attempt += 1) {
+        const result = yield* Effect.result(worktreePromise(() => NodeFSPromises.rmdir(directory)));
+        if (Result.isSuccess(result)) return;
+        const code = errorCode(result.failure.cause);
         if ((code === "EBUSY" || code === "EPERM") && attempt < PARENT_RMDIR_MAX_RETRIES - 1) {
-          await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, PARENT_RMDIR_RETRY_DELAY_MS));
+          yield* Effect.sleep(PARENT_RMDIR_RETRY_DELAY_MS);
           continue;
         }
-        throw error;
+        return yield* Effect.fail(result.failure);
       }
-    }
+    });
+  }
+
+  private execEffect(args: string[], options?: GitExecOptions): Effect.Effect<GitExecResult, GitWorktreeError> {
+    return this.gitExecutor.execEffect
+      ? this.gitExecutor.execEffect(args, options).pipe(Effect.mapError((error) => new GitWorktreeError({ cause: error.cause })))
+      : worktreePromise(() => options === undefined ? this.gitExecutor.exec(args) : this.gitExecutor.exec(args, options));
   }
 
   private requireWorkspace(workspaceId: string) {

@@ -5,6 +5,8 @@
  */
 
 import { injectable, inject } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { truncateUnifiedDiff } from "@mcode/shared";
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
 import type { GitExecutor } from "../../git/execution/index.js";
@@ -17,6 +19,7 @@ import { withIndexCopy } from "../../git/temporary-index.js";
 import { rawGit, rawPath, readRawStates, restoreRaw, type RawPathState, type RawRestoreEntry } from "./snapshot-raw-state.js";
 import { blobIdsAt, planCheckout, pinRecovery, withSnapshotIndex } from "./snapshot-checkout.js";
 import type { StoreId } from "./snapshot-store-identity.js";
+import { diffPromise, runDiffEffect } from "../diff-effects.js";
 
 /**
  * Upper bound for one working-tree capture, from when it holds the repository lock. A turn that
@@ -243,6 +246,8 @@ export class SnapshotService {
   constructor(
     @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
     @inject(RepositoryGitMutationLock, { isOptional: true }) mutationLock?: RepositoryGitMutationLock,
+    @inject("EffectRunner", { isOptional: true })
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.mutationLock = mutationLock ?? new RepositoryGitMutationLock(hostRuntime);
   }
@@ -259,7 +264,12 @@ export class SnapshotService {
    * the tree before any other Git mutation of this checkout can run.
    */
   captureRef(cwd: string): Promise<string> {
-    return this.mutationLock.run(cwd, () => this.captureRefUnlocked(cwd));
+    return runDiffEffect(this.captureRefEffect(cwd), this.effectRunner);
+  }
+
+  /** Finish the admitted capture and index cleanup before honoring interruption. */
+  captureRefEffect(cwd: string) {
+    return diffPromise(() => this.mutationLock.run(cwd, () => this.captureRefUnlocked(cwd))).pipe(Effect.uninterruptible);
   }
 
   private async captureRefUnlocked(cwd: string): Promise<string> {
@@ -340,37 +350,51 @@ export class SnapshotService {
 
   /** Compare attributed trees without converting Git failure into an empty change list. */
   async compareTrees(cwd: string, refBefore: string, refAfter: string): Promise<string[]> {
-    if (!refBefore || !refAfter || refBefore.startsWith("-") || refAfter.startsWith("-")) throw new Error("Invalid snapshot refs");
-    if (refBefore === refAfter) return [];
-    const { stdout } = await this.gitExecutor.exec(["-C", cwd, "diff", "--name-only", "-z", refBefore, refAfter], { timeout: RealGitExecutor.DEFAULT_TIMEOUT });
-    return stdout.split("\0").filter(Boolean);
+    return runDiffEffect(this.compareTreesEffect(cwd, refBefore, refAfter), this.effectRunner);
+  }
+
+  /** Compare attributed trees in the caller's fiber. */
+  compareTreesEffect(cwd: string, refBefore: string, refAfter: string) {
+    return diffPromise(async () => {
+      if (!refBefore || !refAfter || refBefore.startsWith("-") || refAfter.startsWith("-")) throw new Error("Invalid snapshot refs");
+      if (refBefore === refAfter) return [];
+      const { stdout } = await this.gitExecutor.exec(["-C", cwd, "diff", "--name-only", "-z", refBefore, refAfter], { timeout: RealGitExecutor.DEFAULT_TIMEOUT });
+      return stdout.split("\0").filter(Boolean);
+    });
   }
 
   /** Get list of files changed between two refs (tree or commit SHAs). */
   async getFilesChanged(cwd: string, refBefore: string, refAfter: string): Promise<string[]> {
-    if (!refBefore
-      || !refAfter
-      || refBefore.startsWith("-")
-      || refAfter.startsWith("-")
-      || refBefore === refAfter) {
-      return [];
-    }
+    return runDiffEffect(this.getFilesChangedEffect(cwd, refBefore, refAfter), this.effectRunner);
+  }
 
-    try {
-      const { stdout } = await this.gitExecutor.exec(
-        ["-C", cwd, "diff", "--name-only", refBefore, refAfter],
-        { timeout: RealGitExecutor.DEFAULT_TIMEOUT },
-      );
-
-      const output = stdout.trim();
-      if (!output) {
+  /** Read changed paths while preserving the existing best-effort result. */
+  getFilesChangedEffect(cwd: string, refBefore: string, refAfter: string) {
+    return diffPromise(async () => {
+      if (!refBefore
+        || !refAfter
+        || refBefore.startsWith("-")
+        || refAfter.startsWith("-")
+        || refBefore === refAfter) {
         return [];
       }
 
-      return output.split("\n");
-    } catch {
-      return [];
-    }
+      try {
+        const { stdout } = await this.gitExecutor.exec(
+          ["-C", cwd, "diff", "--name-only", refBefore, refAfter],
+          { timeout: RealGitExecutor.DEFAULT_TIMEOUT },
+        );
+
+        const output = stdout.trim();
+        if (!output) {
+          return [];
+        }
+
+        return output.split("\n");
+      } catch {
+        return [];
+      }
+    });
   }
 
   /** Read one UTF-8 file from an immutable tree ref, returning null when absent. */
@@ -379,31 +403,38 @@ export class SnapshotService {
     ref: string,
     relativePath: string,
   ): Promise<{ kind: "text"; text: string } | { kind: "missing" } | { kind: "unavailable" }> {
-    if (!ref
-      || ref.startsWith("-")
-      || !relativePath
-      || relativePath.startsWith("..")
-      || relativePath.includes("\0")) {
-      return { kind: "missing" };
-    }
-    try {
-      const object = `${ref}:${relativePath.replaceAll("\\", "/")}`;
-      const { stdout: sizeOut } = await this.gitExecutor.exec(
-        ["-C", cwd, "cat-file", "-s", object],
-        { timeout: RealGitExecutor.DEFAULT_TIMEOUT },
-      );
-      const size = Number.parseInt(sizeOut.trim(), 10);
-      if (!Number.isFinite(size) || size > 1_048_576) return { kind: "unavailable" };
-      const { stdout } = await this.gitExecutor.exec(
-        ["-C", cwd, "show", object],
-        { timeout: RealGitExecutor.DEFAULT_TIMEOUT },
-      );
-      return Buffer.byteLength(stdout, "utf8") <= 1_048_576
-        ? { kind: "text", text: stdout }
-        : { kind: "unavailable" };
-    } catch {
-      return { kind: "missing" };
-    }
+    return runDiffEffect(this.getFileAtRefEffect(cwd, ref, relativePath), this.effectRunner);
+  }
+
+  /** Read bounded file content in the caller's fiber. */
+  getFileAtRefEffect(cwd: string, ref: string, relativePath: string) {
+    return diffPromise<Awaited<ReturnType<SnapshotService["getFileAtRef"]>>>(async () => {
+      if (!ref
+        || ref.startsWith("-")
+        || !relativePath
+        || relativePath.startsWith("..")
+        || relativePath.includes("\0")) {
+        return { kind: "missing" };
+      }
+      try {
+        const object = `${ref}:${relativePath.replaceAll("\\", "/")}`;
+        const { stdout: sizeOut } = await this.gitExecutor.exec(
+          ["-C", cwd, "cat-file", "-s", object],
+          { timeout: RealGitExecutor.DEFAULT_TIMEOUT },
+        );
+        const size = Number.parseInt(sizeOut.trim(), 10);
+        if (!Number.isFinite(size) || size > 1_048_576) return { kind: "unavailable" };
+        const { stdout } = await this.gitExecutor.exec(
+          ["-C", cwd, "show", object],
+          { timeout: RealGitExecutor.DEFAULT_TIMEOUT },
+        );
+        return Buffer.byteLength(stdout, "utf8") <= 1_048_576
+          ? { kind: "text", text: stdout }
+          : { kind: "unavailable" };
+      } catch {
+        return { kind: "missing" };
+      }
+    });
   }
 
   /**
@@ -417,90 +448,150 @@ export class SnapshotService {
     refAfter: string,
     options: SnapshotPatchOptions = {},
   ): Promise<string> {
-    const { filePath, maxLines, allowedPaths, allowedPathGroups, ignoreWhitespace } = options;
-    if (hasUnsafeDiffRefs(refBefore, refAfter)) return "";
-    const pathspecBatches = getDiffPathspecBatches(filePath, allowedPaths, allowedPathGroups);
-    if (pathspecBatches.length === 0) return "";
+    return runDiffEffect(this.getDiffEffect(cwd, refBefore, refAfter, options), this.effectRunner);
+  }
 
-    const outputs = await executeDiffBatches(
-      this.gitExecutor,
-      cwd,
-      "unified",
-      refBefore,
-      refAfter,
-      { pathspecBatches, ignoreWhitespace },
-    );
-    return truncateUnifiedDiff(outputs.join("\n"), maxLines);
+  /** Read a scoped patch in the caller's fiber. */
+  getDiffEffect(cwd: string, refBefore: string, refAfter: string, options: SnapshotPatchOptions = {}) {
+    return diffPromise(async () => {
+      const { filePath, maxLines, allowedPaths, allowedPathGroups, ignoreWhitespace } = options;
+      if (hasUnsafeDiffRefs(refBefore, refAfter)) return "";
+      const pathspecBatches = getDiffPathspecBatches(filePath, allowedPaths, allowedPathGroups);
+      if (pathspecBatches.length === 0) return "";
+
+      const outputs = await executeDiffBatches(
+        this.gitExecutor,
+        cwd,
+        "unified",
+        refBefore,
+        refAfter,
+        { pathspecBatches, ignoreWhitespace },
+      );
+      return truncateUnifiedDiff(outputs.join("\n"), maxLines);
+    });
   }
 
   /** Read tree entries for bounded literal paths without changing the index. */
   async blobIdsAt(cwd: string, ref: string, paths: readonly string[]) {
-    paths.forEach((name) => rawPath(cwd, name));
-    return blobIdsAt(cwd, ref, paths, batchPathspecGroups(paths.map((name) => [name])));
+    return runDiffEffect(this.blobIdsAtEffect(cwd, ref, paths), this.effectRunner);
+  }
+
+  /** Read immutable blob identities in the caller's fiber. */
+  blobIdsAtEffect(cwd: string, ref: string, paths: readonly string[]) {
+    return diffPromise(async () => {
+      paths.forEach((name) => rawPath(cwd, name));
+      return blobIdsAt(cwd, ref, paths, batchPathspecGroups(paths.map((name) => [name])));
+    });
   }
 
   /** Classify current content with Git filters in an isolated index. Never used to authorize a write. */
   async currentBlobIds(cwd: string, seedRef: string, paths: readonly string[]) {
-    const states = await this.workingTreeState(cwd, paths);
-    return withSnapshotIndex(cwd, async (env) => {
-      await rawGit(cwd, ["read-tree", seedRef], undefined, env);
-      const present = paths.filter((name) => states.get(name)?.kind !== "absent");
-      const absent = paths.filter((name) => states.get(name)?.kind === "absent");
-      if (absent.length) await rawGit(cwd, ["update-index", "--force-remove", "-z", "--stdin"], `${absent.join("\0")}\0`, env);
-      // Preview has excluded untracked ignored paths; tracked paths may still have ignored parents.
-      for (const batch of batchPathspecGroups(present.map((name) => [name]))) await rawGit(cwd, ["add", "-f", "-A", "--", ...batch], undefined, env);
-      const tree = (await rawGit(cwd, ["write-tree"], undefined, env)).toString().trim();
-      return this.blobIdsAt(cwd, tree, paths);
-    });
+    return runDiffEffect(this.currentBlobIdsEffect(cwd, seedRef, paths), this.effectRunner);
+  }
+
+  /** Finish the temporary index and its cleanup before honoring interruption. */
+  currentBlobIdsEffect(cwd: string, seedRef: string, paths: readonly string[]) {
+    return diffPromise(async () => {
+      const states = await this.workingTreeState(cwd, paths);
+      return withSnapshotIndex(cwd, async (env) => {
+        await rawGit(cwd, ["read-tree", seedRef], undefined, env);
+        const present = paths.filter((name) => states.get(name)?.kind !== "absent");
+        const absent = paths.filter((name) => states.get(name)?.kind === "absent");
+        if (absent.length) await rawGit(cwd, ["update-index", "--force-remove", "-z", "--stdin"], `${absent.join("\0")}\0`, env);
+        // Preview has excluded untracked ignored paths; tracked paths may still have ignored parents.
+        for (const batch of batchPathspecGroups(present.map((name) => [name]))) await rawGit(cwd, ["add", "-f", "-A", "--", ...batch], undefined, env);
+        const tree = (await rawGit(cwd, ["write-tree"], undefined, env)).toString().trim();
+        return this.blobIdsAt(cwd, tree, paths);
+      });
+    }).pipe(Effect.uninterruptible);
   }
 
   /** Whether Git tracks the executable bit in this repository. */
   async tracksFileMode(cwd: string): Promise<boolean> {
-    if (hostRuntime.platform === "win32") return false;
-    return (await rawGit(cwd, ["config", "--type=bool", "--default=true", "--get", "core.fileMode"])).toString().trim() === "true";
+    return runDiffEffect(this.tracksFileModeEffect(cwd), this.effectRunner);
+  }
+
+  /** Read executable-bit policy in the caller's fiber. */
+  tracksFileModeEffect(cwd: string) {
+    return diffPromise(async () => {
+      if (hostRuntime.platform === "win32") return false;
+      return (await rawGit(cwd, ["config", "--type=bool", "--default=true", "--get", "core.fileMode"])).toString().trim() === "true";
+    });
   }
 
   /** Hash raw bytes and types without applying clean filters. */
   async workingTreeState(cwd: string, paths: readonly string[]) {
-    return readRawStates(cwd, paths, await this.tracksFileMode(cwd));
+    return runDiffEffect(this.workingTreeStateEffect(cwd, paths), this.effectRunner);
+  }
+
+  /** Read unfiltered worktree evidence in the caller's fiber. */
+  workingTreeStateEffect(cwd: string, paths: readonly string[]) {
+    return diffPromise(async () => readRawStates(cwd, paths, await this.tracksFileMode(cwd)));
   }
 
   /** Persist unfiltered pre-state blobs for byte-exact Undo and recovery. */
   async captureRaw(cwd: string, paths: readonly string[]) {
-    return readRawStates(cwd, paths, await this.tracksFileMode(cwd), cwd);
+    return runDiffEffect(this.captureRawEffect(cwd, paths), this.effectRunner);
+  }
+
+  /** Persist raw recovery objects before honoring interruption. */
+  captureRawEffect(cwd: string, paths: readonly string[]) {
+    return diffPromise(async () => readRawStates(cwd, paths, await this.tracksFileMode(cwd), cwd)).pipe(Effect.uninterruptible);
   }
 
   /** Record precisely the bytes a checkout would produce before touching the worktree. */
   async planCheckout(cwd: string, ref: string, operationId: string, paths: readonly string[]) {
-    return planCheckout(cwd, ref, operationId, paths, await this.blobIdsAt(cwd, ref, paths), await this.tracksFileMode(cwd));
+    return runDiffEffect(this.planCheckoutEffect(cwd, ref, operationId, paths), this.effectRunner);
+  }
+
+  /** Finish planning and temporary checkout cleanup before honoring interruption. */
+  planCheckoutEffect(cwd: string, ref: string, operationId: string, paths: readonly string[]) {
+    return diffPromise(async () => planCheckout(cwd, ref, operationId, paths, await this.blobIdsAt(cwd, ref, paths), await this.tracksFileMode(cwd))).pipe(Effect.uninterruptible);
   }
 
   /** Pin both raw states before persisting the prepared journal. */
   pinRecovery(cwd: string, storeId: StoreId, operationId: string, states: readonly RawPathState[]) {
-    return pinRecovery(cwd, storeId, operationId, states);
+    return runDiffEffect(this.pinRecoveryEffect(cwd, storeId, operationId, states), this.effectRunner);
+  }
+
+  /** Complete the recovery pin before honoring interruption. */
+  pinRecoveryEffect(cwd: string, storeId: StoreId, operationId: string, states: readonly RawPathState[]) {
+    return diffPromise(() => pinRecovery(cwd, storeId, operationId, states)).pipe(Effect.uninterruptible);
   }
 
   /** Restore recorded raw states using checked sibling files and atomic renames. */
   restoreRaw(cwd: string, operationId: string, entries: readonly RawRestoreEntry[], afterWrite?: () => Promise<void>) {
-    return restoreRaw(cwd, operationId, entries, afterWrite);
+    return runDiffEffect(this.restoreRawEffect(cwd, operationId, entries, afterWrite), this.effectRunner);
+  }
+
+  /** Complete atomic path replacements and cleanup before honoring interruption. */
+  restoreRawEffect(cwd: string, operationId: string, entries: readonly RawRestoreEntry[], afterWrite?: () => Promise<void>) {
+    return diffPromise(() => restoreRaw(cwd, operationId, entries, afterWrite)).pipe(Effect.uninterruptible);
   }
 
   /** Validate that a git ref still exists (not garbage collected). */
   async validateRef(cwd: string, ref: string): Promise<boolean> {
-    if (!ref || ref.startsWith("-")) {
-      return false;
-    }
-    try {
-      await this.gitExecutor.exec(["-C", cwd, "cat-file", "-t", ref], {
-        timeout: RealGitExecutor.DEFAULT_TIMEOUT,
-      });
-      return true;
-    } catch (error) {
-      if (error instanceof Error && "stderr" in error && typeof error.stderr === "string"
-        && /^fatal: (Not a valid object name|git cat-file: could not get object info)\b/m.test(error.stderr)
-        && !("killed" in error && error.killed === true)) return false;
-      throw error;
-    }
+    return runDiffEffect(this.validateRefEffect(cwd, ref), this.effectRunner);
+  }
+
+  /** Validate reachability in the caller's fiber without hiding Git failures. */
+  validateRefEffect(cwd: string, ref: string) {
+    return diffPromise(async () => {
+      if (!ref || ref.startsWith("-")) {
+        return false;
+      }
+      try {
+        await this.gitExecutor.exec(["-C", cwd, "cat-file", "-t", ref], {
+          timeout: RealGitExecutor.DEFAULT_TIMEOUT,
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof Error && "stderr" in error && typeof error.stderr === "string"
+          && /^fatal: (Not a valid object name|git cat-file: could not get object info)\b/m.test(error.stderr)
+          && !("killed" in error && error.killed === true)) return false;
+        throw error;
+      }
+    });
   }
 
   /** Get per-file change classification and line counts between two refs (tree or commit SHAs). */
@@ -510,16 +601,23 @@ export class SnapshotService {
     refAfter: string,
     options: SnapshotDiffScope = {},
   ): Promise<DiffStats[]> {
-    const { allowedPaths, allowedPathGroups, ignoreWhitespace } = options;
-    if (hasUnsafeDiffRefs(refBefore, refAfter) || refBefore === refAfter) return [];
-    const pathspecBatches = getDiffPathspecBatches(undefined, allowedPaths, allowedPathGroups);
-    if (pathspecBatches.length === 0) return [];
+    return runDiffEffect(this.getDiffStatsEffect(cwd, refBefore, refAfter, options), this.effectRunner);
+  }
 
-    const [outputs, statusOutputs] = await Promise.all([
-      executeDiffBatches(this.gitExecutor, cwd, "numstat", refBefore, refAfter, { pathspecBatches, ignoreWhitespace }),
-      executeDiffBatches(this.gitExecutor, cwd, "name-status", refBefore, refAfter, { pathspecBatches, ignoreWhitespace }),
-    ]);
-    return collectDiffStats(outputs, statusOutputs, ignoreWhitespace);
+  /** Read scoped line counts and statuses in the caller's fiber. */
+  getDiffStatsEffect(cwd: string, refBefore: string, refAfter: string, options: SnapshotDiffScope = {}) {
+    return diffPromise(async () => {
+      const { allowedPaths, allowedPathGroups, ignoreWhitespace } = options;
+      if (hasUnsafeDiffRefs(refBefore, refAfter) || refBefore === refAfter) return [];
+      const pathspecBatches = getDiffPathspecBatches(undefined, allowedPaths, allowedPathGroups);
+      if (pathspecBatches.length === 0) return [];
+
+      const [outputs, statusOutputs] = await Promise.all([
+        executeDiffBatches(this.gitExecutor, cwd, "numstat", refBefore, refAfter, { pathspecBatches, ignoreWhitespace }),
+        executeDiffBatches(this.gitExecutor, cwd, "name-status", refBefore, refAfter, { pathspecBatches, ignoreWhitespace }),
+      ]);
+      return collectDiffStats(outputs, statusOutputs, ignoreWhitespace);
+    });
   }
 
 }

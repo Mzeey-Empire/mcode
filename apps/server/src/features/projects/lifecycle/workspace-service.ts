@@ -8,6 +8,8 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { injectable, inject, delay } from "tsyringe";
+import { Data, Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import type { WorkspaceCreateErrorCode, WorkspaceCreateResult } from "@mcode/contracts/ws/methods";
 import { WorkspaceRepo } from "../persistence/workspace-repo.js";
@@ -21,6 +23,22 @@ import { projectLifecycleWriteOperations } from "./project-lifecycle-write-opera
 import { noProjectFolderName } from "./no-project-folder-name.js";
 import { isTooBroadFolder, isWithinWorkspaceRoot, resolveNoProjectRoot } from "./workspace-path.js";
 import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../../terminal/backends/terminal-backend.js";
+
+/** Workspace lifecycle failure retaining the error exposed to Promise callers. */
+export class WorkspaceLifecycleError extends Data.TaggedError("WorkspaceLifecycleError")<{
+  readonly cause: unknown;
+}> {}
+
+function workspacePromise<A>(operation: () => Promise<A>) {
+  // Writes and teardown must settle before the caller can observe interruption.
+  return Effect.tryPromise({ try: operation, catch: (cause) => new WorkspaceLifecycleError({ cause }) }).pipe(Effect.uninterruptible);
+}
+
+async function runWorkspaceEffect<A>(operation: Effect.Effect<A, WorkspaceLifecycleError>, runner: BoundaryRunner<never>): Promise<A> {
+  const result = await runner.run(Effect.result(operation));
+  if (Result.isFailure(result)) throw result.failure.cause;
+  return result.success;
+}
 
 /** Handles workspace creation, rename, listing, and two-phase deletion. */
 @injectable()
@@ -36,6 +54,8 @@ export class WorkspaceService {
     @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
     @inject(TERMINAL_BACKEND_TOKEN) private readonly terminals: Pick<TerminalBackend, "killByThread">,
     @inject("McodeDir") mcodeDir: string,
+    @inject("EffectRunner", { isOptional: true })
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.noProjectRoot = NodePath.join(mcodeDir, "no-project");
   }
@@ -50,57 +70,71 @@ export class WorkspaceService {
    * the stale workspace so the user can re-add immediately.
    */
   async create(name: string | undefined, requestedPath: string): Promise<WorkspaceCreateResult> {
-    const validated = await validateWorkspacePath(requestedPath, this.noProjectRoot);
-    if (!validated.ok) return validated;
-    const { path } = validated;
-    const existing = this.workspaceRepo.findByPath(path) ?? await this.findLegacyAlias(path);
-    if (existing) {
-      if (existing.kind === "no_project") return reservedFolder();
-      const current = await this.writer.execute(projectLifecycleWriteOperations.reuseWorkspace, [existing.id]);
-      if (!current) throw new Error("Workspace was deleted while it was being reopened");
-      return { ok: true, workspace: current, reused: true };
-    }
+    return runWorkspaceEffect(this.createEffect(name, requestedPath), this.effectRunner);
+  }
 
-    // A soft-deleted workspace may still occupy this path. findByPath filters those
-    // out, but the UNIQUE constraint will block the insert. The repo-level create
-    // evicts only if no threads remain; if it can't, force-delete here.
-    const stale = this.workspaceRepo.findDeletingByPath(path);
-    if (stale) {
-      if (stale.kind === "no_project") return reservedFolder();
-      await this.forceDelete(stale.id);
-    }
+  /** Validate and register a project while preserving acknowledged write ordering. */
+  createEffect(name: string | undefined, requestedPath: string) {
+    return workspacePromise(async (): Promise<WorkspaceCreateResult> => {
+      const validated = await validateWorkspacePath(requestedPath, this.noProjectRoot);
+      if (!validated.ok) return validated;
+      const { path } = validated;
+      const existing = this.workspaceRepo.findByPath(path) ?? await this.findLegacyAlias(path);
+      if (existing) {
+        if (existing.kind === "no_project") return reservedFolder();
+        const current = await this.writer.execute(projectLifecycleWriteOperations.reuseWorkspace, [existing.id]);
+        if (!current) throw new Error("Workspace was deleted while it was being reopened");
+        return { ok: true, workspace: current, reused: true };
+      }
 
-    const isGitRepo = await this.detectGitRepo(path);
-    const workspace = await this.workspaceRepo.create(name ?? NodePath.basename(path), path, isGitRepo);
-    return { ok: true, workspace, reused: false };
+      // A soft-deleted workspace may still occupy this path. findByPath filters those
+      // out, but the UNIQUE constraint will block the insert. The repo-level create
+      // evicts only if no threads remain; if it can't, force-delete here.
+      const stale = this.workspaceRepo.findDeletingByPath(path);
+      if (stale) {
+        if (stale.kind === "no_project") return reservedFolder();
+        await this.forceDelete(stale.id);
+      }
+
+      const isGitRepo = await this.detectGitRepo(path);
+      const workspace = await this.workspaceRepo.create(name ?? NodePath.basename(path), path, isGitRepo);
+      return { ok: true, workspace, reused: false };
+    });
   }
 
   /** Create the isolated workspace for a no-project thread with a fresh UUID. */
   async createNoProject(id: string, nameHint: string | undefined, onInserted?: () => void): Promise<Workspace> {
-    const name = noProjectFolderName(id, nameHint, new Date());
-    const path = NodePath.join(this.noProjectRoot, name);
-    if (NodePath.dirname(path) !== this.noProjectRoot || NodePath.basename(path) !== name) {
-      throw new Error("Invalid no-project folder name");
-    }
-    if (this.workspaceRepo.findByIdIncludeDeleted(id)) {
-      throw new Error(`Workspace ID already exists: ${id}`);
-    }
-    await NodeFSPromises.mkdir(this.noProjectRoot, { recursive: true });
-    const root = await resolveNoProjectRoot(this.noProjectRoot);
+    return runWorkspaceEffect(this.createNoProjectEffect(id, nameHint, onInserted), this.effectRunner);
+  }
 
-    const { workspace } = await this.workspaceRepo.createNoProject(id, path);
-    try {
-      await NodeFSPromises.mkdir(path);
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
-      await this.workspaceRepo.hardDelete(id);
-      throw new Error("No project folder still exists from an earlier creation.", { cause: error });
-    }
-    if (await NodeFSPromises.realpath(path) !== NodePath.join(root, name)) {
-      throw new Error("No project folder does not match its expected path");
-    }
-    onInserted?.();
-    return workspace;
+  /** Create the isolated workspace without interrupting its filesystem and writer sequence. */
+  createNoProjectEffect(id: string, nameHint: string | undefined, onInserted?: () => void) {
+    return workspacePromise(async () => {
+      const name = noProjectFolderName(id, nameHint, new Date());
+      const path = NodePath.join(this.noProjectRoot, name);
+      if (NodePath.dirname(path) !== this.noProjectRoot || NodePath.basename(path) !== name) {
+        throw new Error("Invalid no-project folder name");
+      }
+      if (this.workspaceRepo.findByIdIncludeDeleted(id)) {
+        throw new Error(`Workspace ID already exists: ${id}`);
+      }
+      await NodeFSPromises.mkdir(this.noProjectRoot, { recursive: true });
+      const root = await resolveNoProjectRoot(this.noProjectRoot);
+
+      const { workspace } = await this.workspaceRepo.createNoProject(id, path);
+      try {
+        await NodeFSPromises.mkdir(path);
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
+        await this.workspaceRepo.hardDelete(id);
+        throw new Error("No project folder still exists from an earlier creation.", { cause: error });
+      }
+      if (await NodeFSPromises.realpath(path) !== NodePath.join(root, name)) {
+        throw new Error("No project folder does not match its expected path");
+      }
+      onInserted?.();
+      return workspace;
+    });
   }
 
   /**
@@ -108,7 +142,12 @@ export class WorkspaceService {
    * clients receive `workspace.orderChanged` and should refresh the list.
    */
   async reorder(id: string, newIndex: number): Promise<void> {
-    await this.workspaceRepo.reorderToIndex(id, newIndex);
+    await runWorkspaceEffect(this.reorderEffect(id, newIndex), this.effectRunner);
+  }
+
+  /** Persist sidebar ordering through the existing repository Promise seam. */
+  reorderEffect(id: string, newIndex: number) {
+    return workspacePromise(() => this.workspaceRepo.reorderToIndex(id, newIndex));
   }
 
   /** List all workspaces ordered by ascending sidebar `sort_order`. */
@@ -118,11 +157,18 @@ export class WorkspaceService {
 
   /** Rename an existing workspace without changing its filesystem path. */
   async rename(id: string, name: string): Promise<Workspace> {
-    const workspace = await this.workspaceRepo.rename(id, name);
-    if (!workspace) {
-      throw new Error(`Workspace not found: ${id}`);
-    }
-    return workspace;
+    return runWorkspaceEffect(this.renameEffect(id, name), this.effectRunner);
+  }
+
+  /** Rename a workspace with its existing missing-workspace error. */
+  renameEffect(id: string, name: string) {
+    return workspacePromise(async () => {
+      const workspace = await this.workspaceRepo.rename(id, name);
+      if (!workspace) {
+        throw new Error(`Workspace not found: ${id}`);
+      }
+      return workspace;
+    });
   }
 
   /**
@@ -133,9 +179,15 @@ export class WorkspaceService {
    * Returns false if the workspace does not exist.
    */
   async delete(id: string, inheritedFence?: ThreadDeletionFence): Promise<boolean> {
-    const fence = inheritedFence ?? this.threadDeletion.beginDeletion(this.threadRepo.listAllByWorkspace(id).map((thread) => thread.id));
-    try {
-      await fence.ready;
+    return runWorkspaceEffect(this.deleteEffect(id, inheritedFence), this.effectRunner);
+  }
+
+  /** Settle teardown and acknowledged deletion before returning to the caller. */
+  deleteEffect(id: string, inheritedFence?: ThreadDeletionFence) {
+    return workspacePromise(async () => {
+      const fence = inheritedFence ?? this.threadDeletion.beginDeletion(this.threadRepo.listAllByWorkspace(id).map((thread) => thread.id));
+      try {
+        await fence.ready;
       const admitted = await this.writer.execute(projectLifecycleWriteOperations.beginWorkspaceDeletion, [id]);
       if (!admitted) return false;
       // Teardown can wait on a session stop or fail, and the hidden threads must not hold install-when-idle until then.
@@ -148,9 +200,10 @@ export class WorkspaceService {
       // Browser notes saved before a thread exists stage their images under the workspace id.
       this.attachmentService.removeForThread(id);
       return true;
-    } finally {
-      if (!inheritedFence) fence.release();
-    }
+      } finally {
+        if (!inheritedFence) fence.release();
+      }
+    });
   }
 
   /**
@@ -159,10 +212,16 @@ export class WorkspaceService {
    * Orphaned worktree directories may remain on disk.
    */
   async forceDelete(id: string, inheritedFence?: ThreadDeletionFence): Promise<boolean> {
-    const threads = this.threadRepo.listAllByWorkspace(id);
-    const fence = inheritedFence ?? this.threadDeletion.beginDeletion(threads.map((thread) => thread.id));
-    try {
-      await fence.ready;
+    return runWorkspaceEffect(this.forceDeleteEffect(id, inheritedFence), this.effectRunner);
+  }
+
+  /** Force deletion through the same writer and teardown Promise seams. */
+  forceDeleteEffect(id: string, inheritedFence?: ThreadDeletionFence) {
+    return workspacePromise(async () => {
+      const threads = this.threadRepo.listAllByWorkspace(id);
+      const fence = inheritedFence ?? this.threadDeletion.beginDeletion(threads.map((thread) => thread.id));
+      try {
+        await fence.ready;
       await this.terminals.killByThread(id);
       for (const thread of threads) await this.threadDeletion.teardownThread(thread.id, fence);
       const committed = await this.threadDeletion.deletePersistentData(threads.map((thread) => thread.id),
@@ -170,9 +229,10 @@ export class WorkspaceService {
       for (const threadId of committed.threadIds) this.attachmentService.removeForThread(threadId);
       if (committed.deleted) this.attachmentService.removeForThread(id);
       return committed.deleted;
-    } finally {
-      if (!inheritedFence) fence.release();
-    }
+      } finally {
+        if (!inheritedFence) fence.release();
+      }
+    });
   }
 
   /** Find a workspace by its primary key. Returns null if not found. */
@@ -182,12 +242,22 @@ export class WorkspaceService {
 
   /** Bump updated_at for a workspace so it sorts to the top of the recent list. */
   async touch(id: string): Promise<void> {
-    await this.workspaceRepo.touch(id);
+    await runWorkspaceEffect(this.touchEffect(id), this.effectRunner);
+  }
+
+  /** Persist recency through the existing repository Promise seam. */
+  touchEffect(id: string) {
+    return workspacePromise(() => this.workspaceRepo.touch(id));
   }
 
   /** Update the is_git_repo flag on a workspace record. */
   async setIsGitRepo(id: string, isGitRepo: boolean): Promise<void> {
-    await this.workspaceRepo.setIsGitRepo(id, isGitRepo);
+    await runWorkspaceEffect(this.setIsGitRepoEffect(id, isGitRepo), this.effectRunner);
+  }
+
+  /** Persist Git detection through the existing repository Promise seam. */
+  setIsGitRepoEffect(id: string, isGitRepo: boolean) {
+    return workspacePromise(() => this.workspaceRepo.setIsGitRepo(id, isGitRepo));
   }
 
   /**

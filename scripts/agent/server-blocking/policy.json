@@ -157,8 +157,8 @@
       },
       "apps/server/src/features/attachments/storage/attachment-service.ts": {
         "existsSync": {
-          "count": 8,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "count": 9,
+          "reason": "Eight existing validation, draft-reuse, retention and removal checks stay counted. AttachmentService.persistEffect also checks the destination before copyFile so interruption rollback removes only newly created files and preserves attachments used by earlier messages."
         },
         "readdirSync": {
           "count": 2,
