@@ -1,4 +1,5 @@
 import * as NodeCrypto from "node:crypto";
+import { Context, Effect, Layer } from "effect";
 import type { ProviderMcodeAttachRequest } from "@mcode/providers";
 import type { InternalThreadControlAuthority } from "@mcode/thread-orchestration";
 
@@ -54,6 +55,7 @@ const DENIAL_MESSAGES: Record<McodeThreadControlDenial, string> = {
 
 /** Refuses a thread-control call that has no active turn lease. */
 export class McodeThreadControlDeniedError extends Error {
+  readonly _tag = "McodeThreadControlDeniedError";
   constructor(readonly reason: McodeThreadControlDenial) {
     super(DENIAL_MESSAGES[reason]);
   }
@@ -79,6 +81,9 @@ function newEntry(): SessionEntry {
   return { credential, digest: digestOf(credential) };
 }
 
+/** The runtime-owned authority shared with provider and HTTP boundaries. */
+export class McodeSessionAuthorityEffects extends Context.Service<McodeSessionAuthorityEffects, McodeSessionAuthority>()("@mcode/server/McodeSessionAuthority") {}
+
 /**
  * Owns one opaque bearer credential per provider session and the revocable turn
  * lease that backs thread control. Identity always comes from the credential's
@@ -86,6 +91,17 @@ function newEntry(): SessionEntry {
  */
 export class McodeSessionAuthority {
   private readonly entries = new Map<string, SessionEntry>();
+
+  /** Acquires the server's synchronous authority and revokes its leases on disposal. */
+  static readonly layer = Layer.effect(McodeSessionAuthorityEffects)(Effect.acquireRelease(
+    Effect.sync(() => new McodeSessionAuthority()),
+    (authority) => Effect.sync(() => authority.shutdown()),
+  ));
+
+  /** Invalidates all credentials and aborts every active lease; safe to repeat. */
+  shutdown(): void {
+    for (const sessionId of this.entries.keys()) this.close(sessionId);
+  }
 
   /** Binds a session to its provider and thread; repeat calls return the same token. */
   attach(input: ProviderMcodeAttachRequest): { token: string } {

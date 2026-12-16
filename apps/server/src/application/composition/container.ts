@@ -92,6 +92,9 @@ import {
   registerTerminalPreferences,
 } from "../../features/terminal/composition/register-terminal.js";
 import { registerThreadControlServices } from "../../features/thread-control/composition/register-thread-control.js";
+import { McodeSessionAuthority } from "../../features/mcode-mcp/mcode-session-authority.js";
+import { DesktopHtmlPreviewRenderer } from "../../features/mcode-mcp/toolkits/html-preview-renderer.js";
+import { sendToClient } from "../transport/push.js";
 import { registerThreadStartupServices } from "../../features/thread-startup/composition/register-thread-startup.js";
 import {
   registerCleanupRepository,
@@ -173,6 +176,16 @@ function registerServerDiagnostics(dependencies: DependencyContainer, services?:
   });
 }
 
+// Read the push export only when a preview is sent: container setup runs in tests that mock push.js without it.
+const deferredSendToClient: typeof sendToClient = (...args) => sendToClient(...args);
+
+function registerMcodeSessionAuthority(dependencies: DependencyContainer, services?: { mcodeSessionAuthority: McodeSessionAuthority; htmlPreviewRenderer?: DesktopHtmlPreviewRenderer }): void {
+  // Replace the legacy lazy registration before provider ports capture the owned instance.
+  registerThreadControlServices(dependencies);
+  dependencies.registerInstance(McodeSessionAuthority, services?.mcodeSessionAuthority ?? new McodeSessionAuthority());
+  dependencies.registerInstance(DesktopHtmlPreviewRenderer, services?.htmlPreviewRenderer ?? new DesktopHtmlPreviewRenderer(deferredSendToClient));
+}
+
 /** Initialize server dependencies; the optional worker factory supports fault-injection tests. */
 export async function setupContainer(mcodeDir: string, terminalDataChannel: TerminalDataChannelConfig, options: {
   createDatabaseWriterWorker?: () => DatabaseWriterWorker;
@@ -189,6 +202,8 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     containmentPolling?: ContainmentPolling;
     actionPortMonitors?: import("effect").Scope.Scope;
     diagnostics?: typeof ServerDiagnosticsEffects.Service;
+    mcodeSessionAuthority: McodeSessionAuthority;
+    htmlPreviewRenderer?: DesktopHtmlPreviewRenderer;
   }>;
 } = {}): Promise<typeof container> {
   const effectRunner = options.effectRunner ?? { run: runBoundary, start: startBoundary };
@@ -261,6 +276,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   registerPullRequestRepositories(container);
   registerProviderCatalogRepository(container);
 
+  registerMcodeSessionAuthority(container, effectServices);
   const providerLifecycles = { ...effectServices, ...options };
   registerProviderAdapters(container, effectRunner, providerLifecycles.codexLifecycle);
   // GitExecutor — registered before services that depend on it
@@ -283,7 +299,6 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   );
   registerAgentServices(container);
   registerWorktreeRepository(container);
-  registerThreadControlServices(container);
   registerThreadStartupServices(container);
   registerPullRequestServices(container);
   container.register(

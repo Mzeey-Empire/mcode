@@ -4,12 +4,15 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Layer, ManagedRuntime } from "effect";
+import type { WebSocket } from "ws";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HTML_VISUAL_MAX_HTML_BYTES } from "@mcode/contracts/models/html-visual";
 import { FeatureRetentionLimitError } from "../../agents/canonical/accepted-feature-observations.js";
 import { TurnVisualRejectedError, type CanonicalAcceptedProgress } from "../../agents/canonical/canonical-accepted-progress.js";
 import { McodeSessionAuthority, type McodeSession } from "../mcode-session-authority.js";
-import { HtmlPreviewUnavailableError, type HtmlPreviewRenderer } from "../toolkits/html-preview-renderer.js";
+import { DesktopHtmlPreviewRenderer, HtmlPreviewUnavailableError, type HtmlPreviewRenderer } from "../toolkits/html-preview-renderer.js";
 import { createVisualsToolkit } from "../toolkits/visuals-toolkit.js";
 import type { ImageFileReader } from "../toolkits/inline-local-images.js";
 
@@ -29,14 +32,14 @@ const fakePreview: HtmlPreviewRenderer = {
   },
 };
 
-function setup(options: { lease?: boolean; files?: ImageFileReader; error?: Error; preview?: HtmlPreviewRenderer } = {}) {
+function setup(options: { lease?: boolean; files?: ImageFileReader; error?: Error; preview?: HtmlPreviewRenderer; effectRunner?: ReturnType<typeof makeBoundaryRunner<never>> } = {}) {
   const authority = new McodeSessionAuthority();
   if (options.lease !== false) {
     authority.activate({ sessionId: session.sessionId, sourceThreadId: session.threadId,
       sourceTurnId: "source-turn", sourceProviderId: "codex", permissionMode: "full" });
   }
   const published: VisualRequest[] = [];
-  const toolkit = createVisualsToolkit({ authority, files: options.files, preview: options.preview ?? fakePreview, visuals: {
+  const toolkit = createVisualsToolkit({ authority, files: options.files, preview: options.preview ?? fakePreview, effectRunner: options.effectRunner, visuals: {
     acceptTurnVisual(request) {
       if (options.error) throw options.error;
       published.push(request);
@@ -61,6 +64,40 @@ function errorText(result: CallToolResult): string {
 }
 
 describe("Visuals toolkit", () => {
+  it.each(["before starting", "during rendering"])("interrupts a preview aborted %s without leaving host work pending", async (timing) => {
+    const runtime = ManagedRuntime.make(Layer.empty);
+    try {
+      const dispatched = Promise.withResolvers<void>();
+      const send = vi.fn<ConstructorParameters<typeof DesktopHtmlPreviewRenderer>[0]>(() => { dispatched.resolve(); return true; });
+      const renderer = new DesktopHtmlPreviewRenderer(send);
+      const host = { readyState: 1, OPEN: 1 } as WebSocket;
+      renderer.registerHost(host, { desktopInstanceId: "desktop", worktreeIdentity: "worktree", allowedWorkspaceIds: [] });
+      const { toolkit } = setup({ preview: renderer, effectRunner: makeBoundaryRunner(runtime) });
+      const tool = toolkit.bind(session)!.tools.find((candidate) => candidate.name === "html_preview")!;
+      const controller = new AbortController();
+      if (timing === "before starting") controller.abort();
+      const pending = tool.call({ html: "<p>Preview</p>" }, { toolCallId: "cancel-preview", signal: controller.signal });
+      if (timing === "during rendering") {
+        await dispatched.promise;
+        expect(renderer).toHaveProperty("pending.size", 1);
+        controller.abort();
+      }
+      const result = await pending;
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(renderer).toHaveProperty("pending.size", 0);
+      if (timing === "during rendering") {
+        renderer.respond(host, { requestId: send.mock.calls[0]![2].requestId, outcome: {
+          kind: "rendered", contentHeight: 100, heightStillChanging: false, console: [], droppedConsoleEntries: 0, png: "late",
+        } });
+      }
+      expect(send.mock.calls).toHaveLength(timing === "before starting" ? 0 : 1);
+      expect(renderer).toHaveProperty("pending.size", 0);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   let directory: string;
   beforeEach(async () => { directory = await NodeFSPromises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "mcode-visuals-")); });
   afterEach(async () => { await NodeFSPromises.rm(directory, { recursive: true, force: true }); });

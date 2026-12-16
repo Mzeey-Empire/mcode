@@ -20,6 +20,12 @@ export interface BoundaryRunner<R> {
   readonly start: <A>(effect: Effect.Effect<A, never, R>) => () => void;
 }
 
+/** Adds result-bearing cancellation without changing existing provider runner contracts. */
+export interface AbortableBoundaryRunner<R> extends BoundaryRunner<R> {
+  /** Runs until completion or signal abortion; interruption rejects the Promise. */
+  readonly runWithSignal: <A>(effect: Effect.Effect<A, never, R>, signal: AbortSignal) => Promise<A>;
+}
+
 /**
  * Builds the boundary runner for a surface that owns a `ManagedRuntime`.
  *
@@ -29,9 +35,14 @@ export interface BoundaryRunner<R> {
  *
  * Only this file and runtime setup may call Effect's run functions; see {@link BoundaryRunner}.
  */
-export function makeBoundaryRunner<R>(runtime: ManagedRuntime.ManagedRuntime<R, never>): BoundaryRunner<R> {
+export function makeBoundaryRunner<R>(runtime: ManagedRuntime.ManagedRuntime<R, never>): AbortableBoundaryRunner<R> {
   return {
     run: (effect) => runtime.runPromise(effect),
+    // Effect's run option checks the signal after evaluation, so guard before starting work too.
+    runWithSignal: (effect, signal) => runtime.runPromise(
+      Effect.suspend(() => signal.aborted ? Effect.interrupt : effect),
+      { signal },
+    ),
     start: (effect) => {
       const fiber = runtime.runFork(effect);
       return () => fiber.interruptUnsafe();

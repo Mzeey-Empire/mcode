@@ -27,9 +27,11 @@ import { appDisplayName } from "@mcode/contracts/build-stage";
 import { IpcPushServer, generateIpcPath } from "../transport/ipc-push-server.js";
 import { logger, getMcodeDir } from "@mcode/shared";
 import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
-import { Effect, Exit, ManagedRuntime, Scope } from "effect";
+import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import { shutdownProviderResources } from "./provider-shutdown.js";
 import { SettingsEffects } from "../../features/settings/settings-service.js";
+import { McodeSessionAuthorityEffects } from "../../features/mcode-mcp/mcode-session-authority.js";
+import { BrowserAutomationEffects } from "../../features/browser-automation/execution/broker.js";
 import { diag } from "@mcode/shared/diagnostics";
 import { disposeServerDiagnostics, installServerDiagnostics, recordServerExitError, ServerDiagnosticsEffects, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
@@ -165,7 +167,7 @@ import { PlanQuestionService } from "../../features/agents/planning/plan-questio
 import { BackgroundToolSettlementEffect } from "../../features/agents/turns/background-tool-settlement-effect.js";
 import { BackgroundCommandStore } from "../../features/agents/background/background-command-store.js";
 import { createBackgroundToolkit } from "../../features/mcode-mcp/toolkits/background-toolkit.js";
-import { DesktopHtmlPreviewRenderer } from "../../features/mcode-mcp/toolkits/html-preview-renderer.js";
+import { DesktopHtmlPreviewRenderer, HtmlPreviewEffects } from "../../features/mcode-mcp/toolkits/html-preview-renderer.js";
 import { SessionOccupancyRegistry } from "../../features/session-occupancy/session-occupancy-registry.js";
 import { AgentWorkloadService } from "../../features/agents/workload/agent-workload.js";
 import { PlanRepo } from "../../features/agents/planning/persistence/plan-repo.js";
@@ -404,7 +406,15 @@ const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
-const effectRuntime = ManagedRuntime.make(makeServerServices({ diagnosticsScope }));
+const browserAutomationTelemetry = new BrowserAutomationTelemetry({
+  sink: (event) => logger.info("Browser automation lifecycle", event),
+});
+const effectRuntime = ManagedRuntime.make(Layer.mergeAll(
+  makeServerServices({ diagnosticsScope }),
+  McodeSessionAuthority.layer,
+  DesktopHtmlPreviewRenderer.layer(sendToClient),
+  BrowserAutomationBroker.layer({ telemetry: browserAutomationTelemetry }),
+));
 disposeRuntime = () => effectRuntime.dispose();
 const effectRunner = makeBoundaryRunner(effectRuntime);
 // Acquire the composed layer inside runStartupOrExit so layer defects are recorded like container failures.
@@ -429,9 +439,12 @@ const { container, codexLifecycle } = await runStartupOrExit(
         containmentPolling: ContainmentPollingEffects,
         actionPortMonitors: ActionPortMonitors,
         diagnostics: ServerDiagnosticsEffects,
+        mcodeSessionAuthority: McodeSessionAuthorityEffects,
+        htmlPreviewRenderer: HtmlPreviewEffects,
       })),
     });
     const codexLifecycle = await effectRunner.run(CodexLifecycle);
+    container.registerInstance(BrowserAutomationBroker, await effectRunner.run(BrowserAutomationEffects));
     return { container, codexLifecycle };
   },
   { ...startupFailureTarget(getMcodeDir()), onFailure: cleanupStartup },
@@ -443,12 +456,10 @@ recordStartupCheckpoint("dependency container initialized");
 
 const browserAutomationCredentials = container.resolve(BrowserAutomationCredentialRegistry);
 const browserAutomationSessionLease = container.resolve(BrowserAutomationSessionLease);
-const browserAutomationTelemetry = new BrowserAutomationTelemetry({
-  sink: (event) => logger.info("Browser automation lifecycle", event),
-});
-const browserAutomationBroker = new BrowserAutomationBroker({ telemetry: browserAutomationTelemetry });
-const desktopHtmlPreviewRenderer = new DesktopHtmlPreviewRenderer(sendToClient);
+const browserAutomationBroker = container.resolve(BrowserAutomationBroker);
+const desktopHtmlPreviewRenderer = container.resolve(DesktopHtmlPreviewRenderer);
 const browserToolkit = new BrowserToolkit({
+  effectRunner,
   lease: browserAutomationSessionLease,
   broker: browserAutomationBroker,
 });
@@ -505,14 +516,16 @@ const db = container.resolve<Database>("Database");
 const databaseWriter = container.resolve(ApplicationDatabaseWriter);
 const backgroundCommands = new BackgroundCommandStore(db, databaseWriter);
 const mcodeMcpServer = new McodeMcpServer({
+  effectRunner,
   authority: container.resolve(McodeSessionAuthority),
   toolkits: [
-    createPullRequestsToolkit({ authority: container.resolve(McodeSessionAuthority), service: () => container.resolve(PullRequestLinkService) }),
+    createPullRequestsToolkit({ effectRunner, authority: container.resolve(McodeSessionAuthority), service: () => container.resolve(PullRequestLinkService) }),
     browserToolkit,
     createBackgroundToolkit(backgroundCommands, async (threadId) => {
       await workerOwnedTurnRuntime.progress?.waitForSaved(threadId);
-    }),
+    }, effectRunner),
     createVisualsToolkit({
+      effectRunner,
       authority: container.resolve(McodeSessionAuthority),
       preview: desktopHtmlPreviewRenderer,
       visuals: {
@@ -524,6 +537,7 @@ const mcodeMcpServer = new McodeMcpServer({
       },
     }),
     createThreadControlToolkit({
+      effectRunner,
       authority: container.resolve(McodeSessionAuthority),
       service: {
         workspaceSearch: threadControlService.workspaceSearch.bind(threadControlService),
@@ -1492,6 +1506,7 @@ async function shutdown(): Promise<void> {
       await externalThreadControlMcpRuntime.close();
       shutdownCoordinator.setPhase("close mcode MCP server");
       await mcodeMcpServer.close();
+      container.resolve(McodeSessionAuthority).shutdown();
 
       removeIpcSocket(ipcPath, hostRuntime.platform);
 
