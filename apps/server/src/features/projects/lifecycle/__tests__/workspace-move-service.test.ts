@@ -134,6 +134,29 @@ describe("workspace move receipt", () => {
 });
 
 describe("same-drive project creation", () => {
+  it("closes terminals inside the source through aliases while preserving unrelated terminals", async () => {
+    const f = await fixture();
+    const nested = NodePath.join(f.source, "nested");
+    const alias = NodePath.join(f.root, "alias");
+    await NodeFSPromises.mkdir(nested);
+    await NodeFSPromises.symlink(f.source, alias, process.platform === "win32" ? "junction" : "dir");
+    const remaining = new Set(["inside", "outside"]);
+    const service = f.makeService({
+      terminals: {
+        listActiveSessions: () => [
+          { ptyId: "inside", threadId: "unrelated-inside", cwd: NodePath.join(alias, "nested"), state: "running", shell: "powershell" },
+          { ptyId: "outside", threadId: "unrelated-outside", cwd: f.parent, state: "running", shell: "powershell" },
+        ],
+        kill: async (id) => { remaining.delete(id); },
+      },
+    });
+
+    await service.createProject(f.input);
+    expect((await f.terminal).result).toEqual({ status: "created", workspaceId: f.id });
+    expect([...remaining]).toEqual(["outside"]);
+    expect(f.readNotes(f.destination)).toBe("keep these files");
+  });
+
   it("returns the intent before mutation, publishes revisions, and converts every sharer in place", async () => {
     const f = await fixture();
     const stopping = Promise.withResolvers<void>();
@@ -1040,12 +1063,12 @@ describe("cross-drive project creation", () => {
       });
       expect(await copyReached.promise).toBe(false);
       for (const folder of [f.source, NodePath.join(f.source, "nested")]) {
-        expect(() => assertTerminalOutsideMove(folder, f.workspaces.unfinishedMoveFolders())).toThrow(/moving to a project/);
+        await expect(assertTerminalOutsideMove(folder, f.workspaces.unfinishedMoveFolders())).rejects.toThrow(/moving to a project/);
       }
       continueCopy.resolve();
       expect((await f.terminal).result?.status).toBe("created");
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(() => assertTerminalOutsideMove(f.destination, f.workspaces.unfinishedMoveFolders())).not.toThrow();
+      await expect(assertTerminalOutsideMove(f.destination, f.workspaces.unfinishedMoveFolders())).resolves.toBeUndefined();
     } finally {
       continueCopy.resolve();
       await stopped();

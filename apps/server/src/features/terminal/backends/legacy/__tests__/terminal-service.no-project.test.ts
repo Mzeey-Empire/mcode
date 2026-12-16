@@ -1,4 +1,5 @@
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,9 @@ import { ThreadRepo } from "../../../../thread-control/persistence/thread-repo.j
 import { createThreadPersistenceTestRuntime } from "../../../../thread-control/testing/thread-persistence-test-runtime.js";
 import { InMemoryPtyHostAdapter } from "../../../testing/in-memory-pty-host-adapter.js";
 import { TerminalService } from "../terminal-service.js";
+import { ActionTerminalClosedError } from "../../terminal-backend.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof NodeFSPromises>() }));
 
 const NO_PROJECT_WORKSPACE_ID = "00000000-0000-4000-8000-0000000000a1";
 let sandbox: string;
@@ -30,6 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   NodeFS.rmSync(sandbox, { recursive: true, force: true });
 });
@@ -66,6 +71,17 @@ const launch: Parameters<TerminalService["create"]>[1] = {
   },
 };
 
+/** Holds every path resolution until released, so a create waits inside the move check. */
+function holdPathResolution() {
+  const proceed = Promise.withResolvers<void>();
+  const realpath = NodeFSPromises.realpath;
+  const resolving = vi.spyOn(NodeFSPromises, "realpath").mockImplementation(async (path) => {
+    await proceed.promise;
+    return realpath(path);
+  });
+  return { resolving, release: () => proceed.resolve() };
+}
+
 describe("Terminal working directory in a No project workspace", () => {
   it("starts a direct thread's shell in the thread's own folder", async () => {
     const { service, threads, settings, spawn } = await createService();
@@ -86,6 +102,35 @@ describe("Terminal working directory in a No project workspace", () => {
       await threads.updateWorktreePath(thread.id, worktree);
       expect(service.resolveWorkingDirectory(thread.id)).toBe(worktree);
     } finally {
+      await service.shutdown();
+      settings.dispose();
+    }
+  });
+
+  it.each([
+    ["scope teardown", (service: TerminalService, scope: string) => service.killByThread(scope)],
+    ["app shutdown", (service: TerminalService) => service.shutdown()],
+  ])("cancels a create still resolving its move check on %s", async (_name, tearDown) => {
+    const { service, threads, settings, spawn } = await createService();
+    const thread = await threads.create(NO_PROJECT_WORKSPACE_ID, "Direct", "direct", "");
+    const movingSource = NodePath.join(sandbox, "moving-source");
+    NodeFS.mkdirSync(movingSource);
+    const release = acquireWorkspaceMoveGate("another-workspace", movingSource);
+    if (!release) throw new Error("Expected the move gate");
+    const hold = holdPathResolution();
+    try {
+      const creating = service.create(thread.id, launch);
+      const outcome = creating.then(() => "created", (error: unknown) => error);
+      await vi.waitFor(() => expect(hold.resolving).toHaveBeenCalled());
+      const tornDown = tearDown(service, thread.id);
+      hold.release();
+      await tornDown;
+      expect(await outcome).toBeInstanceOf(ActionTerminalClosedError);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(service.listActiveSessions()).toEqual([]);
+    } finally {
+      hold.release();
+      release();
       await service.shutdown();
       settings.dispose();
     }
@@ -113,6 +158,9 @@ describe("Terminal working directory in a No project workspace", () => {
       await expect(backend.create(sharer.id, prior.ptyId)).rejects.toThrow(/moving/);
       await expect(backend.create(nested.id)).rejects.toThrow(/moving/);
       await expect(backend.create(NO_PROJECT_WORKSPACE_ID)).rejects.toThrow(/moving/);
+      await expect(service.openActionTerminal({
+        threadId: sharer.id, actionId: "build", launch: "pending-approval",
+      }, launch, async () => { throw new Error("A moving workspace cannot prepare an action"); })).rejects.toThrow(/moving/);
       expect((await backend.create(other.id)).cwd).toBe(worktree);
       release();
       expect((await backend.create(sharer.id)).cwd).toBe(folder);
