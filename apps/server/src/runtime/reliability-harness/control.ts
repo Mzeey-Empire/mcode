@@ -165,7 +165,6 @@ async function executeReliabilityControl(
   switch (command.control) {
     case "server-exit":
       attributeExitToControl(id);
-      diag.flushSync();
       deferReliabilityControl(() => process.exit(137));
       return persistenceFailure;
     case "server-hang":

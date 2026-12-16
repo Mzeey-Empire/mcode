@@ -37,6 +37,7 @@ import { McodeSessionAuthorityEffects } from "../../features/mcode-mcp/mcode-ses
 import { BrowserAutomationEffects } from "../../features/browser-automation/execution/broker.js";
 import { diag } from "@mcode/shared/diagnostics";
 import { disposeServerDiagnostics, installServerDiagnostics, recordServerExitError, ServerDiagnosticsEffects, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
+import { setDiagnosticsExitListenerStop } from "../../runtime/diagnostics/exit-record-writer.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import * as NodeFS from "node:fs";
@@ -1191,6 +1192,27 @@ const { httpServer, wss, stopAdmissionAndDrain, close: closeTransport } = create
     allowWebRuntime: WEB_AUTOMATION_ENABLED,
   }),
   shutdown: requestShutdown,
+});
+
+setDiagnosticsExitListenerStop(() => {
+  // One failed step must not leave the later listeners open; the final listening check decides.
+  const failures: string[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  };
+  for (const client of wss.clients) attempt(() => client.terminate());
+  attempt(() => httpServer.closeAllConnections());
+  attempt(() => {
+    if (httpServer.listening) httpServer.close();
+  });
+  attempt(() => ipcServer.stopForExit());
+  if (httpServer.listening || ipcServer.isListening) {
+    throw new Error(["Request listeners remained active at the diagnostics exit boundary", ...failures].join("; "));
+  }
 });
 
 /**

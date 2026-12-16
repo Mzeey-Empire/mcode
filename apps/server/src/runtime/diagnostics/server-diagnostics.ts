@@ -2,11 +2,9 @@
  * Crash-time diagnostics for the Bun server process.
  *
  * Winston writes through a buffered stream, so an uncaught error never reaches
- * mcode.log.* — the process only gets Bun's bare stderr dump. These handlers
- * synchronously append a JSONL record to today's log and to a dedicated
- * server-fatal.log before exiting, so every crash leaves a full stack trace
- * on disk. Fatal records use synchronous writes so they do not depend on the
- * asynchronous logging and diagnostics sinks surviving the failure.
+ * mcode.log.*. Fatal and exit records bypass that stream after the listener
+ * owner stops serving, so immediate exits retain their records without
+ * synchronous diagnostics I/O while request listeners are active.
  */
 
 import * as NodeFS from "node:fs";
@@ -17,6 +15,7 @@ import { serverOperationTimeline } from "./server-operation-timeline.js";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { launchTelemetry } from "./launch-telemetry.js";
+import { appendExitRecordSync, stopServingForDiagnosticsExit } from "./exit-record-writer.js";
 
 /** Dedicated crash log, beside the rotated server-stderr logs under the data dir. */
 const FATAL_LOG_NAME = "server-fatal.log";
@@ -40,19 +39,9 @@ function dailyLogPath(date: Date): string {
   return NodePath.join(getMcodeDir(), "logs", `mcode.log.${stamp}`);
 }
 
-function appendJsonlSync(resolvePath: () => string, record: Record<string, unknown>): void {
-  try {
-    const path = resolvePath();
-    NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-    NodeFS.appendFileSync(path, JSON.stringify(record) + "\n");
-  } catch {
-    // A diagnostics write must never take the process down with it.
-  }
-}
-
-/** Append one record to today's log without going through winston's stream. */
+/** Stops serving and appends a terminal record without winston's buffered stream. */
 export function appendDailyLogSync(record: Record<string, unknown>): void {
-  appendJsonlSync(() => dailyLogPath(new Date()), {
+  appendExitRecordSync(() => dailyLogPath(new Date()), {
     timestamp: new Date().toISOString(),
     ...record,
   });
@@ -74,9 +63,10 @@ function describeError(error: unknown): Record<string, unknown> {
 }
 
 /**
- * Write a fatal record to today's log and to server-fatal.log, then let the
+ * Stop serving and write a fatal record to today's log and server-fatal.log, then let the
  * caller exit. The second file keeps a stable crash history even when the
- * daily file rotates or is the component that failed.
+ * daily file rotates or is the component that failed. When listeners refuse to
+ * stop, the record goes to stderr instead.
  */
 export function recordFatalError(
   kind: "uncaughtException" | "unhandledRejection",
@@ -91,8 +81,14 @@ export function recordFatalError(
     uptimeSeconds: Math.round(process.uptime() * 100) / 100,
     ...describeError(error),
   };
-  appendJsonlSync(() => dailyLogPath(new Date()), record);
-  appendJsonlSync(() => NodePath.join(getMcodeDir(), FATAL_LOG_NAME), record);
+  // Installed fatal handlers replace the runtime's own crash report, so a refused boundary
+  // must still surface the error beside the refusal line instead of losing it.
+  if (!stopServingForDiagnosticsExit()) {
+    process.stderr.write(JSON.stringify(record) + "\n");
+    return;
+  }
+  appendExitRecordSync(() => dailyLogPath(new Date()), record);
+  appendExitRecordSync(() => NodePath.join(getMcodeDir(), FATAL_LOG_NAME), record);
 }
 
 /**
@@ -235,8 +231,7 @@ export function disposeServerDiagnostics(): Promise<void> {
 
 /**
  * Install fatal-error capture, an exit record, and the event-loop lag watch.
- * Handlers preserve Bun's fatal semantics — uncaught errors still exit 1 —
- * but the stack now lands on disk first.
+ * Uncaught errors still exit 1, with listeners stopped before the stack lands on disk.
  */
 export function installServerDiagnostics() {
   if (installed) return installed;
@@ -259,6 +254,7 @@ export function installServerDiagnostics() {
   const onExit = (code: number) => {
     if (exited) return;
     exited = true;
+    const stopped = stopServingForDiagnosticsExit();
     void disposeServerDiagnostics();
     const stallWarningLossCount = drainingWatch?.undeliveredWarningCount() ?? 0;
     diag.emit("app.exit", {}, () => ({
@@ -270,7 +266,7 @@ export function installServerDiagnostics() {
       ...(exitControl ? { control: exitControl } : {}),
       ...(exitError !== undefined ? { errors: exitErrors() } : {}),
     }));
-    diag.flushSync();
+    if (stopped) diag.flushSync();
     appendDailyLogSync({
       level: "info",
       message: "Server process exiting",

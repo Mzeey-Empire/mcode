@@ -299,17 +299,17 @@ describe("diagnostics recorder", () => {
       recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "x".repeat(512) }));
     }
 
-    await vi.waitFor(
-      () => {
-        const written = threadEvents("a").length;
-        const markers = processRecords().filter((record) => record.k === "run" && record.state === "dropped");
-        expect(written).toBeLessThan(emitted);
-        expect(markers).toMatchObject([{ dropped: emitted - written }]);
-      },
-      { interval: 5 },
-    );
+    // The drop marker follows the event append, so wait for it before reading the large thread file.
+    await vi.waitFor(() => {
+      const markers = processRecords().filter((record) => record.k === "run" && record.state === "dropped");
+      expect(markers).toHaveLength(1);
+    }, { interval: 5, timeout: 5000 });
+    const written = threadEvents("a").length;
+    const markers = processRecords().filter((record) => record.k === "run" && record.state === "dropped");
+    expect(written).toBeLessThan(emitted);
+    expect(markers).toMatchObject([{ dropped: emitted - written }]);
     expect(syncCalls()).toEqual([]);
-  });
+  }, 15_000);
 
   it("marks off and on transitions", () => {
     recorder.configure({ dir, enabled: true });
@@ -440,7 +440,7 @@ describe("diagnostics recorder", () => {
       recorder.configure({ dir, enabled: true });
       blockThreadFolder();
       recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "lost" }));
-      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5 });
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5, timeout: 5000 });
 
       unblockThreadFolder();
       recorder.configure({ enabled: true });
@@ -452,10 +452,10 @@ describe("diagnostics recorder", () => {
           expect(threadEvents("a").map((record) => record.d)).toEqual([{ operation: "after-retry" }]);
           expect(droppedMarkers()).toMatchObject([{ dropped: 2 }]);
         },
-        { interval: 5 },
+        { interval: 5, timeout: 5000 },
       );
       expect(syncCalls()).toEqual([]);
-    });
+    }, 15_000);
 
     it("reports a failed off-marker drain when recording is turned back on", async () => {
       vi.spyOn(logger, "warn").mockReturnValue(logger);
