@@ -96,7 +96,10 @@ interface ReviewProvisionAttempt {
   fetchedOid: string;
   immutableRef: string;
   createdImmutableRef: boolean;
-  /** Empty destination this attempt made with mkdir and Git has not yet registered as a worktree. */
+  /**
+   * Destination this attempt made with mkdir, held until Git adds a checkout there. It stays set
+   * after a failed add whether or not Git registered the path before failing.
+   */
   claimedWorktreePath: string | null;
   createdWorktreePath: string | null;
   createdBranch: string | null;
@@ -1019,7 +1022,7 @@ export class PullRequestReviewGitService {
     };
   }
 
-  /** Undo a claim whose checkout failed, deleting only a Git-registered checkout or the empty claim. */
+  /** Undo a claim whose checkout failed, deleting only a checkout Git lists there or the empty claim. */
   private async releaseReviewDestinationClaim(
     attempt: ReviewProvisionAttempt,
     observer?: PullRequestReviewGitObserver,
@@ -1028,7 +1031,7 @@ export class PullRequestReviewGitService {
     if (!claimed) return;
     attempt.claimedWorktreePath = null;
     try {
-      // Git registers the checkout before populating it, so a timed-out add can leave one behind.
+      // Git registers the checkout before populating it, so a failed add can leave one behind.
       await this.execReviewGit(
         ["-C", attempt.repoPath, "worktree", "remove", claimed, "--force", "--force"],
         { timeout: 30_000 },
@@ -1036,17 +1039,61 @@ export class PullRequestReviewGitService {
       );
       return;
     } catch {
-      // Not a registered worktree, so any file inside came from someone else and must stay.
+      // A failed removal does not say whether Git registered the claim, so ask Git below.
     }
+    // Git refuses to add into a non-empty directory before it registers anything, so a
+    // registered claim holds only this attempt's checkout and may be removed recursively.
+    if (await this.isRegisteredReviewWorktree(attempt.repoPath, claimed, observer)) {
+      await this.forceRemoveReviewCheckout(attempt.repoPath, claimed, observer);
+      return;
+    }
+    await this.removeEmptyReviewClaim(claimed);
+  }
+
+  private async isRegisteredReviewWorktree(
+    repoPath: string,
+    path: string,
+    observer?: PullRequestReviewGitObserver,
+  ): Promise<boolean> {
+    let stdout: string;
+    try {
+      ({ stdout } = await this.execReviewGit(
+        ["-C", repoPath, "worktree", "list", "--porcelain", "-z"],
+        { timeout: 10_000 },
+        observer,
+      ));
+    } catch (error) {
+      // Without Git's answer the files may not be ours, so only the non-recursive removal runs.
+      logger.warn("Could not list worktrees while releasing a claimed Review worktree destination", {
+        path,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+    const platform = this.hostRuntime.platform;
+    const target = await normalizePathForComparisonAsync(path, platform);
+    const registered = await Promise.all(stdout
+      .split("\0")
+      .filter((field) => field.startsWith("worktree "))
+      .map((field) => normalizePathForComparisonAsync(field.slice("worktree ".length), platform)));
+    return registered.includes(target);
+  }
+
+  /** Delete a claim no one registered, keeping it when it holds files or cannot be removed. */
+  private async removeEmptyReviewClaim(claimed: string): Promise<void> {
     try {
       await NodeFSPromises.rmdir(claimed);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT") return;
-      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
-      logger.warn("Kept a claimed Review worktree destination that holds files this attempt did not create", {
-        path: claimed,
-      });
+      // Rollback must still reach the ref cleanup and rethrow the preparation error, so a claim
+      // that cannot be removed is reported and left in place.
+      logger.warn(
+        code === "ENOTEMPTY" || code === "EEXIST"
+          ? "Kept a claimed Review worktree destination that holds files Git did not register"
+          : "Could not remove a claimed Review worktree destination",
+        { path: claimed, code, error: error instanceof Error ? error.message : String(error) },
+      );
     }
   }
 
@@ -1071,28 +1118,24 @@ export class PullRequestReviewGitService {
         observer,
       );
     } catch {
-      if (await isPathWithin(
-        getManagedWorktreeBaseDir(attempt.repoPath),
-        attempt.createdWorktreePath,
-        this.hostRuntime.platform,
-      )) {
-        await this.worktreeDirectoryRemover.remove(attempt.createdWorktreePath).catch(() => undefined);
-        await this.execReviewGit(
-          [
-            "-C",
-            attempt.repoPath,
-            "worktree",
-            "remove",
-            attempt.createdWorktreePath,
-            "--force",
-            "--force",
-          ],
-          { timeout: 10_000 },
-          observer,
-        ).catch(() => undefined);
-      }
+      await this.forceRemoveReviewCheckout(attempt.repoPath, attempt.createdWorktreePath, observer);
     }
     attempt.createdWorktreePath = null;
+  }
+
+  /** Bounded recursive removal of a managed checkout this attempt registered that Git would not remove. */
+  private async forceRemoveReviewCheckout(
+    repoPath: string,
+    checkoutPath: string,
+    observer?: PullRequestReviewGitObserver,
+  ): Promise<void> {
+    if (!(await isPathWithin(getManagedWorktreeBaseDir(repoPath), checkoutPath, this.hostRuntime.platform))) return;
+    await this.worktreeDirectoryRemover.remove(checkoutPath).catch(() => undefined);
+    await this.execReviewGit(
+      ["-C", repoPath, "worktree", "remove", checkoutPath, "--force", "--force"],
+      { timeout: 10_000 },
+      observer,
+    ).catch(() => undefined);
   }
 
   private async rollbackPullRequestReviewAttempt(
