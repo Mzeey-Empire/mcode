@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { Cause, Clock, Duration, Effect, Exit, Scope } from "effect";
-import { startBoundary } from "../effect/index.js";
+import { runBoundary, startBoundary } from "../effect/index.js";
 import { logger } from "../logging/index.js";
 import {
   DIAG_CATALOG,
@@ -46,7 +46,7 @@ export class DiagRecorder {
   private dir?: string;
   private sink?: Sink;
   private sinkScope?: Scope.Closeable;
-  private readonly drainingSinks = new Set<Sink>();
+  private readonly drainingSinks = new Map<Sink, Promise<void>>();
   /** Names this process's recording files, so a reader attributes each record to its process. */
   readonly runId = NodeCrypto.randomUUID();
   private sequence = 0;
@@ -155,9 +155,14 @@ export class DiagRecorder {
   /** Flush on orderly exit and fatal paths. */
   flushSync(): void {
     // Exit can interrupt the asynchronous drain of a sink replaced by a settings change.
-    [...this.drainingSinks, this.sink].forEach((sink: Sink | undefined) => {
+    [...this.drainingSinks.keys(), this.sink].forEach((sink: Sink | undefined) => {
       sink?.flushSync();
     });
+  }
+
+  /** Waits for stopped and replaced sinks to finish their asynchronous drains. */
+  async drainPendingSinks(): Promise<void> {
+    await Promise.all(this.drainingSinks.values());
   }
 
   private async complete<C extends SpanName, T>(
@@ -265,10 +270,10 @@ export class DiagRecorder {
     const scope = this.sinkScope;
     const sink = this.sink;
     if (scope && sink) {
-      this.drainingSinks.add(sink);
-      startBoundary(Scope.close(scope, Exit.void).pipe(
-        Effect.ensuring(Effect.sync(() => { this.drainingSinks.delete(sink); })),
-      ));
+      const drain = runBoundary(Scope.close(scope, Exit.void)).finally(() => {
+        this.drainingSinks.delete(sink);
+      });
+      this.drainingSinks.set(sink, drain);
     }
     this.sinkScope = undefined;
     this.sink = undefined;

@@ -293,6 +293,7 @@ export function installServerDiagnostics() {
       process.off("unhandledRejection", onRejection);
       process.off("exit", onExit);
       diag.configure({ enabled: false });
+      await diag.drainPendingSinks();
       installed = undefined;
     },
   };

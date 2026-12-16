@@ -658,6 +658,18 @@ describe("appendDailyLogSync", () => {
     const runtime = ManagedRuntime.make(serverDiagnosticsLayer(undefined, scope));
     const runner = makeBoundaryRunner(runtime);
     const monotonic = vi.spyOn(performance, "now").mockReturnValue(0);
+    const appendFile = NodeFS.promises.appendFile;
+    let releaseAppend!: () => void;
+    const appendAllowed = new Promise<void>((resolve) => { releaseAppend = resolve; });
+    let notifyAppendStarted!: () => void;
+    const appendStarted = new Promise<void>((resolve) => { notifyAppendStarted = resolve; });
+    const append = vi.spyOn(NodeFS.promises, "appendFile").mockImplementation(async (...args) => {
+      if (String(args[0]).endsWith(".jsonl")) {
+        notifyAppendStarted();
+        await appendAllowed;
+      }
+      return appendFile(...args);
+    });
     try {
       await runner.run(ServerDiagnosticsEffects);
       const { diag } = await import("@mcode/shared/diagnostics");
@@ -668,7 +680,14 @@ describe("appendDailyLogSync", () => {
       expect(events.map((event) => process.listenerCount(event))).toEqual(listeners.map((value) => value.length + 1));
       expect(vi.getTimerCount()).toBeGreaterThan(0);
 
-      await runBoundary(Scope.close(scope, Exit.void));
+      let closed = false;
+      const closing = runBoundary(Scope.close(scope, Exit.void)).then(() => { closed = true; });
+      await appendStarted;
+      await vi.waitFor(() => expect(events.map((event) => process.listeners(event))).toEqual(listeners));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closed).toBe(false);
+      releaseAppend();
+      await closing;
       expect(events.map((event) => process.listeners(event))).toEqual(listeners);
       expect(vi.getTimerCount()).toBe(0);
       monotonic.mockClear();
@@ -680,8 +699,10 @@ describe("appendDailyLogSync", () => {
       ]);
       expect(stallWarnings()).toEqual([expect.objectContaining({ intervalMs: 1000, lateMs: 750 })]);
     } finally {
+      releaseAppend();
       await runtime.dispose();
       await runBoundary(Scope.close(scope, Exit.void));
+      append.mockRestore();
       monotonic.mockRestore();
       vi.useRealTimers();
     }
