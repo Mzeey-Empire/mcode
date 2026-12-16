@@ -7,6 +7,7 @@ import { setupContainer } from "../composition/container.js";
 import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { makeServerServices } from "./server-services.js";
 import { ActionPortMonitors } from "../../features/projects/environment/action-port-monitor.js";
+import { PtyHostSupervisors } from "../../features/terminal/host/pty-host-supervisor.js";
 import { createStartupInterval } from "./startup-interval.js";
 import { UtilityCompletionEffects } from "../../shared/completion/utility-completion-service.js";
 import { EnvironmentEffects } from "../../runtime/environment/env-service.js";
@@ -168,7 +169,7 @@ import { BackgroundToolSettlementEffect } from "../../features/agents/turns/back
 import { BackgroundCommandStore } from "../../features/agents/background/background-command-store.js";
 import { createBackgroundToolkit } from "../../features/mcode-mcp/toolkits/background-toolkit.js";
 import { DesktopHtmlPreviewRenderer, HtmlPreviewEffects } from "../../features/mcode-mcp/toolkits/html-preview-renderer.js";
-import { SessionOccupancyRegistry } from "../../features/session-occupancy/session-occupancy-registry.js";
+import { SessionOccupancyEffects, SessionOccupancyRegistry } from "../../features/session-occupancy/session-occupancy-registry.js";
 import { AgentWorkloadService } from "../../features/agents/workload/agent-workload.js";
 import { PlanRepo } from "../../features/agents/planning/persistence/plan-repo.js";
 import { PlanService, type PlanImplementRuntime } from "../../features/agents/planning/plan-service.js";
@@ -436,12 +437,14 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
         copilotLifecycle: CopilotLifecycle,
         opencodeLifecycle: OpenCodeLifecycle,
         settingsService: SettingsEffects,
+        sessionOccupancy: SessionOccupancyEffects,
         memoryPressureService: MemoryPressureEffects,
         envService: EnvironmentEffects,
         utilityCompletionService: UtilityCompletionEffects,
         windowsProcessScopeFactory: WindowsProcessScopes,
         containmentPolling: ContainmentPollingEffects,
         actionPortMonitors: ActionPortMonitors,
+        ptyHostSupervisors: PtyHostSupervisors,
         diagnostics: ServerDiagnosticsEffects,
         mcodeSessionAuthority: McodeSessionAuthorityEffects,
         htmlPreviewRenderer: HtmlPreviewEffects,
@@ -875,6 +878,7 @@ const threadAutoCompleteService = new ThreadAutoCompleteService(
       return target.state;
     },
   },
+  effectRunner,
 );
 const pullRequestCompletionEffect = new TurnPullRequestCompletionEffect(
   threadRepo,
@@ -1018,6 +1022,7 @@ await settleCommitRequests();
 const turnSteers = container.resolve(TurnSteerService);
 const steerRuntime = container.resolve(TurnSteerRuntimePort);
 const coordinatorWake = new CoordinatorWakeService({
+  effectRunner,
   pullRequests: new PullRequestWakeService(container.resolve("Database"), databaseWriter, pullRequestLinkFunnel),
   tasks: delegatedTaskService, threads: threadRepo, canonical: canonicalSink, messages: messageRepo,
   steers: container.resolve(TurnSteerRepo), steer: turnSteers, plannedRestart,
@@ -1033,23 +1038,28 @@ function nudgeCoordinatorForThread(threadId: string): void {
   if (thread) for (const target of wakeTargets(thread)) coordinatorWake.nudge(target);
 }
 
-const stopObservingWakeTasks = delegatedTaskService.onRosterChanged((coordinatorId) => {
-  if (coordinatorWakeReady) coordinatorWake.nudge(coordinatorId);
-});
-const stopObservingWakePullRequests = pullRequestLinkFunnel.onChanged((threadId) => {
-  if (coordinatorWakeReady) coordinatorWake.nudge(threadId);
-});
+const wakeObservationScope = Scope.makeUnsafe();
 const wakeTurnBoundaries = new Set(["turn.started", "turn.completed", "turn.errored", "turn.cancelled", "turn.interrupted"]);
-const stopObservingWakeTurns = subscribeCommittedCanonicalEvents((events) => {
-  for (const event of events) {
-    if (wakeTurnBoundaries.has(event.payload.type)) nudgeCoordinatorForThread(event.routing.threadId);
-  }
-});
-const stopObservingWakeReleases = agentService.onRuntimeReleased(nudgeCoordinatorForThread);
-// A wake held behind a pending restart continuation is delivered once that continuation starts or is dropped.
-const stopObservingRestartReleases = plannedRestart.onReleased(nudgeCoordinatorForThread);
-// A failed continuation can leave no failed turn behind, so its notice refreshes attention itself.
-const stopObservingRestartNotices = plannedRestart.onNoticeWritten((threadId) => threadAttentionService.invalidate(threadId));
+effectRunner.start(Effect.acquireRelease(Effect.sync(() => [
+  delegatedTaskService.onRosterChanged((coordinatorId) => {
+    if (coordinatorWakeReady) coordinatorWake.nudge(coordinatorId);
+  }),
+  pullRequestLinkFunnel.onChanged((threadId) => {
+    if (coordinatorWakeReady) coordinatorWake.nudge(threadId);
+  }),
+  subscribeCommittedCanonicalEvents((events) => {
+    for (const event of events) {
+      if (wakeTurnBoundaries.has(event.payload.type)) nudgeCoordinatorForThread(event.routing.threadId);
+    }
+  }),
+  agentService.onRuntimeReleased(nudgeCoordinatorForThread),
+  // A wake held behind a pending restart continuation is delivered once that continuation starts or is dropped.
+  plannedRestart.onReleased(nudgeCoordinatorForThread),
+  // A failed continuation can leave no failed turn behind, so its notice refreshes attention itself.
+  plannedRestart.onNoticeWritten((threadId) => threadAttentionService.invalidate(threadId)),
+]), (subscriptions) => Effect.sync(() => {
+  for (const unsubscribe of subscriptions) unsubscribe();
+})).pipe(Scope.provide(wakeObservationScope)));
 
 /** No steer call survives a restart, so pending steers are held as uncertain before RPCs arrive. */
 async function reconcileSteers(): Promise<void> {
@@ -1474,12 +1484,7 @@ async function shutdown(): Promise<void> {
       setServerDiagnosticsLifecycle("shutdown");
       logger.info("Shutdown initiated");
       coordinatorWakeReady = false;
-      stopObservingWakeTasks();
-      stopObservingWakePullRequests();
-      stopObservingWakeTurns();
-      stopObservingWakeReleases();
-      stopObservingRestartReleases();
-      stopObservingRestartNotices();
+      await effectRunner.run(Scope.close(wakeObservationScope, Exit.void));
       // A provider that exits from here on was stopped by this shutdown, so its turn must resume, not count as a crash.
       agentService.beginShutdown();
       backgroundTools.beginShutdown();
@@ -1520,7 +1525,7 @@ async function shutdown(): Promise<void> {
 
       // 1. Stop all agent sessions. The provider owns the terminal outcome.
       shutdownCoordinator.setPhase("stop agent sessions");
-      threadAutoCompleteService.dispose();
+      await threadAutoCompleteService.dispose();
       await captureCleanupFailure(() => agentService.stopAll());
 
       shutdownCoordinator.setPhase("drain provider catalogs");
@@ -1601,9 +1606,12 @@ async function shutdown(): Promise<void> {
       stopObservingDelegatedRosters();
       stopObservingDelegatedStartups();
       stopObservingDelegatedTurns();
+      await captureCleanupFailure(() => delegatedTaskService.dispose());
       stopObservingBackgroundRosters();
       stopObservingSubagentAttention();
       stopObservingBackgroundCommands();
+      await captureCleanupFailure(() => threadDeletionTeardownService.stopListeners());
+      await captureCleanupFailure(() => threadStartupService.stopListeners());
       shutdownCoordinator.setPhase("close application database writer");
       fileEvidenceLedger.close();
       await captureCleanupFailure(() => databaseWriter.close());

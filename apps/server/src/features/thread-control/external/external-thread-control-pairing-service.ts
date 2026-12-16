@@ -1,6 +1,8 @@
 import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
+import { Data, Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import type { DatabaseWriteOperation } from "../../../runtime/persistence/sqlite/database-write-operation.js";
 import { ExternalThreadControlPairingStore, ExternalThreadControlPairingError } from "./external-thread-control-pairing-store.js";
@@ -10,23 +12,42 @@ export { ExternalThreadControlPairingError, externalThreadControlMcpEndpoint } f
 
 const pairingFailure = z.object({ name: z.literal("ExternalThreadControlPairingError"), message: z.string(), code: z.enum(["unauthorized", "stale_epoch", "conflict", "rate_limited", "replay_capacity"]), retryAfterSeconds: z.number().optional() });
 
+/** Retains the pairing or writer error exposed to Promise and RPC callers. */
+export class ExternalThreadControlPairingWriteError extends Data.TaggedError("ExternalThreadControlPairingWriteError")<{
+  readonly cause: unknown;
+}> {}
+
+/** Drain an admitted writer operation and reconstruct pairing errors from the worker boundary. */
+export function pairingWriteEffect<Input, Output>(writer: Pick<ApplicationDatabaseWriter, "execute">, operation: DatabaseWriteOperation<Input, Output>, input: Input) {
+  return Effect.tryPromise({
+    try: () => writer.execute(operation, input),
+    catch: (error) => {
+      const parsed = pairingFailure.safeParse(error);
+      return new ExternalThreadControlPairingWriteError({ cause: parsed.success
+        ? new ExternalThreadControlPairingError(parsed.data.code, parsed.data.message, parsed.data.retryAfterSeconds)
+        : error });
+    },
+  }).pipe(Effect.uninterruptible);
+}
+
 /** Read-only queries and committed mutations for ExternalThreadControlPairingService. */
 @injectable()
 export class ExternalThreadControlPairingService {
   private readonly reader: ExternalThreadControlPairingStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(
+    @inject("Database") db: Database,
+    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
+    @inject("EffectRunner", { isOptional: true })
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {
     this.reader = new ExternalThreadControlPairingStore(db);
   }
 
   private async execute<Input, Output>(operation: DatabaseWriteOperation<Input, Output>, input: Input): Promise<Output> {
-    try {
-      return await this.writer.execute(operation, input);
-    } catch (error) {
-      const parsed = pairingFailure.safeParse(error);
-      if (parsed.success) throw new ExternalThreadControlPairingError(parsed.data.code, parsed.data.message, parsed.data.retryAfterSeconds);
-      throw error;
-    }
+    const result = await this.effectRunner.run(Effect.result(pairingWriteEffect(this.writer, operation, input)));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
   create(input: Parameters<ExternalThreadControlPairingStore["create"]>[0]): Promise<ReturnType<ExternalThreadControlPairingStore["create"]>> {

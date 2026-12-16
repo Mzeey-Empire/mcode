@@ -60,7 +60,7 @@ interface HostSession {
   pendingOutputBytes: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
   pausedForPressure: boolean;
-  pressureRetryScheduled: boolean;
+  pressureRetryTimer: ReturnType<typeof setTimeout> | null;
   exited: { readonly code: number; readonly signal: number | null } | null;
   exitDeadline: ReturnType<typeof setTimeout> | null;
   closeReason:
@@ -156,6 +156,7 @@ export class PtyHostProcessRuntime {
     this.heartbeatTimer = null;
     for (const session of this.sessions.values()) {
       if (session.flushTimer !== null) clearTimeout(session.flushTimer);
+      if (session.pressureRetryTimer !== null) clearTimeout(session.pressureRetryTimer);
       if (session.exitDeadline !== null) clearTimeout(session.exitDeadline);
       session.pendingOutput = [];
       session.pendingOutputBytes = 0;
@@ -231,7 +232,7 @@ export class PtyHostProcessRuntime {
       pendingOutputBytes: 0,
       flushTimer: null,
       pausedForPressure: false,
-      pressureRetryScheduled: false,
+      pressureRetryTimer: null,
       exited: null,
       exitDeadline: null,
       closeReason: "natural",
@@ -344,7 +345,7 @@ export class PtyHostProcessRuntime {
   private scheduleFlush(session: HostSession): void {
     if (
       session.flushTimer !== null ||
-      session.pressureRetryScheduled ||
+      session.pressureRetryTimer !== null ||
       session.pendingOutputBytes === 0
     ) return;
     session.flushTimer = setTimeout(() => {
@@ -406,10 +407,9 @@ export class PtyHostProcessRuntime {
       session.pausedForPressure = true;
       session.pty.pause();
     }
-    if (session.pressureRetryScheduled) return;
-    session.pressureRetryScheduled = true;
-    setTimeout(() => {
-      session.pressureRetryScheduled = false;
+    if (session.pressureRetryTimer !== null) return;
+    session.pressureRetryTimer = setTimeout(() => {
+      session.pressureRetryTimer = null;
       if (this.sessions.get(session.sessionId) !== session) return;
       if ((this.options.queueBytes?.() ?? 0) > OUTPUT_RESUME_QUEUE_BYTES) {
         this.applyPressure(session);
@@ -424,6 +424,10 @@ export class PtyHostProcessRuntime {
 
   private maybePublishExit(session: HostSession): void {
     if (!session.exited || session.pendingOutputBytes > 0) return;
+    if (session.pressureRetryTimer !== null) {
+      clearTimeout(session.pressureRetryTimer);
+      session.pressureRetryTimer = null;
+    }
     if (session.exitDeadline !== null) {
       clearTimeout(session.exitDeadline);
       session.exitDeadline = null;

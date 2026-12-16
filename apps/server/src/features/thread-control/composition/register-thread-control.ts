@@ -1,4 +1,5 @@
 import { delay, instanceCachingFactory, Lifecycle, type DependencyContainer } from "tsyringe";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 
 import {
   ExternalThreadControlMcpRuntime,
@@ -57,7 +58,7 @@ export function registerThreadControlServices(container: DependencyContainer): v
     control: c.resolve(delay(() => ThreadControlService)), approvalService: c.resolve(delay(() => ApprovalService)),
     cancellation: c.resolve<CancelThreadStartupDeps>("CancelThreadStartupDeps"),
     commands: c.resolve(delay(() => AgentTurnCommandPort)),
-  })) });
+  }, c.resolve<BoundaryRunner<never>>("EffectRunner"))) });
   container.register(
     ThreadControlMutationReservationService,
     { useClass: ThreadControlMutationReservationService },

@@ -2,7 +2,8 @@ import { Lifecycle, type DependencyContainer } from "tsyringe";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import type { BoundaryRunner } from "@mcode/shared/effect";
 import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort, CopilotLifecyclePort, OpenCodeLifecyclePort } from "@mcode/providers";
-import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
+import { Effect } from "effect";
+import { SessionOccupancyEffects, SessionOccupancyLive, SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 
 import { ProviderRegistry } from "./provider-registry.js";
 import { createProviderHostPorts, PROVIDER_TURN_PORT, type HostTurnSink } from "./provider-host-ports.js";
@@ -20,8 +21,10 @@ import {
 } from "./provider-event-ingress.js";
 
 /** Register provider adapters, the provider registry, and provider host ports. */
-export function registerProviderAdapters(container: DependencyContainer, effectRunner: BoundaryRunner<never>, codexLifecycle?: CodexLifecyclePort, claudeLifecycle?: ClaudeLifecyclePort, acpLifecycle?: AcpLifecyclePort, copilotLifecycle?: CopilotLifecyclePort, opencodeLifecycle?: OpenCodeLifecyclePort): void {
-  container.registerInstance(SessionOccupancyRegistry, new SessionOccupancyRegistry({ now: Date.now }));
+export async function registerProviderAdapters(container: DependencyContainer, effectRunner: BoundaryRunner<never>, services: { sessionOccupancy?: SessionOccupancyRegistry } = {}, codexLifecycle?: CodexLifecyclePort, claudeLifecycle?: ClaudeLifecyclePort, acpLifecycle?: AcpLifecyclePort, copilotLifecycle?: CopilotLifecyclePort, opencodeLifecycle?: OpenCodeLifecyclePort): Promise<void> {
+  const occupancy = services.sessionOccupancy
+    ?? await effectRunner.run(Effect.provide(SessionOccupancyEffects, SessionOccupancyLive));
+  container.registerInstance(SessionOccupancyRegistry, occupancy);
   container.register(
     ProviderEventIngress,
     { useClass: ProviderEventIngress },
