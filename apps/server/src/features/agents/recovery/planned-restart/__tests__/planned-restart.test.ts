@@ -1,41 +1,26 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeEvents from "node:events";
 import type { Database } from "bun:sqlite";
-import { container } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { isBackgroundRestartNotice } from "@mcode/shared/planned-restart";
 import { TurnAdmissionError } from "@mcode/shared/turn-admission";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import type { ScriptedProvider } from "../../../orchestration/__tests__/scripted-provider.js";
-import { setupContainer } from "../../../../../application/composition/container.js";
-import { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { WorkerOwnedTurnRuntime } from "../../../execution/worker-owned-turn-runtime.js";
+import { createAgentTestComposition, closeAgentTestComposition } from "../../../__tests__/agent-composition-fixture.js";
 import { AgentService } from "../../../orchestration/agent-service.js";
-import { AgentEventPublicationRegistry } from "../../../orchestration/agent-event-publication-registry.js";
-import type { ProviderHostPorts } from "@mcode/providers";
-import { BackgroundToolSettlementEffect } from "../../../turns/background-tool-settlement-effect.js";
 import { BackgroundCommandStore } from "../../../background/background-command-store.js";
-import { CanonicalAgentBoundary } from "../../../canonical/canonical-agent-boundary.js";
 import { TurnRecoveryService } from "../../turn-recovery-service.js";
 import { sendRecoveryAttempt } from "../../../transport/turn-message-dispatch.js";
 import { testModelCatalog } from "../../../__tests__/provider-model-fixture.js";
-import { ProviderAvailabilityService } from "../../../../providers/availability/provider-availability-service.js";
-import { NativeProviderRegistry } from "../../../../providers/composition/provider-resources.js";
-import { WorkspaceRepo } from "../../../../projects/persistence/workspace-repo.js";
-import { SnapshotRefPins } from "../../../../projects/diffs/snapshots/snapshot-ref-pins.js";
-import { ThreadRepo } from "../../../../thread-control/persistence/thread-repo.js";
 import type { TurnStopCause } from "@mcode/contracts/compat/agent-model";
 import { openWorkerServiceFixture } from "../../../orchestration/__tests__/worker-turn-fixture.js";
 import { nativeProviderFixture } from "../../../orchestration/__tests__/native-provider-fixture.js";
 import { PlannedRestart } from "../index.js";
 import { PlannedRestartStore } from "../planned-restart-store.js";
 import { TurnResumeScheduler } from "../../turn-resume-scheduler.js";
-import { TurnResumeScheduleStore } from "../../turn-resume-schedule-store.js";
-import { MessageRepo } from "../../../conversation/persistence/message-repo.js";
 import type { SendMessageCommand } from "../../../turns/turn-admission-dispatch-coordinator.js";
 
 // Native ESM namespaces cannot be spied on; retain real filesystem behavior behind configurable exports.
@@ -66,16 +51,13 @@ async function finishDispatches(): Promise<void> {
 
 describe("planned restart runtime", () => {
   let directory: string;
+  let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
   let opened = false;
   const dispatched = new Set<string>();
 
   async function boot(): Promise<void> {
-    container.reset();
     dispatched.clear();
-    await setupContainer(directory, {
-      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-      hostname: "127.0.0.1", port: 0,
-    });
+    composition = await createAgentTestComposition(directory);
     opened = true;
     const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
       id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
@@ -85,12 +67,12 @@ describe("planned restart runtime", () => {
       listModels: testModelCatalog.listModels, setCanonicalTurnDeliveryFailureHandler: () => undefined,
       fenceCanonicalTurnEvents: async () => undefined, retireCanonicalTurnEvents: async () => undefined,
     });
-    container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
+    Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture({
       resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined,
     }));
-    vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
-    await container.resolve(WorkerOwnedTurnRuntime).whenReady();
-    const publication = container.resolve(AgentEventPublicationRegistry);
+    vi.spyOn(composition.providerRuntime.availability, "assertUsable").mockReturnValue(undefined);
+    await composition.agents.workers.whenReady();
+    const publication = composition.agents.publication;
     publication.bind(() => undefined);
     publication.start();
   }
@@ -98,12 +80,8 @@ describe("planned restart runtime", () => {
   async function close(): Promise<void> {
     if (!opened) return;
     await finishDispatches();
-    await container.resolve(SnapshotRefPins).drain();
-    await container.resolve(WorkerOwnedTurnRuntime).close();
-    await container.resolve(ApplicationDatabaseWriter).close();
-    container.resolve<Database>("Database").close(true);
+    await closeAgentTestComposition(composition);
     opened = false;
-    container.reset();
   }
 
   afterEach(async () => {
@@ -120,8 +98,8 @@ describe("planned restart runtime", () => {
 
   /** Each start is a new process, so it gets its own instance. */
   function nextStart(): PlannedRestart {
-    return new PlannedRestart(container.resolve(CanonicalAgentBoundary), container.resolve(TurnRecoveryService),
-      container.resolve(MessageRepo));
+    return new PlannedRestart(composition.agents.projections.canonical, composition.agentRecovery.recovery,
+      composition.repositories.agents.messages);
   }
 
   async function open(name: string): Promise<void> {
@@ -132,31 +110,31 @@ describe("planned restart runtime", () => {
   }
 
   async function createThreads(count: number): Promise<string[]> {
-    const workspace = await container.resolve(WorkspaceRepo).create("restart", directory);
+    const workspace = await composition.repositories.projects.workspaces.create("restart", directory);
     const threads = [];
     for (let index = 0; index < count; index++) {
-      const thread = await container.resolve(ThreadRepo).create(workspace.id, `Restart ${index}`, "direct", "main", true, "codex");
-      await container.resolve(AgentService).sendMessage({ threadId: thread.id, content: "Finish the task", permissionMode: "default" });
+      const thread = await composition.repositories.threads.threads.create(workspace.id, `Restart ${index}`, "direct", "main", true, "codex");
+      await composition.agentFacade.sendMessage({ threadId: thread.id, content: "Finish the task", permissionMode: "default" });
       threads.push(thread.id);
     }
     return threads;
   }
 
   async function stopRunning(threadId: string, stop: TurnStopCause = { by: "user" }): Promise<void> {
-    const turn = container.resolve(CanonicalAgentBoundary).loadLatestTurn(threadId);
-    await container.resolve(AgentService).stopSession(threadId, stop);
-    if (turn) await vi.waitFor(() => expect(container.resolve(CanonicalAgentBoundary).loadTurn(turn.id)?.status).not.toBe("Running"));
-    await vi.waitFor(() => expect(container.resolve(WorkerOwnedTurnRuntime).owner.current(threadId)).toBeUndefined());
+    const turn = composition.agents.projections.canonical.loadLatestTurn(threadId);
+    await composition.agentFacade.stopSession(threadId, stop);
+    if (turn) await vi.waitFor(() => expect(composition.agents.projections.canonical.loadTurn(turn.id)?.status).not.toBe("Running"));
+    await vi.waitFor(() => expect(composition.agents.workers.owner.current(threadId)).toBeUndefined());
   }
 
   async function complete(threadId: string): Promise<void> {
     await vi.waitFor(() => expect(dispatched.has(threadId)).toBe(true));
-    const workers = container.resolve(WorkerOwnedTurnRuntime);
+    const workers = composition.agents.workers;
     const owned = workers.owner.current(threadId)!;
     const { executionId, turnId } = owned.execution;
     const now = new Date().toISOString();
     const eventId = `completed:${executionId}`;
-    await container.resolve<ProviderHostPorts>("ProviderHostPorts").events.submit({
+    await composition.providerHost.events.submit({
       ...owned.execution, deliveryAttempt: 1, batchId: eventId, phase: "running", events: [{
         eventId, sourceProviderId: "codex", sourceIdentities: [], sourceSequence: 1,
         providerTimestamp: now, routing: { ...owned.execution, itemId: eventId },
@@ -175,26 +153,26 @@ describe("planned restart runtime", () => {
 
   async function restartWith(count: number): Promise<string[]> {
     const threads = await createThreads(count);
-    container.resolve(AgentService).beginShutdown();
-    const stop = container.resolve(PlannedRestart);
+    composition.agentFacade.beginShutdown();
+    const stop = composition.agentRecovery.plannedRestart;
     stop.beginShutdown();
     await stop.record();
-    await container.resolve(AgentService).stopAll();
+    await composition.agentFacade.stopAll();
     await close();
     await boot();
-    await container.resolve(TurnRecoveryService).reconcileOnStartup();
+    await composition.agentRecovery.recovery.reconcileOnStartup();
     return threads;
   }
 
   function contents(threadId: string): string[] {
-    return container.resolve(MessageRepo).listByThread(threadId, 100).messages.map((message) => message.content);
+    return composition.repositories.agents.messages.listByThread(threadId, 100).messages.map((message) => message.content);
   }
 
   it("writes only for a planned stop and consumes the file once", async () => {
     await open("file");
     const [threadId] = await createThreads(1);
     expect(store().read()).toBeNull();
-    await container.resolve(PlannedRestart).record();
+    await composition.agentRecovery.plannedRestart.record();
     const saved = store().read();
     expect(saved?.stoppedAt).toEqual(expect.any(String));
     expect(saved?.wakes).toEqual([]);
@@ -207,15 +185,15 @@ describe("planned restart runtime", () => {
   it("leaves a crash interruption for manual Resume without creating a restart file", async () => {
     await open("crash");
     const [threadId] = await createThreads(1);
-    await container.resolve(AgentService).stopAll();
+    await composition.agentFacade.stopAll();
     await close();
     await boot();
-    await container.resolve(TurnRecoveryService).reconcileOnStartup();
+    await composition.agentRecovery.recovery.reconcileOnStartup();
     expect(NodeFS.existsSync(store().filename)).toBe(false);
     const asked: string[] = [];
     await nextStart().continueAtStartup(async (command) => { asked.push(command.threadId); });
     expect(asked).toEqual([]);
-    expect(container.resolve(CanonicalAgentBoundary).loadLatestTurn(threadId!)?.ending).toMatchObject({ cause: "app_closed" });
+    expect(composition.agents.projections.canonical.loadLatestTurn(threadId!)?.ending).toMatchObject({ cause: "app_closed" });
   }, 30_000);
 
   it.each(['{', '{"version":2,"turns":[],"wakes":[]}', '{"version":1}'])("ignores invalid input %s", async (raw) => {
@@ -228,13 +206,13 @@ describe("planned restart runtime", () => {
   it("resumes app_closed once and skips a thread the user resumed first silently", async () => {
     await open("resume");
     const threads = await restartWith(2);
-    const canonical = container.resolve(CanonicalAgentBoundary);
-    const service = container.resolve(AgentService);
+    const canonical = composition.agents.projections.canonical;
+    const service = composition.agentFacade;
     const start = nextStart();
     start.load();
     const first = threads[0]!;
     const old = canonical.loadLatestTurn(first)!;
-    await container.resolve(TurnRecoveryService).resumeTurn({ threadId: first, turnId: old.id }, (command) => sendAttempt(service, command));
+    await composition.agentRecovery.recovery.resumeTurn({ threadId: first, turnId: old.id }, (command) => sendAttempt(service, command));
     const asked: string[] = [];
     await start.continueAtStartup(async (command) => { asked.push(command.threadId); await sendAttempt(service, command); });
     await start.continueAtStartup(async () => { throw new Error("repeated"); });
@@ -304,23 +282,23 @@ describe("planned restart runtime", () => {
       await fixture.emit({ type: "ended", ...route });
       await fixture.workers.progress!.waitForTerminalSaves(threadId);
       const now = new Date().toISOString();
-      await container.resolve(TurnResumeScheduleStore).upsert({ threadId, turnId: limited.turnId,
+      await fixture.composition.repositories.turns.resumes.upsert({ threadId, turnId: limited.turnId,
         executionId: limited.turnExecutionId, runAt: now, createdAt: now });
-      const stop = container.resolve(PlannedRestart);
+      const stop = fixture.composition.agentRecovery.plannedRestart;
       stop.beginShutdown();
       await stop.record();
       const fixtureDirectory = fixture.directory;
       await fixture.close({ keepDirectory: true });
       fixture = await openWorkerServiceFixture("claude", { directory: fixtureDirectory, threadId });
-      await container.resolve(TurnRecoveryService).reconcileOnStartup();
-      const scheduler = new TurnResumeScheduler(container.resolve(TurnResumeScheduleStore),
-        container.resolve(TurnRecoveryService), (command) => sendAttempt(fixture.service, command), () => undefined);
+      await fixture.composition.agentRecovery.recovery.reconcileOnStartup();
+      const scheduler = new TurnResumeScheduler(fixture.composition.repositories.turns.resumes,
+        fixture.composition.agentRecovery.recovery, (command) => sendAttempt(fixture.service, command), () => undefined);
       const failure = new Error("refresh write refused");
       const write = vi.spyOn(PlannedRestartStore.prototype, "record").mockImplementationOnce(() => { throw failure; });
       try {
         // This is the startup admission boundary: a failed load must prevent even overdue resumes from starting.
         await expect((async () => {
-          container.resolve(PlannedRestart).load();
+          fixture.composition.agentRecovery.plannedRestart.load();
           await scheduler.start();
         })()).rejects.toThrow(failure);
       } finally {
@@ -331,9 +309,9 @@ describe("planned restart runtime", () => {
       await fixture.service.stopAll();
       await fixture.close({ keepDirectory: true });
       fixture = await openWorkerServiceFixture("claude", { directory: fixtureDirectory, threadId });
-      await container.resolve(TurnRecoveryService).reconcileOnStartup();
+      await fixture.composition.agentRecovery.recovery.reconcileOnStartup();
       const asked: string[] = [];
-      await container.resolve(PlannedRestart).continueAtStartup(async (command) => { asked.push(command.threadId); });
+      await fixture.composition.agentRecovery.plannedRestart.continueAtStartup(async (command) => { asked.push(command.threadId); });
       expect(asked).toEqual([]);
     } finally {
       await finishDispatches();
@@ -364,8 +342,8 @@ describe("planned restart runtime", () => {
       },
       wakeParent: async () => { throw new Error("not a wake"); },
     };
-    const start = new PlannedRestart(container.resolve(CanonicalAgentBoundary), recovery,
-      container.resolve(MessageRepo));
+    const start = new PlannedRestart(composition.agents.projections.canonical, recovery,
+      composition.repositories.agents.messages);
     await start.continueAtStartup(async () => {});
     expect(contents(threadId!)).toContain("Resumed after Mcode restarted");
     reportLateFailure?.(new Error("seeded fallback failed"));
@@ -383,8 +361,8 @@ describe("planned restart runtime", () => {
       },
       wakeParent: async () => { throw new Error("not a wake"); },
     };
-    const start = new PlannedRestart(container.resolve(CanonicalAgentBoundary), recovery,
-      container.resolve(MessageRepo));
+    const start = new PlannedRestart(composition.agents.projections.canonical, recovery,
+      composition.repositories.agents.messages);
     await start.continueAtStartup(async () => {});
     await vi.waitFor(() => expect(contents(threadId!)).toContain("Could not resume after Mcode restarted"));
     expect(contents(threadId!)).not.toContain("Resumed after Mcode restarted");
@@ -403,7 +381,7 @@ describe("planned restart runtime", () => {
       },
       wakeParent: async () => { throw new Error("not a wake"); },
     };
-    start = new PlannedRestart(container.resolve(CanonicalAgentBoundary), recovery, container.resolve(MessageRepo));
+    start = new PlannedRestart(composition.agents.projections.canonical, recovery, composition.repositories.agents.messages);
     await start.continueAtStartup(async (command) => { command.admissionGuard?.(); });
     expect(duringHandover).toBe(true);
     expect(start.hasPendingResume(threadId!, "native-attempt")).toBe(false);
@@ -419,19 +397,19 @@ describe("planned restart runtime", () => {
     await nextStart().continueAtStartup(async (command) => { retried.push(command.threadId); });
     expect(retried).toEqual([]);
     expect(contents(threadId!).filter((text) => text.startsWith("Could not"))).toEqual(["Could not resume after Mcode restarted"]);
-    const notice = container.resolve(MessageRepo).listByThread(threadId!, 100).messages.find((message) => message.content.startsWith("Could not"));
+    const notice = composition.repositories.agents.messages.listByThread(threadId!, 100).messages.find((message) => message.content.startsWith("Could not"));
     expect(notice?.systemNotice?.kind).toBe("diagnostic");
   }, 30_000);
 
   it("publishes each written notice with its saved identity so an open thread shows it live", async () => {
     await open("publish");
     const [threadId] = await restartWith(1);
-    const canonical = container.resolve(CanonicalAgentBoundary);
-    const progress = container.resolve(WorkerOwnedTurnRuntime).progress!;
+    const canonical = composition.agents.projections.canonical;
+    const progress = composition.agents.workers.progress!;
     canonical.bindAcceptedSynthesizedPublications((thread, events) => progress.acceptSynthesizedPublications(thread, events));
     const publish = vi.spyOn(canonical, "recordSynthesizedPublications");
     await nextStart().continueAtStartup(async () => { throw new Error("provider unavailable"); });
-    const saved = container.resolve(MessageRepo).listByThread(threadId!, 100).messages.find((message) => message.content.startsWith("Could not"));
+    const saved = composition.repositories.agents.messages.listByThread(threadId!, 100).messages.find((message) => message.content.startsWith("Could not"));
     expect(publish).toHaveBeenCalledWith(threadId, [expect.objectContaining({
       type: "system", messageId: saved?.id, sequence: saved?.sequence, message: "Could not resume after Mcode restarted",
     })]);
@@ -441,16 +419,16 @@ describe("planned restart runtime", () => {
   it("limits starts to four and carries queued work through another shutdown", async () => {
     await open("queue");
     const threads = await restartWith(5);
-    const previous = threads.map((threadId) => container.resolve(CanonicalAgentBoundary).loadLatestTurn(threadId)!);
+    const previous = threads.map((threadId) => composition.agents.projections.canonical.loadLatestTurn(threadId)!);
     const start = nextStart();
-    const service = container.resolve(AgentService);
+    const service = composition.agentFacade;
     const asked: Array<{ threadId: string; turnId: string | undefined; executionId: string }> = [];
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const running = start.continueAtStartup(async (command) => {
       await sendAttempt(service, command);
-      const owned = container.resolve(WorkerOwnedTurnRuntime).owner.current(command.threadId)!;
-      await container.resolve(WorkerOwnedTurnRuntime).progress!.waitForSaved(command.threadId);
+      const owned = composition.agents.workers.owner.current(command.threadId)!;
+      await composition.agents.workers.progress!.waitForSaved(command.threadId);
       asked.push({ threadId: command.threadId, turnId: command.sourceTurnId, executionId: owned.execution.executionId });
       await held;
     });
@@ -462,7 +440,7 @@ describe("planned restart runtime", () => {
     await running;
     for (const attempt of asked) {
       const old = previous.find((turn) => turn.threadId === attempt.threadId)!;
-      const savedAttempt = container.resolve(CanonicalAgentBoundary).loadLatestTurn(attempt.threadId)!;
+      const savedAttempt = composition.agents.projections.canonical.loadLatestTurn(attempt.threadId)!;
       expect(attempt.turnId).toBe(savedAttempt.id);
       expect(attempt.executionId).toBe(savedAttempt.executionId);
       expect(attempt.turnId).not.toBe(old.id);
@@ -503,10 +481,10 @@ describe("planned restart runtime", () => {
   it("leaves an earlier crash interruption for manual Resume after a later planned stop", async () => {
     await open("crash-then-stop");
     await createThreads(1);
-    await container.resolve(AgentService).stopAll();
+    await composition.agentFacade.stopAll();
     await close();
     await boot();
-    await container.resolve(TurnRecoveryService).reconcileOnStartup();
+    await composition.agentRecovery.recovery.reconcileOnStartup();
     const stop = nextStart();
     stop.beginShutdown();
     await stop.record();
@@ -522,10 +500,10 @@ describe("planned restart runtime", () => {
     await stop.record();
     nextStart().load();
     await createThreads(1);
-    await container.resolve(AgentService).stopAll();
+    await composition.agentFacade.stopAll();
     await close();
     await boot();
-    await container.resolve(TurnRecoveryService).reconcileOnStartup();
+    await composition.agentRecovery.recovery.reconcileOnStartup();
     const asked: string[] = [];
     await nextStart().continueAtStartup(async (command) => { asked.push(command.threadId); });
     expect(asked).toEqual([]);
@@ -534,17 +512,17 @@ describe("planned restart runtime", () => {
   it.each([0, 1])("resumes work committed %i ms at or after the stop", async (offset) => {
     await open("in-flight-stop");
     const [threadId] = await createThreads(1);
-    const turn = container.resolve(CanonicalAgentBoundary).loadLatestTurn(threadId!)!;
+    const turn = composition.agents.projections.canonical.loadLatestTurn(threadId!)!;
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(new Date(turn.createdAt).getTime() - offset));
     const stop = nextStart();
     stop.beginShutdown();
     await stop.record();
     vi.useRealTimers();
-    await container.resolve(AgentService).stopAll();
+    await composition.agentFacade.stopAll();
     await close();
     await boot();
-    await container.resolve(TurnRecoveryService).reconcileOnStartup();
+    await composition.agentRecovery.recovery.reconcileOnStartup();
     const asked: string[] = [];
     await nextStart().continueAtStartup(async (command) => { asked.push(command.threadId); });
     expect(asked).toEqual([threadId]);
@@ -569,7 +547,7 @@ describe("planned restart runtime", () => {
       const noteRestartOrphans = vi.fn(async (threadId: string) => {
         if (threadId === "dropped-a") throw new Error("Database writer admission is full");
       });
-      const start = new PlannedRestart(fixture.canonical, container.resolve(TurnRecoveryService), fixture.messages, { noteRestartOrphans });
+      const start = new PlannedRestart(fixture.canonical, fixture.composition.agentRecovery.recovery, fixture.messages, { noteRestartOrphans });
       start.load();
       vi.spyOn(PlannedRestartStore.prototype, "clear").mockReturnValueOnce(false);
 
@@ -585,10 +563,10 @@ describe("planned restart runtime", () => {
     await open("race");
     const [threadId] = await createThreads(1);
     await complete(threadId!);
-    const anchor = container.resolve(CanonicalAgentBoundary).loadLatestTurn(threadId!)!;
+    const anchor = composition.agents.projections.canonical.loadLatestTurn(threadId!)!;
     store().record({ version: 1, stoppedAt: new Date().toISOString(), resumes: [],
       wakes: [{ threadId: threadId!, anchorTurnId: anchor.id }] });
-    const service = container.resolve(AgentService);
+    const service = composition.agentFacade;
     let hidden = 0;
     await nextStart().continueAtStartup(async (command) => {
       await service.sendMessage({ threadId: threadId!, content: "ordinary competing work" });
@@ -603,7 +581,7 @@ describe("planned restart runtime", () => {
   it("refuses a seeded fallback after a newer turn finishes", async () => {
     await open("fallback-race");
     const [threadId] = await restartWith(1);
-    const service = container.resolve(AgentService);
+    const service = composition.agentFacade;
     let attempts = 0;
     const recovery: Pick<TurnRecoveryService, "resumeTurn" | "wakeParent"> = {
       resumeTurn: async (_turn, dispatch) => {
@@ -617,7 +595,7 @@ describe("planned restart runtime", () => {
       },
       wakeParent: async () => { throw new Error("not a wake"); },
     };
-    const start = new PlannedRestart(container.resolve(CanonicalAgentBoundary), recovery, container.resolve(MessageRepo));
+    const start = new PlannedRestart(composition.agents.projections.canonical, recovery, composition.repositories.agents.messages);
     await start.continueAtStartup(async (command) => { await sendAttempt(service, command); attempts += 1; });
     expect(attempts).toBe(1);
     expect(contents(threadId!).filter((text) => text.startsWith("Could not"))).toEqual([]);
@@ -626,7 +604,7 @@ describe("planned restart runtime", () => {
   it("skips moved-on and non app_closed turns without a notice", async () => {
     await open("stale");
     const threads = await createThreads(2);
-    await container.resolve(PlannedRestart).record();
+    await composition.agentRecovery.plannedRestart.record();
     for (const threadId of threads) await stopRunning(threadId);
     const asked: string[] = [];
     await nextStart().continueAtStartup(async (command) => { asked.push(command.threadId); });
@@ -637,12 +615,12 @@ describe("planned restart runtime", () => {
   it("wakes only a current idle anchor and drops failed wakes with one notice", async () => {
     await open("wake");
     const threads = await createThreads(3);
-    const canonical = container.resolve(CanonicalAgentBoundary);
+    const canonical = composition.agents.projections.canonical;
     const wakes = threads.map((threadId) => ({ threadId, anchorTurnId: canonical.loadLatestTurn(threadId)!.id }));
     await complete(threads[0]!);
     await stopRunning(threads[1]!);
     // A newer finished turn also leaves the thread idle and completed, so only the saved anchor tells them apart.
-    await container.resolve(AgentService).sendMessage({ threadId: threads[1]!, content: "moved on" });
+    await composition.agentFacade.sendMessage({ threadId: threads[1]!, content: "moved on" });
     await complete(threads[1]!);
     await store().record({ version: 1, stoppedAt: new Date().toISOString(), resumes: [], wakes });
     const asked: string[] = [];
@@ -659,8 +637,8 @@ describe("planned restart runtime", () => {
 
 
 describe("planned restart capture of held work", () => {
-  function restartCommands() {
-    return new BackgroundCommandStore(container.resolve<Database>("Database"), container.resolve(ApplicationDatabaseWriter));
+  function restartCommands(fixture: Awaited<ReturnType<typeof openWorkerServiceFixture>>) {
+    return new BackgroundCommandStore(fixture.composition.db, fixture.composition.databaseWriter);
   }
 
   it("aborts a failed refresh before settlement and preserves the wake for the following start", async () => {
@@ -672,7 +650,7 @@ describe("planned restart capture of held work", () => {
       const route = { threadId: fixture.thread.id, turnExecutionId: turn.turnExecutionId };
       await fixture.emit({ type: "toolUse", ...route, toolCallId: "review", toolName: "Agent", toolInput: { description: "Review" } });
       await fixture.emit({ type: "toolBackgrounded", ...route, toolCallId: "review", kind: "subagent", label: "Review" });
-      const restart = container.resolve(PlannedRestart);
+      const restart = fixture.composition.agentRecovery.plannedRestart;
       restart.beginShutdown();
       await restart.record();
       await endWork(fixture, "completed");
@@ -686,19 +664,19 @@ describe("planned restart capture of held work", () => {
       const failure = new Error("refresh write refused");
       vi.spyOn(PlannedRestartStore.prototype, "record").mockImplementationOnce(() => { throw failure; });
       try {
-        expect(() => container.resolve(PlannedRestart).load(fixture.canonical.listHeldBackgroundToolCalls())).toThrow(failure);
+        expect(() => fixture.composition.agentRecovery.plannedRestart.load(fixture.canonical.listHeldBackgroundToolCalls())).toThrow(failure);
         expect(store.read()).toEqual(original);
       } finally {
         vi.restoreAllMocks();
       }
       await fixture.close({ keepDirectory: true });
       fixture = await openWorkerServiceFixture("claude", { directory, threadId });
-      await container.resolve(TurnRecoveryService).reconcileOnStartup();
-      const settlement = container.resolve(BackgroundToolSettlementEffect);
+      await fixture.composition.agentRecovery.recovery.reconcileOnStartup();
+      const settlement = fixture.composition.turnServices.background;
       settlement.bindAcceptedProgress(fixture.workers.progress!);
-      const start = container.resolve(PlannedRestart);
+      const start = fixture.composition.agentRecovery.plannedRestart;
       start.load(fixture.canonical.listHeldBackgroundToolCalls());
-      await settlement.settleOrphansAtStartup(restartCommands(), (id) => start.hasPendingWake(id));
+      await settlement.settleOrphansAtStartup(restartCommands(fixture), (id) => start.hasPendingWake(id));
       const asked: string[] = [];
       await start.continueAtStartup(async (command) => { asked.push(command.threadId); });
       expect(asked).toEqual([threadId]);
@@ -730,17 +708,17 @@ describe("planned restart capture of held work", () => {
   }
 
   async function recoverHeldCommands(fixture: Awaited<ReturnType<typeof openWorkerServiceFixture>>, status: string) {
-    await container.resolve(TurnRecoveryService).reconcileOnStartup();
-    const settlement = container.resolve(BackgroundToolSettlementEffect);
+    await fixture.composition.agentRecovery.recovery.reconcileOnStartup();
+    const settlement = fixture.composition.turnServices.background;
     settlement.bindAcceptedProgress(fixture.workers.progress!);
-    const start = container.resolve(PlannedRestart);
+    const start = fixture.composition.agentRecovery.plannedRestart;
     const held = fixture.canonical.listHeldBackgroundToolCalls();
     const threadId = fixture.thread.id;
     const willContinue = ["running", "completed"].includes(status);
     if (willContinue) expect(held).toMatchObject([{ threadId, toolCallId: "review", kind: "command" }]);
     start.load(held);
     expect(start.hasPendingWake(threadId)).toBe(status === "completed");
-    await settlement.settleOrphansAtStartup(restartCommands(), (id) => start.hasPendingWake(id));
+    await settlement.settleOrphansAtStartup(restartCommands(fixture), (id) => start.hasPendingWake(id));
     if (willContinue) {
       expect(fixture.messages.listByThread(threadId, 100).messages.filter(isBackgroundRestartNotice))
         .toHaveLength(status === "running" ? 1 : 0);
@@ -761,13 +739,13 @@ describe("planned restart capture of held work", () => {
       await fixture.workers.progress!.waitForTerminalSaves(threadId);
       await vi.waitFor(() => expect(fixture.workers.owner.current(threadId)).toBeUndefined());
 
-      const start = container.resolve(PlannedRestart);
+      const start = fixture.composition.agentRecovery.plannedRestart;
       new PlannedRestartStore().record({ version: 1, resumes: [], wakes: [] });
       start.load(fixture.canonical.listHeldBackgroundToolCalls());
       expect(start.hasPendingWake(threadId)).toBe(true);
-      const settlement = container.resolve(BackgroundToolSettlementEffect);
+      const settlement = fixture.composition.turnServices.background;
       settlement.bindAcceptedProgress(fixture.workers.progress!);
-      await settlement.settleOrphansAtStartup(restartCommands(), (id) => start.hasPendingWake(id));
+      await settlement.settleOrphansAtStartup(restartCommands(fixture), (id) => start.hasPendingWake(id));
       expect(fixture.messages.listByThread(threadId, 100).messages.filter(isBackgroundRestartNotice)).toEqual([]);
       if (reason === "invalid anchor") {
         await fixture.service.sendMessage({ threadId, content: "I moved on" });
@@ -810,7 +788,7 @@ describe("planned restart capture of held work", () => {
         }
         const latest = fixture.sent.at(-1);
         if (!latest) throw new Error("Expected a dispatched turn");
-        const restart = container.resolve(PlannedRestart);
+        const restart = fixture.composition.agentRecovery.plannedRestart;
         if (status !== "crash") {
           fixture.service.beginShutdown();
           restart.beginShutdown();
@@ -832,7 +810,7 @@ describe("planned restart capture of held work", () => {
           fixture = await openWorkerServiceFixture("claude", { directory, threadId });
         }
         const following = status === "completed"
-          ? new PlannedRestart(fixture.canonical, container.resolve(TurnRecoveryService), fixture.messages, restartCommands()) : start;
+          ? new PlannedRestart(fixture.canonical, fixture.composition.agentRecovery.recovery, fixture.messages, restartCommands(fixture)) : start;
         await following.continueAtStartup(async (command) => { asked.push(command); });
         expect(asked.map((command) => command.threadId))
           .toEqual(status === "running" || status === "completed" ? [threadId] : []);

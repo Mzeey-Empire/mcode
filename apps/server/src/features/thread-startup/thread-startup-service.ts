@@ -1,13 +1,12 @@
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Exit, Result, Scope } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { ThreadStartup, ThreadStartupStartInput } from "@mcode/contracts/thread-startup";
 import { broadcast } from "../../application/transport/push.js";
-import { ApplicationDatabaseWriter } from "../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../runtime/persistence/sqlite/application-database-writer.js";
 import type { DatabaseWriteOperation } from "../../runtime/persistence/sqlite/database-write-operation.js";
 import { isWorkspaceMoving } from "../projects/lifecycle/workspace-move-gate.js";
-import { ThreadStartupRepo } from "./persistence/thread-startup-repo.js";
+import type { ThreadStartupRepo } from "./persistence/thread-startup-repo.js";
 import {
   ThreadStartupConflictError,
   type ThreadStartupStateStore,
@@ -16,7 +15,7 @@ import {
 import {
   threadStartupStateWriteOperations,
   type ThreadStartupCommittedTransition,
-} from "./thread-startup-state-write-operations.js";
+} from "./thread-startup-state-write-descriptors.js";
 
 export { ThreadStartupConflictError };
 export type { ThreadStartupThreadCreation };
@@ -27,7 +26,6 @@ export class ThreadStartupOperationError extends Data.TaggedError("ThreadStartup
 }> {}
 
 /** Publishes startup snapshots only after their complete transition commits. */
-@injectable()
 export class ThreadStartupService {
   private readonly listeners = new Set<(startup: ThreadStartup) => void>();
   private readonly listenerScope = Scope.makeUnsafe();
@@ -54,10 +52,9 @@ export class ThreadStartupService {
   }
 
   constructor(
-    @inject(ThreadStartupRepo) private readonly startupRepo: ThreadStartupRepo,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
+    private readonly startupRepo: ThreadStartupRepo,
+    private readonly writer: ApplicationDatabaseWriter,
     private readonly now: () => Date = () => new Date(),
-    @inject("EffectRunner", { isOptional: true })
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

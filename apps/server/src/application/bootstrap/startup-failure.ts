@@ -1,8 +1,15 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Data } from "effect";
 import { STARTUP_DISK_FULL_EXIT_CODE, STARTUP_FAILURE_EXIT_CODE, STARTUP_FAILURE_FILE_NAME, type StartupFailureFile } from "@mcode/contracts/startup-failure";
 import { logger } from "@mcode/shared";
 import { DatabaseStartupRefusal, rootCauseMessage } from "../../runtime/persistence/sqlite/startup-refusal.js";
+
+/** Expected database startup refusal, annotated with its acquisition phase. */
+export class ServerStartupFailed extends Data.TaggedError("ServerStartupFailed")<{
+  readonly phase: "writer-readiness" | "read-database" | "snapshot-store";
+  readonly cause: DatabaseStartupRefusal;
+}> {}
 
 /** Where and for whom a failed start is recorded. */
 export interface StartupFailureTarget {
@@ -31,8 +38,9 @@ export function startupFailurePath(dataDir: string): string {
 /** `setupContainer` wraps the open failure in an `AggregateError` when closing the writer also fails. */
 function findRefusal(error: unknown): DatabaseStartupRefusal | undefined {
   if (error instanceof DatabaseStartupRefusal) return error;
+  if (error instanceof ServerStartupFailed) return error.cause;
   if (!(error instanceof AggregateError)) return undefined;
-  return error.errors.find((member): member is DatabaseStartupRefusal => member instanceof DatabaseStartupRefusal);
+  return error.errors.map(findRefusal).find((refusal) => refusal !== undefined);
 }
 
 function buildStartupFailureFile(error: unknown, startupId: string): StartupFailureFile {

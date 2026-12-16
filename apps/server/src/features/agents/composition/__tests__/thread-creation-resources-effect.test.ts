@@ -1,47 +1,26 @@
-import "reflect-metadata";
-import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Database } from "bun:sqlite";
-import { container } from "tsyringe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
-import { setupContainer } from "../../../../application/composition/container.js";
-import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
-import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { HandoffStorage } from "../../../handoff/persistence/handoff-storage.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
-import { ThreadStartupFetchDecisions, ThreadStartupResolveError } from "../../../thread-startup/thread-startup-fetch-decisions.js";
-import { ThreadStartupService } from "../../../thread-startup/thread-startup-service.js";
-import { GitRepositoryService } from "../../../projects/git/git-repository-service.js";
-import { MessageRepo } from "../../conversation/persistence/message-repo.js";
-import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { TurnRuntimeController } from "../../orchestration/turn-runtime-controller.js";
-import { AgentEventPublicationRegistry } from "../../orchestration/agent-event-publication-registry.js";
+import { closeAgentTestComposition, createAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
+import { ThreadStartupResolveError } from "../../../thread-startup/thread-startup-fetch-decisions.js";
 import { AgentResources } from "../agent-resources.js";
 
 let directory: string | undefined;
 let database: Database | undefined;
+let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
 
 afterEach(async () => {
   if (database) {
-    await container.resolve(SnapshotRefPins).drain();
-    await container.resolve(WorkerOwnedTurnRuntime).close();
-    await container.resolve(MemoryPressureService).dispose();
-    await container.resolve(PersistenceScope).close();
-    await container.resolve(ApplicationDatabaseWriter).close();
-    database.close(true);
+    await closeAgentTestComposition(composition);
     database = undefined;
-    container.reset();
   }
   if (directory) NodeFS.rmSync(directory, { recursive: true, force: true });
   directory = undefined;
@@ -50,18 +29,13 @@ afterEach(async () => {
 });
 
 async function fixture(resources: typeof AgentResources.Service) {
-  container.reset();
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-thread-creation-effect-"));
   directory = root;
   vi.stubEnv("MCODE_DB_PATH", NodePath.join(root, "app.sqlite"));
-  await setupContainer(root, {
-    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-    hostname: "127.0.0.1", port: 0,
-  }, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
-  database = container.resolve<Database>("Database");
-  await container.resolve(WorkerOwnedTurnRuntime).whenReady();
-  container.resolve(AgentEventPublicationRegistry).bind(() => {});
-  container.registerInstance(HandoffStorage, HandoffStorage.forTesting({ mcodeDirFn: () => root }));
+  composition = await createAgentTestComposition(root, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
+  database = composition.db;
+  await composition.agents.workers.whenReady();
+  composition.agents.publication.bind(() => {});
   const sendTurn = vi.fn(async () => {});
   const sent = Promise.withResolvers<void>();
   sendTurn.mockImplementation(async () => { sent.resolve(); });
@@ -72,15 +46,15 @@ async function fixture(resources: typeof AgentResources.Service) {
     setCanonicalTurnDeliveryFailureHandler: () => {},
     fenceCanonicalTurnEvents: async () => {}, retireCanonicalTurnEvents: async () => {},
   });
-  container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
+  Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture({
     resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
   }));
-  const workspace = await container.resolve(WorkspaceRepo).create("Creation", root);
-  const controller = container.resolve(TurnRuntimeController);
-  container.resolve(AgentEventPublicationRegistry).start();
+  const workspace = await composition.repositories.projects.workspaces.create("Creation", root);
+  const controller = composition.runtime;
+  composition.agents.publication.start();
   return {
-    workspace, sendTurn, sent: sent.promise, threads: container.resolve(ThreadRepo),
-    startups: container.resolve(ThreadStartupService), controller,
+    workspace, sendTurn, sent: sent.promise, threads: composition.repositories.threads.threads,
+    startups: composition.startups.service, controller,
     command: { workspaceId: workspace.id, startupId: "309634a7-23f4-447e-a32b-71e7de18814d",
       content: "Create once", provider: "codex" as const, model: "gpt-5.5", permissionMode: "full" as const },
   };
@@ -102,7 +76,7 @@ describe("thread creation owned by the agent layer", () => {
     await withResources((resources) => Effect.gen(function* () {
       const { command, controller, workspace, threads, sendTurn, sent } = yield* Effect.promise(() => fixture(resources));
       const creating = Promise.withResolvers<void>();
-      const writer = container.resolve(ApplicationDatabaseWriter);
+      const writer = composition.databaseWriter;
       const execute = writer.execute.bind(writer);
       vi.spyOn(writer, "execute").mockImplementationOnce(async (...args) => {
         creating.resolve();
@@ -122,7 +96,7 @@ describe("thread creation owned by the agent layer", () => {
       expect(replay.id).toBe(created.id);
       expect(threads.listByWorkspace(workspace.id).map(thread => thread.id)).toEqual([created.id]);
       expect(sendTurn).toHaveBeenCalledTimes(1);
-      expect(container.resolve(MessageRepo).listByThread(created.id, 10).messages.map(message => message.content)).toEqual(["Create once"]);
+      expect(composition.repositories.agents.messages.listByThread(created.id, 10).messages.map(message => message.content)).toEqual(["Create once"]);
       yield* Effect.promise(() => controller.stopAll());
     }).pipe(Effect.ensuring(Effect.sync(() => allowed.resolve()))));
   });
@@ -153,7 +127,7 @@ describe("thread creation owned by the agent layer", () => {
       yield* Effect.promise(() => returned.promise);
       yield* TestClock.adjust(30_000);
       expect(sendTurn.mock.calls).toEqual([]);
-      expect(container.resolve(MessageRepo).getLatestSequenceIncludingInternal(threadId)).toBe(0);
+      expect(composition.repositories.agents.messages.getLatestSequenceIncludingInternal(threadId)).toBe(0);
       expect(threads.findById(threadId)?.permission_mode).toBeNull();
       expect(startups.get(command.startupId)?.phase).toBe("thread");
     }).pipe(Effect.ensuring(Effect.sync(() => allowed.resolve()))));
@@ -181,7 +155,7 @@ describe("thread creation owned by the agent layer", () => {
   it("releases a blocked origin-fetch decision through its existing cancellation collaborator", async () => {
     await withResources((resources, scope) => Effect.gen(function* () {
       const { command, controller, startups, threads, workspace, sendTurn } = yield* Effect.promise(() => fixture(resources));
-      vi.spyOn(container.resolve(GitRepositoryService), "fetchOriginTrackingBranch").mockRejectedValueOnce(new Error("Offline"));
+      vi.spyOn(composition.projects.git.repository, "fetchOriginTrackingBranch").mockRejectedValueOnce(new Error("Offline"));
       const blocked = Promise.withResolvers<void>();
       const block = startups.block.bind(startups);
       vi.spyOn(startups, "block").mockImplementationOnce(async (...args) => {
@@ -193,7 +167,7 @@ describe("thread creation owned by the agent layer", () => {
       yield* Scope.close(scope, Exit.void);
       expect(yield* Effect.promise(() => pending)).toBe("interrupted");
       yield* TestClock.adjust(30_000);
-      expect(() => container.resolve(ThreadStartupFetchDecisions).resolve(startups.get(command.startupId), "retry"))
+      expect(() => composition.startups.fetchDecisions.resolve(startups.get(command.startupId), "retry"))
         .toThrow(ThreadStartupResolveError);
       expect(threads.listByWorkspace(workspace.id)).toEqual([]);
       expect(sendTurn.mock.calls).toEqual([]);

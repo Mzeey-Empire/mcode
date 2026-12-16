@@ -1,11 +1,10 @@
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Result } from "effect";
 import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { Thread } from "@mcode/contracts/models/thread";
-import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
-import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
-import { GitRepositoryService } from "../../projects/git/git-repository-service.js";
-import { GitWorktreeService } from "../../projects/git/git-worktree-service.js";
+import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
+import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import type { GitRepositoryService } from "../../projects/git/git-repository-service.js";
+import type { GitWorktreeService } from "../../projects/git/git-worktree-service.js";
 
 /** Checkout failure retaining the original Git or row-validation error. */
 export class HandoffCheckoutError extends Data.TaggedError("HandoffCheckoutError")<{
@@ -21,14 +20,13 @@ function checkoutPromise<A>(operation: () => Promise<A>) {
 }
 
 /** Owns branch creation and checkout-state synchronization for thread handoffs. */
-@injectable()
 export class HandoffCheckoutService {
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(GitWorktreeService) private readonly gitWorktrees: GitWorktreeService,
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
+    private readonly threadRepo: ThreadRepo,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly gitWorktrees: GitWorktreeService,
+    private readonly runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
   ) {}
 
   /** Create a named branch in a thread's resolved checkout and persist its state. */

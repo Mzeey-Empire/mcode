@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import * as NodeFSPromises from "node:fs/promises";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";

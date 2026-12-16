@@ -3,7 +3,6 @@
 import type { Database } from "bun:sqlite";
 import { and, asc, eq, gte, isNull } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
@@ -26,7 +25,7 @@ import { RealGitExecutor } from "../../git/execution/real-git-executor.js";
 import { RepositoryGitMutationLock } from "../../git/repository-git-mutation-lock.js";
 import { normalizePathForComparison } from "../../../../shared/filesystem/path-identity.js";
 import { SnapshotService } from "./snapshot-service.js";
-import { SNAPSHOT_STORE_ID, PIN_COMMIT_ENV, type StoreId } from "./snapshot-store-identity.js";
+import { PIN_COMMIT_ENV, type StoreId } from "./snapshot-store-identity.js";
 import { diffPromise, runDiffEffect } from "../diff-effects.js";
 
 /** Pin of a turn's pre-turn tree while the turn has no snapshot row yet. */
@@ -146,7 +145,6 @@ interface SweepRepository {
 }
 
 /** Owns pin refs for the snapshot rows of the database this process opened. */
-@injectable()
 export class SnapshotRefPins {
   /** Read-model invalidation connected by the application composition root. */
   attention?: Pick<ThreadAttentionService, "invalidate">;
@@ -154,14 +152,13 @@ export class SnapshotRefPins {
   private readonly background = new Set<Promise<void>>();
 
   constructor(
-    @inject("GitExecutor") private readonly git: GitExecutor,
-    @inject(SNAPSHOT_STORE_ID) private readonly storeId: StoreId,
-    @inject("Database") db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
-    @inject(RepositoryGitMutationLock) private readonly lock: RepositoryGitMutationLock,
-    @inject(SnapshotService) private readonly snapshots: SnapshotService,
-    @inject("HostRuntime") private readonly hostRuntime: Pick<HostRuntime, "platform">,
-    @inject("EffectRunner", { isOptional: true })
+    private readonly git: GitExecutor,
+    private readonly storeId: StoreId,
+    db: Database,
+    private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
+    private readonly lock: RepositoryGitMutationLock,
+    private readonly snapshots: SnapshotService,
+    private readonly hostRuntime: Pick<HostRuntime, "platform">,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.orm = drizzle(db);

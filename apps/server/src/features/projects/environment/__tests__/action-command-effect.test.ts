@@ -1,21 +1,25 @@
-import "reflect-metadata";
+import { createProjectActions } from "../../composition/project-actions.js";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Exit, Scope } from "effect";
-import { runBoundary } from "@mcode/shared/effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
-import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
 import type { PtyHostCreate } from "../../../terminal/host/pty-host-adapter.js";
 import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD } from "../../../terminal/testing/action-terminal-test-fixture.js";
 import { ProjectActionRunRepo } from "../persistence/project-action-run-repo.js";
-import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../project-action-service.js";
+import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
+import { ProjectActionService } from "../project-action-service.js";
 import { StartupActionRunner, type StartupProjectActions } from "../startup-action-runner.js";
 import { WorkspaceEnvironmentService } from "../workspace-environment-service.js";
 import { WorkspaceEnvironmentServiceError } from "../workspace-environment-errors.js";
 
-class Runs {
+class Runs extends ProjectActionRunRepo {
+  constructor() {
+    const persistence = createThreadPersistenceTestRuntime();
+    super(persistence.reader, persistence.writer);
+  }
   private readonly values = new Map<string, WorkspaceEnvironmentActionRun>();
   failure: Error | null = null;
   get(threadId: string, actionId: string) { return this.values.get(`${threadId}\0${actionId}`) ?? null; }
@@ -75,14 +79,14 @@ async function fixture() {
   } });
   const runs = new Runs();
   const owner = Scope.makeUnsafe();
-  terminal.scope.registerInstance<unknown>(ProjectActionRunRepo, runs);
-  terminal.scope.registerInstance(WorkspaceEnvironmentService, environment);
-  terminal.scope.registerInstance(TERMINAL_BACKEND_TOKEN, terminal.backend);
-  terminal.scope.registerInstance("ActionPortMonitors", owner);
-  terminal.scope.registerInstance(PROJECT_ACTION_CLOCK_TOKEN, () => new Date("2026-12-09T00:00:00Z"));
   let id = 0;
-  terminal.scope.registerInstance(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, () => `run-${++id}`);
-  const actions = terminal.scope.resolve(ProjectActionService);
+  const actions = createProjectActions({
+    runs, environment, threads: terminal.threads, terminal: terminal.backend,
+    now: () => new Date("2026-12-09T00:00:00Z"),
+    createRunId: () => `run-${++id}`,
+    monitors: owner,
+    runner: { run: runBoundary, start: startBoundary },
+  });
   cleanups.push(async () => {
     await actions.dispose();
     await runBoundary(Scope.close(owner, Exit.void));

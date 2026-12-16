@@ -4,7 +4,6 @@
  * for comparing snapshots.
  */
 
-import { injectable, inject } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { truncateUnifiedDiff } from "@mcode/shared";
@@ -239,14 +238,12 @@ function collectDiffStats(
 }
 
 /** Service for capturing and comparing git working tree snapshots. */
-@injectable()
 export class SnapshotService {
   private readonly mutationLock: RepositoryGitMutationLock;
 
   constructor(
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(RepositoryGitMutationLock, { isOptional: true }) mutationLock?: RepositoryGitMutationLock,
-    @inject("EffectRunner", { isOptional: true })
+    private readonly gitExecutor: GitExecutor,
+    mutationLock?: RepositoryGitMutationLock,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.mutationLock = mutationLock ?? new RepositoryGitMutationLock(hostRuntime);

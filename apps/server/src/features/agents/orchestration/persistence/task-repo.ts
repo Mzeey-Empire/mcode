@@ -1,19 +1,17 @@
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { TaskStore } from "./task-store.js";
 import { taskWriteOperations } from "./task-write-operations.js";
 export type { StoredTask } from "./task-store.js";
 
 /** Read-only queries and committed mutations for TaskRepo. */
-@injectable()
 export class TaskRepo {
   private readonly reader: TaskStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new TaskStore(db);
   }
 

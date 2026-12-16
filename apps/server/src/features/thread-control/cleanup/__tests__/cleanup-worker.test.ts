@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Effect } from "effect";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";

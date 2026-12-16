@@ -4,7 +4,6 @@
  * watches for external changes, and broadcasts updates to connected clients.
  */
 
-import { injectable } from "tsyringe";
 import { Context, Data, Effect, Layer } from "effect";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -643,7 +642,6 @@ class SettingsState {
 }
 
 /** Synchronous compatibility facade over the settings instance owned by the server layer. */
-@injectable()
 export class SettingsService {
   constructor(private readonly state = new SettingsState()) {}
 

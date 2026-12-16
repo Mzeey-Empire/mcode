@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
@@ -12,7 +11,6 @@ import { type CanonicalSubagentStopRequest, type CanonicalSubagentStopResult } f
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { logger } from "@mcode/shared";
 import {
-  SUBAGENT_LIFECYCLE_DURABILITY,
   type SubagentLifecycleDurability,
   type SubagentStopTarget,
 } from "./subagent-lifecycle-durability.js";
@@ -52,7 +50,6 @@ function rosterOperation<A>(operation: () => Promise<A>): Effect.Effect<A, Roste
 }
 
 /** Owns server-authoritative sub-agent rosters and independent cancellation. */
-@injectable()
 export class SubagentRosterService {
   private readonly epoch = NodeCrypto.randomUUID();
   private readonly revisions = new Map<string, number>();
@@ -70,12 +67,11 @@ export class SubagentRosterService {
   private controlApprovals: Pick<ThreadControlApprovalRepo, "listPendingByThread"> | undefined;
 
   constructor(
-    @inject(SUBAGENT_LIFECYCLE_DURABILITY)
     private readonly durability: SubagentLifecycleDurability,
-    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
-    @inject(NarrativeStore) private readonly narrative: NarrativeStore,
-    @inject("Database") private readonly db: Database,
-    @inject("SubagentReporting", { isOptional: true }) private readonly reporting = SUBAGENT_REPORTING,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly narrative: NarrativeStore,
+    private readonly db: Database,
+    private readonly reporting = SUBAGENT_REPORTING,
     resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
     private readonly persistence: PersistenceScope = new PersistenceScope(),

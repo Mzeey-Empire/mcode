@@ -1,5 +1,4 @@
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderCatalogDiagnosticSourceKind, ProviderCatalogSourceDiagnostic, ProviderCatalogFreshness, ProviderPluginCapability, SelectableProviderAgent } from "@mcode/contracts/providers/capability-catalog";
@@ -57,7 +56,6 @@ export interface CodexCatalogRefreshResult {
 export type CodexCatalogClient = ProviderCodexCatalogClient;
 
 /** Creates the external app-server client used by {@link CodexCatalogService}. */
-@injectable()
 export class CodexCatalogClientFactory {
   /** Creates one catalog-only Codex app-server client. */
   create(options: CodexCatalogClientOptions): CodexCatalogClient {
@@ -475,7 +473,6 @@ function mergeAgents(
 }
 
 /** Owns one lazy, thread-independent Codex app-server connection for capability catalogs. */
-@injectable()
 export class CodexCatalogService {
   private client: CodexCatalogClient | null = null;
   private clientEnvironment: Record<string, string> | null = null;
@@ -487,15 +484,14 @@ export class CodexCatalogService {
   private releaseClient: (() => Promise<void>) | undefined;
 
   constructor(
-    @inject(SettingsService) private readonly settingsService: Pick<SettingsService, "get">,
-    @inject("JobObject") private readonly jobObject: Pick<JobObject, "isWindowsJob" | "assign" | "setDescription">,
-    @inject(EnvService) private readonly envService: Pick<EnvService, "getEnv">,
-    @inject(CodexCatalogClientFactory) private readonly clientFactory: CodexCatalogClientFactory,
-    @inject(CodexCustomPromptService)
+    private readonly settingsService: Pick<SettingsService, "get">,
+    private readonly jobObject: Pick<JobObject, "isWindowsJob" | "assign" | "setDescription">,
+    private readonly envService: Pick<EnvService, "getEnv">,
+    private readonly clientFactory: CodexCatalogClientFactory,
     private readonly customPromptService: Pick<CodexCustomPromptService, "refresh" | "currentPrompts">,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly hostRuntime: HostRuntime,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     resources.onDispose(runner, () => {
       this.skillsChangedHandlers.clear();

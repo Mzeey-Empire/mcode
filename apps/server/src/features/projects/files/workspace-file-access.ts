@@ -1,6 +1,5 @@
 /**
- * Decorator-free workspace file access shared by FileService and the image route.
- * Kept out of file-service.ts so HTTP transport imports do not load tsyringe.
+ * Workspace file access shared by FileService and the image route.
  */
 
 import * as NodeFS from "node:fs";

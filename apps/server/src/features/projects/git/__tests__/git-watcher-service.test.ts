@@ -1,5 +1,4 @@
 import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "bun:sqlite";
 import type * as NodeFS from "node:fs";

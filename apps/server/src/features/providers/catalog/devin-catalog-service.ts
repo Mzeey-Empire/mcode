@@ -12,7 +12,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import { Effect } from "effect";
-import { inject, injectable } from "tsyringe";
 import { getCatalogEntry } from "@mcode/contracts/providers/catalog";
 import { SkillInfoSchema, type SkillInfo, type SkillSource } from "@mcode/contracts/skills";
 import { type ProviderCatalogFreshness, type ProviderCatalogSourceDiagnostic } from "@mcode/contracts/providers/capability-catalog";
@@ -65,12 +64,11 @@ export interface DevinCatalogRefreshResult {
  * injectable class so tests can stub the process boundary, mirroring
  * {@link CodexCatalogClientFactory}.
  */
-@injectable()
 export class DevinSkillsProbe {
   constructor(
-    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject("DevinProbeProcessHost", { isOptional: true }) private readonly host: DevinProbeProcessHost = nodeProbeHost,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly host: DevinProbeProcessHost = nodeProbeHost,
   ) {}
 
   /** Executes the skills probe; rejects on non-zero exit or timeout. */
@@ -170,13 +168,12 @@ function sourceDiagnostic(
 }
 
 /** Lists Devin skills by shelling out to the Devin CLI for one context. */
-@injectable()
 export class DevinCatalogService {
   constructor(
-    @inject(SettingsService) private readonly settings: SettingsService,
-    @inject("CliResolver") private readonly resolver: CliResolver,
-    @inject(EnvService) private readonly envService: EnvService,
-    @inject(DevinSkillsProbe) private readonly probe: DevinSkillsProbe,
+    private readonly settings: SettingsService,
+    private readonly resolver: CliResolver,
+    private readonly envService: EnvService,
+    private readonly probe: DevinSkillsProbe,
   ) {}
 
   /** Probes `devin skills list --json` scoped to the given working directory. */

@@ -5,7 +5,6 @@
  * Codex capabilities are intentionally excluded and enter through the provider catalog.
  */
 
-import { injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
@@ -384,7 +383,6 @@ function buildScanRoots(home: string, cwd?: string): ScanRoot[] {
 }
 
 /** Discovers skills and commands across user, project, agent, and plugin sources. */
-@injectable()
 export class SkillService {
   /** Cached result; null means cold or invalidated. */
   private cache: SkillInfo[] | null = null;

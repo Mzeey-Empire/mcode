@@ -4,7 +4,6 @@
  * Extracted from apps/desktop/src/main/config.ts.
  */
 
-import { injectable } from "tsyringe";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -21,7 +20,6 @@ export interface ConfigSummary {
 }
 
 /** Discovers Claude Code configuration from user and project directories. */
-@injectable()
 export class ConfigService {
   /** Discover Claude Code configuration for a given workspace path. */
   discover(workspacePath: string): ConfigSummary {

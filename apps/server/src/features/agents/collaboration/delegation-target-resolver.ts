@@ -3,7 +3,6 @@ import { NativeProviderRegistry } from "../../providers/composition/provider-res
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { ThreadControlError, ThreadCreateInput, ThreadTargetListResult, ThreadTargetModelOption } from "@mcode/contracts/thread-control";
 import { getCatalogEntry } from "@mcode/contracts/providers/catalog";
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
@@ -46,13 +45,12 @@ export function targetRejection(
  * Resolves the provider/model pairs that can actually accept delegated turns.
  * This is the only server authority for target discovery and exact-pair checks.
  */
-@injectable()
 export class DelegationTargetResolver {
   constructor(
-    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
-    @inject(ModelCacheService) private readonly models: ModelCacheService,
-    @inject(SettingsService) private readonly settings: SettingsService,
-    @inject(ProviderAvailabilityService) private readonly availability?: ProviderAvailabilityService,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
+    private readonly models: Pick<ModelCacheService, "listModels">,
+    private readonly settings: SettingsService,
+    private readonly availability?: Pick<ProviderAvailabilityService, "assertUsable">,
     private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}

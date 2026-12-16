@@ -10,12 +10,13 @@ const SOURCE_ROOTS = [
   "packages/contracts/src",
 ] as const;
 const ALLOWED_LEGACY_IMPORTERS = new Set([
+  // Replaces the removed container as the construction seam for the legacy terminal owner and backend.
+  "apps/server/src/features/terminal/composition/legacy-terminal-services.ts",
   "apps/server/src/features/terminal/backends/terminal-backend.ts",
   "apps/web/src/features/terminal/adapters/terminal-client.ts",
   "apps/web/src/features/terminal/state/terminalStore.ts",
   "apps/web/src/transport/types.ts",
-  "apps/server/src/features/terminal/composition/register-terminal.ts",
-  // Test-only wiring that mirrors register-terminal so service tests reach the backend through its seam.
+  // Test-only wiring that mirrors application composition so service tests reach the backend through its seam.
   "apps/server/src/features/terminal/testing/action-terminal-test-fixture.ts",
   "apps/web/src/features/terminal/adapters/__tests__/legacy-terminal-client.test.ts",
   // Constructs the only Terminal client now that the backend selector is gone.

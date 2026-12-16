@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";

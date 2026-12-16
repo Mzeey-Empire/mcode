@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";

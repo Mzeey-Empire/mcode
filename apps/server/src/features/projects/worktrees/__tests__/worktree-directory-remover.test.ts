@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";

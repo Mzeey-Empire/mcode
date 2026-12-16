@@ -1,4 +1,3 @@
-import { injectable, inject } from "tsyringe";
 import { Data, Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { UtilityCompletionService } from "../../../shared/completion/utility-completion-service.js";
@@ -30,12 +29,10 @@ export class RecapGenerationError extends Data.TaggedError("RecapGenerationError
 /**
  * Generates short thread recaps from caller-supplied conversation material.
  */
-@injectable()
 export class RecapService {
   constructor(
-    @inject(UtilityCompletionService)
     private readonly utilityCompletion: UtilityCompletionService,
-    @inject("EffectRunner") private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /**

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect } from "vitest";
 import { ProtectedEnvStore } from "../protected-env-store.js";
 

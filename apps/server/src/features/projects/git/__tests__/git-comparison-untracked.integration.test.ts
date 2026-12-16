@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockGitReviewState } from "@mcode/contracts/testing";
 import * as NodeCrypto from "node:crypto";

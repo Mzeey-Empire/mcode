@@ -2,7 +2,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { getMcodeDir, logger, validateWorktreeName } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import { normalizePathForComparison } from "../../../shared/filesystem/path-identity.js";
@@ -200,20 +199,16 @@ function unavailableReviewBranchError(sawDivergence: boolean): PullRequestReview
 }
 
 /** Provisions and validates Review worktrees for immutable pull request heads. */
-@injectable()
 export class PullRequestReviewGitService {
   private readonly worktreeDirectoryRemover: WorktreeDirectoryRemover;
   private readonly repositoryMutationLock: RepositoryGitMutationLock;
   private readonly gitRepository: GitRepositoryService;
 
   constructor(
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(GitRepositoryService)
+    private readonly gitExecutor: GitExecutor,
     gitRepository: GitRepositoryService,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(WorktreeDirectoryRemover, { isOptional: true })
+    private readonly hostRuntime: HostRuntime,
     worktreeDirectoryRemover?: WorktreeDirectoryRemover,
-    @inject(RepositoryGitMutationLock, { isOptional: true })
     repositoryMutationLock?: RepositoryGitMutationLock,
   ) {
     this.worktreeDirectoryRemover = worktreeDirectoryRemover

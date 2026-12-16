@@ -4,7 +4,6 @@
  */
 
 import * as NodeOS from "node:os";
-import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { flattenProcessEnv, parseNewlineDelimitedEnv, parseNullDelimitedEnv } from "./shell-env-utils.js";
 import type { ProcessStartRunner } from "../process/process-start.js";
@@ -16,21 +15,20 @@ interface ShellEnvResolverHost {
   readonly platform: NodeJS.Platform;
 }
 
-// Re-export for call sites that only need helpers without pulling tsyringe metadata.
+// Keep environment parsing available through the resolver's existing public path.
 export { flattenProcessEnv, parseNewlineDelimitedEnv, parseNullDelimitedEnv } from "./shell-env-utils.js";
 
 /**
  * Platform-specific env resolution with a retained last-good fallback.
  */
-@injectable()
 export class ShellEnvResolver {
   private lastSuccess: Record<string, string> | null = null;
   private readonly bootEnv: Record<string, string>;
   private readonly platform: NodeJS.Platform;
 
   constructor(
-    @inject("HostRuntime") hostRuntime: ShellEnvResolverHost,
-    @inject("ProcessStartRunner") private readonly runProcess: ProcessStartRunner,
+    hostRuntime: ShellEnvResolverHost,
+    private readonly runProcess: ProcessStartRunner,
   ) {
     this.bootEnv = flattenProcessEnv(process.env);
     this.platform = hostRuntime.platform;

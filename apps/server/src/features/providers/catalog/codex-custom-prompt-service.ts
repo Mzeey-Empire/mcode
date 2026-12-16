@@ -19,7 +19,6 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { Effect } from "effect";
-import { inject, injectable } from "tsyringe";
 import { parseDocument } from "yaml";
 import type { ProviderCatalogSourceDiagnostic } from "@mcode/contracts/providers/capability-catalog";
 import type { SkillInfo } from "@mcode/contracts/skills";
@@ -352,7 +351,6 @@ export async function discoverCodexCustomPrompts(
 }
 
 /** Owns the cached result of bounded, picker-triggered custom prompt refreshes. */
-@injectable()
 export class CodexCustomPromptService {
   private current: CodexCustomPromptDiscoveryResult = {
     prompts: [],
@@ -362,10 +360,10 @@ export class CodexCustomPromptService {
   private refreshInFlight: Promise<CodexCustomPromptDiscoveryResult> | null = null;
 
   constructor(
-    @inject(EnvService) private readonly envService: EnvService,
-    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject("CodexCustomPromptFileHost", { isOptional: true }) private readonly fileHost: CodexCustomPromptFileHost = NodeFSPromises,
+    private readonly envService: EnvService,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly fileHost: CodexCustomPromptFileHost = NodeFSPromises,
   ) {}
 
   /** Refreshes custom prompts once, coalescing concurrent picker requests. */

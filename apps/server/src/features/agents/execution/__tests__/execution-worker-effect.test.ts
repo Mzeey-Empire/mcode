@@ -47,6 +47,19 @@ afterEach(() => {
 });
 
 describe("execution worker Effect resources", () => {
+  it.each(["close", "terminate"] as const)("does not start an unused execution worker before %s", async (ending) => {
+    const construct = vi.fn(() => { throw new Error("Unused worker must stay lazy"); });
+    vi.stubGlobal("Worker", class {
+      constructor() { construct(); }
+    });
+    const port = new ExecutionThreadWorkerPort({ transact: async () => { throw new Error("unexpected write"); } });
+    if (ending === "close") expect(await port.close()).toBe(true);
+    else port.terminate();
+    expect(await port.whenReady()).toBe(false);
+    expect(() => port.postMessage(request)).toThrow();
+    expect(construct).toHaveBeenCalledTimes(0);
+  });
+
   it.each(["close", "parent loss"] as const)("settles an in-flight parent RPC on %s and releases listeners", async (ending) => {
     const worker = await workerFixture();
     worker.send({ kind: "command", request });
@@ -108,6 +121,7 @@ describe("execution worker Effect resources", () => {
     }
     vi.stubGlobal("Worker", ParentWorker);
     const port = new ExecutionThreadWorkerPort({ transact: async () => { throw new Error("unexpected write"); } });
+    void port.whenReady();
     const worker = ParentWorker.instance;
     const remove = vi.spyOn(worker, "removeEventListener");
     try {

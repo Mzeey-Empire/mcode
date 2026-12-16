@@ -1,6 +1,4 @@
-import "reflect-metadata";
 import { Deferred, Effect, Exit, Result, Scope, Fiber } from "effect";
-import { container } from "tsyringe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../../projects/testing/owned-test-database.js";
@@ -10,8 +8,9 @@ import { ModelCacheService } from "../model-cache-service.js";
 import { ModelCacheRepo } from "../persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../../status/model-sightings-repo.js";
 import { runProviderWrite } from "../../composition/provider-write.js";
-import { NativeProviderRegistry } from "../../composition/provider-resources.js";
 import { ProviderOperationFailed } from "@mcode/providers";
+import { nativeProviderFixture } from "../../../agents/orchestration/__tests__/native-provider-fixture.js";
+import type { ScriptedProvider } from "../../../agents/orchestration/__tests__/scripted-provider.js";
 
 const { broadcast } = vi.hoisted(() => ({ broadcast: vi.fn() }));
 vi.mock("../../../../application/transport/push.js", () => ({ broadcast }));
@@ -47,16 +46,21 @@ describe("model write persistence ownership", () => {
     repo = new ModelCacheRepo(owned.db, owned.writer);
     sightings = new ModelSightingsRepo(owned.db, owned.writer);
     discover = async () => models;
-    nativeDiscover = () => Effect.tryPromise({
-      try: () => discover(), catch: (cause) => new ProviderOperationFailed({ cause, provider: "claude", operation: "listModels" }),
+    const scripted: ScriptedProvider = {
+      id: "claude", descriptor: { id: "claude", capabilities: [] },
+      subagentReporting: null, supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
+      sendTurn: async () => {}, stopSession: () => {}, shutdown: () => {}, on: () => {},
+      listModels: () => discover(),
+    };
+    const registry = nativeProviderFixture({
+      resolve: () => scripted, resolveAll: () => [scripted], shutdown: async () => {},
     });
-    const dependencies = container.createChildContainer();
-    dependencies.registerInstance(ModelCacheRepo, repo);
-    dependencies.registerInstance(ModelSightingsRepo, sightings);
-    dependencies.registerInstance(PersistenceScope, persistence);
-    dependencies.registerInstance("EffectRunner", runner);
-    dependencies.registerInstance(NativeProviderRegistry.key, { resolve: () => ({ id: "claude", listModels: () => nativeDiscover() }) });
-    service = dependencies.resolve(ModelCacheService);
+    const provider = registry.resolve("claude");
+    nativeDiscover = provider.listModels;
+    provider.listModels = () => nativeDiscover();
+    service = new ModelCacheService(
+      repo, { resolve: () => provider }, sightings, runner, persistence,
+    );
     broadcast.mockClear();
   });
 

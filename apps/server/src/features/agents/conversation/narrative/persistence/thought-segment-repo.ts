@@ -4,19 +4,17 @@ import { repositoryWriteEffect } from "../../../../../runtime/persistence/sqlite
 import type { CreateThoughtSegmentInput } from "./thought-segment-store.js";
 import { commitNarrativeBatches } from "./narrative-write-batches.js";
 import { ACTIVE_TURN_WRITE_BATCH_LIMITS, type WriteBatchLimits, type WriteBatchResult } from "../../../../../runtime/persistence/sqlite/bounded-write-batches.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThoughtSegmentStore } from "./thought-segment-store.js";
 import { thoughtSegmentWriteOperations } from "./thought-segment-write-operations.js";
 export type { CreateThoughtSegmentInput } from "./thought-segment-store.js";
 
 /** Read-only queries and committed mutations for ThoughtSegmentRepo. */
-@injectable()
 export class ThoughtSegmentRepo {
   private readonly reader: ThoughtSegmentStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new ThoughtSegmentStore(db);
   }
 

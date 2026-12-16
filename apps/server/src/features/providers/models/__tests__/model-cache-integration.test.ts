@@ -1,20 +1,20 @@
 /**
- * Integration test: verifies ModelCacheRepo and ModelCacheService resolve
- * cleanly through the DI container when the standard registration order
- * (Database -> ModelCacheRepo -> NativeProviderRegistry -> ModelCacheService) is
- * applied. Guards against refactors that would break the wiring done in
- * setupContainer().
+ * Exercises production model-cache construction with real provider repositories.
  */
 
-import "reflect-metadata";
 import { describe, it, expect, afterEach } from "vitest";
-import { container } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../../projects/testing/owned-test-database.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { ModelCacheRepo } from "../persistence/model-cache-repo.js";
 import { ModelCacheService } from "../model-cache-service.js";
-import { NativeProviderRegistry } from "../../composition/provider-resources.js";
+import { createProviderRepositories } from "../../composition/register-provider-repositories.js";
+import { createProviderRuntimeServices } from "../../composition/register-provider-services.js";
+import { ProviderResources } from "../../composition/provider-resources.js";
+import { SettingsService } from "../../../settings/settings-service.js";
+import { nativeProviderFixture } from "../../../agents/orchestration/__tests__/native-provider-fixture.js";
+import type { ScriptedProvider } from "../../../agents/orchestration/__tests__/scripted-provider.js";
 import type { Database } from "bun:sqlite";
+import { projectRootTestFixture } from "../../../projects/composition/project-root-test-support.js";
 
 describe("ModelCacheService DI integration", () => {
   let db: Database | undefined;
@@ -23,38 +23,58 @@ describe("ModelCacheService DI integration", () => {
   afterEach(async () => {
     await owned?.close();
     db = undefined;
-    container.clearInstances();
   });
 
-  it("resolves ModelCacheService from the container", () => {
+  it("constructs a model cache that discovers and persists models through provider composition", async () => {
     owned = createOwnedTestDatabase();
     db = owned.db;
-    container.register(ApplicationDatabaseWriter, { useValue: owned.writer });
-
-    container.register("Database", { useValue: db });
-    container.registerSingleton(ModelCacheRepo);
-    container.register(NativeProviderRegistry.key, {
-      useValue: {
-        resolve: () => ({}) as never,
-        resolveAll: () => [],
-        shutdown: () => {},
-      },
+    const repositories = createProviderRepositories({ db, writer: owned.writer });
+    const provider: ScriptedProvider = {
+      id: "claude", descriptor: { id: "claude", capabilities: [] },
+      subagentReporting: null, supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
+      sendTurn: async () => {}, stopSession: () => {}, shutdown: () => {}, on: () => {},
+      listModels: async () => [{ id: "claude-integration", name: "Integration model" }],
+    };
+    const registry = nativeProviderFixture({
+      resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
     });
-    container.registerSingleton(ModelCacheService);
 
-    const service = container.resolve(ModelCacheService);
-    expect(service).toBeInstanceOf(ModelCacheService);
+    await runBoundary(Effect.gen(function* () {
+      const resources = yield* ProviderResources;
+      resources.registerNative(registry.resolve("claude"));
+      const { models: service } = createProviderRuntimeServices({
+        settings: new SettingsService(), registry: resources.nativeRegistry,
+        resources, runner: { run: runBoundary, start: startBoundary }, repositories,
+      });
+      expect(service).toBeInstanceOf(ModelCacheService);
+      yield* Effect.promise(async () => {
+        expect(await service.listModels("claude")).toEqual([{ id: "claude-integration", name: "Integration model" }]);
+        expect(repositories.models.get("claude")?.models).toEqual([{ id: "claude-integration", name: "Integration model" }]);
+        await service.close();
+      });
+    }).pipe(Effect.provide(ProviderResources.layer())));
   });
 
-  it("resolves ModelCacheRepo as a singleton", () => {
+  it("loads the owning repository's committed models into a production consumer", async () => {
     owned = createOwnedTestDatabase();
     db = owned.db;
-    container.register(ApplicationDatabaseWriter, { useValue: owned.writer });
-    container.register("Database", { useValue: db });
-    container.registerSingleton(ModelCacheRepo);
-
-    const a = container.resolve(ModelCacheRepo);
-    const b = container.resolve(ModelCacheRepo);
-    expect(a).toBe(b);
+    const repositories = createProviderRepositories({ db, writer: owned.writer });
+    await repositories.models.upsert("claude", [{ id: "persisted-model", name: "Persisted model" }]);
+    await runBoundary(Effect.gen(function* () {
+      const resources = yield* ProviderResources;
+      const { models } = createProviderRuntimeServices({
+        settings: new SettingsService(), registry: nativeProviderFixture(),
+        resources, runner: { run: runBoundary, start: startBoundary }, repositories,
+      });
+      expect(models.getCached("claude")).toEqual([{ id: "persisted-model", name: "Persisted model" }]);
+      expect(models.getCached("codex")).toBeUndefined();
+      yield* Effect.promise(() => models.close());
+    }).pipe(Effect.provide(ProviderResources.layer())));
+  });
+  it("publishes the owning repository and model cache to the server's consumers", async () => {
+    const { root, construction } = await projectRootTestFixture();
+    expect(construction.providers.mock.calls[0]?.[0].repositories.models).toBe(root.repositories.providers.models);
+    expect(construction.providers.mock.results[0]?.value.models).toBe(root.providerRuntime.models);
+    expect(construction.control.mock.calls[0]?.[0].models).toBe(root.providerRuntime.models);
   });
 });

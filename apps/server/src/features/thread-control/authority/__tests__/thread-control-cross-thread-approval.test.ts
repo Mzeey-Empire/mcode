@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "../../../agents/orchestration/__tests__/native-provider-fixture.js";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { describe, expect, it, vi } from "vitest";

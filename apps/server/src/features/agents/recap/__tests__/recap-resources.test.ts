@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Context, Exit, Layer, Scope } from "effect";
 import { expect, it, vi } from "vitest";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";

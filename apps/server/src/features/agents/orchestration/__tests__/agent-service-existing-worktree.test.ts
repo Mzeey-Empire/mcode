@@ -1,11 +1,11 @@
-import "reflect-metadata";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import { startupEnvironmentFixture } from "../../../projects/environment/testing/startup-environment-fixture.js";
 import { ThreadStartupFetchDecisions } from "../../../thread-startup/thread-startup-fetch-decisions.js";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { agentStorageTestWriter, closeAgentStorageTestDatabases, openAgentStorageTestDatabase } from "../../__tests__/agent-storage-fixture.js";
 import type { Database } from "bun:sqlite";
 import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 let persistenceRuntime: ReturnType<typeof createThreadPersistenceTestRuntime>;
@@ -38,6 +38,12 @@ const heldStartups: {
   readonly release?: () => void;
   readonly disposeBackgroundWork?: () => Promise<void>;
 }[] = [];
+
+beforeAll(async () => {
+  const db = openAgentStorageTestDatabase();
+  try { await agentStorageTestWriter(db).whenReady(); }
+  finally { await closeAgentStorageTestDatabases(); }
+});
 
 afterEach(async () => {
   const held = heldStartups.splice(0);
@@ -100,8 +106,10 @@ async function createAgentServiceHarness(automaticSetup?:
   useGoalLifecycle = false,
   threadBranching?: { create: ReturnType<typeof vi.fn> },
   providerId: ProviderId = "claude",
+  startWorkers = true,
 ) {
   const db: Database = (persistenceRuntime = createThreadPersistenceTestRuntime()).reader;
+  await persistenceRuntime.writer.whenReady();
   const threadRepo = new ThreadRepo(db, persistenceRuntime.writer);
   const workspaceRepo = new WorkspaceRepo(db, persistenceRuntime.writer);
   const messageRepo = new MessageRepo(db, persistenceRuntime.writer);
@@ -186,7 +194,7 @@ async function createAgentServiceHarness(automaticSetup?:
     threadStartups,
     persistenceRuntime.writer,
   );
-  await waitForAgentServiceWorkersForTest(service);
+  if (startWorkers) await waitForAgentServiceWorkersForTest(service);
   services.push(service);
   return {
     db,
@@ -845,6 +853,7 @@ describe("AgentService.createAndSend defaults", () => {
         terminalCommands: { prepare: async () => { throw new Error("setup unavailable"); } },
         platform: "linux",
       }),
+      false, undefined, "claude", false,
     );
     const workspace = (await workspaceRepo.create("Repo", "/repo"));
     const managed = (await threadRepo.create(workspace.id, "Managed", "worktree", "feature/managed", true, "claude"));
@@ -908,6 +917,7 @@ describe("AgentService.createAndSend defaults", () => {
         terminalCommands: { prepare: vi.fn() },
         platform: "linux",
       }),
+      false, undefined, "claude", false,
     );
     const workspace = (await workspaceRepo.create("Repo", "/repo"));
     const managed = (await threadRepo.create(workspace.id, "Managed", "worktree", "feature/managed", true, "claude"));

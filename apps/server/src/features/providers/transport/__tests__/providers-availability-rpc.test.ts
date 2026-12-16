@@ -5,7 +5,6 @@
  * ws-server-health.test.ts: minimal RouterDeps stubs, no DI container, no SQLite.
  */
 
-import "reflect-metadata";
 import { describe, it, expect, afterEach } from "vitest";
 import * as NodeHTTP from "node:http";
 import WebSocket from "ws";

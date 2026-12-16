@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockPullRequestObservation } from "@mcode/contracts/testing";

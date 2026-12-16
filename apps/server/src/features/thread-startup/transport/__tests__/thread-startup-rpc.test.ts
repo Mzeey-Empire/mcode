@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentStopResult } from "@mcode/contracts/models/turn-runtime";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";

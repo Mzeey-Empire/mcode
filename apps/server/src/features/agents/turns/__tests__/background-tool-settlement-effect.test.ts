@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import { ORPHANED_BACKGROUND_TOOL_OUTPUT } from "@mcode/shared/planned-restart";
 import { BackgroundToolSettlementEffect, type StoppedBackgroundCall } from "../background-tool-settlement-effect.js";

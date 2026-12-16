@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
@@ -24,16 +23,15 @@ export function sanitizeThreadTitle(text: string): string | null {
 }
 
 /** Generates first-message titles and mirrors persisted titles to native sessions. */
-@injectable()
 export class ThreadTitleService {
   private readonly deliveries = new Map<string, Promise<void>>();
 
   constructor(
-    @inject(ThreadRepo) private readonly threads: Pick<ThreadRepo, "findById" | "replaceTitleIfUnchanged">,
-    @inject(UtilityCompletionService) private readonly completion: Pick<UtilityCompletionService, "complete">,
-    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
-    @inject(WorkspaceRepo) private readonly workspaces: Pick<WorkspaceRepo, "findById">,
-    @inject("EffectRunner") private readonly effectRunner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
+    private readonly threads: Pick<ThreadRepo, "findById" | "replaceTitleIfUnchanged">,
+    private readonly completion: Pick<UtilityCompletionService, "complete">,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly workspaces: Pick<WorkspaceRepo, "findById">,
+    private readonly effectRunner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
   ) {}
 
   /** Generate a title without delaying creation or overwriting a user rename. */

@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Exit, Result } from "effect";
 import { runBoundary } from "@mcode/shared/effect";
 import { sanitizeBranchForFolder, validateBranchName, logger } from "@mcode/shared";
@@ -41,14 +40,13 @@ type ProvisionedWorktree = {
 };
 
 /** Owns project worktree provisioning, rollback, and cleanup scheduling. */
-@injectable()
 export class ProjectWorktreeService {
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
-    @inject(GitWorktreeService) private readonly gitWorktrees: Pick<GitWorktreeService, "createWorktree" | "removeWorktree">,
-    @inject(SandboxWorktreeCleanupPolicy) private readonly cleanupPolicy: Pick<SandboxWorktreeCleanupPolicy, "decide">,
+    private readonly threadRepo: ThreadRepo,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly writer: ApplicationDatabaseWriter,
+    private readonly gitWorktrees: Pick<GitWorktreeService, "createWorktree" | "removeWorktree">,
+    private readonly cleanupPolicy: Pick<SandboxWorktreeCleanupPolicy, "decide">,
   ) {}
 
   /** Provision a worktree for a newly-created thread and persist its path. */

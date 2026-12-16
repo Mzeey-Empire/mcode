@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { getMcodeDir } from "@mcode/shared";

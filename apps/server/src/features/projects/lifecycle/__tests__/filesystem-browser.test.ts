@@ -3,7 +3,6 @@
  * path traversal rejection, and result truncation.
  */
 
-import "reflect-metadata";
 import { describe, it, expect } from "vitest";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";

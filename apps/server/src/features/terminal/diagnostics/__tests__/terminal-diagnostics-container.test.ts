@@ -1,19 +1,15 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { container } from "tsyringe";
-import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { routeMessage, type RouterDeps } from "../../../../application/transport/ws-router.js";
-import { setupContainer } from "../../../../application/composition/container.js";
 import { AgentService } from "../../../agents/index.js";
 import { HandoffCheckoutService } from "../../../handoff/index.js";
 import { GitWatcherService, WorkspaceService } from "../../../projects/index.js";
-import { TERMINAL_BACKEND_TOKEN, type TerminalBackend } from "../../backends/terminal-backend.js";
-import { PtyHostSupervisor } from "../../host/pty-host-supervisor.js";
-import { TerminalDiagnosticsService } from "../terminal-diagnostics-service.js";
+import { type TerminalBackend } from "../../backends/terminal-backend.js";
+import { createTerminalDiagnostics } from "../../composition/terminal-host.js";
+
+import { createAgentTestComposition, closeAgentTestComposition } from "../../../agents/__tests__/agent-composition-fixture.js";
 
 const LEGACY_CAPABILITIES = {
   contractVersion: 0,
@@ -22,22 +18,17 @@ const LEGACY_CAPABILITIES = {
   recovery: { replay: true, checkpoint: true, gap: true },
 };
 
-describe("Terminal diagnostics container wiring", () => {
-  let database: Database | undefined;
+describe("Terminal diagnostics composition", () => {
+  let root: Awaited<ReturnType<typeof createAgentTestComposition>>;
   let temporaryDirectory: string | undefined;
   const previousDatabasePath = process.env.MCODE_DB_PATH;
 
   beforeEach(async () => {
-    container.reset();
     temporaryDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-terminal-diagnostics-"));
     process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory, {
-      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-      hostname: "127.0.0.1", port: 0,
-    });
-    database = container.resolve<Database>("Database");
+    root = await createAgentTestComposition(temporaryDirectory);
 
-    const host = container.resolve<PtyHostSupervisor>("PtyHost");
+    const host = root.terminals.host;
     vi.spyOn(host, "health").mockReturnValue({ state: "healthy", hostGeneration: "7" });
     vi.spyOn(host, "diagnostics").mockReturnValue({
       lastHeartbeatMsAgo: 11, queueBytes: 43, eventLoopLagMs: 5, hostRssBytes: "2048",
@@ -45,15 +36,11 @@ describe("Terminal diagnostics container wiring", () => {
   });
 
   afterEach(async () => {
-    if (!database && container.isRegistered("Database")) {
-      database = container.resolve<Database>("Database");
-    }
-    if (container.isRegistered(ApplicationDatabaseWriter)) {
-      await container.resolve(ApplicationDatabaseWriter).close();
-    }
-    database?.close(true);
-    database = undefined;
-    container.reset();
+    vi.restoreAllMocks();
+    await root.threadCompletion.shutdown();
+    await root.threadControl.delegatedTasks.dispose();
+    await closeAgentTestComposition(root);
+    root.jobObject.close();
     if (previousDatabasePath === undefined) delete process.env.MCODE_DB_PATH;
     else process.env.MCODE_DB_PATH = previousDatabasePath;
     if (temporaryDirectory) NodeFS.rmSync(temporaryDirectory, { recursive: true, force: true });
@@ -61,7 +48,7 @@ describe("Terminal diagnostics container wiring", () => {
   });
 
   it("routes host health measurements through diagnostics RPC", async () => {
-    const diagnostics = container.resolve(TerminalDiagnosticsService);
+    const diagnostics = root.terminals.diagnostics;
     const response = await routeMessage(JSON.stringify({
       id: "legacy_bundle",
       method: "terminal.diagnostics.getBundle",
@@ -80,21 +67,20 @@ describe("Terminal diagnostics container wiring", () => {
         },
       },
     });
-    expect(await container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN).capabilities()).toMatchObject(
+    expect(await root.terminals.backend.capabilities()).toMatchObject(
       LEGACY_CAPABILITIES,
     );
   });
 
-  it("resolves workspace, agent, Git watcher, and Handoff lifecycles through the configured container", () => {
-    expect(container.resolve(WorkspaceService)).toBeInstanceOf(WorkspaceService);
-    expect(container.resolve(AgentService)).toBeInstanceOf(AgentService);
-    expect(container.resolve(GitWatcherService)).toBeInstanceOf(GitWatcherService);
-    expect(container.resolve(HandoffCheckoutService)).toBeInstanceOf(HandoffCheckoutService);
+  it("exposes workspace, agent, Git watcher, and Handoff lifecycles through their owning composition", () => {
+    expect(root.workspaceService).toBeInstanceOf(WorkspaceService);
+    expect(root.agentFacade).toBeInstanceOf(AgentService);
+    expect(root.gitWorkflows.watcher).toBeInstanceOf(GitWatcherService);
+    expect(root.handoff.checkout).toBeInstanceOf(HandoffCheckoutService);
   });
 
   it("caps legacy active sessions at the diagnostics schema limit", async () => {
-    container.register<TerminalBackend>(TERMINAL_BACKEND_TOKEN, {
-      useValue: {
+    const terminal = {
         capabilities: () => ({
           contractVersion: 0,
           backend: "legacy",
@@ -105,10 +91,12 @@ describe("Terminal diagnostics container wiring", () => {
           { length: 25 },
           (_, index) => ({ ptyId: `pty-${index}`, threadId: "thread" }),
         ),
-      } as unknown as TerminalBackend,
-    });
+    } as unknown as TerminalBackend;
 
-    const diagnostics = container.resolve(TerminalDiagnosticsService);
+    const diagnostics = createTerminalDiagnostics({
+      terminal,
+      host: root.terminals.host,
+    });
     const response = await routeMessage(JSON.stringify({
       id: "legacy_bundle",
       method: "terminal.diagnostics.getBundle",

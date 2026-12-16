@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Effect } from "effect";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeChildProcess from "node:child_process";

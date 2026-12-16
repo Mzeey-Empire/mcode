@@ -1,8 +1,8 @@
-import "reflect-metadata";
+import { ProcessStartWorkerEffects } from "../../../runtime/process/process-start-worker-client.js";
+import { fakeProcessWorker } from "./process-worker-test-support.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
-import { container } from "tsyringe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
@@ -16,26 +16,22 @@ import { EnvironmentEffects } from "../../../runtime/environment/env-service.js"
 import { ShellEnvResolver } from "../../../runtime/environment/shell-env-resolver.js";
 import { ProtectedEnvStore } from "../../../runtime/environment/protected-env-store.js";
 import { MemoryPressureEffects } from "../../../runtime/memory/memory-pressure-service.js";
-import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ContainmentPollingEffects } from "../../../runtime/process/containment/containment-polling.js";
-import { ProcessStartWorkerClient, ProcessStartWorkerEffects } from "../../../runtime/process/process-start-worker-client.js";
 import { UtilityCompletionEffects, UtilityCompletionService } from "../../../shared/completion/utility-completion-service.js";
 import { makeServerServices } from "../server-services.js";
 import { createStartupInterval } from "../startup-interval.js";
 
 describe("server runtime disposal", () => {
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); container.reset(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
-  it("releases composed timers, fatal listeners and a real process worker child", async () => {
+  it("releases composed timers, fatal listeners and an admitted process worker child", async () => {
     const directory = NodeFS.mkdtempSync(NodePath.resolve(".dev/server-disposal-"));
     vi.stubEnv("MCODE_DATA_DIR", directory);
     const database = createOwnedTestDatabase();
     await database.writer.whenReady();
-    const processClient = new ProcessStartWorkerClient();
-    container.registerInstance("Database", database.db);
-    container.registerInstance(ApplicationDatabaseWriter, database.writer);
-    container.registerInstance(ShellEnvResolver, new ShellEnvResolver(hostRuntime, processClient.run));
-    container.registerInstance(ProtectedEnvStore, new ProtectedEnvStore());
+    const processClient = fakeProcessWorker();
+    const resolver = new ShellEnvResolver(hostRuntime, async () => ({ stdout: "", stderr: "" }));
+    const protectedEnv = new ProtectedEnvStore();
     const listenersBefore = listenerCounts();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     const telemetry = createLaunchTelemetry("fc748318-05e1-48c1-abf4-9c0555181c7d", {
@@ -52,7 +48,7 @@ describe("server runtime disposal", () => {
         { assertUsable: () => { admitted.resolve(); return availability.promise; } });
     }));
     const runtime = ManagedRuntime.make(makeServerServices({
-      diagnosticsScope, telemetry, processStartClient: processClient, utilityCompletion,
+      diagnosticsScope, telemetry, processStartClient: processClient, utilityCompletion, database: [database.db, database.writer], environment: [resolver, protectedEnv],
     }));
     let pid = 0;
     try {

@@ -1,58 +1,38 @@
-import "reflect-metadata";
-import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Database } from "bun:sqlite";
-import { container } from "tsyringe";
 import { Deferred, Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";
 import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import type { NativeCopilotProviderBoundary } from "@mcode/providers";
-import { setupContainer } from "../../../../application/composition/container.js";
+import { closeAgentTestComposition, closeAgentTestOwners, createAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
 import { closePersistence } from "../../../../application/bootstrap/close-persistence.js";
-import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
-import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { testModelCatalog } from "../../__tests__/provider-model-fixture.js";
 import { ServerWorkTrace } from "../../diagnostics/server-work-trace.js";
-import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { AgentEventPublicationRegistry } from "../../orchestration/agent-event-publication-registry.js";
-import { AgentService } from "../../orchestration/agent-service.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
 import { AgentResources } from "../agent-resources.js";
 
 const runner = { run: runBoundary, start: startBoundary };
 let directory: string | undefined;
 let database: Database | undefined;
+let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
 
-async function openContainer(resources: typeof AgentResources.Service): Promise<void> {
-  container.reset();
+async function openComposition(resources: typeof AgentResources.Service): Promise<void> {
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-agent-resources-"));
   vi.stubEnv("MCODE_DB_PATH", NodePath.join(directory, "app.sqlite"));
-  await setupContainer(directory, {
-    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-    hostname: "127.0.0.1", port: 0,
-  }, { agentResources: resources });
-  database = container.resolve<Database>("Database");
-  await container.resolve(WorkerOwnedTurnRuntime).whenReady();
+  composition = await createAgentTestComposition(directory, { agentResources: resources });
+  database = composition.db;
+  await composition.agents.workers.whenReady();
 }
 
 afterEach(async () => {
   if (database) {
-    await container.resolve(SnapshotRefPins).drain();
-    await container.resolve(WorkerOwnedTurnRuntime).close();
-    await container.resolve(MemoryPressureService).dispose();
-    await container.resolve(PersistenceScope).close();
-    await container.resolve(ApplicationDatabaseWriter).close();
-    database.close(true);
+    await closeAgentTestComposition(composition);
     database = undefined;
-    container.reset();
   }
   if (directory) NodeFS.rmSync(directory, { recursive: true, force: true });
   directory = undefined;
@@ -111,15 +91,15 @@ describe("AgentResources", () => {
     await runWithLayer(Effect.gen(function* () {
       const resources = yield* AgentResources;
       yield* Effect.promise(async () => {
-        await openContainer(resources);
-        container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
+        await openComposition(resources);
+        Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture({
           resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
         }));
-        const memory = container.resolve(MemoryPressureService);
+        const memory = composition.memoryPressure;
         memory.markActive("pressure-test");
         memory.sampleActiveMemoryForTest({ source: "process-rss", usedBytes: 10, budgetBytes: 100 });
-        container.resolve(AgentService);
-        const publication = container.resolve(AgentEventPublicationRegistry);
+        composition.agentFacade;
+        const publication = composition.agents.publication;
         publication.start();
         publication.start();
         boundHandler = failureHandler;
@@ -128,7 +108,7 @@ describe("AgentResources", () => {
       });
     }), AgentResources.layer(null));
 
-    container.resolve(MemoryPressureService).sampleActiveMemoryForTest({ source: "process-rss", usedBytes: 10, budgetBytes: 100 });
+    composition.memoryPressure.sampleActiveMemoryForTest({ source: "process-rss", usedBytes: 10, budgetBytes: 100 });
     expect(truncation).toEqual([true]);
     expect(failureHandler).not.toBe(boundHandler);
     await failureHandler({ threadId: "retired", turnId: "retired", executionId: "retired", deliveryAttempt: 1 }, new Error("late delivery"));
@@ -143,18 +123,18 @@ describe("AgentResources", () => {
     await runWithLayer(Effect.gen(function* () {
       const resources = yield* AgentResources;
       yield* Effect.promise(async () => {
-        await openContainer(resources);
-        const persistence = container.resolve(PersistenceScope);
+        await openComposition(resources);
+        const persistence = composition.persistenceScope;
         resources.bindController(() => () => {
           expect(persistence.isClosed).toBe(false);
           order.push("agent resources released");
         }, runner);
-        const service = container.resolve(AgentService);
+        const service = composition.agentFacade;
         expect(service.beginShutdown()).toBeUndefined();
         order.push("begin shutdown");
         saved = persistence.run(Effect.gen(function* () {
           yield* Deferred.await(saveAllowed);
-          yield* Effect.promise(() => container.resolve(WorkspaceRepo).create("accepted save", directory!));
+          yield* Effect.promise(() => composition.repositories.projects.workspaces.create("accepted save", directory!));
           order.push("saved");
         }));
       });
@@ -164,13 +144,14 @@ describe("AgentResources", () => {
     await runBoundary(Deferred.succeed(saveAllowed, undefined));
     await saved;
     expect(database!.query<{ name: string }, []>("SELECT name FROM workspaces").all()).toEqual([{ name: "accepted save" }]);
+    await closeAgentTestOwners(composition);
     await closePersistence({
       closeScope: async () => {
-        await container.resolve(PersistenceScope).close();
+        await composition.persistenceScope.close();
         order.push("persistence closed");
       },
       closeWriter: async () => {
-        await container.resolve(ApplicationDatabaseWriter).close();
+        await composition.databaseWriter.close();
         order.push("writer closed");
       },
     });

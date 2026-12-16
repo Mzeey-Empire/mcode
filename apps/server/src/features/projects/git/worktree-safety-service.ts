@@ -1,7 +1,6 @@
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { getMcodeDir, logger } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import { normalizePathForComparison } from "../../../shared/filesystem/path-identity.js";
@@ -34,11 +33,10 @@ export class NonCanonicalManagedWorktreePathError extends Error {
 }
 
 /** Verifies the safety conditions required before a worktree directory is removed. */
-@injectable()
 export class WorktreeSafetyService {
   constructor(
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
+    private readonly gitExecutor: GitExecutor,
+    private readonly hostRuntime: HostRuntime,
   ) {}
 
   /** Return whether Git reports no uncommitted files for this repository. */

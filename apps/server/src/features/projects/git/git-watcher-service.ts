@@ -4,7 +4,6 @@
  * `branch.changed` push event when the active branch switches.
  */
 
-import { injectable, inject, delay } from "tsyringe";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { logger } from "@mcode/shared";
@@ -29,19 +28,16 @@ interface WatcherEntry {
  * Watches workspace `.git/HEAD` files for changes and broadcasts
  * `branch.changed` push events to connected clients.
  */
-@injectable()
 export class GitWatcherService {
   private readonly watchers = new Map<string, WatcherEntry>();
   private readonly threadWatchers = new Map<string, WatcherEntry>();
   private onThreadCheckoutChanged: ((threadId: string) => void) | null = null;
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(delay(() => HandoffCheckoutService))
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly gitExecutor: GitExecutor,
+    private readonly gitRepository: GitRepositoryService,
     private readonly handoffCheckoutService: HandoffCheckoutService,
-    @inject("EffectRunner", { isOptional: true })
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

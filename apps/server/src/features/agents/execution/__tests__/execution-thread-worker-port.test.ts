@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import type { ProviderEventDraft } from "@mcode/providers";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import * as NodeEvents from "node:events";

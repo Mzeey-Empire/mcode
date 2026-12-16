@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import { Effect, Fiber, Layer } from "effect";
 import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";

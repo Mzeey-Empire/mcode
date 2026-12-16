@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { ProviderEventIngress, type ProviderEventIngressEvent, type ProviderEventIngressDiagnostic } from "../provider-event-ingress.js";
 import type { ProjectedCommittedProviderEvent } from "../../../agents/execution/execution-worker-handler.js";

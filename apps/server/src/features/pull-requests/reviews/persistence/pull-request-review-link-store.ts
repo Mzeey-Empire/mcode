@@ -2,7 +2,6 @@
  * Durable pull request to Review task linkage data access.
  */
 
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -127,11 +126,10 @@ function identityWhere(identity: PullRequestReviewLinkIdentity) {
 }
 
 /** Repository for durable pull request Review task links. */
-@injectable()
 export class PullRequestReviewLinkStore {
   private readonly orm: BunSQLiteDatabase;
 
-  constructor(@inject("Database") private readonly db: Database) {
+  constructor(private readonly db: Database) {
     this.orm = drizzle(db);
   }
 

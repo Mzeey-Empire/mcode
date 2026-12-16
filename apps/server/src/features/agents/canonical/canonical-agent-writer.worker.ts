@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { repairPullRequestLinks } from "../../pull-requests/links/pull-request-link-repair.js";
 import { writeStartupProgress } from "../../../application/bootstrap/startup-progress.js";
 import { notifyCommittedThreadActivity } from "../../thread-control/persistence/thread-activity.js";

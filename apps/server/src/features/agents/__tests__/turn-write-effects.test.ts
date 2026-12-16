@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodePath from "node:path";
 import { Effect, Exit, Layer, Result, Scope } from "effect";
 import { runBoundary } from "@mcode/shared/effect";

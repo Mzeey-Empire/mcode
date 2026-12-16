@@ -1,7 +1,6 @@
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { WorktreeStore } from "./worktree-store.js";
@@ -10,11 +9,10 @@ export type { RegisteredWorktree, RegisteredWorktreeInput, InternalRegisteredWor
 export { STALE_WORKTREE_RETENTION_DAYS } from "./worktree-store.js";
 
 /** Read-only queries and committed mutations for WorktreeRepo. */
-@injectable()
 export class WorktreeRepo {
   private readonly reader: WorktreeStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new WorktreeStore(db);
   }
 

@@ -1,20 +1,18 @@
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { WorkspaceStore } from "./workspace-store.js";
 import { workspaceWriteOperations } from "./workspace-write-operations.js";
 
 /** Read-only queries and committed mutations for WorkspaceRepo. */
-@injectable()
 export class WorkspaceRepo {
-  private readonly reader: WorkspaceStore;
-
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
-    this.reader = new WorkspaceStore(db);
-  }
+  constructor(
+    db: Database,
+    private readonly writer: ApplicationDatabaseWriter,
+    private readonly reader: WorkspaceStore = new WorkspaceStore(db),
+  ) {}
 
   create(name: Parameters<WorkspaceStore["create"]>[0], path: Parameters<WorkspaceStore["create"]>[1], isGitRepo: Parameters<WorkspaceStore["create"]>[2] = true): Promise<ReturnType<WorkspaceStore["create"]>> {
     return this.writer.execute(workspaceWriteOperations.create, [name, path, isGitRepo]);

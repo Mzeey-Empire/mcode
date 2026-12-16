@@ -4,7 +4,6 @@
  * history, diff stats, and conversation context.
  */
 
-import { injectable, inject } from "tsyringe";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { logger } from "@mcode/shared";
@@ -63,19 +62,18 @@ function isNonRecoverableDraftError(message: string): boolean {
 }
 
 /** Generates AI-powered PR titles and bodies from commit history and conversation context. */
-@injectable()
 export class PrDraftService {
   private readonly templateCache = new Map<string, string | null>();
 
   constructor(
-    @inject(GitComparisonService) private readonly gitComparison: GitComparisonService,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(GitWorktreeService) private readonly gitWorktrees: GitWorktreeService,
-    @inject("MessageRepo") private readonly messageRepo: MessageRepo,
-    @inject("WorkspaceRepo") private readonly workspaceRepo: WorkspaceRepo,
-    @inject("ThreadRepo") private readonly threadRepo: ThreadRepo,
-    @inject(UtilityCompletionService) private readonly utilityCompletion: UtilityCompletionService,
-    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner?: BoundaryRunner<PullRequestWorkflowScope>,
+    private readonly gitComparison: GitComparisonService,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly gitWorktrees: GitWorktreeService,
+    private readonly messageRepo: MessageRepo,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly threadRepo: ThreadRepo,
+    private readonly utilityCompletion: Pick<UtilityCompletionService, "complete">,
+    private readonly effectRunner?: BoundaryRunner<PullRequestWorkflowScope>,
   ) {}
 
   /**

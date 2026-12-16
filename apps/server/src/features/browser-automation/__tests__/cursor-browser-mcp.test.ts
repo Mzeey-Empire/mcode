@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";

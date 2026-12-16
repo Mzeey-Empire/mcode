@@ -1,6 +1,5 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Result } from "effect";
 import { logger, validateBranchName } from "@mcode/shared";
 import { runBoundary } from "@mcode/shared/effect";
@@ -185,13 +184,12 @@ export function normalizeRemoteIdentity(
 }
 
 /** Performs repository-level Git commands and remote identity normalization. */
-@injectable()
 export class GitRepositoryService {
   private readonly defaultBranchCache = new Map<string, string | null>();
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
+    private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
+    private readonly gitExecutor: GitExecutor,
   ) {}
 
   /** Get the current branch name for a workspace. */

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import type { ScriptedProvider } from "./scripted-provider.js";

@@ -7,7 +7,6 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { injectable, inject, delay } from "tsyringe";
 import { Data, Effect, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { Workspace } from "@mcode/contracts/models/workspace";
@@ -22,7 +21,7 @@ import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/a
 import { projectLifecycleWriteOperations } from "./project-lifecycle-write-operations.js";
 import { noProjectFolderName } from "./no-project-folder-name.js";
 import { isTooBroadFolder, isWithinWorkspaceRoot, resolveNoProjectRoot } from "./workspace-path.js";
-import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../../terminal/backends/terminal-backend.js";
+import type { TerminalBackend } from "../../terminal/backends/terminal-backend.js";
 
 /** Workspace lifecycle failure retaining the error exposed to Promise callers. */
 export class WorkspaceLifecycleError extends Data.TaggedError("WorkspaceLifecycleError")<{
@@ -41,20 +40,18 @@ async function runWorkspaceEffect<A>(operation: Effect.Effect<A, WorkspaceLifecy
 }
 
 /** Handles workspace creation, rename, listing, and two-phase deletion. */
-@injectable()
 export class WorkspaceService {
   private readonly noProjectRoot: string;
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
-    @inject(AttachmentService) private readonly attachmentService: Pick<AttachmentService, "removeForThread">,
-    @inject(delay(() => ThreadDeletionTeardownService)) private readonly threadDeletion: Pick<ThreadDeletionTeardownService, "beginDeletion" | "teardownThread" | "deletePersistentData" | "notifyThreadsHidden">,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(TERMINAL_BACKEND_TOKEN) private readonly terminals: Pick<TerminalBackend, "killByThread">,
-    @inject("McodeDir") mcodeDir: string,
-    @inject("EffectRunner", { isOptional: true })
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly threadRepo: ThreadRepo,
+    private readonly writer: ApplicationDatabaseWriter,
+    private readonly attachmentService: Pick<AttachmentService, "removeForThread">,
+    private readonly threadDeletion: Pick<ThreadDeletionTeardownService, "beginDeletion" | "teardownThread" | "deletePersistentData" | "notifyThreadsHidden">,
+    private readonly gitExecutor: GitExecutor,
+    private readonly terminals: Pick<TerminalBackend, "killByThread">,
+    mcodeDir: string,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.noProjectRoot = NodePath.join(mcodeDir, "no-project");

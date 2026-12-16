@@ -4,16 +4,15 @@
  * Extracted from apps/desktop/src/main/file-ops.ts with untracked file support.
  */
 
-import { injectable, inject, delay } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import { FILE_LIST_MAX_PATHS, FILE_VIEW_TEXT_MAX_BYTES, FILE_CHANGES_MAX_ENTRIES, WORKSPACE_IMAGE_MAX_BYTES, type WorkspaceFileList, type WorkspaceFileChanges, type FileReadResult, type FileChangedLines } from "@mcode/contracts/models/workspace-file";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { WorkspaceRepo } from "../persistence/workspace-repo.js";
-import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
-import { GitWorktreeService } from "../git/git-worktree-service.js";
+import type { WorkspaceRepo } from "../persistence/workspace-repo.js";
+import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import type { GitWorktreeService } from "../git/git-worktree-service.js";
 import type { GitExecutor } from "../git/execution/index.js";
 import { validateWorkspaceFilePath, workspaceImageMime, readWorkspaceFileBytes } from "./workspace-file-access.js";
 import { fileOperation, filePromise, runFileEffect, type WorkspaceFileError } from "./file-effects.js";
@@ -24,17 +23,15 @@ const LIST_WALK_MAX_ENTRIES = 5000;
 const LIST_WALK_SKIPPED_DIRS = new Set([".git", "node_modules"]);
 
 /** Handles file listing and content reading for workspaces and threads. */
-@injectable()
 export class FileService {
   private readonly statusFingerprints = new Map<string, string>();
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
-    @inject(ThreadRepo) private readonly threadRepo: Pick<ThreadRepo, "findById">,
-    @inject(delay(() => GitWorktreeService)) private readonly gitWorktrees: Pick<GitWorktreeService, "resolveWorkingDir">,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject("HostRuntime") private readonly hostRuntime: Pick<HostRuntime, "platform">,
-    @inject("EffectRunner", { isOptional: true })
+    private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
+    private readonly threadRepo: Pick<ThreadRepo, "findById">,
+    private readonly gitWorktrees: Pick<GitWorktreeService, "resolveWorkingDir">,
+    private readonly gitExecutor: GitExecutor,
+    private readonly hostRuntime: Pick<HostRuntime, "platform">,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

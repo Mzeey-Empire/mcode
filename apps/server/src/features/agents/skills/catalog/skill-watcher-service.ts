@@ -5,7 +5,6 @@
  * Watchers and their trailing debounce share the agent-feature resource scope.
  */
 
-import { inject, injectable } from "tsyringe";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
 import * as NodeFS from "node:fs";
@@ -17,7 +16,6 @@ import { SkillService, copilotUserAgentsDir } from "./skill-service.js";
 
 const DEBOUNCE_MS = 200;
 
-@injectable()
 export class SkillWatcherService {
   private readonly watchers: Array<() => void> = [];
   // Tracks which dirs already have a live watcher so repeated `watch(dir)`
@@ -38,7 +36,7 @@ export class SkillWatcherService {
   private debouncedListener?: () => void;
 
   constructor(
-    @inject(SkillService) private readonly skills: SkillService,
+    private readonly skills: SkillService,
     private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}

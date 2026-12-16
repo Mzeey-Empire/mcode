@@ -1,8 +1,8 @@
-import "reflect-metadata";
-import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
+import { createNoProjectWorkspaceCleanup } from "../../../thread-control/composition/no-project-workspace-cleanup.js";
+import { noProjectFolderName } from "../../../projects/lifecycle/no-project-folder-name.js";
+import { allowAgentTestGit, createAgentTestComposition, closeAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
 import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { testModelCatalog } from "../../__tests__/provider-model-fixture.js";
-import { ProjectActionService } from "../../../projects/environment/project-action-service.js";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,47 +10,25 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeChildProcess from "node:child_process";
 import { Database } from "bun:sqlite";
-import { container } from "tsyringe";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import { type TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { type ScriptedProvider, type ScriptedProviderRegistry } from "./scripted-provider.js";
 import { type PlanImplement, type PlanVersion } from "@mcode/contracts/models/plan";
 import { logger } from "@mcode/shared";
-import { PlanTurnService } from "../../planning/plan-turn-service.js";
-import { PlanQuestionService } from "../../planning/plan-question-service.js";
-import { setupContainer } from "../../../../application/composition/container.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { SQLITE_BUSY_TIMEOUT_MS } from "../../../../runtime/persistence/sqlite/sqlite-connection-policy.js";
 import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { ProviderAvailabilityService } from "../../../providers/availability/provider-availability-service.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
-import { SnapshotService } from "../../../projects/diffs/snapshots/snapshot-service.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { GitWorktreeService } from "../../../projects/git/git-worktree-service.js";
-import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
-import { ThreadCreationCoordinator } from "../../turns/thread-creation-coordinator.js";
 import { routeThreadStartupRpc } from "../../../thread-startup/transport/thread-startup-rpc.js";
-import { ThreadStartupFetchDecisions } from "../../../thread-startup/thread-startup-fetch-decisions.js";
-import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
-import { ThreadService } from "../../../thread-control/lifecycle/thread-service.js";
-import { ThreadDeletionTeardownService } from "../../../thread-control/lifecycle/thread-deletion-teardown-service.js";
-import { CiWatcherService, GithubService } from "../../../pull-requests/index.js";
-import { ThreadStartupService } from "../../../thread-startup/thread-startup-service.js";
+import { CiWatcherService } from "../../../pull-requests/index.js";
 import { ThreadControlMutationReservationService } from "../../../thread-control/authority/thread-control-mutation-reservation-service.js";
-import { MessageRepo } from "../../conversation/persistence/message-repo.js";
 import { PlanRepo } from "../../planning/persistence/plan-repo.js";
 import { PlanImplementStore } from "../../planning/persistence/plan-implement-store.js";
 import { planImplementWriteOperations } from "../../planning/persistence/plan-implement-write-operations.js";
 import { PlanFileWriter } from "../../planning/plan-file-writer.js";
 import { PlanService, type PlanImplementRuntime } from "../../planning/plan-service.js";
 import { PlanImplementStartupObserver } from "../../planning/plan-implement-startup-observer.js";
-import { CleanupWorker } from "../../../thread-control/cleanup/cleanup-worker.js";
-import { NoProjectWorkspaceSweep } from "../../../thread-control/cleanup/no-project-workspace-sweep.js";
-import { ScopedPreGrantService } from "../../permissions/scoped-pre-grant.js";
 import { AgentService } from "../agent-service.js";
-import { AGENT_TURN_COMMAND_PORT } from "../agent-turn-command-port.js";
-import { AgentEventPublicationRegistry } from "../agent-event-publication-registry.js";
 
 const noWorkspaceMoveRetention = {
   cleanExpiredSources: async () => undefined,
@@ -80,6 +58,8 @@ function deferred() {
 
 describe("Plan Implement through production worker-owned admission", { timeout: 30_000 }, () => {
   let directory: string;
+  let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
+  let ciWatcher: CiWatcherService;
   let database: Database;
   let writer: ApplicationDatabaseWriter;
   let workers: WorkerOwnedTurnRuntime;
@@ -100,7 +80,6 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   const oldDataDir = process.env.MCODE_DATA_DIR;
 
   beforeAll(async () => {
-    container.reset();
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-implement-"));
     process.env.MCODE_DB_PATH = NodePath.join(directory, "app.sqlite");
     process.env.MCODE_DATA_DIR = NodePath.join(directory, "data");
@@ -109,16 +88,16 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     // This connection writes beside the app's writer worker, whose background saves and receipt cleanup
     // can hold the write lock at any moment. bun:sqlite waits 0 ms by default, so wait like every app connection.
     database.run(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
-    workspaceId = (await container.resolve(WorkspaceRepo).create("Implement fixture", directory, false)).id;
+    workspaceId = (await composition.repositories.projects.workspaces.create("Implement fixture", directory, false)).id;
   });
 
   async function openServiceSet() {
-    await setupContainer(directory, {
-      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-      hostname: "127.0.0.1", port: 0,
+    allowAgentTestGit(directory);
+    composition = await createAgentTestComposition(directory, { cleanupHandleReleaseDelayMs: 0 }, {
+      ciWatcher: () => ciWatcher, moves: () => noWorkspaceMoveRetention,
     });
-    writer = container.resolve(ApplicationDatabaseWriter);
-    workers = container.resolve(WorkerOwnedTurnRuntime);
+    writer = composition.databaseWriter;
+    workers = composition.agents.workers;
     await workers.whenReady();
     provider = Object.assign(new NodeEvents.EventEmitter(), {
       id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
@@ -134,29 +113,27 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
       fenceCanonicalTurnEvents: async () => undefined, retireCanonicalTurnEvents: async () => undefined,
     });
     const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined };
-    container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture(providers));
-    vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
-    agent = container.resolve(AgentService);
-    container.registerInstance(CiWatcherService, new CiWatcherService(container.resolve(GithubService), () => {}));
-    container.resolve(ThreadDeletionTeardownService).bindAcceptedProgress(workers.progress);
-    const publications = container.resolve(AgentEventPublicationRegistry);
+    Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture(providers));
+    vi.spyOn(composition.providerRuntime.availability, "assertUsable").mockReturnValue(undefined);
+    agent = composition.agentFacade;
+    ciWatcher = new CiWatcherService(composition.pullRequestServices.githubService, () => {});
+    const publications = composition.agents.publication;
     publications.bind(() => undefined);
     publications.start();
-    plans = container.resolve(PlanRepo);
+    plans = composition.repositories.planning.plans;
     files = new PlanFileWriter(id => plans.listByThread(id), () => directory);
-    container.resolve(PlanTurnService).bindPlanProjection(workers.progress, files);
-    if (workers.progress) container.resolve(PlanQuestionService).bindAcceptedProgress(workers.progress);
-    workers.bindPlanPhaseChanged(id => container.resolve(ThreadRepo).publishPlanPhase(id));
-    runtime = { threads: container.resolve(ThreadRepo), providers: nativeProviderFixture(providers),
-      startups: container.resolve(ThreadStartupService), messages: container.resolve(MessageRepo),
-      threadService: container.resolve(ThreadService),
-      reservations: container.resolve(ThreadControlMutationReservationService),
-      commands: container.resolve(AGENT_TURN_COMMAND_PORT), grants: container.resolve(ScopedPreGrantService),
-      git: container.resolve(GitWorktreeService) };
-    container.resolve(WorkspaceEnvironmentService).setAutomaticSetupDispatcher({
+    composition.agents.plans.bindPlanProjection(workers.progress, files);
+    if (workers.progress) composition.agents.questions.bindAcceptedProgress(workers.progress);
+    workers.bindPlanPhaseChanged(id => composition.repositories.threads.threads.publishPlanPhase(id));
+    runtime = { threads: composition.repositories.threads.threads, providers: nativeProviderFixture(providers),
+      startups: composition.startups.service, messages: composition.repositories.agents.messages,
+      threadService: composition.threadLifecycle,
+      reservations: composition.threadControlValues.mutationReservations,
+      commands: composition.agents.turnCommands, grants: composition.grants,
+      git: composition.projects.git.worktrees };
+    composition.projectEnvironment.environment.setAutomaticSetupDispatcher({
       dispatch: submission => agent.dispatchQueuedAutomaticTurn(submission),
     });
-    container.registerInstance("CleanupHandleReleaseDelayMs", 0);
   }
 
   beforeEach(async () => {
@@ -165,13 +142,13 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     atDispatch = [];
     provider.prepareImplement = undefined;
     Object.assign(provider, { fenceCanonicalTurnEvents: async () => undefined });
-    threadId = (await container.resolve(ThreadRepo).create(workspaceId, "Plan", "direct", "main", false, "codex")).id;
-    await container.resolve(ThreadRepo).updateSettings(threadId, { interaction_mode: "plan", model: "gpt-5.6-luna" });
-    const message = await container.resolve(MessageRepo).create(threadId, "assistant", "Plan summary", 1);
+    threadId = (await composition.repositories.threads.threads.create(workspaceId, "Plan", "direct", "main", false, "codex")).id;
+    await composition.repositories.threads.threads.updateSettings(threadId, { interaction_mode: "plan", model: "gpt-5.6-luna" });
+    const message = await composition.repositories.agents.messages.create(threadId, "assistant", "Plan summary", 1);
     ready = await plans.create(threadId, message.id, { title: "Original", contentMd: "# Original\nExact plan text.", captureSource: "fence" }, "codex");
     await files.write(threadId);
     service = new PlanService(writer, workers.progress, files, runtime);
-    observer = new PlanImplementStartupObserver(service, container.resolve(ThreadStartupService));
+    observer = new PlanImplementStartupObserver(service, composition.startups.service);
     observer.start();
   });
 
@@ -185,12 +162,8 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   });
 
   afterAll(async () => {
-    await container.resolve(SnapshotRefPins).drain();
-    await workers.close();
-    await writer.close();
+    await closeAgentTestComposition(composition);
     database.close(true);
-    container.resolve<Database>("Database").close(true);
-    container.reset();
     if (oldDbPath === undefined) delete process.env.MCODE_DB_PATH;
     else process.env.MCODE_DB_PATH = oldDbPath;
     if (oldDataDir === undefined) delete process.env.MCODE_DATA_DIR;
@@ -227,12 +200,12 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     NodeFS.writeFileSync(NodePath.join(source, "source.txt"), "committed source\n");
     git(source, "commit", "-am", "Source tip");
     NodeFS.writeFileSync(NodePath.join(source, "source.txt"), "uncommitted source\n");
-    const workspace = await container.resolve(WorkspaceRepo).create("Worktree plans", repo, false);
+    const workspace = await composition.repositories.projects.workspaces.create("Worktree plans", repo, false);
     database.prepare("UPDATE threads SET workspace_id = ?, mode = ?, branch = ?, worktree_path = ? WHERE id = ?")
       .run(workspace.id, worktreeSource ? "worktree" : "direct", worktreeSource ? "source-feature" : "main",
         worktreeSource ? source : null, threadId);
     if (setup) {
-      const environment = container.resolve(WorkspaceEnvironmentService);
+      const environment = composition.projectEnvironment.environment;
       await environment.setStorageMode({ workspaceId: workspace.id, storageMode: "shared" });
       await environment.save({ workspaceId: workspace.id, threadId, sourceRevision: null,
         document: { version: "0.1.0", actions: [{ id: "setup", name: "Setup", command: { windows: "exit 7", linux: "exit 7" }, runOnStartup: true }] } });
@@ -249,7 +222,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     const receipt = await service.implement(input);
     const target = runtime.threads.findById(receipt.targetThreadId);
     if (!target?.worktree_path) throw new Error("Expected managed checkout");
-    const environment = container.resolve(WorkspaceEnvironmentService);
+    const environment = composition.projectEnvironment.environment;
     await expect.poll(() => environment.getAutomaticSetup({ threadId: target.id }).attempt?.state).toBe("awaiting-approval");
     expect((await service.snapshot({ threadId })).pendingImplement).toEqual({ targetThreadId: target.id, version: 1 });
     expect(pushes.events.filter(event => event.channel === "plan.implementPending")).toContainEqual({
@@ -266,20 +239,35 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   }
 
   async function cleanTarget(thread: string, checkout: string) {
-    const cleanupContainer = container.createChildContainer();
-    cleanupContainer.registerInstance("WorkspaceMoveRetention", noWorkspaceMoveRetention);
-    await cleanupContainer.resolve(CleanupWorker).poll();
+    await composition.cleanupWorker.poll();
     expect(runtime.threads.findById(thread)).toBeNull();
     expect(NodeFS.existsSync(checkout)).toBe(false);
   }
 
-  it("requires move retention when resolving the No project sweep", () => {
-    expect(() => container.resolve(NoProjectWorkspaceSweep)).toThrow(/WorkspaceMoveRetention/);
+  it("preserves retained orphan folders until move retention releases them", async () => {
+    const folder = NodePath.join(directory, "no-project", noProjectFolderName(NodeCrypto.randomUUID(), undefined, new Date("2026-12-13T00:00:00Z")));
+    NodeFS.mkdirSync(folder, { recursive: true });
+    let protectedFolder = true;
+    const expired: string[] = [];
+    const sweep = createNoProjectWorkspaceCleanup({
+      workspaces: composition.repositories.projects.workspaces, attachments: composition.attachments, mcodeDir: directory,
+      moves: {
+        cleanExpiredSources: async (at) => { expired.push(at); },
+        protectsFolder: () => protectedFolder,
+      },
+    });
+    await sweep.run();
+    expect(NodeFS.existsSync(folder)).toBe(true);
+    expect(expired).toHaveLength(1);
+    protectedFolder = false;
+    await sweep.run();
+    expect(NodeFS.existsSync(folder)).toBe(false);
+    expect(expired).toHaveLength(2);
   });
 
   it("creates one detached checkout at the direct source commit and preserves dirty files and branches", async () => {
     const source = await gitSource(false);
-    const worktrees = container.resolve(GitWorktreeService);
+    const worktrees = composition.projects.git.worktrees;
     const entered = deferred();
     const release = deferred();
     const create = worktrees.createWorktree.bind(worktrees);
@@ -329,11 +317,15 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     expect(runtime.reservations.get(threadId)?.state).toBe("planImplement");
     await expect(service.saveVersion({ threadId, versionId: NodeCrypto.randomUUID(), baseVersionId: ready.id,
       baseRevision: 0, contentMd: "Blocked edit" })).rejects.toMatchObject({ code: "plan_busy" });
-    const actions = container.resolve(ProjectActionService);
+    const actions = composition.projectActions;
     const approval = actions.get({ threadId: target.id, actionId: "setup" })?.snapshot.approval;
     if (!approval) throw new Error("Expected setup approval");
     await environment.approveCommand({ threadId: target.id, ...approval });
+    const createTerminal = vi.spyOn(composition.terminals.host, "create");
     await actions.start({ threadId: target.id, actionId: "setup" });
+    const terminal = createTerminal.mock.calls[0]?.[0];
+    if (!terminal || !composition.terminalHost) throw new Error("Setup did not open its fake terminal");
+    composition.terminalHost.emitExit(terminal.sessionId, 7);
     await expect.poll(() => environment.getAutomaticSetup({ threadId: target.id }).attempt?.state).toBe("failed");
     await environment.continueAutomaticSetup({ threadId: target.id });
     await expect.poll(() => runtime.reservations.get(threadId)).toBeUndefined();
@@ -392,8 +384,8 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   it("Stop during Setup fails and compensates the empty target without creating or removing a branch", async () => {
     const { input, receipt, target, checkout, repo, branches, environment } = await waitingWorktree();
     await routeThreadStartupRpc("thread.startup.cancel", { startupId: input.requestId }, {
-      threadStartupService: container.resolve(ThreadStartupService),
-      threadStartupFetchDecisions: container.resolve(ThreadStartupFetchDecisions), workspaceEnvironmentService: environment, agentService: agent,
+      threadStartupService: composition.startups.service,
+      threadStartupFetchDecisions: composition.startups.fetchDecisions, workspaceEnvironmentService: environment, agentService: agent,
     });
     await expect.poll(() => runtime.reservations.get(threadId)).toBeUndefined();
     await expect(service.implement(input)).rejects.toMatchObject({ code: "startup_cancelled" });
@@ -408,7 +400,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   it("recovers a crash while waiting for Setup and removes the abandoned checkout", async () => {
     const { input, target, checkout, repo, branches } = await waitingWorktree();
     await observer.stop();
-    await container.resolve(ThreadStartupService).interruptNonterminalOnStartup();
+    await composition.startups.service.interruptNonterminalOnStartup();
     const restarted = new PlanService(writer, workers.progress, files, { ...runtime, reservations: new ThreadControlMutationReservationService() });
     await restarted.recoverInterrupted();
     await expect(restarted.implement(input)).rejects.toMatchObject({ code: "implement_interrupted" });
@@ -421,7 +413,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   it.each(["failed", "deleted"])("settles a waiting request when its startup is %s", async outcome => {
     const { input, target, checkout } = await waitingWorktree();
     if (outcome === "failed") {
-      await container.resolve(ThreadStartupService).fail(input.requestId, {
+      await composition.startups.service.fail(input.requestId, {
         code: "startup_failed", message: "Cannot continue", retryable: false,
       });
       await observer.stop();
@@ -438,10 +430,10 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
 
   it("preserves a worktree target that gained a message before cancellation", async () => {
     const { input, target, checkout, environment } = await waitingWorktree();
-    await container.resolve(MessageRepo).create(target.id, "user", "Keep this conversation", 1);
+    await composition.repositories.agents.messages.create(target.id, "user", "Keep this conversation", 1);
     await routeThreadStartupRpc("thread.startup.cancel", { startupId: input.requestId }, {
-      threadStartupService: container.resolve(ThreadStartupService),
-      threadStartupFetchDecisions: container.resolve(ThreadStartupFetchDecisions), workspaceEnvironmentService: environment, agentService: agent,
+      threadStartupService: composition.startups.service,
+      threadStartupFetchDecisions: composition.startups.fetchDecisions, workspaceEnvironmentService: environment, agentService: agent,
     });
     await observer.stop();
     await expect(service.implement(input)).rejects.toMatchObject({ code: "startup_cancelled" });
@@ -467,13 +459,13 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     const repo = NodePath.join(directory, NodeCrypto.randomUUID());
     NodeFS.mkdirSync(repo);
     if (initialized) git(repo, "init", "-b", "main");
-    const workspace = await container.resolve(WorkspaceRepo).create("No commit", repo, false);
+    const workspace = await composition.repositories.projects.workspaces.create("No commit", repo, false);
     database.prepare("UPDATE threads SET workspace_id = ? WHERE id = ?").run(workspace.id, threadId);
     const input: PlanImplement = { ...request(), target: "new-worktree" };
     await expect(service.implement(input)).rejects.toMatchObject({ code: "implement_failed" });
     expect(new PlanImplementStore(database).read(input.requestId)).toBeNull();
     expect(runtime.startups.get(input.requestId)).toBeNull();
-    expect(container.resolve(ThreadRepo).listByWorkspace(workspace.id).map(thread => thread.id)).toEqual([threadId]);
+    expect(composition.repositories.threads.threads.listByWorkspace(workspace.id).map(thread => thread.id)).toEqual([threadId]);
     expect(runtime.reservations.get(threadId)).toBeUndefined();
   });
 
@@ -494,8 +486,8 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
 
   it("arms an answer after the previous worker release and saves its plan without a missing-capture warning", async () => {
     database.prepare("DELETE FROM plans WHERE thread_id = ?").run(threadId);
-    await container.resolve(ThreadRepo).updatePlanPhase(threadId, null);
-    const planTurns = container.resolve(PlanTurnService);
+    await composition.repositories.threads.threads.updatePlanPhase(threadId, null);
+    const planTurns = composition.agents.plans;
     const warnings = vi.spyOn(logger, "warn");
     const releasing = deferred();
     const release = deferred();
@@ -572,9 +564,9 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
       .toEqual([{ target_thread_id: receipt.targetThreadId }]);
     expect(runtime.reservations.get(threadId)).toBeUndefined();
     await routeThreadStartupRpc("thread.startup.cancel", { startupId: input.requestId }, {
-      threadStartupService: container.resolve(ThreadStartupService),
-      threadStartupFetchDecisions: container.resolve(ThreadStartupFetchDecisions),
-      workspaceEnvironmentService: container.resolve(WorkspaceEnvironmentService), agentService: agent,
+      threadStartupService: composition.startups.service,
+      threadStartupFetchDecisions: composition.startups.fetchDecisions,
+      workspaceEnvironmentService: composition.projectEnvironment.environment, agentService: agent,
     });
     expect(runtime.startups.get(input.requestId)).toMatchObject({ state: "cancelled", cancellation: "requested" });
     expect(plans.getById(ready.id)?.status).toBe("accepted");
@@ -619,7 +611,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
 
   async function worktreeSource() {
     database.prepare("UPDATE threads SET mode = 'worktree', worktree_path = ? WHERE id = ?").run(directory, threadId);
-    const worktrees = container.resolve(GitWorktreeService);
+    const worktrees = composition.projects.git.worktrees;
     const listed = vi.spyOn(worktrees, "listWorktrees").mockResolvedValue([
       { path: directory, branch: "main", name: "fixture", managed: false },
     ]);
@@ -632,7 +624,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
       const listed = target === "new-worktree-thread" ? await worktreeSource() : undefined;
       const entered = deferred();
       const resume = deferred();
-      const snapshot = vi.spyOn(container.resolve(SnapshotService), "captureRef").mockImplementationOnce(async () => {
+      const snapshot = vi.spyOn(composition.projects.snapshots.snapshots, "captureRef").mockImplementationOnce(async () => {
         entered.resolve();
         await resume.promise;
         throw new Error("Fixture checkout has no Git snapshot");
@@ -660,7 +652,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
 
   it("admits in the source checkout with configured Setup skipped and no queued prompt", async () => {
     const listed = await worktreeSource();
-    const environment = container.resolve(WorkspaceEnvironmentService);
+    const environment = composition.projectEnvironment.environment;
     await environment.save({ workspaceId, sourceRevision: null,
       document: { version: "0.1.0", actions: [{ id: "setup", name: "Setup", command: { windows: "echo should-not-run", linux: "echo should-not-run" }, runOnStartup: true }] } });
     const setup = vi.spyOn(environment, "admitAutomaticTurn");
@@ -680,7 +672,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
 
   it("cancels during worktree preparation, compensates the empty target and releases the source", async () => {
     const listed = await worktreeSource();
-    const startups = container.resolve(ThreadStartupService);
+    const startups = composition.startups.service;
     const release = deferred();
     const reached = deferred();
     const advance = startups.advance.bind(startups);
@@ -699,8 +691,8 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     const targetId = startups.get(input.requestId)?.threadId;
     if (!targetId) throw new Error("Worktree startup must be bound before cancellation");
     await routeThreadStartupRpc("thread.startup.cancel", { startupId: input.requestId }, {
-      threadStartupService: startups, threadStartupFetchDecisions: container.resolve(ThreadStartupFetchDecisions),
-      workspaceEnvironmentService: container.resolve(WorkspaceEnvironmentService), agentService: agent,
+      threadStartupService: startups, threadStartupFetchDecisions: composition.startups.fetchDecisions,
+      workspaceEnvironmentService: composition.projectEnvironment.environment, agentService: agent,
     });
     release.resolve();
     await rejected;
@@ -736,13 +728,13 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   it.each(["empty", "visible", "internal"])("recovers a crash after creation, preserving a target with %s messages", async (messageKind) => {
     const input: PlanImplement = { ...request(), target: "new-thread" };
     await writer.execute(planImplementWriteOperations.prepare, { input, fingerprint: "crashed", planFilePath: files.path(threadId) });
-    const created = await container.resolve(ThreadCreationCoordinator).createInitialTurn({ workspaceId,
+    const created = await composition.turnServices.creation.createInitialTurn({ workspaceId,
       startupId: input.requestId, content: "Implement plan v1", mode: "direct", provider: "codex" });
     if (messageKind !== "empty") {
-      await container.resolve(MessageRepo).create(created.thread.id, "user", "Keep my message", 0,
+      await composition.repositories.agents.messages.create(created.thread.id, "user", "Keep my message", 0,
         undefined, undefined, undefined, undefined, messageKind === "internal");
     }
-    await container.resolve(ThreadStartupService).interruptNonterminalOnStartup();
+    await composition.startups.service.interruptNonterminalOnStartup();
     await service.recoverInterrupted();
     expect(new PlanImplementStore(database).read(input.requestId)).toMatchObject({ status: "failed", failureCode: "interrupted" });
     if (messageKind !== "empty") {
@@ -950,7 +942,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   });
 
   it.each(["questions", "planning", "ready", "no_plan", null] as const)("rolls back phase %s, Accepted and the user message when admission fails", async (phase) => {
-    await container.resolve(ThreadRepo).updatePlanPhase(threadId, phase);
+    await composition.repositories.threads.threads.updatePlanPhase(threadId, phase);
     database.run("CREATE TRIGGER fail_admission BEFORE INSERT ON canonical_agent_turns BEGIN SELECT RAISE(ABORT, 'injected admission failure'); END");
     await expect(service.implement(request())).rejects.toMatchObject({ code: "implement_failed" });
     assertUnaccepted();
@@ -959,7 +951,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   });
 
   it.each(["questions", "planning", "no_plan", null] as const)("clears phase %s with Implement admission", async (phase) => {
-    await container.resolve(ThreadRepo).updatePlanPhase(threadId, phase);
+    await composition.repositories.threads.threads.updatePlanPhase(threadId, phase);
     await service.implement(request());
     expect(runtime.threads.findById(threadId)?.plan_phase).toBeNull();
     expect(plans.getById(ready.id)?.status).toBe("accepted");
@@ -1022,11 +1014,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     const input = request();
     void service.implement(input);
     await paused.entered;
-    await container.resolve(SnapshotRefPins).drain();
-    await workers.close();
-    await writer.close();
-    container.resolve<Database>("Database").close(true);
-    container.reset();
+    await closeAgentTestComposition(composition);
     await openServiceSet();
     service = new PlanService(writer, workers.progress, files, runtime);
     await service.recoverInterrupted();

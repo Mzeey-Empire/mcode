@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { Data, Effect, Result } from "effect";
@@ -31,14 +30,12 @@ export function pairingWriteEffect<Input, Output>(writer: Pick<ApplicationDataba
 }
 
 /** Read-only queries and committed mutations for ExternalThreadControlPairingService. */
-@injectable()
 export class ExternalThreadControlPairingService {
   private readonly reader: ExternalThreadControlPairingStore;
 
   constructor(
-    @inject("Database") db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
-    @inject("EffectRunner", { isOptional: true })
+    db: Database,
+    private readonly writer: ApplicationDatabaseWriter,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.reader = new ExternalThreadControlPairingStore(db);

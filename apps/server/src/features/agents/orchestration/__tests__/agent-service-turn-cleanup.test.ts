@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import { startupEnvironmentFixture } from "../../../projects/environment/testing/startup-environment-fixture.js";

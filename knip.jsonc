@@ -17,8 +17,6 @@
         // Existing dependency or hoisted import; audit ownership before removal.
         "opensrc",
         // Existing dependency or hoisted import; audit ownership before removal.
-        "reflect-metadata",
-        // Existing dependency or hoisted import; audit ownership before removal.
         "ws"
       ]
     },

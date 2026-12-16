@@ -1,5 +1,3 @@
-import "reflect-metadata";
-import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -7,38 +5,22 @@ import * as NodePath from "node:path";
 import * as NodeEvents from "node:events";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { container } from "tsyringe";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
-import { setupContainer } from "../../../../application/composition/container.js";
-import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
-import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { AttachmentService } from "../../../attachments/storage/attachment-service.js";
-import { HandoffStorage } from "../../../handoff/persistence/handoff-storage.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
-import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { TurnRuntimeController } from "../../orchestration/turn-runtime-controller.js";
+import { closeAgentTestComposition, createAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
 import { AgentResources } from "../agent-resources.js";
 
 const runner = { run: runBoundary, start: startBoundary };
 let directory: string | undefined;
 let database: Database | undefined;
+let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
 
 afterEach(async () => {
   if (database) {
-    await container.resolve(SnapshotRefPins).drain();
-    await container.resolve(WorkerOwnedTurnRuntime).close();
-    await container.resolve(MemoryPressureService).dispose();
-    await container.resolve(PersistenceScope).close();
-    await container.resolve(ApplicationDatabaseWriter).close();
-    database.close(true);
+    await closeAgentTestComposition(composition);
     database = undefined;
-    container.reset();
   }
   if (directory) NodeFS.rmSync(directory, { recursive: true, force: true });
   directory = undefined;
@@ -47,17 +29,12 @@ afterEach(async () => {
 });
 
 async function fixture(resources: typeof AgentResources.Service) {
-  container.reset();
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-admission-"));
   directory = root;
   vi.stubEnv("MCODE_DB_PATH", NodePath.join(root, "app.sqlite"));
-  await setupContainer(root, {
-    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-    hostname: "127.0.0.1", port: 0,
-  }, { agentResources: resources, effectRunner: runner });
-  database = container.resolve<Database>("Database");
-  await container.resolve(WorkerOwnedTurnRuntime).whenReady();
-  container.registerInstance(HandoffStorage, HandoffStorage.forTesting({ mcodeDirFn: () => root }));
+  composition = await createAgentTestComposition(root, { agentResources: resources, effectRunner: runner });
+  database = composition.db;
+  await composition.agents.workers.whenReady();
   const sends: string[] = [];
   const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
@@ -65,12 +42,12 @@ async function fixture(resources: typeof AgentResources.Service) {
     sendTurn: async () => { sends.push("sent"); }, stopSession: async () => {},
     shutdown: () => {}, listModels: async () => [],
   });
-  container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
+  Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture({
     resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
   }));
-  const workspace = await container.resolve(WorkspaceRepo).create("Admission", root);
-  const thread = await container.resolve(ThreadRepo).create(workspace.id, "Admission", "direct", "main", true, "codex");
-  return { thread, sends, attachments: container.resolve(AttachmentService), controller: container.resolve(TurnRuntimeController) };
+  const workspace = await composition.repositories.projects.workspaces.create("Admission", root);
+  const thread = await composition.repositories.threads.threads.create(workspace.id, "Admission", "direct", "main", true, "codex");
+  return { thread, sends, attachments: composition.attachments, controller: composition.runtime };
 }
 
 function withResources(test: (resources: typeof AgentResources.Service, scope: Scope.Closeable) => Effect.Effect<void>) {

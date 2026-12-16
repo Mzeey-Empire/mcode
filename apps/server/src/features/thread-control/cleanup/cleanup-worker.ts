@@ -5,7 +5,6 @@
  * Retry counters persist across app restarts so exhausted work stays blocked.
  */
 
-import { injectable, inject } from "tsyringe";
 import { Cause, Data, Effect, Exit, Fiber, Result, type Scope } from "effect";
 import { logger } from "@mcode/shared";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
@@ -85,7 +84,6 @@ async function runCleanupEffect<A>(operation: Effect.Effect<A, CleanupWorkerErro
  * Must be started via start() after DI is fully resolved.
  * Call shutdown() during graceful shutdown to await an active poll.
  */
-@injectable()
 export class CleanupWorker {
   private stopPolling: (() => void) | null = null;
   private stopping: Promise<void> | null = null;
@@ -98,26 +96,23 @@ export class CleanupWorker {
   private readonly uncertainJobIds = new Set<string>();
 
   constructor(
-    @inject(CleanupJobRepo) private readonly cleanupJobRepo: CleanupJobRepo,
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject("ClaudeProvider") private readonly claudeProvider: Pick<NativeClaudeProviderBoundary, "waitForSessionExit">,
-    @inject(GitWorktreeService) private readonly gitWorktrees: Pick<GitWorktreeService, "removeWorktree">,
-    @inject(SandboxWorktreeCleanupPolicy) private readonly cleanupPolicy: Pick<SandboxWorktreeCleanupPolicy, "resolveSandboxPath" | "isSameSandboxPath" | "decide">,
-    @inject(RepositoryGitMutationLock) private readonly repositoryMutationLock: RepositoryGitMutationLock,
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject(AttachmentService) private readonly attachmentService: Pick<AttachmentService, "removeForThread">,
-    @inject(HandoffStorage) private readonly handoffStorage: Pick<HandoffStorage, "deleteThreadFiles">,
-    @inject(ThreadDeletionTeardownService)
+    private readonly cleanupJobRepo: CleanupJobRepo,
+    private readonly threadRepo: ThreadRepo,
+    private readonly claudeProvider: Pick<NativeClaudeProviderBoundary, "waitForSessionExit">,
+    private readonly gitWorktrees: Pick<GitWorktreeService, "removeWorktree">,
+    private readonly cleanupPolicy: Pick<SandboxWorktreeCleanupPolicy, "resolveSandboxPath" | "isSameSandboxPath" | "decide">,
+    private readonly repositoryMutationLock: RepositoryGitMutationLock,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly attachmentService: Pick<AttachmentService, "removeForThread">,
+    private readonly handoffStorage: Pick<HandoffStorage, "deleteThreadFiles">,
     private readonly threadDeletionTeardownService: Pick<ThreadDeletionTeardownService, "teardownThread" | "deletePersistentData">,
-    @inject(CleanupActionRunner) private readonly cleanupActions: Pick<CleanupActionRunner, "run"> & Partial<Pick<CleanupActionRunner, "runEffect">>,
-    @inject(ThreadService) private readonly delegatedChildren: Pick<ThreadService, "deleteDelegatedChildren">,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(ThreadControlMutationReservationService, { isOptional: true })
+    private readonly cleanupActions: Pick<CleanupActionRunner, "run"> & Partial<Pick<CleanupActionRunner, "runEffect">>,
+    private readonly delegatedChildren: Pick<ThreadService, "deleteDelegatedChildren">,
+    private readonly hostRuntime: HostRuntime,
     mutationReservations?: ThreadControlMutationReservationService,
     // Tests that pin a Windows host have no real process handles to wait for.
-    @inject("CleanupHandleReleaseDelayMs", { isOptional: true })
     private readonly handleReleaseDelayMs = HANDLE_RELEASE_DELAY_MS,
-    @inject(NoProjectWorkspaceSweep) private readonly noProjectSweep?: NoProjectWorkspaceSweep,
+    private readonly noProjectSweep?: NoProjectWorkspaceSweep,
   ) {
     this.mutationReservations = mutationReservations
       ?? new ThreadControlMutationReservationService();

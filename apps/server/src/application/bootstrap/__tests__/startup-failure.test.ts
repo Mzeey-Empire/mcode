@@ -1,17 +1,15 @@
-import "reflect-metadata";
+import { acquireServerDatabase } from "../server-services.js";
+import { leaseWriterWorker } from "../../../runtime/persistence/sqlite/testing/reusable-writer-worker.js";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { container } from "tsyringe";
 import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import { STARTUP_DISK_FULL_EXIT_CODE, StartupFailureFileSchema } from "@mcode/contracts/startup-failure";
 import { logger } from "@mcode/shared";
 import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
 import { createLaunchTelemetry } from "../../../runtime/diagnostics/launch-telemetry.js";
 import { serverDiagnosticsLayer, ServerDiagnosticsEffects } from "../../../runtime/diagnostics/server-diagnostics.js";
-import { setupContainer } from "../../composition/container.js";
-import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { DatabaseStartupRefusal } from "../../../runtime/persistence/sqlite/startup-refusal.js";
 import { runStartupOrExit, startupFailurePath } from "../startup-failure.js";
 
@@ -39,15 +37,12 @@ describe("runStartupOrExit", () => {
   const previousDatabasePath = process.env.MCODE_DB_PATH;
 
   beforeEach(() => {
-    container.reset();
     dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-startup-failure-"));
     databasePath = NodePath.join(dataDir, "mcode.db");
     process.env.MCODE_DB_PATH = databasePath;
   });
 
   afterEach(async () => {
-    if (container.isRegistered(ApplicationDatabaseWriter)) await container.resolve(ApplicationDatabaseWriter).close();
-    container.reset();
     if (previousDatabasePath === undefined) delete process.env.MCODE_DB_PATH;
     else process.env.MCODE_DB_PATH = previousDatabasePath;
     NodeFS.rmSync(dataDir, { recursive: true, force: true });
@@ -56,10 +51,7 @@ describe("runStartupOrExit", () => {
   it("records the refusal for a damaged database and exits 78", async () => {
     NodeFS.writeFileSync(databasePath, "this is not a sqlite database".repeat(100));
 
-    const outcome = await runStartupOrExit(() => setupContainer(dataDir, {
-      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-      hostname: "127.0.0.1", port: 0,
-    }), { dataDir, startupId: STARTUP_ID, exit: fakeExit }).catch(
+    const outcome = await runStartupOrExit(() => acquireServerDatabase(leaseWriterWorker), { dataDir, startupId: STARTUP_ID, exit: fakeExit }).catch(
       (error: unknown) => error,
     );
 

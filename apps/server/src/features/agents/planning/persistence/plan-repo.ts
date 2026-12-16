@@ -1,18 +1,16 @@
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { PlanStore } from "./plan-store.js";
 import { planWriteOperations } from "./plan-write-operations.js";
 
 /** Read-only queries and committed mutations for PlanRepo. */
-@injectable()
 export class PlanRepo {
   private readonly reader: PlanStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new PlanStore(db);
   }
 

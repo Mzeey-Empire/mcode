@@ -450,7 +450,6 @@ describe("installed event-loop lag watch", () => {
     "10000000-0000-4000-8000-000000000001",
     "thread:codex-child:10000000-0000-4000-8000-000000000001",
   ])("attributes real Provider event application for %s with optional tracing off", async (threadId) => {
-    await import("reflect-metadata");
     const originalTrace = process.env.MCODE_SERVER_WORK_TRACE;
     process.env.MCODE_SERVER_WORK_TRACE = "0";
     try {
@@ -490,7 +489,6 @@ describe("installed event-loop lag watch", () => {
   it.each(["provider-callback", "publication"] as const)("records real %s work with optional tracing off", async (operation) => {
     const originalTrace = process.env.MCODE_SERVER_WORK_TRACE;
     process.env.MCODE_SERVER_WORK_TRACE = "0";
-    await import("reflect-metadata");
     const { EventEmitter } = await import("node:events");
     const { ProviderEventIngress } = await import("../../../features/providers/composition/provider-event-ingress.js");
     const { ProviderResources } = await import("../../../features/providers/composition/provider-resources.js");

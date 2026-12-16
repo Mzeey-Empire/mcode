@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { newHandoffUlid, validateBranchName } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
@@ -16,7 +15,6 @@ import { targetInputCharacterCap, loadHandoffMessages, planSwitchHandoff } from 
 import { ToolCallRecordRepo } from "../../agents/tools/persistence/tool-call-record-repo.js";
 import { GitWorktreeService } from "../git/git-worktree-service.js";
 import type { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
-import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 
 /** Inputs that establish a child thread and its provider-only handoff. */
 export interface CreateBranchedThreadInput {
@@ -71,17 +69,16 @@ type InheritedThreadSettings = {
 };
 
 /** Owns branch validation, workspace creation, lineage persistence, and handoff setup. */
-@injectable()
 export class ThreadBranchingService {
   constructor(
-    @inject(ThreadRepo) private readonly threads: ThreadRepo,
-    @inject(MessageRepo) private readonly messages: MessageRepo,
-    @inject(ThreadService) private readonly threadService: ThreadService,
-    @inject(GitWorktreeService) private readonly worktrees: GitWorktreeService,
-    @inject(HandoffStorage) private readonly handoffs: HandoffStorage,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
-    @inject(NativeProviderRegistry.key) private readonly providers: {
+    private readonly threads: ThreadRepo,
+    private readonly messages: MessageRepo,
+    private readonly threadService: ThreadService,
+    private readonly worktrees: GitWorktreeService,
+    private readonly handoffs: HandoffStorage,
+    private readonly hostRuntime: HostRuntime,
+    private readonly toolCalls: ToolCallRecordRepo,
+    private readonly providers: {
       resolve(id: ProviderId): Pick<NativeAgentProvider, "id" | "maxInputCharactersPerTurn">;
     },
   ) {}

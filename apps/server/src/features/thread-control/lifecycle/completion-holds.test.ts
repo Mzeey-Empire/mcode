@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "../../agents/orchestration/__tests__/native-provider-fixture.js";
 import { Effect } from "effect";
 import * as NodeEvents from "node:events";

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import { Context, Effect, Exit, Layer, Result, Scope } from "effect";
 import { afterEach, expect, it, vi } from "vitest";

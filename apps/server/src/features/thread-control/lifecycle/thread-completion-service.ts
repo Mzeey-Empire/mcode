@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect, Exit, Scope } from "effect";
 import { logger } from "@mcode/shared";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
@@ -25,7 +24,6 @@ function completionFailureMessage(result: PromiseRejectedResult): string {
 }
 
 /** Owns durable user completion and reopen transitions for one thread. */
-@injectable()
 export class ThreadCompletionService {
   private retentionRecalculation: Promise<void> = Promise.resolve();
   private autoCompletionGuard: ((threadId: string) => boolean) | null = null;
@@ -44,21 +42,17 @@ export class ThreadCompletionService {
   private retentionRecalculationGeneration = 0;
 
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(AgentService) private readonly agentService: {
+    private readonly threadRepo: ThreadRepo,
+    private readonly agentService: {
       runtimeAccess(): Pick<ReturnType<AgentService["runtimeAccess"]>, "activeThreadIds">;
     },
-    @inject(ApprovalService) private readonly permissions: Pick<ApprovalService, "listPendingApprovals">,
-    @inject(ThreadTeardownService) private readonly teardownService: Pick<ThreadTeardownService, "teardownThread">,
-    @inject(ThreadControlMutationReservationService)
+    private readonly permissions: Pick<ApprovalService, "listPendingApprovals">,
+    private readonly teardownService: Pick<ThreadTeardownService, "teardownThread">,
     private readonly mutationReservations: ThreadControlMutationReservationService,
-    @inject(SettingsService) private readonly settingsService: Pick<SettingsService, "get" | "on">,
-    @inject("ThreadCompletionClock", { isOptional: true })
+    private readonly settingsService: Pick<SettingsService, "get" | "on">,
     private readonly clock: (() => Date) | undefined,
-    @inject(CleanupJobRepo)
     private readonly cleanupJobRepo: CleanupJobRepo,
-    @inject(CompletionHolds) private readonly completionHolds: CompletionHolds = new CompletionHolds(),
-    @inject("EffectRunner", { isOptional: true })
+    private readonly completionHolds: CompletionHolds = new CompletionHolds(),
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.effectRunner.start(Effect.gen({ self: this }, function* () {

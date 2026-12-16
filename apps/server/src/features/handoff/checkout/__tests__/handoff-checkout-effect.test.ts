@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect, Exit, Fiber } from "effect";
 import { runBoundary } from "@mcode/shared/effect";

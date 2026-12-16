@@ -1,20 +1,18 @@
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThreadControlApprovalStore } from "./thread-control-approval-store.js";
 import { threadControlApprovalWriteOperations } from "./thread-control-approval-write-operations.js";
 export type { PendingDelegatedTaskApproval } from "./thread-control-approval-store.js";
 export type { PendingThreadCreateApproval, PendingThreadSendApproval, PendingThreadStopApproval, MalformedThreadCreateApproval, PendingThreadControlApproval, RecoverableThreadCreateApproval, ThreadControlApprovalOperation } from "./thread-control-approval-store.js";
 
 /** Read-only queries and committed mutations for ThreadControlApprovalRepo. */
-@injectable()
 export class ThreadControlApprovalRepo {
   private readonly reader: ThreadControlApprovalStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new ThreadControlApprovalStore(db);
   }
 

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeCrypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createThreadPersistenceTestRuntime } from "../testing/thread-persistence-test-runtime.js";

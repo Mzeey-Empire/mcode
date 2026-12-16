@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gc } from "bun";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";

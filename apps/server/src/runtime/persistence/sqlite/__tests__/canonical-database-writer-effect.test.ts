@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Effect, Exit, Fiber, Layer, ManagedRuntime, Result } from "effect";
 import { makeBoundaryRunner, runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";

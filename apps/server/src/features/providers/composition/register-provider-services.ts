@@ -1,6 +1,10 @@
-import { Lifecycle, instanceCachingFactory, type DependencyContainer } from "tsyringe";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import type { HostRuntime } from "@mcode/shared/node/host-runtime";
+import type { EnvService } from "../../../runtime/environment/env-service.js";
+import type { JobObject } from "../../../runtime/process/containment/job-object.js";
+import type { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import type { createProviderRepositories } from "./register-provider-repositories.js";
 
-import { ConfigService } from "../configuration/config-service.js";
 import {
   CodexCatalogClientFactory,
   CodexCatalogService,
@@ -21,87 +25,36 @@ import { ProviderRateLimitStore } from "../status/provider-rate-limit-store.js";
 import { ProviderStatusService } from "../status/provider-status-service.js";
 import { NpmReleaseFeed } from "../status/npm-release-feed.js";
 import { CliUpdateRunner } from "../status/cli-update-runner.js";
-import { ProviderResources } from "./provider-resources.js";
+import type { ProviderResources, NativeProviderRegistry } from "./provider-resources.js";
+import type { SettingsService } from "../../settings/settings-service.js";
 
-/** Register provider configuration before catalog and terminal services. */
-export function registerProviderConfiguration(container: DependencyContainer, resources: typeof ProviderResources.Service = ProviderResources.make()): void {
-  container.registerInstance(ConfigService, resources.configuration);
+/** Construct catalogs on the existing provider owner without container lookup. */
+export function createProviderCatalogServices(deps: {
+  settings: SettingsService; envService: EnvService; jobObject: JobObject; runtime: HostRuntime;
+  resources: typeof ProviderResources.Service; runner: BoundaryRunner<never>;
+  repositories: ReturnType<typeof createProviderRepositories>;
+}) {
+  const clientFactory = new CodexCatalogClientFactory();
+  const customPrompts = new CodexCustomPromptService(deps.envService, deps.resources, deps.runner);
+  const codex = new CodexCatalogService(deps.settings, deps.jobObject, deps.envService, clientFactory, customPrompts, deps.runtime, deps.resources, deps.runner);
+  const devinProbe = new DevinSkillsProbe(deps.resources, deps.runner);
+  const devin = new DevinCatalogService(deps.settings, defaultResolver, deps.envService, devinProbe);
+  const catalog = new ProviderCatalogService(deps.repositories.snapshots, deps.resources, deps.runner);
+  return { codex, devin, catalog };
 }
 
-/** Register provider catalog services in application order. */
-export function registerProviderCatalogServices(container: DependencyContainer, resources: typeof ProviderResources.Service = ProviderResources.make()): void {
-  container.registerInstance(ProviderResources.key, resources);
-  container.register(
-    CodexCatalogClientFactory,
-    { useClass: CodexCatalogClientFactory },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    CodexCustomPromptService,
-    { useClass: CodexCustomPromptService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    CodexCatalogService,
-    { useClass: CodexCatalogService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    DevinSkillsProbe,
-    { useClass: DevinSkillsProbe },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    DevinCatalogService,
-    { useClass: DevinCatalogService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    ProviderCatalogService,
-    { useClass: ProviderCatalogService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-}
-
-/** Register provider availability and model cache services after provider adapters. */
-export function registerProviderRuntimeServices(container: DependencyContainer, resources: typeof ProviderResources.Service = ProviderResources.make()): void {
-  container.registerInstance(ProviderResources.key, resources);
-  container.register("CliResolver", { useValue: defaultResolver });
-  container.register(
-    ProviderAvailabilityService,
-    { useClass: ProviderAvailabilityService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    ProviderUsageWarmupService,
-    { useClass: ProviderUsageWarmupService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(ProviderRateLimitStore, {
-    useFactory: instanceCachingFactory((c) => new ProviderRateLimitStore(
-      Date.now, resources, c.isRegistered("EffectRunner") ? c.resolve("EffectRunner") : undefined,
-    )),
-  });
-  container.register(NpmReleaseFeed, {
-    // Standalone feature containers retain the feed's direct-constructor runner seam.
-    useFactory: instanceCachingFactory((c) => new NpmReleaseFeed(
-      fetch, Date.now, resources, c.isRegistered("EffectRunner") ? c.resolve("EffectRunner") : undefined,
-    )),
-  });
-  container.register(CliUpdateRunner, {
-    useFactory: instanceCachingFactory((c) => new CliUpdateRunner(
-      undefined, resources, c.isRegistered("EffectRunner") ? c.resolve("EffectRunner") : undefined,
-    )),
-  });
-  container.register(
-    ProviderStatusService,
-    { useClass: ProviderStatusService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  // ModelCacheService depends on the registry alias and must remain after it.
-  container.register(
-    ModelCacheService,
-    { useClass: ModelCacheService },
-    { lifecycle: Lifecycle.Singleton },
-  );
+/** Construct runtime services with the same native registry and provider lifetime. */
+export function createProviderRuntimeServices(deps: {
+  settings: SettingsService; registry: typeof NativeProviderRegistry.Service;
+  resources: typeof ProviderResources.Service; runner: BoundaryRunner<never>;
+  repositories: ReturnType<typeof createProviderRepositories>; persistence?: PersistenceScope;
+}) {
+  const availability = new ProviderAvailabilityService(deps.settings, deps.registry, defaultResolver, deps.resources, deps.runner);
+  const warmup = new ProviderUsageWarmupService(deps.settings, deps.registry, deps.resources, deps.runner);
+  const rateLimits = new ProviderRateLimitStore(Date.now, deps.resources, deps.runner);
+  const releases = new NpmReleaseFeed(fetch, Date.now, deps.resources, deps.runner);
+  const updates = new CliUpdateRunner(undefined, deps.resources, deps.runner);
+  const models = new ModelCacheService(deps.repositories.models, deps.registry, deps.repositories.sightings, deps.runner, deps.persistence);
+  const status = new ProviderStatusService(deps.settings, deps.registry, rateLimits, deps.repositories.sightings, models, releases, updates, deps.resources, deps.runner, deps.persistence);
+  return { availability, warmup, rateLimits, models, status };
 }

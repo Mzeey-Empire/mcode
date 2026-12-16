@@ -7,7 +7,6 @@
 
 import * as NodeCrypto from "node:crypto";
 import { Cause, Effect, Exit, Fiber, Result } from "effect";
-import { injectable, inject, delay } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentResources } from "../composition/agent-resources.js";
@@ -30,8 +29,8 @@ import type { WorkspaceEnvironmentAutomaticSetupDispatch } from "../../projects/
 import { MemoryPressureService, type MemoryPressureSnapshot } from "../../../runtime/memory/memory-pressure-service.js";
 import { broadcast } from "../../../application/transport/push.js";
 import { publishTurnPersisted } from "../execution/turn-persisted-publication.js";
-import { ThreadControlMutationReservationService } from "../../thread-control/index.js";
-import { McodeSessionAuthority } from "../../mcode-mcp/index.js";
+import type { ThreadControlMutationReservationService } from "../../thread-control/index.js";
+import type { McodeSessionAuthority } from "../../mcode-mcp/index.js";
 import { ScopedPreGrantService } from "../permissions/scoped-pre-grant.js";
 import { TurnRuntimeRegistry } from "../turns/turn-runtime.js";
 import type { TurnOutcome } from "../turns/turn-outcome.js";
@@ -51,8 +50,8 @@ import { observedProviderRetries, persistTurnFailure, providerFailureTerminal, t
 import { TurnEventPipeline, type TurnLifecycleControl } from "../turns/turn-event-pipeline.js";
 import { TurnDiffService } from "../turns/turn-diff-service.js";
 import { ProviderSwitchService } from "../turns/provider-switch-service.js";
-import { TURN_FEATURE_EFFECTS, TurnFeatureEffects } from "../turns/turn-feature-effects.js";
-import { TURN_RUNTIME_PERSISTENCE, type TurnRuntimePersistence } from "../turns/turn-runtime-persistence.js";
+import { TurnFeatureEffects } from "../turns/turn-feature-effects.js";
+import type { TurnRuntimePersistence } from "../turns/turn-runtime-persistence.js";
 import {
   ThreadCreationCoordinator,
   type CreateAndSendCommand,
@@ -62,7 +61,6 @@ import {
 import {
   TurnAdmissionDispatchCoordinator,
   isUserSentTurn,
-  TURN_ADMISSION_DISPATCH_COORDINATOR,
   type CommandEffectReceipt,
   type PreparedTurnDispatch,
   type RuntimeReleaseCause,
@@ -126,7 +124,6 @@ export type { SendMessageCommand } from "../turns/turn-admission-dispatch-coordi
 export type { CreateAndSendCommand } from "../turns/thread-creation-coordinator.js";
 
 /** Orchestrates agent sessions, message sending, and event forwarding. */
-@injectable()
 export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeEventControl {
   private startupFixGuard?: (threadId: string, reserve: () => TurnRuntimeLease) => Promise<TurnRuntimeLease>;
 
@@ -179,50 +176,29 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   /** Bind the application-owned evidence ledger before work admission. */
   bindFileEvidence(ledger: TurnFileEvidenceLedger): void { this.fileEvidence = ledger; }
   constructor(
-    @inject(SessionOccupancyRegistry) private readonly occupancy: SessionOccupancyRegistry,
-    @inject(TURN_RUNTIME_PERSISTENCE)
+    private readonly occupancy: SessionOccupancyRegistry,
     private readonly runtimePersistence: TurnRuntimePersistence,
-    @inject("TurnFileTracker")
     private readonly turnFileTracker: TurnFileTracker,
-    @inject(TURN_ADMISSION_DISPATCH_COORDINATOR)
     private readonly turnAdmissions: TurnAdmissionDispatchCoordinator,
-    @inject(ThreadCreationCoordinator)
     private readonly threadCreation: ThreadCreationCoordinator,
-    @inject(NativeProviderRegistry.key)
     private readonly nativeProviders: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
-    @inject(MemoryPressureService)
     private readonly memoryPressureService: MemoryPressureService,
-    @inject(ScopedPreGrantService)
     private readonly scopedPreGrant: ScopedPreGrantService,
-    @inject(delay(() => McodeSessionAuthority))
-    private readonly threadControlMcp: McodeSessionAuthority | undefined,
-    @inject(delay(() => ThreadControlMutationReservationService))
-    private readonly mutationReservations: ThreadControlMutationReservationService,
-    @inject(ProviderEventIngress)
+    private readonly threadControlMcp: Pick<McodeSessionAuthority, "activate" | "revoke"> | undefined,
+    private readonly mutationReservations: Pick<ThreadControlMutationReservationService, "get" | "reserve" | "owns" | "release" | "runIfOwned" | "transition">,
     private readonly providerEventIngress: ProviderEventIngress,
-    @inject(TURN_FEATURE_EFFECTS)
     private readonly featureEffects: TurnFeatureEffects,
-    @inject(AgentRuntimeCommandPort)
     runtimeCommands: AgentRuntimeCommandPort,
-    @inject(AgentEventPublicationRuntimePort)
     publicationRuntime: AgentEventPublicationRuntimePort,
-    @inject(AgentEventPublicationRegistry)
     private readonly eventPublication: AgentEventPublicationRegistry,
-    @inject(TurnDiffService) turnDiffs: TurnDiffService,
-    @inject(TurnSteerRuntimePort) steering: TurnSteerRuntimePort,
-    @inject(ProviderSwitchService) providerSwitch: ProviderSwitchService,
-    @inject("WorkerOwnedTurnRuntime", { isOptional: true })
+    turnDiffs: TurnDiffService,
+    steering: TurnSteerRuntimePort,
+    providerSwitch: ProviderSwitchService,
     private readonly workerRuntime?: WorkerOwnedTurnRuntime,
-    @inject("ExecutionFileEvidenceCoordinator", { isOptional: true })
     private readonly workerFiles?: ExecutionFileEvidenceCoordinator,
-    @inject("WorkerTurnSnapshotService", { isOptional: true })
     private readonly snapshots?: SnapshotService,
-    // A class token is always constructible, so `isOptional` only takes effect on a string alias.
-    @inject("TurnRuntimeSnapshotRefPins", { isOptional: true })
     private readonly pins?: SnapshotRefPins,
-    @inject(AgentResources.key, { isOptional: true })
     private readonly resources: typeof AgentResources.Service = AgentResources.make(),
-    @inject("EffectRunner", { isOptional: true })
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.turnEventPipeline = new TurnEventPipeline(this, {

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Effect } from "effect";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

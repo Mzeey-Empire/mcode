@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeNet from "node:net";
 import { describe, expect, it } from "vitest";
 import { GitRepositoryService, OriginFetchError } from "../git-repository-service.js";

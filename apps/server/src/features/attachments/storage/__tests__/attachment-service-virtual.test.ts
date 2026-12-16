@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

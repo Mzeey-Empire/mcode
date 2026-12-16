@@ -1,7 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
-import { inject, injectable } from "tsyringe";
 import { Effect, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
@@ -27,7 +26,6 @@ import { verifyPullRequestPick, type PullRequestPickPorts, type VerifiedPullRequ
 import { ThreadStartupConflictError, ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 import { DatabaseWriteOutcomeUnknown } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import {
-  TURN_ADMISSION_DISPATCH_COORDINATOR,
   type SendMessageCommand,
   TurnAdmissionDispatchCoordinator,
 } from "./turn-admission-dispatch-coordinator.js";
@@ -138,17 +136,16 @@ function initialBranch(command: CreateAndSendCommand): string {
 }
 
 /** Owns persistence and worktree provisioning for a thread before first-turn admission. */
-@injectable()
 export class ThreadCreationCoordinator {
   private readonly inFlightStartups = new Map<string, { fingerprint: string; result: Promise<CreatedInitialTurn> }>();
 
   constructor(
-    @inject(ThreadRepo) private readonly threads: ThreadRepo,
+    private readonly threads: ThreadRepo,
     private readonly threadService: () => ThreadService,
-    @inject(TURN_ADMISSION_DISPATCH_COORDINATOR) private readonly admissions: Pick<TurnAdmissionDispatchCoordinator, "admitInitialAutomaticTurn" | "createAttachedExistingWorktreeThread">,
+    private readonly admissions: Pick<TurnAdmissionDispatchCoordinator, "admitInitialAutomaticTurn" | "createAttachedExistingWorktreeThread">,
     private readonly gitRepository: Pick<GitRepositoryService, "fetchPullRequestHead" | "fetchOriginTrackingBranch" | "resolveOriginRepository">,
-    @inject(WorkspaceRepo) private readonly workspaces: Pick<WorkspaceRepo, "findById">,
-    @inject(ThreadStartupFetchDecisions) private readonly fetchDecisions: ThreadStartupFetchDecisions,
+    private readonly workspaces: Pick<WorkspaceRepo, "findById">,
+    private readonly fetchDecisions: ThreadStartupFetchDecisions,
     private readonly branching?: () => ThreadBranchingService | undefined,
     private readonly plans: () => PlanTurnService | undefined = () => undefined,
     private readonly startups: () => ThreadStartupService | undefined = () => undefined,
