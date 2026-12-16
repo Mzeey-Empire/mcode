@@ -31,13 +31,14 @@ import { TurnAdmissionDispatchCoordinator, type TurnRuntimeAdmissionAuthority } 
 let directory: string;
 let settings: SettingsService;
 
-beforeEach(() => {
+beforeEach(async () => {
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-admission-cwd-"));
   vi.stubEnv("MCODE_DATA_DIR", directory);
   settings = new SettingsService();
+  await settings.load();
 });
 afterEach(async () => {
-  settings.dispose();
+  await settings.dispose();
   await closeAgentStorageTestDatabases();
   vi.unstubAllEnvs();
   NodeFS.rmSync(directory, { recursive: true, force: true });
