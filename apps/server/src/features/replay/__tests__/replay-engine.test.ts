@@ -222,6 +222,14 @@ describe("server replay engine", () => {
     } finally {
       runtime.dispose();
     }
+    const { engine, roster } = await harness(() => {}, undefined, recording);
+    const parent = engine.threadId("synthetic", "parent");
+    await engine.command("synthetic", { type: "seek", offsetMs: 150 });
+    expect(roster.loadRoster({ owningParentThreadId: parent }).entries.map((entry) => entry.status)).toEqual(["finished"]);
+    expect(roster.loadLiveStatuses(parent)).toEqual([]);
+    await engine.command("synthetic", { type: "seek", offsetMs: 250 });
+    expect(roster.loadRoster({ owningParentThreadId: parent }).entries.map((entry) => entry.status)).toEqual(["running", "finished"]);
+    expect(roster.loadLiveStatuses(parent)).toEqual(["running"]);
   });
 
   it("publishes accepted then saved with contiguous independent thread positions", async () => {

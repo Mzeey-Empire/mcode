@@ -26,6 +26,7 @@ import type { DelegatedTaskService } from "../../thread-control/delegation/deleg
 import type { ThreadControlApprovalRepo } from "../../thread-control/authority/persistence/thread-control-approval-repo.js";
 import type { ApprovalService } from "../approvals/approval-service.js";
 import type { AgentWorkload } from "../workload/agent-workload.js";
+import { replayChildStatus } from "../../replay/replay-child-status.js";
 
 type AcceptedSubagentProgress = Pick<import("../canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
   "loadSubagentRoster" | "loadLiveSubagentChildren" | "liveSubagentParentIds" | "subagentOwningParent"
@@ -292,6 +293,11 @@ export class SubagentRosterService {
   }
 
   private canonicalStatus(row: CanonicalChildActivity): SubagentStatus {
+    if (row.latestTurnStatus === null
+      && this.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'dev_replay_threads'").get()
+      && this.db.query("SELECT thread_id FROM dev_replay_threads WHERE thread_id = ?").get(row.id)) {
+      return replayChildStatus(row);
+    }
     const status = canonicalChildStatus(row);
     if (!isLiveSubagentStatus(status) || row.endedAt !== null) return status;
     return this.hasPendingInput(row.id) ? "needs-you" : status;

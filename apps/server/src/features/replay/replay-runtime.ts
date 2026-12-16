@@ -7,7 +7,7 @@ import { ReplayChannels } from "@mcode/contracts/ws/channels";
 import type { ReplayGeneration } from "@mcode/contracts/models/replay";
 import { ThreadAttentionSchema, foldDescendants } from "@mcode/contracts/models/thread-attention";
 import { isLiveSubagentStatus } from "@mcode/contracts/models/subagent-roster";
-import { canonicalChildStatus } from "../agents/collaboration/subagent-roster-projection.js";
+import { replayChildStatus } from "./replay-child-status.js";
 import { CanonicalAgentStore } from "../agents/canonical/canonical-agent-store.js";
 import { notifyCommittedCanonicalEvents } from "../agents/canonical/committed-canonical-events.js";
 import { ReplayEngine, type ReplayClock } from "./replay-engine.js";
@@ -35,9 +35,8 @@ function publishReplayAttention(db: Database, canonical: CanonicalAgentStore, th
         WHERE s.thread_id = threads.id AND m.sequence = threads.last_turn_sequence LIMIT 1) AS changedFileCount
     FROM threads WHERE id = ? AND deleted_at IS NULL`).get(threadId);
   if (!row) return;
-  // An idle recorded child has no live startup work until its first recorded turn exists.
   const statuses = canonical.loadLiveSubagentChildren(threadId)
-    .filter((child) => child.latestTurnStatus !== null).map(canonicalChildStatus).filter(isLiveSubagentStatus);
+    .map(replayChildStatus).filter(isLiveSubagentStatus);
   broadcast("thread.attention", ThreadAttentionSchema().parse({ threadId, waiting: null,
     descendants: foldDescendants(statuses),
     lastTurn: row.outcome === null || row.sequence === null ? null : {
