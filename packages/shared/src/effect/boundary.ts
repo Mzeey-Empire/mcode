@@ -1,0 +1,46 @@
+import { Effect, type ManagedRuntime } from "effect";
+
+/**
+ * Runs Effect code from Promise-based callers, with every failure already mapped.
+ *
+ * An effect enters the boundary only when its error channel is `never` and its
+ * requirements are exactly the services the runtime provides. Effect's own run
+ * functions accept any error type and reject the Promise at runtime, so an agent
+ * that forgets to map a failure only learns about it when a live run breaks.
+ * Typing the parameter this way turns that omission into a compile error at the call.
+ *
+ * Only this file and runtime setup may call Effect's run functions
+ * (`Effect.runPromise`, `runFork`, `runSync` and the `ManagedRuntime` equivalents).
+ * Every other caller goes through a runner made here.
+ */
+export interface BoundaryRunner<R> {
+  /** Runs `effect` on the runtime's services. Defects and interruptions still reject; typed failures cannot reach the Promise. */
+  readonly run: <A>(effect: Effect.Effect<A, never, R>) => Promise<A>;
+}
+
+/**
+ * Builds the boundary runner for a surface that owns a `ManagedRuntime`.
+ *
+ * The runtime's own error channel must be `never`: a layer that can fail to build
+ * must have that failure mapped before it becomes a runtime, so a boundary never
+ * rejects with a construction error nobody handled.
+ *
+ * Only this file and runtime setup may call Effect's run functions; see {@link BoundaryRunner}.
+ */
+export function makeBoundaryRunner<R>(runtime: ManagedRuntime.ManagedRuntime<R, never>): BoundaryRunner<R> {
+  return {
+    run: (effect) => runtime.runPromise(effect),
+  };
+}
+
+/**
+ * Runs an effect that needs no services from a surface that has no runtime yet.
+ *
+ * An effect that still has an unmapped failure, or that requires a service, does
+ * not compile. Provide its layers and map its failures first.
+ *
+ * Only this file and runtime setup may call Effect's run functions; see {@link BoundaryRunner}.
+ */
+export function runBoundary<A>(effect: Effect.Effect<A, never, never>): Promise<A> {
+  return Effect.runPromise(effect);
+}

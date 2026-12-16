@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/jetbrains-mono/index.css";
 import "@fontsource-variable/public-sans/wght.css";
 import "@fontsource-variable/public-sans/wght-italic.css";
+import { runBoundary, runEffectProbe } from "@mcode/shared/effect";
 import { App } from "./app/App";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
 import { initRendererErrorReporting } from "./app/renderer-error-reporting";
@@ -15,6 +16,13 @@ import { useWorkspaceStore } from "./features/projects/state/workspaceStore";
 import "./index.css";
 
 startMotionGate();
+// Proves Effect runs in the web build, outside React; #2851 replaces this with the transport runtime.
+void runBoundary(runEffectProbe("web")).then(
+  (result) => {
+    document.documentElement.dataset.effectProbe = result;
+  },
+  (error: unknown) => console.warn("Effect probe failed", error),
+);
 reportLaunchMark("scriptsEvaluated");
 
 /** Render an error fallback when transport initialization fails. */
