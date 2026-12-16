@@ -79,6 +79,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   private readonly stdin: NodeStream.Writable;
   private readonly stdout: NodeStream.Readable;
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly requestCompletions = new Set<Promise<unknown>>();
   private nextId = 1;
   private disposed = false;
   /**
@@ -226,10 +227,14 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
       duration: timeoutMs,
       orElse: () => Effect.fail(new RpcTimedOut({ method, timeoutMs })),
     }));
-    return runBoundary(Effect.result(program)).then((result) => {
+    const request = runBoundary(Effect.result(program)).then((result) => {
       if (Result.isFailure(result)) throw requestError(result.failure);
       return result.success;
     });
+    this.requestCompletions.add(request);
+    const settled = () => { this.requestCompletions.delete(request); };
+    void request.then(settled, settled);
+    return request;
   }
 
   /** True once the output drain expired or the client was disposed: a projection still pending then publishes nothing. */
@@ -341,7 +346,10 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
           this.stdout.off("end", drainProjections);
           this.stdout.off("close", drainProjections);
           this.stopWaitingForOutputEnd = undefined;
-          void this.waitForNotifications().then(settle);
+          // Effect request finalizers must finish before teardown classifies the process exit.
+          void this.waitForNotifications()
+            .then(() => Promise.allSettled([...this.requestCompletions]))
+            .then(settle);
         };
         // One deadline covers the pipe and the projections it feeds, so a held pipe or a slow write cannot hold teardown.
         const timer = setTimeout(() => {

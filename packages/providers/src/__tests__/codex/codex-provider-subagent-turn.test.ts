@@ -861,7 +861,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     vi.useFakeTimers();
     try {
       const baselineTimers = vi.getTimerCount();
-      entry.server.emit("notification", {
+      await entry.server.notify({
         method: "item/completed",
         params: { threadId: "sdk-thread-1", item: {
           type: "subAgentActivity", id: "call-retry", kind: "started",
@@ -875,14 +875,14 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       if (end === "shutdown") await provider.shutdown();
       else if (end === "stop") await provider.stopSession(sessionId);
       else {
-        entry.server.emit("notification", { method: "turn/completed", params: {
+        await entry.server.notify({ method: "turn/completed", params: {
           threadId: "sdk-thread-1", turn: { id: "native-main-turn", status: "completed" },
         } });
         await vi.advanceTimersByTimeAsync(0);
       }
 
       expect(vi.getTimerCount()).toBe(baselineTimers);
-      entry.server.emit("notification", {
+      await entry.server.notify({
         method: "item/completed",
         params: { threadId: "sdk-thread-1", item: {
           type: "subAgentActivity", id: "call-after-end", kind: "started",
@@ -924,7 +924,8 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     });
 
 
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
+      await provider.flushCanonicalEvents();
       expect(events.some((runtimeEvent) => (
         runtimeEvent.event.type === AgentEventType.ToolUse
         && runtimeEvent.event.toolCallId === "call-late-identity"
@@ -995,8 +996,9 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await vi.waitFor(() => {
       expect(getChildThreadMetadataMock).toHaveBeenCalledTimes(5);
     });
-    await vi.waitFor(() => {
-      const childResult = events.find((runtimeEvent) => (
+    await vi.waitFor(async () => {
+      await provider.flushCanonicalEvents();
+      const childResult = events.findLast((runtimeEvent) => (
         runtimeEvent.event.type === AgentEventType.ToolResult
         && runtimeEvent.event.toolCallId === "call-delayed-task"
       ));
