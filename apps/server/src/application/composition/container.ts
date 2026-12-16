@@ -14,6 +14,7 @@ import { hostRuntime, type HostRuntime } from "@mcode/shared/node/host-runtime";
 import { resolveDatabasePath } from "../../runtime/persistence/sqlite/database.js";
 import { openReadOnlyDatabase } from "../../runtime/persistence/sqlite/read-only-database.js";
 import { ApplicationDatabaseWriter, type DatabaseWriterWorker } from "../../runtime/persistence/sqlite/application-database-writer.js";
+import { DatabaseWriter } from "../../runtime/persistence/sqlite/database-writer.js";
 import { CanonicalAgentWriterClient } from "../../features/agents/canonical/canonical-agent-writer-client.js";
 import { registerCodexProvider } from "../../features/providers/composition/codex-provider-registration.js";
 import { registerClaudeProvider } from "../../features/providers/composition/claude-provider-registration.js";
@@ -101,6 +102,11 @@ import {
   registerCleanupRepository,
   registerThreadRepositories,
 } from "../../features/thread-control/composition/register-thread-repositories.js";
+
+/** Provides the initialized writer without transferring its persistence-phase ownership. */
+export const DatabaseWriterLive = Layer.unwrap(Effect.sync(() =>
+  Layer.succeed(DatabaseWriter, container.resolve(ApplicationDatabaseWriter).effects),
+));
 
 /** Acquires memory after the container has opened its database and writer. */
 export const MemoryPressureLive = Layer.unwrap(Effect.gen(function* () {
@@ -289,7 +295,12 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
 
   registerMcodeSessionAuthority(container, effectServices);
   const providerLifecycles = { ...effectServices, ...options };
-  await registerProviderAdapters(container, effectRunner, effectServices, providerLifecycles.codexLifecycle, providerLifecycles.claudeLifecycle, providerLifecycles.acpLifecycle, providerLifecycles.copilotLifecycle, providerLifecycles.opencodeLifecycle);
+  await registerProviderAdapters(container, effectRunner, effectServices,
+    providerLifecycles.codexLifecycle,
+    providerLifecycles.claudeLifecycle,
+    providerLifecycles.acpLifecycle,
+    providerLifecycles.copilotLifecycle,
+    providerLifecycles.opencodeLifecycle);
   // GitExecutor — registered before services that depend on it
   container.registerInstance(RealGitExecutor, new RealGitExecutor());
   container.register("GitExecutor", {

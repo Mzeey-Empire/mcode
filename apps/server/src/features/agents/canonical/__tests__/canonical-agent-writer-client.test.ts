@@ -983,6 +983,8 @@ describe("canonical SQLite writer", () => {
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_agent_events").get()).toEqual({ count: 3 });
   });
 
+  // Three worker starts: CI 1.385 s, local 2.520 s (main 1.425 s with a 5 s limit).
+  // Earlier loaded CI exhausted 5 s; use main's existing 30 s worker-restart bound.
   it("replays a classification after its reset committed but the reply was lost", async () => {
     writer = new CanonicalAgentWriterClient(dbPath);
     await writer.commit("classification-start", {
@@ -1005,8 +1007,10 @@ describe("canonical SQLite writer", () => {
       .get(EXECUTION_ID)).toEqual({ count: 0 });
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_agent_items WHERE id = ?")
       .get("toolCall:writer-recovery-tool")).toEqual({ count: 1 });
-  });
+  }, 30_000);
 
+  // Three worker starts: CI 1.366 s, local 1.193 s (main 0.837 s with a 5 s limit).
+  // Earlier loaded CI exhausted 5 s; use main's existing 30 s worker-restart bound.
   it("replays a recovery discard after its reply was lost", async () => {
     writer = new CanonicalAgentWriterClient(dbPath);
     await writer.commit("recovery-start", {
@@ -1026,7 +1030,7 @@ describe("canonical SQLite writer", () => {
     expect(created).toBe(2);
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_agent_items WHERE id = ?")
       .get("toolCall:writer-recovery-tool")).toEqual({ count: 0 });
-  });
+  }, 30_000);
 
   // Waits on four writer-worker starts in a row, each 0.2 to 1.6 s, which overran 5 s on loaded CI
   // runners. The six other worker-heavy tests in this file carry the same limit.
@@ -1398,6 +1402,8 @@ describe("canonical SQLite writer", () => {
       .toEqual([{ operation_id: "ack-retry-next" }]);
   });
 
+  // Three worker starts: CI 3.118 s, local 1.247 s (main 0.818 s with a 5 s limit).
+  // Earlier loaded CI exhausted 5 s; use main's existing 30 s worker-restart bound.
   it("retries receipt deletion after its committed acknowledgement response is lost", async () => {
     writer = new CanonicalAgentWriterClient(dbPath);
     await writer.commit("lost-ack", { threadId: THREAD_ID, turnId: TURN_ID, executionId: EXECUTION_ID,
@@ -1414,7 +1420,7 @@ describe("canonical SQLite writer", () => {
     expect(writer.pendingAcknowledgementCount).toBe(0);
     expect(db.prepare("SELECT COUNT(*) AS count FROM canonical_writer_operation_receipts").get()).toEqual({ count: 0 });
     expect(db.prepare("SELECT event_id FROM canonical_agent_events").all()).toEqual(before);
-  });
+  }, 30_000);
 
   it("retries failed acknowledgements on close", async () => {
     writer = new CanonicalAgentWriterClient(dbPath);
