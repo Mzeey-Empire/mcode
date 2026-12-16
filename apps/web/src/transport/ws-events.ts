@@ -10,7 +10,7 @@ import { startThreadAttentionTracking } from "@/features/thread-attention/thread
 import { startThreadEventDetector } from "@/features/thread-attention/thread-event-detector";
 import { startThreadChecksSync } from "@/features/pull-requests/checks/thread-checks-sync";
 import { applyPullRequestChange } from "@/features/pull-requests/state/pullRequestChanges";
-import { pushEmitter } from "./ws-transport";
+import { subscribePush } from "./ws-transport";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useCompletionStore } from "@/features/projects/sidebar/completion-store";
 import { useProjectIconStore } from "@/features/projects/icons/projectIconStore";
@@ -107,13 +107,13 @@ export function startPushListeners(): void {
   unsubs.push(startThreadAttentionTracking());
   unsubs.push(startThreadEventDetector());
   unsubs.push(startThreadChecksSync());
-  unsubs.push(pushEmitter.on("thread.attention", (data) => {
+  unsubs.push(subscribePush("thread.attention", (data) => {
     const parsed = WS_CHANNELS["thread.attention"].safeParse(data);
     if (parsed.success) threadAttentionStore.getState().apply(parsed.data);
   }));
 
   unsubs.push(
-    pushEmitter.on("agent.canonical", (data) => {
+    subscribePush("agent.canonical", (data) => {
       const parsed = WS_CHANNELS["agent.canonical"].safeParse(data);
       if (!parsed.success) return;
       useThreadStore.getState().handleCanonicalProgress(parsed.data);
@@ -125,7 +125,7 @@ export function startPushListeners(): void {
   // errored), force every in-flight tool call to complete with cancelled
   // state so Agent rows stop spinning and reflect the stop on the parent.
   unsubs.push(
-    pushEmitter.on("thread.status", (data) => {
+    subscribePush("thread.status", (data) => {
       const { threadId, status } = data as {
         threadId: string;
         status: string;
@@ -167,7 +167,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.startup.updated", (data) => {
+    subscribePush("thread.startup.updated", (data) => {
       const parsed = WS_CHANNELS["thread.startup.updated"].safeParse(data);
       if (!parsed.success) return;
       useThreadStartupStore.getState().apply(parsed.data);
@@ -175,7 +175,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("startupFix.updated", (data) => {
+    subscribePush("startupFix.updated", (data) => {
       const parsed = WS_CHANNELS["startupFix.updated"].safeParse(data);
       if (!parsed.success) return;
       useStartupFixStore.getState().apply(parsed.data);
@@ -183,7 +183,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.lifecycleChanged", (data) => {
+    subscribePush("thread.lifecycleChanged", (data) => {
       const parsed = WS_CHANNELS["thread.lifecycleChanged"].safeParse(data);
       if (!parsed.success) return;
       useWorkspaceStore.getState().applyThreadLifecycle(parsed.data.thread);
@@ -196,7 +196,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.activity", (data) => {
+    subscribePush("thread.activity", (data) => {
       const parsed = WS_CHANNELS["thread.activity"].safeParse(data);
       if (!parsed.success) return;
       useWorkspaceStore.getState().applyThreadActivity(parsed.data.threadId, parsed.data.at);
@@ -205,7 +205,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.created", (data) => {
+    subscribePush("thread.created", (data) => {
       const parsed = WS_CHANNELS["thread.created"].safeParse(data);
       if (!parsed.success) return;
       const store = useWorkspaceStore.getState();
@@ -216,7 +216,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.worktreeChanged", (data) => {
+    subscribePush("thread.worktreeChanged", (data) => {
       const parsed = WS_CHANNELS["thread.worktreeChanged"].safeParse(data);
       if (!parsed.success) return;
       useWorkspaceStore.getState().applyThreadWorktreePath(parsed.data.threadId, parsed.data.worktreePath);
@@ -224,7 +224,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.titleChanged", (data) => {
+    subscribePush("thread.titleChanged", (data) => {
       const parsed = WS_CHANNELS["thread.titleChanged"].safeParse(data);
       if (!parsed.success) return;
       useWorkspaceStore.getState().applyThreadTitle(parsed.data.threadId, parsed.data.title);
@@ -232,7 +232,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.resumeScheduled", (data) => {
+    subscribePush("thread.resumeScheduled", (data) => {
       const parsed = WS_CHANNELS["thread.resumeScheduled"].safeParse(data);
       if (!parsed.success) return;
       useWorkspaceStore.getState().applyScheduledResume(parsed.data.threadId, parsed.data.resume);
@@ -240,7 +240,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.deleted", (data) => {
+    subscribePush("thread.deleted", (data) => {
       const parsed = WS_CHANNELS["thread.deleted"].safeParse(data);
       if (!parsed.success) return;
       useWorkspaceStore.getState().applyThreadDeleted(parsed.data.threadId);
@@ -249,7 +249,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("workspace.environment.action.updated", (data) => {
+    subscribePush("workspace.environment.action.updated", (data) => {
       const parsed = WS_CHANNELS["workspace.environment.action.updated"].safeParse(data);
       if (!parsed.success) return;
       applyActionRun(parsed.data.run, { focus: false });
@@ -260,19 +260,19 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.pullRequests", (data) => {
+    subscribePush("thread.pullRequests", (data) => {
       const parsed = WS_CHANNELS["thread.pullRequests"].safeParse(data);
       if (parsed.success) useWorkspaceStore.getState().applyThreadPullRequests(parsed.data.threadId, parsed.data.pullRequests);
     }),
   );
 
   // thread.checksUpdated: CI check status polled for a thread's PR
-  unsubs.push(pushEmitter.on("pullRequest.changed", (data) => {
+  unsubs.push(subscribePush("pullRequest.changed", (data) => {
     const parsed = WS_CHANNELS["pullRequest.changed"].safeParse(data);
     if (parsed.success) applyPullRequestChange(parsed.data);
   }));
   unsubs.push(
-    pushEmitter.on("thread.checksUpdated", (data) => {
+    subscribePush("thread.checksUpdated", (data) => {
       const parsed = WS_CHANNELS["thread.checksUpdated"].safeParse(data);
       if (!parsed.success) return;
       const { threadId, ...linkChecks } = parsed.data;
@@ -282,7 +282,7 @@ export function startPushListeners(): void {
 
   // thread.modelUpdated: thread row model/provider persisted for this send (multi-tab / client)
   unsubs.push(
-    pushEmitter.on("thread.modelUpdated", (data) => {
+    subscribePush("thread.modelUpdated", (data) => {
       const { threadId, model, provider } = data as {
         threadId: string;
         model: string;
@@ -298,7 +298,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.providerSwitched", (data) => {
+    subscribePush("thread.providerSwitched", (data) => {
       const { threadId, provider, model, providersUsed, marker } = data as ThreadProviderSwitchedEvent;
       if (!threadId) return;
       useWorkspaceStore.setState((ws) => ({
@@ -311,7 +311,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("thread.movedToProject", (data) => {
+    subscribePush("thread.movedToProject", (data) => {
       const parsed = WS_CHANNELS["thread.movedToProject"].safeParse(data);
       if (!parsed.success) return;
       useWorkspaceStore.getState().applyThreadMovedToProject(parsed.data.thread);
@@ -321,7 +321,7 @@ export function startPushListeners(): void {
 
   // thread.checkoutChanged: thread worktree HEAD changed outside Mcode
   unsubs.push(
-    pushEmitter.on("thread.checkoutChanged", (data) => {
+    subscribePush("thread.checkoutChanged", (data) => {
       const parsed = WS_CHANNELS["thread.checkoutChanged"].safeParse(data);
       if (!parsed.success) return;
       const { threadId, branch, checkoutState, baseBranch, headSha } = parsed.data;
@@ -353,7 +353,7 @@ export function startPushListeners(): void {
 
   // files.changed: invalidate file autocomplete cache
   unsubs.push(
-    pushEmitter.on("files.changed", (data) => {
+    subscribePush("files.changed", (data) => {
       const { workspaceId, threadId } = data as {
         workspaceId: string;
         threadId?: string;
@@ -366,7 +366,7 @@ export function startPushListeners(): void {
   // skills.changed only covers providers backed by the shared filesystem scanner.
   // Codex invalidations arrive as provider.catalogChanged from app-server.
   unsubs.push(
-    pushEmitter.on("skills.changed", (data) => {
+    subscribePush("skills.changed", (data) => {
       const parsed = WS_CHANNELS["skills.changed"].safeParse(data);
       if (!parsed.success) return;
       if (skillsInvalidationTimer !== null) {
@@ -380,7 +380,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("provider.catalogChanged", (change) => {
+    subscribePush("provider.catalogChanged", (change) => {
       const parsed = ProviderCatalogChangeSchema().safeParse(change);
       if (!parsed.success) return;
       useProviderCatalogStore.getState().reconcile(parsed.data);
@@ -389,7 +389,7 @@ export function startPushListeners(): void {
 
   // provider.modelsChanged: a model-cache refresh detected a changed list
   unsubs.push(
-    pushEmitter.on("provider.modelsChanged", (data) => {
+    subscribePush("provider.modelsChanged", (data) => {
       const parsed = WS_CHANNELS["provider.modelsChanged"].safeParse(data);
       if (!parsed.success) return;
       useProviderModelsStore
@@ -399,18 +399,18 @@ export function startPushListeners(): void {
   );
 
   // turn.persisted: server has persisted tool calls for a completed turn
-  unsubs.push(pushEmitter.on("turn.diffChanged", (data) => {
+  unsubs.push(subscribePush("turn.diffChanged", (data) => {
     const parsed = WS_CHANNELS["turn.diffChanged"].safeParse(data);
     if (parsed.success) useDiffStore.getState().bumpDiffRevision(parsed.data.threadId);
   }));
 
-  unsubs.push(pushEmitter.on("turn.reverted", (data) => {
+  unsubs.push(subscribePush("turn.reverted", (data) => {
     const parsed = WS_CHANNELS["turn.reverted"].safeParse(data);
     if (parsed.success) acceptTurnRevert(parsed.data);
   }));
 
   unsubs.push(
-    pushEmitter.on("turn.fileEffectsUpdated", (data) => {
+    subscribePush("turn.fileEffectsUpdated", (data) => {
       const payload = data as { threadId: string; turnId: string; summary: TurnFileEffectSummary };
       useThreadStore.getState().handleFileEffectsUpdated(
         payload.threadId,
@@ -421,7 +421,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("turn.savingStatus", (data) => {
+    subscribePush("turn.savingStatus", (data) => {
       const parsed = WS_CHANNELS["turn.savingStatus"].safeParse(data);
       if (!parsed.success) return;
       useThreadStore.getState().setTurnSavingStatus(parsed.data);
@@ -430,7 +430,7 @@ export function startPushListeners(): void {
 
   // turn.persisted: server has persisted tool calls for a completed turn
   unsubs.push(
-    pushEmitter.on("turn.persisted", (data) => {
+    subscribePush("turn.persisted", (data) => {
       const parsed = WS_CHANNELS["turn.persisted"].safeParse(data);
       if (!parsed.success) return;
       const payload = parsed.data;
@@ -442,7 +442,7 @@ export function startPushListeners(): void {
 
   // turn.fileEvidence: the ended turn's changed files, published after its turn.persisted
   unsubs.push(
-    pushEmitter.on("turn.fileEvidence", (data) => {
+    subscribePush("turn.fileEvidence", (data) => {
       const parsed = WS_CHANNELS["turn.fileEvidence"].safeParse(data);
       if (!parsed.success) return;
       const event = parsed.data;
@@ -459,7 +459,7 @@ export function startPushListeners(): void {
 
   // settings.changed: update settings store with server-pushed changes
   unsubs.push(
-    pushEmitter.on("settings.changed", (data) => {
+    subscribePush("settings.changed", (data) => {
       const settings = data as Settings;
       useSettingsStore.getState()._applyPush(settings);
     }),
@@ -467,7 +467,7 @@ export function startPushListeners(): void {
 
   // branch.changed: the composer derives an unpicked branch from these lists, so a refetch also moves that default.
   unsubs.push(
-    pushEmitter.on("branch.changed", (data) => {
+    subscribePush("branch.changed", (data) => {
       const { workspaceId } = data as { workspaceId: string };
       noteCheckoutMoved();
       invalidateBranchTargets(workspaceId);
@@ -477,7 +477,7 @@ export function startPushListeners(): void {
 
   // workspace.gitStatusChanged: update is_git_repo flag when a non-git workspace becomes a git repo
   unsubs.push(
-    pushEmitter.on("workspace.gitStatusChanged", (data) => {
+    subscribePush("workspace.gitStatusChanged", (data) => {
       const { workspaceId, isGitRepo } = data as { workspaceId: string; isGitRepo: boolean };
       useWorkspaceStore.setState((state) => ({
         workspaces: state.workspaces.map((w) =>
@@ -488,13 +488,13 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("workspace.orderChanged", () => {
+    subscribePush("workspace.orderChanged", () => {
       void useWorkspaceStore.getState().loadWorkspaces();
     }),
   );
 
   unsubs.push(
-    pushEmitter.on("workspace.iconChanged", (data) => {
+    subscribePush("workspace.iconChanged", (data) => {
       const parsed = WS_CHANNELS["workspace.iconChanged"].safeParse(data);
       if (!parsed.success) return;
       useProjectIconStore.getState().applyIcon(parsed.data.icon);
@@ -503,7 +503,7 @@ export function startPushListeners(): void {
 
   // workspace.deleted: remove the workspace from local state when hard-delete completes
   unsubs.push(
-    pushEmitter.on("workspace.deleted", (data) => {
+    subscribePush("workspace.deleted", (data) => {
       const { workspaceId } = data as { workspaceId: string };
       // Runs first: it needs the workspace's kind and must see the placeholder still open.
       keepExpiredNoProjectSends(workspaceId);
@@ -520,7 +520,7 @@ export function startPushListeners(): void {
 
   // workspace.deleteFailed: reload workspaces so stuck state is reflected
   unsubs.push(
-    pushEmitter.on("workspace.deleteFailed", (data) => {
+    subscribePush("workspace.deleteFailed", (data) => {
       const { workspaceId, reason } = data as { workspaceId: string; reason: string };
       void useWorkspaceStore.getState().loadWorkspaces();
       console.error(`Workspace ${workspaceId} deletion failed: ${reason}`);
@@ -529,7 +529,7 @@ export function startPushListeners(): void {
 
   // plan.questions: model proposed clarifying questions in plan mode
   unsubs.push(
-    pushEmitter.on("plan.questions", (data) => {
+    subscribePush("plan.questions", (data) => {
       const { threadId, questions } = data as {
         threadId: string;
         questions: import("@mcode/contracts/models/plan-questions").PlanQuestion[];
@@ -543,7 +543,7 @@ export function startPushListeners(): void {
   // message via the SUBMIT path. Adds to recentlyAnsweredPlanMessageIds so
   // the AnsweredSummary marker can play its one-shot echo on first paint.
   unsubs.push(
-    pushEmitter.on("plan.answered", (data) => {
+    subscribePush("plan.answered", (data) => {
       const { threadId, assistantMessageId } = data as {
         threadId: string;
         assistantMessageId: string;
@@ -557,7 +557,7 @@ export function startPushListeners(): void {
   // state update (the batch is settled, wizard hides on other tabs) but
   // skips the echo animation — dismiss is not submission.
   unsubs.push(
-    pushEmitter.on("plan.dismissed", (data) => {
+    subscribePush("plan.dismissed", (data) => {
       const { threadId, assistantMessageId } = data as {
         threadId: string;
         assistantMessageId: string;
@@ -568,7 +568,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("plan.versionUpserted", (data) => {
+    subscribePush("plan.versionUpserted", (data) => {
       const { threadId, version: plan } = WS_CHANNELS["plan.versionUpserted"].parse(data);
 
       usePlanStore.getState().addPlan(threadId, plan);
@@ -576,14 +576,14 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("plan.implementPending", (data) => {
+    subscribePush("plan.implementPending", (data) => {
       const { threadId, pending } = WS_CHANNELS["plan.implementPending"].parse(data);
       usePlanStore.getState().setPendingImplement(threadId, pending);
     }),
   );
 
   unsubs.push(
-    pushEmitter.on("plan.commentsChanged", (data) => {
+    subscribePush("plan.commentsChanged", (data) => {
       const { threadId, upserted, deletedIds } = WS_CHANNELS["plan.commentsChanged"].parse(data);
 
       usePlanStore.getState().applyCommentsChanged(threadId, upserted, deletedIds);
@@ -592,7 +592,7 @@ export function startPushListeners(): void {
 
   // approval.requested: approval awaiting a user decision
   unsubs.push(
-    pushEmitter.on("approval.requested", (data) => {
+    subscribePush("approval.requested", (data) => {
       const parsed = WS_CHANNELS["approval.requested"].safeParse(data);
       if (!parsed.success) {
         console.warn("[ws-events] dropped invalid approval.requested message");
@@ -605,7 +605,7 @@ export function startPushListeners(): void {
 
   // approval.resolved: an acknowledged decision or cancellation settled an approval
   unsubs.push(
-    pushEmitter.on("approval.resolved", (data) => {
+    subscribePush("approval.resolved", (data) => {
       const parsed = WS_CHANNELS["approval.resolved"].safeParse(data);
       if (!parsed.success) {
         console.warn("[ws-events] dropped invalid approval.resolved message");
@@ -619,7 +619,7 @@ export function startPushListeners(): void {
 
   // providers.availability: server-pushed snapshot of all provider availability records
   unsubs.push(
-    pushEmitter.on("providers.availability", (data) => {
+    subscribePush("providers.availability", (data) => {
       // Reject malformed payloads rather than overwriting the store with garbage.
       if (!Array.isArray(data)) return;
       useProviderAvailabilityStore.getState().replace(data as ProviderAvailability[]);
@@ -627,7 +627,7 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
-    pushEmitter.on("providers.statusChanged", (data) => {
+    subscribePush("providers.statusChanged", (data) => {
       const parsed = WS_CHANNELS["providers.statusChanged"].safeParse(data);
       if (parsed.success) useProviderStatusStore.getState().apply(parsed.data);
     }),

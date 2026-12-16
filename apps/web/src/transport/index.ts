@@ -1,10 +1,11 @@
 import type { McodeTransport } from "./types";
+import { makeBoundaryRunner, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, ManagedRuntime } from "effect";
 import { reportLaunchMark } from "./launch-marks";
-import { createWsTransport } from "./ws-transport";
-import { ipcPushClient } from "./ipc-push-client";
+import { makeWsTransportLayer, WsTransportService, type WsTransportFacade } from "./ws-transport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { scanPortRange, AUTH_TOKEN_STORAGE_KEY } from "./scan-port-range";
+import { scanPortRangeEffect, AUTH_TOKEN_STORAGE_KEY } from "./scan-port-range";
 import { useProviderModelsStore } from "@/stores/providerModelsStore";
 import { useProviderAvailabilityStore } from "@/stores/providerAvailabilityStore";
 import { useProviderStatusStore } from "@/stores/providerStatusStore";
@@ -134,8 +135,8 @@ export function buildSingleInstanceServerUrl(contract: unknown): string {
   return url.toString();
 }
 
-async function readSingleInstanceServerUrl(): Promise<string> {
-  const response = await fetch(RUNTIME_CONTRACT_ENDPOINT, { cache: "no-store" });
+async function readSingleInstanceServerUrl(signal?: AbortSignal): Promise<string> {
+  const response = await fetch(RUNTIME_CONTRACT_ENDPOINT, { cache: "no-store", signal });
   if (!response.ok) {
     throw new Error(`Runtime contract unavailable: ${response.status}`);
   }
@@ -145,7 +146,31 @@ async function readSingleInstanceServerUrl(): Promise<string> {
 /** How long to wait for the WebSocket to connect before giving up. */
 const CONNECT_TIMEOUT_MS = 5000;
 
-let transport: (McodeTransport & { close(): void; waitForConnection(timeoutMs: number): Promise<void> }) | null = null;
+let transport: WsTransportFacade | null = null;
+let transportRuntime: ManagedRuntime.ManagedRuntime<WsTransportService, never> | null = null;
+
+class ServerDiscoveryFailed extends Data.TaggedError("ServerDiscoveryFailed") {}
+
+function discoverServerUrl(): Effect.Effect<string | null> {
+  return Effect.suspend(() => {
+    if (window.desktopBridge?.getServerUrl) {
+      const getServerUrl = window.desktopBridge.getServerUrl;
+      return Effect.tryPromise({
+        try: () => getServerUrl().then((info) => info.url),
+        catch: () => new ServerDiscoveryFailed(),
+      }).pipe(Effect.catchTag("ServerDiscoveryFailed", () => Effect.succeed(null)));
+    }
+    if (isSingleInstanceDev()) {
+      return Effect.tryPromise({
+        try: (signal) => readSingleInstanceServerUrl(signal),
+        catch: () => new ServerDiscoveryFailed(),
+      }).pipe(Effect.catchTag("ServerDiscoveryFailed", () => Effect.succeed(null)));
+    }
+    const savedToken = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) ?? "";
+    const { min, max } = getReconnectScanRange(getPinnedServerPort());
+    return scanPortRangeEffect(min, max, savedToken);
+  });
+}
 
 /**
  * Resolve the WebSocket server URL and IPC path.
@@ -177,6 +202,17 @@ async function resolveServerUrl(): Promise<{ url: string; ipcPath: string }> {
 }
 
 let initPromise: Promise<McodeTransport> | null = null;
+const transportCleanups = new Set<() => void>();
+
+/** Retain a renderer resource until initialization fails or the transport is disposed. */
+export function onTransportDispose(cleanup: () => void): void {
+  transportCleanups.add(cleanup);
+}
+
+function releaseTransportResources(): void {
+  for (const cleanup of transportCleanups) cleanup();
+  transportCleanups.clear();
+}
 
 /**
  * Initialize the WebSocket transport. Resolves the server URL once and
@@ -196,8 +232,10 @@ export async function initTransport(): Promise<McodeTransport> {
     } catch { /* ignore parse errors */ }
 
     // Users install or upgrade a CLI in another window; returning to Mcode is the moment to look for it again.
-    window.addEventListener("focus", () => void useProviderAvailabilityStore.getState().recheckCliProblems());
-    transport = createWsTransport(url, {
+    const recheckCliProblems = () => void useProviderAvailabilityStore.getState().recheckCliProblems();
+    window.addEventListener("focus", recheckCliProblems);
+    onTransportDispose(() => window.removeEventListener("focus", recheckCliProblems));
+    const runtime: ManagedRuntime.ManagedRuntime<WsTransportService, never> = ManagedRuntime.make(makeWsTransportLayer(url, {
       onStatusChange: (status) => {
         useConnectionStore.getState().setStatus(status);
         // Re-fetch settings on reconnect so stale state from a server restart
@@ -209,49 +247,45 @@ export async function initTransport(): Promise<McodeTransport> {
           void useProviderStatusStore.getState().fetch();
         }
       },
-      discoverServerUrl: async () => {
-        // In Electron, ask the desktop bridge for the current server URL
-        if (window.desktopBridge?.getServerUrl) {
-          const info = await window.desktopBridge.getServerUrl();
-          return info.url;
-        }
-        if (isSingleInstanceDev()) {
-          return readSingleInstanceServerUrl();
-        }
-        // In browser, reconnect using the last-known token from localStorage so
-        // the URL carries valid auth.
-        const savedToken = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) ?? "";
-        // When a backend is pinned (dev / demo), only ever reattach to that one
-        // port. Never fall back to a range scan that could latch onto a
-        // different (production) server and write to the wrong database.
-        const pinnedPort = getPinnedServerPort();
-        const { min, max } = getReconnectScanRange(pinnedPort);
-        const found = await scanPortRange(min, max, savedToken);
-        if (found) return found;
-        throw new Error(
-          pinnedPort !== null ? `Pinned server on port ${pinnedPort} not reachable` : "Server not found",
-        );
-      },
-    });
-
-    // Connect IPC fast path if available
-    if (ipcPath) {
-      ipcPushClient.connect();
-    }
+      discoverServerUrlEffect: discoverServerUrl(),
+      ipcPush: Boolean(ipcPath),
+      onDispose: releaseTransportResources,
+    }, {
+      runner: { run: (program) => runner.run(program) },
+      dispose: () => runtime.dispose(),
+    }));
+    const runner: BoundaryRunner<WsTransportService> = makeBoundaryRunner(runtime);
+    transportRuntime = runtime;
+    transport = runtime.runSync(WsTransportService);
 
     try {
       await transport.waitForConnection(CONNECT_TIMEOUT_MS);
       await transport.terminalCapabilities();
     } catch (err) {
-      transport.close();
+      await transport.dispose();
       transport = null;
+      transportRuntime = null;
       initPromise = null;
       throw err;
     }
     return transport;
+  }).catch((error: unknown) => {
+    releaseTransportResources();
+    initPromise = null;
+    throw error;
   });
 
   return initPromise;
+}
+
+/** Releases the transport runtime and allows a later initialization. */
+export async function disposeTransport(): Promise<void> {
+  transport?.close();
+  await transportRuntime?.dispose();
+  releaseTransportResources();
+  transport = null;
+  transportRuntime = null;
+  initPromise = null;
 }
 
 /**

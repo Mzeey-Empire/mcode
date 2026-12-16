@@ -34,6 +34,8 @@ const ALLOWED_LEGACY_IMPORTERS = new Set([
   "apps/web/src/__tests__/helpers/terminal-data-peer.ts",
   "apps/web/src/transport/__tests__/terminal-data-socket.test.ts",
   "apps/web/src/features/terminal/surfaces/__tests__/TerminalView.focus.test.tsx",
+  // Encodes binary terminal frames to prove push delivery keeps their order.
+  "apps/web/src/transport/__tests__/push-delivery.test.ts",
   "packages/contracts/src/ws/__tests__/terminal-legacy-binary.test.ts",
   "packages/contracts/src/ws/channels.ts",
   "packages/contracts/src/ws/methods.ts",
