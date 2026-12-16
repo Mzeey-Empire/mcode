@@ -822,6 +822,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
       }
     });
     this.runtime = new SessionRuntime<CodexSessionState>(this, {
+      effect: { runner: this.effectRunner },
       providerId: this.id, occupancy: host.occupancy,
       jobObject: {
         isWindowsJob: false,

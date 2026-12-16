@@ -737,6 +737,7 @@ export class ClaudeProvider
       });
     });
     this.runtime = new SessionRuntime<ClaudeSessionState>(this, {
+      effect: host.effect,
       providerId: this.id, occupancy: host.occupancy,
       logger,
       jobObject: { isWindowsJob: false, assign: () => false, setDescription: () => undefined },
