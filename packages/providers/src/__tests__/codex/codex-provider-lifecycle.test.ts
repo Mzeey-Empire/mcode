@@ -753,12 +753,16 @@ describe("Codex provider lifecycle through native transport", () => {
     }
   });
 
-  it("consumes native completion even when its optional mapper throws", async () => {
+  it.each(["synchronous", "asynchronous"])("consumes native completion even when its optional mapper fails %s", async (mode) => {
     const { provider, complete, events } = createProvider();
     let mapperFault: ReturnType<typeof vi.spyOn> | undefined;
     try {
       await provider.sendTurn(request);
-      mapperFault = vi.spyOn(CodexEventMapper.prototype, "mapNotification").mockImplementationOnce(() => { throw new Error("optional projection failed"); });
+      const failure = Object.assign(new Error("optional projection failed"), { code: "ENOSPC" });
+      mapperFault = vi.spyOn(CodexEventMapper.prototype, "mapValidatedNotification").mockImplementationOnce(() => {
+        if (mode === "asynchronous") return Promise.reject(failure);
+        throw failure;
+      });
       await complete(1, request.turnExecutionId);
       expect(events.filter(({ event }) => event.type === AgentEventType.Ended)).toHaveLength(1);
       expect(events.some(({ event }) => event.type === AgentEventType.Error)).toBe(false);

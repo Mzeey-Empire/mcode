@@ -1826,7 +1826,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
           for (const event of events) this.emitRuntimeEvent(event);
         });
       }
-      return this.handleCodexServerNotification(context, server, mapper, notification);
+      return this.projectCodexServerNotification(context, server, mapper, notification);
     });
     server.on("fatal", (error: string) => {
       void this.handleCodexServerFatal(context, server, mapper, error, { kind: server.lastFatalKind }).catch((failure: unknown) => {
@@ -1841,6 +1841,26 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
         void this.runtime.stop(context.sessionId);
       }
     });
+  }
+
+  private projectCodexServerNotification(
+    context: CodexSpawnContext,
+    server: CodexAppServer,
+    mapper: CodexEventMapper,
+    notification: CodexNotification,
+  ): void | Promise<void> {
+    // Native lifecycle listeners must still receive this notification when optional mapping,
+    // narration or an artifact write fails, so the failure stays with this one notification.
+    const logFailure = (error: unknown) => {
+      logger.warn("Codex notification projection failed", { sessionId: context.sessionId,
+        method: notification.method, errorType: error instanceof Error ? error.name : "unknown" });
+    };
+    try {
+      const projection = this.handleCodexServerNotification(context, server, mapper, notification);
+      if (projection instanceof Promise) return projection.catch(logFailure);
+    } catch (error) {
+      logFailure(error);
+    }
   }
 
   private handleCodexServerNotification(
