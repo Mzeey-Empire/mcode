@@ -14,6 +14,8 @@ vi.mock("fs", () => ({
 }));
 
 vi.mock("fs/promises", () => ({
+  // The checkout guard awaits access(); resolving means the checkout exists.
+  access: vi.fn(async () => undefined),
   rm: vi.fn(),
   rename: vi.fn(),
   rmdir: vi.fn(),

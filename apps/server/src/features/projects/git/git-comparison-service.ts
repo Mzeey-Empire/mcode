@@ -198,7 +198,7 @@ export class GitComparisonService {
   ): Promise<ReviewComparisonResult> {
     const cwd = repoPath ?? this.requireWorkspace(workspaceId).path;
     try {
-      assertReviewWorktree(cwd);
+      await assertReviewWorktree(cwd);
       const suffix = await this.resolveReviewComparisonSuffix(cwd, view, opts);
       const ignoreWhitespace = opts.ignoreWhitespace ?? false;
       if (!suffix) return { status: "unavailable", reason: await this.hasCommits(cwd) ? "no-base" : "unborn" };
