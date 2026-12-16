@@ -927,7 +927,7 @@
           "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.markFailed": {
-          "count": 3,
+          "count": 2,
           "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.appendLinesSync": {

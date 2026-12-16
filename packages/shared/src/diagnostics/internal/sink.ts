@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Effect, Latch } from "effect";
 import { logger } from "../../logging/index.js";
 import type { DiagRecord } from "../record.js";
 import { describeError } from "./error-message.js";
@@ -86,16 +87,33 @@ export class Sink {
   private queuedAndWritingBytes = 0;
   private droppedCount = 0;
   private readonly fileSizes = new Map<string, number>();
-  private timer?: ReturnType<typeof setTimeout>;
-  private flushInFlight = false;
+  private readonly queuedSignal = Latch.makeUnsafe();
+  private readonly flushSignal = Latch.makeUnsafe();
+  private flushGeneration = 0;
+  private closed = false;
   private failed = false;
   private retentionRunning = false;
   private lastRetentionAt = Date.now();
   constructor(private readonly options: SinkOptions) {}
 
+  /** Acquire a sink whose background flush stops before its final synchronous write. */
+  static make(options: SinkOptions) {
+    return Effect.gen(function* () {
+      const sink = yield* Effect.acquireRelease(
+        Effect.sync(() => new Sink(options)),
+        (sink) => Effect.sync(() => {
+          sink.closed = true;
+          sink.flushSync();
+        }),
+      );
+      yield* Effect.forkScoped(sink.flushLoop(), { startImmediately: true });
+      return sink;
+    });
+  }
+
   /** Queue one record, or count it as dropped when the memory cap is reached. */
   write(record: DiagRecord): void {
-    if (this.failed) return;
+    if (this.failed || this.closed) return;
 
     const line = JSON.stringify(record) + "\n";
     const bytes = Buffer.byteLength(line);
@@ -121,7 +139,9 @@ export class Sink {
    * sequence number, so the reader keeps one copy of each.
    */
   flushSync(): void {
-    this.clearTimer();
+    this.flushGeneration += 1;
+    this.queuedSignal.closeUnsafe();
+    this.flushSignal.openUnsafe();
     this.rewriteUnconfirmedSync();
     this.writeQueuedSync();
     if (this.reportDrops()) this.writeQueuedSync();
@@ -146,46 +166,38 @@ export class Sink {
   }
 
   private scheduleFlush(): void {
-    if (this.queuedBytes >= FLUSH_THRESHOLD_BYTES) {
-      this.requestFlush();
-      return;
-    }
-    if (this.timer !== undefined) return;
-    this.timer = setTimeout(() => this.requestFlush(), FLUSH_INTERVAL_MS);
-    // Pending diagnostics must never keep the server alive.
-    this.timer.unref();
+    this.queuedSignal.openUnsafe();
+    if (this.queuedBytes >= FLUSH_THRESHOLD_BYTES) this.flushSignal.openUnsafe();
   }
 
-  private clearTimer(): void {
-    if (this.timer === undefined) return;
-    clearTimeout(this.timer);
-    this.timer = undefined;
-  }
-
-  private requestFlush(): void {
-    this.clearTimer();
-    if (this.flushInFlight || this.queued.size === 0) return;
-    this.flushInFlight = true;
-    void this.flushAsync();
-  }
-
-  private async flushAsync(): Promise<void> {
-    const batch = this.takeBatch();
-    this.unconfirmed = batch;
-    try {
-      // flushSync empties the map once it has rewritten the lines, which ends this loop early.
-      for (const [key, lines] of batch.files) {
-        await this.appendLines(key, lines.join(""));
-        batch.files.delete(key);
+  private flushLoop(): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      while (!this.closed && !this.failed) {
+        yield* this.queuedSignal.await;
+        this.queuedSignal.closeUnsafe();
+        if (this.queued.size === 0) continue;
+        const generation = this.flushGeneration;
+        if (this.queuedBytes < FLUSH_THRESHOLD_BYTES) {
+          this.flushSignal.closeUnsafe();
+          yield* Effect.raceFirst(Effect.sleep(FLUSH_INTERVAL_MS), this.flushSignal.await);
+        }
+        this.flushSignal.closeUnsafe();
+        if (generation !== this.flushGeneration) continue;
+        if (this.queued.size === 0) continue;
+        const batch = this.takeBatch();
+        this.unconfirmed = batch;
+        yield* Effect.gen({ self: this }, function* () {
+          // flushSync empties the map once it has rewritten the lines, which ends this loop early.
+          for (const [key, lines] of batch.files) {
+            yield* Effect.tryPromise(() => this.appendLines(key, lines.join("")));
+            batch.files.delete(key);
+          }
+          this.queuedAndWritingBytes -= batch.bytes;
+          this.reportDrops();
+        }).pipe(Effect.catch((error) => Effect.sync(() => this.markFailed(error.cause, batch.files))));
+        this.afterFlush();
       }
-      this.queuedAndWritingBytes -= batch.bytes;
-      this.reportDrops();
-    } catch (error) {
-      this.markFailed(error, batch.files);
-    } finally {
-      this.flushInFlight = false;
-    }
-    this.afterFlush();
+    });
   }
 
   private afterFlush(): void {
@@ -250,7 +262,7 @@ export class Sink {
     // The recorder answers with markers sent through write(), so this runs before writes close.
     this.reportDrops();
     this.failed = true;
-    this.clearTimer();
+    this.queuedSignal.closeUnsafe();
     this.writeLastMarkersSync();
     this.options.onFailure(error);
   }
