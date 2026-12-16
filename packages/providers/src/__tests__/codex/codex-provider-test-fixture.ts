@@ -11,6 +11,7 @@ import type {
   ProviderBrowserLeaseRequest,
   ProviderEventSinkPort,
   ProviderHostPorts,
+  ProviderProcessRunner,
   ProviderMcodeAttachment,
   ProviderMcodeAttachRequest,
 } from "../../host-ports.js";
@@ -210,6 +211,7 @@ class NativeTestCodexProvider extends PackageCodexProvider {
     eventSink?: ProviderEventSinkPort,
     settleBackgroundTool: ProviderHostPorts["turns"]["settleBackgroundTool"] = async () => {},
     effect: ProviderHostPorts["effect"] = { runner: { run: runBoundary, start: startBoundary } },
+    runProcess: ProviderProcessRunner = async () => { throw new Error("Unexpected process probe"); },
   ) {
     const observers = new Set<(event: ProviderRuntimeEvent) => void>();
     const delegatedSettingsService = { get: () => settings.get() };
@@ -218,7 +220,7 @@ class NativeTestCodexProvider extends PackageCodexProvider {
       runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
       effect,
       environment: { snapshot: () => environment.getEnv() },
-      processes: { open: () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process sessions"); }, run: async () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process runs"); }, attach: () => undefined, terminateTree: async () => undefined },
+      processes: { open: () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process sessions"); }, run: runProcess, attach: () => undefined, terminateTree: async () => undefined },
       browser: {
         stage: (request) => browser.stage(request),
         releaseSession: (providerId, sessionId) => browser.releaseSession(providerId, sessionId),

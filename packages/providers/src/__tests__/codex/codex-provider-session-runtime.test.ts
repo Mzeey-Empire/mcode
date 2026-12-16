@@ -14,7 +14,6 @@ const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   spawn,
-  spawnSync: () => ({ status: 0, stdout: "codex-cli 0.150.0", stderr: "" }),
 }));
 vi.mock("which", () => ({ default: async () => "/usr/bin/codex" }));
 
@@ -94,6 +93,7 @@ async function fixture(holdInitialize = false) {
     { listModels: async () => [], currentSkills: () => [], currentPrompts: () => [],
       refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: async () => {} },
     undefined, undefined, undefined, undefined, { runner },
+    async () => ({ stdout: "codex-cli 0.150.0", stderr: "" }),
   );
   const events: ProviderRuntimeEvent[] = [];
   provider.observeCanonicalEvents((event) => events.push(event));

@@ -604,7 +604,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
         return { status: "unavailable", supportedModes: ["manual"], reason: "full-access-bypasses-approval-review", liveChangeScope: "none" };
       }
       const version = yield* Effect.tryPromise({
-        try: async () => checkCodexVersion((await this.codexPorts.settings.get()).cliPath),
+        try: async () => checkCodexVersion((await this.codexPorts.settings.get()).cliPath, this.host.processes.run),
         catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "getApprovalReviewSupport" }),
       });
       if (!version.ok) {
@@ -715,8 +715,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     });
   }
 
-  private nativePlanQuestionsSupported(cliPath: string): boolean {
-    const version = checkCodexVersion(cliPath);
+  private async nativePlanQuestionsSupported(cliPath: string): Promise<boolean> {
+    const version = await checkCodexVersion(cliPath, this.host.processes.run);
     return this.planQuestions.enabled && version.ok && meetsMinVersion(version.version, CODEX_NATIVE_PLAN_MIN_VERSION);
   }
 
@@ -983,8 +983,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }
 
   /** Check Codex CLI availability and minimum version without applying caller policy. */
-  private checkCodexCliPreflight(cliPath: string): CodexCliPreflightResult {
-    const versionResult = checkCodexVersion(cliPath);
+  private async checkCodexCliPreflight(cliPath: string): Promise<CodexCliPreflightResult> {
+    const versionResult = await checkCodexVersion(cliPath, this.host.processes.run);
     if (!versionResult.ok) {
       return { ok: false, reason: "unavailable", error: versionResult.error };
     }
@@ -1301,7 +1301,9 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
         const existing = yield* Effect.tryPromise({ try: () => this.reconcileCodexSession(turn), catch: (cause) => cause });
         yield* Effect.try({ try: () => signal.throwIfAborted(), catch: (cause) => cause });
         const reusable = this.isReusableCodexSession(existing, turn.sandbox);
-        if (!this.canStartCodexTurn(turn, reusable)) return;
+        const canStart = yield* Effect.tryPromise({ try: () => this.canStartCodexTurn(turn, reusable), catch: (cause) => cause });
+        if (!canStart) return;
+        yield* Effect.try({ try: () => signal.throwIfAborted(), catch: (cause) => cause });
         this.stageCodexTurn(turn);
         const state = yield* Effect.tryPromise({ try: () => this.acquireCodexTurn(turn), catch: (cause) => cause });
         if (!state) return;
@@ -1359,7 +1361,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
 
   private async prepareCodexTurn(request: TurnRequest<"codex">, signal: AbortSignal): Promise<PreparedCodexTurn | undefined> {
     const settings = await this.codexPorts.settings.get();
-    const nativePlan = this.mayUseCollaborationMode(request) && this.nativePlanQuestionsSupported(settings.cliPath);
+    const nativePlan = this.mayUseCollaborationMode(request) && await this.nativePlanQuestionsSupported(settings.cliPath);
     signal.throwIfAborted();
     if (request.resumeFrom !== undefined) this.sdkSessionIds.set(request.sessionId, request.resumeFrom);
     const threadId = this.threadIdForSession(request.sessionId);
@@ -1474,9 +1476,11 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     return Boolean(existing && existing.server.isAlive && existing.sandboxMode === sandbox);
   }
 
-  private canStartCodexTurn(turn: PreparedCodexTurn, reusable: boolean): boolean {
+  private async canStartCodexTurn(turn: PreparedCodexTurn, reusable: boolean): Promise<boolean> {
     if (reusable) return true;
-    const preflight = this.checkCodexCliPreflight(turn.cliPath);
+    const preflight = await this.checkCodexCliPreflight(turn.cliPath);
+    // A Stop during the probe cancels the request; a late probe failure must not publish as a fatal error.
+    turn.signal.throwIfAborted();
     if (preflight.ok) return true;
     const error = preflight.reason === "unavailable" ? preflight.error : `Codex CLI version ${preflight.version} is not supported. Minimum required: ${CODEX_MIN_VERSION}. Update with: npm install -g @openai/codex`;
     this.emitTurnFailure(turn.threadId, error, { kind: "fatal" }, undefined, true, turn.request.turnExecutionId);

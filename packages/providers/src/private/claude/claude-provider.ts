@@ -907,7 +907,7 @@ export class ClaudeProvider
     options: CompletionOptions = {},
   ): Effect.Effect<string, ClaudeQueryFailed> {
     const program = Effect.scoped(Effect.gen({ self: this }, function* () {
-      const executable = yield* Effect.try({ try: () => this.resolveClaudeExecutable(), catch: (cause) => new ClaudeQueryFailed({ cause }) });
+      const executable = yield* Effect.tryPromise({ try: () => this.resolveClaudeExecutable(), catch: (cause) => new ClaudeQueryFailed({ cause }) });
       const ownedProcess = yield* acquireClaudeProcess((resources) => this.createOwnedClaudeProcess(resources, "completion"));
       const queue = createPromptQueue();
       const ephemeralId = `complete-${crypto.randomUUID()}`;
@@ -929,7 +929,7 @@ export class ClaudeProvider
           permissionMode: "default" as const,
           persistSession: false,
           includePartialMessages: true,
-          ...buildReasoningOptions(options.reasoningLevel, model, undefined, discoveredClaudeEfforts(this.resolveClaudeExecutable(), model)),
+          ...buildReasoningOptions(options.reasoningLevel, model, undefined, discoveredClaudeEfforts(executable, model)),
         },
       }), queue.close);
 
@@ -1525,6 +1525,8 @@ export class ClaudeProvider
   ): Promise<ClaudeBaseOptions> {
     // The session id must be the one the Browser lease was staged under, or the server lists no Browser tools.
     const mcode = await this.host.mcode.attach({ providerId: this.id, sessionId: context.params.sessionId, threadId: context.threadId, threadControl: true });
+    // Resolved here, before doSendMessage's pre-spawn Stop check, so a Stop during the lookup never starts the SDK.
+    const executable = await this.resolveClaudeExecutable();
     const sdk = {
       cwd: context.cwd,
       model: context.model,
@@ -1540,10 +1542,12 @@ export class ClaudeProvider
         context.params.reasoningLevel,
         context.model,
         context.params.thinking,
-        discoveredClaudeEfforts(this.resolveClaudeExecutable(), context.model),
+        discoveredClaudeEfforts(executable, context.model),
       ),
       includePartialMessages: true,
       hooks: this.createClaudeHooks(context),
+      pathToClaudeCodeExecutable: executable,
+      ...(executable.endsWith(".js") && { executable: "node" }),
     };
     return { sdk, mcodeToolkits: mcode?.toolkits ?? NO_MCODE_TOOLKITS };
   }
@@ -1803,7 +1807,7 @@ export class ClaudeProvider
   ): Effect.Effect<void, ClaudeQueryFailed> {
     return Effect.gen({ self: this }, function* () {
       // Fail a send to a missing Claude Code before any session state changes.
-      yield* Effect.try({ try: () => this.resolveClaudeExecutable(), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+      yield* Effect.tryPromise({ try: () => this.resolveClaudeExecutable(), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
       const {
         sessionId,
         message,
@@ -1940,7 +1944,7 @@ export class ClaudeProvider
     }, threadId, (signal) => threadId === undefined ? Promise.resolve() : this.canonicalEventPublisher.waitForCapacity(threadId, signal), resources);
   }
 
-  private resolveClaudeExecutable(): string {
+  private resolveClaudeExecutable(): Promise<string> {
     return resolveClaudeExecutable(this.configuration.cliPath, this.host.environment.snapshot(), this.host.runtime.platform);
   }
 
@@ -2070,8 +2074,6 @@ export class ClaudeProvider
     // Without it, some startup failures end on stderr alone and reach us with no
     // startup_failure_reason to classify them by.
     options.env = { ...args.env, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" };
-    options.pathToClaudeCodeExecutable = this.resolveClaudeExecutable();
-    if (options.pathToClaudeCodeExecutable.endsWith(".js")) options.executable = "node";
     const parentScope = this.host.effect.claudeLifecycle?.scope;
     const scope = await this.effectRunner.run(parentScope ? Scope.fork(parentScope) : Scope.make());
     let query: Query;
@@ -3256,16 +3258,19 @@ export class ClaudeProvider
       const run = createCliStatusRunner({ runProcess: this.host.processes.run, platform: this.requireHostRuntime().platform, env,
         runner: this.effectRunner, scope: this.callbackScope });
       const cliPath = this.configuration.cliPath;
-      let executable: string;
-      try {
-        executable = this.resolveClaudeExecutable();
-      } catch (error) {
+      const resolution = yield* Effect.tryPromise({
+        try: () => this.resolveClaudeExecutable(),
+        catch: (cause) => cause,
+      }).pipe(Effect.result);
+      if (Result.isFailure(resolution)) {
+        const error = resolution.failure;
         return { auth: { state: "unknown" as const }, cli: {
           installed: null, managedBy: "user" as const, resolvedPath: null,
           npmPackage: "@anthropic-ai/claude-code",
           problem: error instanceof Error ? error.message : "Claude Code is not installed.",
         } };
       }
+      const executable = resolution.success;
       const version = yield* Effect.tryPromise({ try: () => checkClaudeVersion(run, executable),
         catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "describeStatus" }) });
       const auth = yield* Effect.tryPromise({ try: () => describeClaudeAuth(run, cliPath, env),
@@ -3323,8 +3328,8 @@ export class ClaudeProvider
 
   /** Discover models supported by the same Claude Code executable used for sessions. */
   listModels(): Effect.Effect<ProviderModelInfo[], ProviderOperationFailed> {
-    return Effect.tryPromise({ try: () => listClaudeModels(() => ({
-      pathToClaudeCodeExecutable: this.resolveClaudeExecutable(),
+    return Effect.tryPromise({ try: () => listClaudeModels(async () => ({
+      pathToClaudeCodeExecutable: await this.resolveClaudeExecutable(),
       env: { ...this.host.environment.snapshot() },
     }), (resources) => this.createOwnedClaudeProcess(resources, "model discovery"), this.effectRunner),
     catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "listModels" }) });

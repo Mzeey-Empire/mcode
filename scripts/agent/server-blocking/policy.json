@@ -563,16 +563,6 @@
           "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         }
       },
-      "packages/providers/src/private/claude/claude-executable.ts": {
-        "existsSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "packages/providers/src/private/copilot/copilot-helpers.ts": {
         "readFileSync": {
           "count": 1,
@@ -683,12 +673,6 @@
         "process.kill": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/codex/codex-version.ts": {
-        "spawnSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
       "packages/providers/src/private/session-runtime.ts": {
