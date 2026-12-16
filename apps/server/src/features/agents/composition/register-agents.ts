@@ -30,6 +30,8 @@ import {
 import { SubagentRosterService } from "../collaboration/subagent-roster-service.js";
 import { GoalLifecycleService } from "../goals/goal-lifecycle-service.js";
 import { PlanTurnService } from "../planning/plan-turn-service.js";
+import { PlanRepo } from "../planning/persistence/plan-repo.js";
+import { PlanQuestionAnswersRepo } from "../planning/persistence/plan-question-answers-repo.js";
 import {
   PARENT_TURN_DURABILITY,
 } from "../turns/parent-turn-durability.js";
@@ -97,10 +99,20 @@ import {
 } from "../orchestration/turn-runtime-event-control.js";
 import { TurnRuntimeController } from "../orchestration/turn-runtime-controller.js";
 import { AgentResources } from "./agent-resources.js";
+import { AgentFeatureResources } from "./agent-feature-effects.js";
+import { SkillService } from "../skills/catalog/skill-service.js";
+import { SkillWatcherService } from "../skills/catalog/skill-watcher-service.js";
 
 /** Register agent orchestration, event, recovery, and planning services. */
-export function registerAgentServices(container: DependencyContainer, resources: typeof AgentResources.Service = AgentResources.make()): void {
+export function registerAgentServices(container: DependencyContainer, resources: typeof AgentResources.Service = AgentResources.make(), features: typeof AgentFeatureResources.Service = AgentFeatureResources.make()): void {
   container.registerInstance(AgentResources.key, resources);
+  container.registerInstance(AgentFeatureResources.key, features);
+  container.register(SkillService, {
+    useFactory: instanceCachingFactory((c) => features.own(c.resolve("EffectRunner"), new SkillService(features, c.resolve("EffectRunner")), (skills) => skills.dispose())),
+  });
+  container.register(SkillWatcherService, {
+    useFactory: instanceCachingFactory((c) => features.own(c.resolve("EffectRunner"), new SkillWatcherService(c.resolve(SkillService), features, c.resolve("EffectRunner")), (watcher) => watcher.stopAll())),
+  });
   container.register(CompletedTurnWatermark, {
     useFactory: instanceCachingFactory((c) => new CompletedTurnWatermark(c.resolve(ThreadProviderSessionRepo))),
   });
@@ -193,15 +205,27 @@ export function registerAgentServices(container: DependencyContainer, resources:
   });
   container.register(
     PlanQuestionService,
-    { useClass: PlanQuestionService },
-    { lifecycle: Lifecycle.Singleton },
+    { useFactory: instanceCachingFactory((c) => new PlanQuestionService(c.resolve(MessageRepo), c.resolve(PlanQuestionAnswersRepo), c.resolve(PersistenceScope))) },
   );
   container.register("PlanQuestionService", {
     useFactory: (c) => c.resolve(PlanQuestionService),
   });
-  container.register(PlanTurnService, { useClass: PlanTurnService }, { lifecycle: Lifecycle.Singleton });
-  container.register(GoalLifecycleService, { useClass: GoalLifecycleService }, { lifecycle: Lifecycle.Singleton });
-  container.register(SubagentRosterService, { useClass: SubagentRosterService }, { lifecycle: Lifecycle.Singleton });
+  container.register(PlanTurnService, {
+    useFactory: instanceCachingFactory((c) => new PlanTurnService(c.resolve(ThreadRepo), c.resolve("IProviderRegistry"), c.resolve(PlanQuestionService), c.resolve(PlanRepo), c.resolve(AGENT_TURN_COMMAND_PORT), features, c.resolve("EffectRunner"))),
+  });
+  container.register(GoalLifecycleService, {
+    useFactory: instanceCachingFactory((c) => new GoalLifecycleService(
+      c.resolve(ThreadRepo), c.resolve("IProviderRegistry"), c.resolve(ApplicationDatabaseWriter),
+      c.resolve(AgentRuntimeCommandPort), c.resolve(CanonicalAgentBoundary), features,
+      c.resolve("EffectRunner"), c.resolve(PersistenceScope),
+    )),
+  });
+  container.register(SubagentRosterService, {
+    useFactory: instanceCachingFactory((c) => new SubagentRosterService(
+      c.resolve(SUBAGENT_LIFECYCLE_DURABILITY), c.resolve("IProviderRegistry"), c.resolve(NarrativeStore), c.resolve("Database"),
+      undefined, features, c.resolve("EffectRunner"), c.resolve(PersistenceScope),
+    )),
+  });
   container.register<TurnFeatureEffects>(TURN_FEATURE_EFFECTS, {
     useFactory: instanceCachingFactory((c) => new TurnFeatureEffects(
       c.resolve(PlanTurnService),
@@ -320,7 +344,6 @@ export function registerAgentServices(container: DependencyContainer, resources:
   );
   container.register(
     ApprovalService,
-    { useClass: ApprovalService },
-    { lifecycle: Lifecycle.Singleton },
+    { useFactory: instanceCachingFactory((c) => new ApprovalService(c.resolve("IProviderRegistry"), features, c.resolve("EffectRunner"))) },
   );
 }

@@ -4,6 +4,11 @@ import { type GoalState, isGoalOpen } from "@mcode/contracts/models/goal";
 import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { goalCommandWriteOperations } from "./goal-command-write-operations.js";
 import type { CommandContext, CommandOutcome, McodeCommand } from "./command-router.js";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
+import { goalOperation, type GoalOperationError } from "../goals/goal-effects.js";
 
 /** Publishes synthesized agent events through the canonical stream. */
 type PublishSynthesizedFn = (threadId: string, events: readonly AgentEvent[]) => void;
@@ -11,6 +16,7 @@ type PublishSynthesizedFn = (threadId: string, events: readonly AgentEvent[]) =>
 /** The shared writer commits complete goal command rows. */
 interface GoalCommandDeps {
   readonly writer: ApplicationDatabaseWriter;
+  readonly persistence?: PersistenceScope;
 }
 
 /** Matches `/goal`, optionally followed by an argument, across newlines. */
@@ -41,10 +47,11 @@ function asClaudeNativeGoalCommandProvider(
  * the command through so the model still sees what the user typed.
  */
 export class GoalCommand implements McodeCommand {
+  private readonly persistence: PersistenceScope;
   constructor(
     private readonly deps: GoalCommandDeps,
     private readonly publishSynthesized: PublishSynthesizedFn,
-  ) {}
+  ) { this.persistence = deps.persistence ?? new PersistenceScope(); }
 
   /** The session id the goal hook keys on, derived from the thread id. */
   private sessionName(threadId: string): string {
@@ -99,47 +106,58 @@ export class GoalCommand implements McodeCommand {
    * actual goal install to the goal lifecycle owner so a send failure cannot
    * leave a stale goal in the provider.
    */
-  async handle(ctx: CommandContext): Promise<CommandOutcome> {
-    const match = GOAL_COMMAND.exec(ctx.content);
-    const provider = isGoalCapable(ctx.provider) ? ctx.provider : null;
-    if (!match || !provider) return { kind: "passthrough" };
-    return this.handleGoal(ctx, provider, match[1].trim());
+  handle(ctx: CommandContext): Promise<CommandOutcome> {
+    return runBoundary(this.handleEffect(ctx).pipe(Effect.catch(failure => Effect.die(failure.cause))));
   }
 
-  private async handleGoal(
+  /** Route goal controls as a typed program while retaining the Promise facade. */
+  handleEffect(ctx: CommandContext): Effect.Effect<CommandOutcome, GoalOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      const match = GOAL_COMMAND.exec(ctx.content);
+      const provider = isGoalCapable(ctx.provider) ? ctx.provider : null;
+      if (!match || !provider) return { kind: "passthrough" };
+      return yield* this.handleGoal(ctx, provider, match[1].trim());
+    });
+  }
+
+  private handleGoal(
     ctx: CommandContext,
     provider: IGoalCapable,
     arg: string,
-  ): Promise<CommandOutcome> {
-    const lower = arg.toLowerCase();
-    if (this.isControlArgument(arg, lower)) return this.handleControl(ctx, provider, arg, lower);
-    if (arg.length > MAX_GOAL_OBJECTIVE_CHARS) {
-      await this.persistControlReply(
-        ctx.threadId,
-        ctx.content,
-        `Goal is too long. Keep goals under ${MAX_GOAL_OBJECTIVE_CHARS} characters.`,
-      );
-      return { kind: "handled" };
-    }
+  ): Effect.Effect<CommandOutcome, GoalOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      const lower = arg.toLowerCase();
+      if (this.isControlArgument(arg, lower)) return yield* this.handleControl(ctx, provider, arg, lower);
+      if (arg.length > MAX_GOAL_OBJECTIVE_CHARS) {
+        yield* this.persistControlReply(
+          ctx.threadId,
+          ctx.content,
+          `Goal is too long. Keep goals under ${MAX_GOAL_OBJECTIVE_CHARS} characters.`,
+        );
+        return { kind: "handled" };
+      }
 
-    return this.prepareSet(ctx, arg);
+      return yield* goalOperation(() => this.prepareSet(ctx, arg));
+    });
   }
 
   private isControlArgument(arg: string, lower: string): boolean {
     return arg === "" || lower === "show" || lower === "clear" || lower === "reset";
   }
 
-  private async handleControl(
+  private handleControl(
     ctx: CommandContext,
     provider: IGoalCapable,
     arg: string,
     lower: string,
-  ): Promise<CommandOutcome> {
-    const nativeContent = this.nativeControlContent(ctx, lower);
-    if (nativeContent) return { kind: "rewrite", content: nativeContent };
-    const replyText = await this.controlReply(ctx, provider, arg, lower);
-    await this.persistControlReply(ctx.threadId, ctx.content, replyText);
-    return { kind: "handled" };
+  ): Effect.Effect<CommandOutcome, GoalOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      const nativeContent = this.nativeControlContent(ctx, lower);
+      if (nativeContent) return { kind: "rewrite", content: nativeContent };
+      const replyText = yield* this.controlReply(ctx, provider, arg, lower);
+      yield* this.persistControlReply(ctx.threadId, ctx.content, replyText);
+      return { kind: "handled" };
+    });
   }
 
   private nativeControlContent(ctx: CommandContext, lower: string): string | undefined {
@@ -148,21 +166,23 @@ export class GoalCommand implements McodeCommand {
     return lower === "clear" || lower === "reset" ? "/goal off" : "/goal";
   }
 
-  private async controlReply(
+  private controlReply(
     ctx: CommandContext,
     provider: IGoalCapable,
     arg: string,
     lower: string,
-  ): Promise<string> {
-    if (arg === "" || lower === "show") {
-      const current = await provider.getGoal(this.sessionName(ctx.threadId));
-      return isGoalOpen(current)
-        ? `Active goal: "${current.objective}". Use \`/goal clear\` to remove it.`
-        : `No active goal. Use \`/goal <condition>\` to set one.`;
-    }
-    const cleared = await provider.clearGoal(this.sessionName(ctx.threadId));
-    this.broadcastGoalCleared(ctx.threadId, "cleared");
-    return cleared ? `Goal cleared.` : `No active goal.`;
+  ): Effect.Effect<string, GoalOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      if (arg === "" || lower === "show") {
+        const current = yield* goalOperation(() => provider.getGoal(this.sessionName(ctx.threadId)));
+        return isGoalOpen(current)
+          ? `Active goal: "${current.objective}". Use \`/goal clear\` to remove it.`
+          : `No active goal. Use \`/goal <condition>\` to set one.`;
+      }
+      const cleared = yield* goalOperation(() => provider.clearGoal(this.sessionName(ctx.threadId)));
+      this.broadcastGoalCleared(ctx.threadId, "cleared");
+      return cleared ? `Goal cleared.` : `No active goal.`;
+    });
   }
 
   /** Broadcast that the active goal has been cleared. */
@@ -188,15 +208,20 @@ export class GoalCommand implements McodeCommand {
    * client mirror skips the optimistic running-state for control commands, so
    * there is nothing for an Ended to clear in the idle case either.
    */
-  private async persistControlReply(threadId: string, userText: string, replyText: string): Promise<void> {
-    const { assistantMessageId } = await this.deps.writer.execute(goalCommandWriteOperations.persistControlReply, { threadId, userText, replyText });
+  private persistControlReply(threadId: string, userText: string, replyText: string): Effect.Effect<void, GoalOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      const { assistantMessageId } = yield* goalOperation(() => this.persistence.run(repositoryWriteEffect(
+        "goal.persistControlReply",
+        () => this.deps.writer.execute(goalCommandWriteOperations.persistControlReply, { threadId, userText, replyText }),
+      ).pipe(Effect.catch(failure => Effect.die(failure.cause)))));
 
-    this.publishSynthesized(threadId, [{
-      type: AgentEventType.Message,
-      threadId,
-      content: replyText,
-      tokens: null,
-      messageId: assistantMessageId,
-    }]);
+      this.publishSynthesized(threadId, [{
+        type: AgentEventType.Message,
+        threadId,
+        content: replyText,
+        tokens: null,
+        messageId: assistantMessageId,
+      }]);
+    });
   }
 }

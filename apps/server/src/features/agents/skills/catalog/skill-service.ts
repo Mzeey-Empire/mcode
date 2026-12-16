@@ -6,6 +6,9 @@
  */
 
 import { injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
 import type * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -21,6 +24,7 @@ const USER_INVOCATION_ONLY_RE = /^disable-model-invocation:[ \t]*(?:true|"true"|
 interface ScanContext {
   out: SkillInfo[];
   diag: SkillDiagnostics;
+  signal: AbortSignal;
 }
 
 interface SkillFileMetadata {
@@ -37,9 +41,10 @@ const SOURCE_PRIORITY: Record<SkillSource, number> = {
   plugin: 3,
 };
 
-async function readSkillFileMetadata(filePath: string): Promise<SkillFileMetadata> {
+async function readSkillFileMetadata(filePath: string, signal: AbortSignal): Promise<SkillFileMetadata> {
+  signal.throwIfAborted();
   try {
-    return skillFileMetadata(await NodeFSPromises.readFile(filePath, "utf-8"));
+    return skillFileMetadata(await NodeFSPromises.readFile(filePath, { encoding: "utf-8", signal }));
   } catch {
     return { name: undefined, description: "" };
   }
@@ -63,12 +68,15 @@ function frontmatterValue(match: RegExpExecArray): string {
 
 /** Read a directory, recording each scan attempt in diagnostics. Never throws. */
 async function scanDir(ctx: ScanContext, dir: string): Promise<NodeFS.Dirent[]> {
+  ctx.signal.throwIfAborted();
   let entries: NodeFS.Dirent[];
   try {
     entries = await NodeFSPromises.readdir(dir, { withFileTypes: true });
+    ctx.signal.throwIfAborted();
     ctx.diag.scanned.push({ path: dir, existed: true, entries: entries.length });
     return entries;
   } catch (err) {
+    ctx.signal.throwIfAborted();
     const error = err as NodeJS.ErrnoException;
     if (error.code === "ENOENT") {
       ctx.diag.scanned.push({ path: dir, existed: false, entries: 0 });
@@ -80,7 +88,8 @@ async function scanDir(ctx: ScanContext, dir: string): Promise<NodeFS.Dirent[]> 
   }
 }
 
-async function skillFileExists(filePath: string): Promise<boolean> {
+async function skillFileExists(filePath: string, signal: AbortSignal): Promise<boolean> {
+  signal.throwIfAborted();
   try {
     await NodeFSPromises.access(filePath);
     return true;
@@ -103,8 +112,8 @@ async function scanSkillsDir(
     // (e.g., `_shared/`, `node_modules/`) and partially installed plugin
     // dirs would otherwise become empty slash-command entries.
     const skillFile = NodePath.join(dir, entry.name, "SKILL.md");
-    if (!(await skillFileExists(skillFile))) continue;
-    const metadata = await readSkillFileMetadata(skillFile);
+    if (!(await skillFileExists(skillFile, ctx.signal))) continue;
+    const metadata = await readSkillFileMetadata(skillFile, ctx.signal);
     const name = prefix ? `${prefix}:${entry.name}` : entry.name;
     ctx.out.push({
       name,
@@ -133,7 +142,7 @@ async function scanCommandsDir(
     const baseName = entry.name.slice(0, -3);
     const name = prefix ? `${prefix}:${baseName}` : baseName;
     const path = NodePath.join(dir, entry.name);
-    const metadata = await readSkillFileMetadata(path);
+    const metadata = await readSkillFileMetadata(path, ctx.signal);
     ctx.out.push({
       name,
       description: metadata.description,
@@ -278,16 +287,17 @@ async function scanCursorPluginMarketplace(ctx: ScanContext, marketplaceDir: str
 }
 
 async function scanCursorPlugin(ctx: ScanContext, pluginDir: string, pluginName: string, providers: string[]): Promise<void> {
-  const newestVersion = await newestCursorPluginVersion(pluginDir, await scanDir(ctx, pluginDir));
+  const newestVersion = await newestCursorPluginVersion(ctx, pluginDir, await scanDir(ctx, pluginDir));
   if (newestVersion) {
     await scanCursorPluginVersionDir(ctx, NodePath.join(pluginDir, newestVersion), pluginName, providers);
   }
 }
 
-async function newestCursorPluginVersion(pluginDir: string, entries: NodeFS.Dirent[]): Promise<string | undefined> {
+async function newestCursorPluginVersion(ctx: ScanContext, pluginDir: string, entries: NodeFS.Dirent[]): Promise<string | undefined> {
   let newest: { name: string; mtime: number } | undefined;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
+    ctx.signal.throwIfAborted();
     const candidate = await cursorPluginVersionMtime(pluginDir, entry.name);
     if (!newest || candidate.mtime > newest.mtime) newest = candidate;
   }
@@ -383,6 +393,20 @@ export class SkillService {
   private pendingScans = new Map<string | undefined, ReturnType<SkillService["scan"]>>();
   private subscribers = new Set<() => void>();
 
+  constructor(
+    private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {}
+
+  /** Clear facade state when the owning feature layer closes. */
+  dispose(): void {
+    this.scanGeneration++;
+    this.pendingScans.clear();
+    this.cache = null;
+    this.cachedCwd = undefined;
+    this.subscribers.clear();
+  }
+
   /**
    * List discoverable skills and commands from disk.
    * When `providerId` is given, only entries whose `providers` array includes
@@ -390,7 +414,7 @@ export class SkillService {
    * is applied per filtered set, so the same name can coexist across providers.
    */
   async list(cwd?: string, providerId?: string): Promise<SkillInfo[]> {
-    if (this.cache && this.cachedCwd === cwd) {
+    if (!this.resources.closed && this.cache && this.cachedCwd === cwd) {
       return this.filterAndDedup(this.cache, providerId);
     }
     let pending = this.pendingScans.get(cwd);
@@ -414,16 +438,19 @@ export class SkillService {
 
   private async scanAndCache(cwd?: string): ReturnType<SkillService["scan"]> {
     const generation = this.scanGeneration;
-    const result = await this.scan(cwd);
-    if (generation === this.scanGeneration) {
-      this.cache = result.items;
-      this.cachedCwd = cwd;
-    }
-    return result;
+    return this.resources.run(this.runner, Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.promise((signal) => this.scan(cwd, signal));
+      if (generation === this.scanGeneration && !this.resources.closed) {
+        this.cache = result.items;
+        this.cachedCwd = cwd;
+      }
+      return result;
+    }));
   }
 
   /** Clear the in-memory cache and notify subscribers. Subscriber errors are isolated. */
   invalidate(): void {
+    if (this.resources.closed) return;
     this.scanGeneration++;
     this.pendingScans.clear();
     this.cache = null;
@@ -468,11 +495,12 @@ export class SkillService {
     return Array.from(seen.values());
   }
 
-  private async scan(cwd?: string): Promise<{ items: SkillInfo[]; diag: SkillDiagnostics }> {
+  private async scan(cwd: string | undefined, signal: AbortSignal): Promise<{ items: SkillInfo[]; diag: SkillDiagnostics }> {
     const home = NodeOS.homedir();
     const claudeDir = NodePath.join(home, ".claude");
     const cursorDir = NodePath.join(home, ".cursor");
     const ctx: ScanContext = {
+      signal,
       out: [],
       diag: { scanned: [], errors: [], totalSkills: 0, totalCommands: 0 },
     };
