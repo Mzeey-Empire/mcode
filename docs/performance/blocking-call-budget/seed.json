@@ -56,8 +56,8 @@
       ],
       "executionClass": "startup",
       "family": "filesystem/process",
-      "reason": "Only the killOrphanedServer and reapOrphanedPtys startup call trees, not a general directory exemption.",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "reason": "#3011 requests only orphan-cleanup.ts primitive locations 40:19, 49:14, 114:56, 115:48, 330:56, 331:48, 340:8 and 341:27 through the two startup invocations; no file, directory or name-based exemption.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4689,7 +4689,7 @@
       "owner": "defaultGetProcessName",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4703,7 +4703,7 @@
       "owner": "defaultGetProcessName",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4717,7 +4717,7 @@
       "owner": "createReapContext",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4731,7 +4731,7 @@
       "owner": "createReapContext",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4745,7 +4745,7 @@
       "owner": "createServerCleanupContext",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4759,7 +4759,7 @@
       "owner": "createServerCleanupContext",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4773,7 +4773,7 @@
       "owner": "readOrphanedServerPid",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]
@@ -4787,7 +4787,7 @@
       "owner": "readOrphanedServerPid",
       "context": "startup",
       "route": "Proposed narrow exemption",
-      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3.",
+      "evidence": "Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions.",
       "entries": [
         "apps/server/src/index.ts"
       ]

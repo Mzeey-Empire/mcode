@@ -51,6 +51,32 @@ Filesystem 262; process 18; server primitives 241; package primitives 39; primit
 
 All 11 proved round 1 startup/worker rows agree with the graph (worker wording becomes worker or child). Three startup-progress.ts rows newly resolve to canonical writer worker only. No proved-context disagreement and no shutdown-only exemption.
 
+## Orphan startup exemption request (#3011)
+
+Request to the blocking-call budget owner (#2905), verified at `82e97a690fb155d5ce14124e080b5ee782d2fbda`: exempt only the eight primitive locations below, and only through the two startup invocations. This is a request, not policy approval. No production code or budget policy changes.
+
+| Startup owner | Primitive locations in `apps/server/src/runtime/process/orphan-cleanup.ts` |
+|---|---|
+| `killOrphanedServer` | `createServerCleanupContext`: `process.kill` at 330:56 and `child_process.execSync` at 331:48; `readOrphanedServerPid`: `fs.existsSync` at 340:8 and `fs.readFileSync` at 341:27 |
+| `reapOrphanedPtys` | `createReapContext`: `process.kill` at 114:56 and `child_process.execSync` at 115:48 |
+| Shared process identity lookup from either owner | `defaultGetProcessName`: `child_process.execSync` at 40:19 and `fs.readFileSync` at 49:14 |
+
+Ownership order in `apps/server/src/application/bootstrap/server-bootstrap.ts`:
+
+```text
+1258 killOrphanedServer returns
+1263 reapOrphanedPtys returns
+1366 bootstrapServer invoked
+1356   await ipcServer.listen(ipcPath)
+1363   startServerAndSubscribe()
+1232     listen(PREFERRED_PORT)
+1164       listenWithPortRetry(httpServer, ...)
+```
+
+Both cleanup entry points return `void` and use synchronous calls, including the forwarded identity, liveness and termination callbacks. Their call trees complete before either listener binds. This does not assert that a signalled OS process has exited. The only production import and invocations are in this bootstrap module; no serving-time orphan inspection was found, so no #3019 closure gap needs posting.
+
+The request grants no directory, file or function-name allowance and does not cover future callers. `PtyPidRegistry.loadStale` at `apps/server/src/features/terminal/host/pty-pid-registry.ts:76-98` is reached synchronously by the reaper, but registry primitives and serving register/unregister/clear operations remain counted under #2992. Shared process containment helpers are also excluded. The existing budget implementation applies lifecycle exemptions by whole file (`scripts/agent/server-blocking/policy.mjs:200-203`); this request does not endorse or expand that inherited entry. The budget owner must retain these call-site and startup restrictions. Any future serving-time orphan inspection stays unexempted and must be reported on #3011 as a #3019 closure blocker. General callback completeness remains G3.
+
 ## Primitive ledger
 
 Each row names its implementation owner and reaching entries. Full context evidence is in seed.json. Routes are proposed and do not close G4; all rows remain counted.
@@ -341,7 +367,7 @@ Each row names its implementation owner and reaching entries. Full context evide
 ## Exemption evidence
 
 - `apps/server/src/features/pull-requests/links/pull-request-link-repair.ts` (worker or child), only bun.spawnSync: Worker-owned bootstrap remote listing; no conversion ticket. Only production repairPullRequestLinks caller: canonical-agent-writer.worker.ts:2,45-49 -> openBootstrapDatabase({repairPullRequestLinks}) -> database.ts:206-217 synchronous migration callback. application-database-writer.ts:358-365 creates the canonical writer Worker; build-server-dev-bundle.mjs:465 bundles its separate entry. repositoryForFolder at :26 runs git -C <folder> remote -v. No serving main-thread caller found. Entries: apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts.
-- `apps/server/src/runtime/process/orphan-cleanup.ts` (startup), only child_process.execSync, fs.readFileSync, process.kill, fs.existsSync: Only the killOrphanedServer and reapOrphanedPtys startup call trees, not a general directory exemption. Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3. Entries: apps/server/src/index.ts.
+- `apps/server/src/runtime/process/orphan-cleanup.ts` (startup), only child_process.execSync, fs.readFileSync, process.kill, fs.existsSync: #3011 requests only orphan-cleanup.ts primitive locations 40:19, 49:14, 114:56, 115:48, 330:56, 331:48, 340:8 and 341:27 through the two startup invocations; no file, directory or name-based exemption. Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions. Entries: apps/server/src/index.ts.
 - `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts` (worker or child), only fs.existsSync: Worker entry openDatabase path check. createDatabaseWriterWorker in application-database-writer.ts:358-365 instantiates this separate entry; build-server-dev-bundle.mjs:465 explicitly bundles it. Entries: apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts.
 - `apps/server/src/features/terminal/io/terminal-io.worker.ts` (worker or child), only process.kill: checkHostLiveness(pid,0) in terminal data worker. Separate Worker entry bundled by build-server-dev-bundle.mjs:480; terminal-io.worker.ts owns terminal data sockets and host IPC. Main-side containment is explicitly separate and stays counted. Entries: apps/server/src/features/terminal/io/terminal-io.worker.ts.
 - `apps/server/src/application/bootstrap/startup-progress.ts` (worker or child), only fs.mkdirSync, fs.writeFileSync, fs.renameSync: Three newly resolved worker-only primitive rows. startup-progress.ts:13-15; runtime import graph reaches this module only from the canonical writer entry. Entries: apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts.
