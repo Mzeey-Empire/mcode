@@ -80,6 +80,7 @@ describe("agent catalog construction", () => {
   it("starts no watcher during construction and releases an explicitly started watcher with its feature scope", async () => {
     const { scope, features } = await catalogInputs();
     const watch = vi.mocked(NodeFS.watch);
+    watch.mockClear();
     const services = createAgentSkills(features, runner);
     expect(watch).toHaveBeenCalledTimes(0);
 
