@@ -1479,6 +1479,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   private async canStartCodexTurn(turn: PreparedCodexTurn, reusable: boolean): Promise<boolean> {
     if (reusable) return true;
     const preflight = await this.checkCodexCliPreflight(turn.cliPath);
+    // A Stop during the probe cancels the request; a late probe failure must not publish as a fatal error.
+    turn.signal.throwIfAborted();
     if (preflight.ok) return true;
     const error = preflight.reason === "unavailable" ? preflight.error : `Codex CLI version ${preflight.version} is not supported. Minimum required: ${CODEX_MIN_VERSION}. Update with: npm install -g @openai/codex`;
     this.emitTurnFailure(turn.threadId, error, { kind: "fatal" }, undefined, true, turn.request.turnExecutionId);
