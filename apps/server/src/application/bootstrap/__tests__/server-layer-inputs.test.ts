@@ -1,4 +1,5 @@
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { Database } from "bun:sqlite";
 import { Effect, Exit, ManagedRuntime, Scope } from "effect";
@@ -23,6 +24,8 @@ import { UtilityCompletionEffects } from "../../../shared/completion/utility-com
 
 const { lookup } = vi.hoisted(() => ({ lookup: vi.fn(() => { throw new Error("Unexpected container lookup"); }) }));
 vi.mock("tsyringe", () => ({ container: { resolve: lookup } }));
+// Store identity resolves the database path through fs/promises, whose ESM bindings vi.spyOn cannot replace unmocked.
+vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof NodeFSPromises>() }));
 
 const previousDatabase = process.env.MCODE_DB_PATH;
 const directories: string[] = [];
@@ -99,7 +102,7 @@ it("releases the reader before the acquired writer when store identity fails and
     return closeWriter.call(this);
   });
   const refusal = new DatabaseStartupRefusal({ kind: "database-busy", databasePath: process.env.MCODE_DB_PATH ?? "" });
-  vi.spyOn(NodeFS.realpathSync, "native").mockImplementation(() => { throw refusal; });
+  vi.spyOn(NodeFSPromises, "realpath").mockImplementation(async () => { throw refusal; });
   await expect(acquireServerDatabase(leaseWriterWorker)).rejects.toMatchObject({ _tag: "ServerStartupFailed", phase: "snapshot-store", cause: refusal });
   expect(released).toEqual(["reader", "writer"]);
 });
