@@ -1525,6 +1525,8 @@ export class ClaudeProvider
   ): Promise<ClaudeBaseOptions> {
     // The session id must be the one the Browser lease was staged under, or the server lists no Browser tools.
     const mcode = await this.host.mcode.attach({ providerId: this.id, sessionId: context.params.sessionId, threadId: context.threadId, threadControl: true });
+    // Resolved here, before doSendMessage's pre-spawn Stop check, so a Stop during the lookup never starts the SDK.
+    const executable = await this.resolveClaudeExecutable();
     const sdk = {
       cwd: context.cwd,
       model: context.model,
@@ -1540,10 +1542,12 @@ export class ClaudeProvider
         context.params.reasoningLevel,
         context.model,
         context.params.thinking,
-        discoveredClaudeEfforts(await this.resolveClaudeExecutable(), context.model),
+        discoveredClaudeEfforts(executable, context.model),
       ),
       includePartialMessages: true,
       hooks: this.createClaudeHooks(context),
+      pathToClaudeCodeExecutable: executable,
+      ...(executable.endsWith(".js") && { executable: "node" }),
     };
     return { sdk, mcodeToolkits: mcode?.toolkits ?? NO_MCODE_TOOLKITS };
   }
@@ -2070,8 +2074,6 @@ export class ClaudeProvider
     // Without it, some startup failures end on stderr alone and reach us with no
     // startup_failure_reason to classify them by.
     options.env = { ...args.env, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" };
-    options.pathToClaudeCodeExecutable = await this.resolveClaudeExecutable();
-    if (options.pathToClaudeCodeExecutable.endsWith(".js")) options.executable = "node";
     const parentScope = this.host.effect.claudeLifecycle?.scope;
     const scope = await this.effectRunner.run(parentScope ? Scope.fork(parentScope) : Scope.make());
     let query: Query;
