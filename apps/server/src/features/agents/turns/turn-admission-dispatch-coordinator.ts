@@ -993,15 +993,17 @@ export class TurnAdmissionDispatchCoordinator {
   private async resolveWorkingDirectory(prepared: PreparedCommand): Promise<string> {
     const cwd = this.worktrees.resolveWorkingDir(prepared.workspace.path, prepared.thread.mode, prepared.thread.worktree_path);
     let isDirectory = false;
+    let cause: unknown;
     if (NodePath.isAbsolute(cwd)) {
       try {
         isDirectory = (await NodeFSPromises.stat(cwd)).isDirectory();
       } catch (error) {
-        if (!(error instanceof Error && "code" in error && ["ENOENT", "ENOTDIR"].includes(String(error.code)))) throw error;
+        // Any unreadable path is refused the same way, as the existence check this replaced did.
+        cause = error;
       }
     }
     if (!isDirectory) {
-      throw new Error(`cwd is not a valid absolute directory: ${cwd}`);
+      throw new Error(`cwd is not a valid absolute directory: ${cwd}`, { cause });
     }
     return cwd;
   }
