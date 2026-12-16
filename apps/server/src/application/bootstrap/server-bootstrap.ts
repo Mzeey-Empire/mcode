@@ -1035,7 +1035,7 @@ const allWorkspaces = await initializeWorkspaceWatchers();
 
 // Begin watching the user's Claude skills/commands/plugins directories so the
 // skill registry stays current without a server restart.
-skillWatcherService.start();
+await skillWatcherService.start();
 skillWatcherService.registerDebouncedInvalidateListener(() => {
   cursorProvider.onSkillRegistryDebouncedInvalidation();
 });

@@ -88,7 +88,7 @@ describe("agent catalog construction", () => {
     NodeFS.mkdirSync(scratch, { recursive: true });
     const directory = NodeFS.mkdtempSync(NodePath.join(scratch, "catalog-construction-"));
     directories.push(directory);
-    services.watcher.watch(directory);
+    await services.watcher.watch(directory);
     expect(watch).toHaveBeenCalledTimes(1);
     const watcher = watch.mock.results[0]?.value;
     if (!watcher) throw new Error("File watcher was not acquired");
@@ -97,7 +97,7 @@ describe("agent catalog construction", () => {
 
     await runBoundary(Scope.close(scope, Exit.void));
     expect(close).toHaveBeenCalledTimes(1);
-    services.watcher.watch(directory);
+    await services.watcher.watch(directory);
     expect(watch).toHaveBeenCalledTimes(1);
   });
 });

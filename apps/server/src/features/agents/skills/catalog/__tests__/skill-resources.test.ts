@@ -6,6 +6,7 @@ import { Deferred, Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { logger } from "@mcode/shared";
 import { runWithLayer } from "../../../../../../../../packages/shared/src/effect/testing.js";
 import { broadcast } from "../../../../../application/transport/push.js";
 import { AgentFeatureResources } from "../../../composition/agent-feature-effects.js";
@@ -47,9 +48,9 @@ function openFeatures() {
   });
 }
 
-function watchChanges(watcher: SkillWatcherService): () => void {
+async function watchChanges(watcher: SkillWatcherService): Promise<() => void> {
   const watch = vi.spyOn(NodeFS, "watch");
-  watcher.watch(root);
+  await watcher.watch(root);
   const listener = watch.mock.calls[0]?.[2];
   if (typeof listener !== "function") throw new Error("Expected a recursive filesystem watcher");
   return () => listener("change", "SKILL.md");
@@ -58,7 +59,7 @@ function watchChanges(watcher: SkillWatcherService): () => void {
 it("scans once exactly 200 ms after the last file change in a burst", async () => {
   await runWithLayer(Effect.gen(function* () {
     const { skills, watcher } = yield* openFeatures();
-    const changed = watchChanges(watcher);
+    const changed = yield* Effect.promise(() => watchChanges(watcher));
     const scan = vi.spyOn(NodeFSPromises, "readdir");
     let result = Promise.resolve<string[]>([]);
     skills.subscribe(() => { result = skills.list().then((items) => items.map((item) => item.name)); });
@@ -85,7 +86,7 @@ it("scans once exactly 200 ms after the last file change in a burst", async () =
 it("cancels a pending debounce on disposal without scanning or publishing later", async () => {
   await runWithLayer(Effect.gen(function* () {
     const { scope, skills, watcher } = yield* openFeatures();
-    const changed = watchChanges(watcher);
+    const changed = yield* Effect.promise(() => watchChanges(watcher));
     const scan = vi.spyOn(NodeFSPromises, "readdir");
     const invalidated = vi.fn();
     skills.subscribe(() => { void skills.list(); });
@@ -136,6 +137,37 @@ it("interrupts an in-flight scan and never publishes its late filesystem result"
   }), TestClock.layer());
 });
 
+it.each(["watch", "start"] as const)("settles %s without a filesystem warning when disposal interrupts its probe", async (operation) => {
+  await runWithLayer(Effect.gen(function* () {
+    const { scope, watcher } = yield* openFeatures();
+    const entered = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    const finished = Deferred.makeUnsafe<void>();
+    vi.spyOn(NodeFSPromises, "access").mockImplementationOnce(() => runner.run(Effect.gen(function* () {
+      yield* Deferred.succeed(entered, undefined);
+      yield* Deferred.await(release);
+      yield* Deferred.succeed(finished, undefined);
+    })));
+    const watch = vi.spyOn(NodeFS, "watch");
+    const warn = vi.spyOn(logger, "warn");
+    const probe = operation === "watch"
+      ? watcher.watch(root)
+      : watcher.start({ parentDirs: [], roots: [root] });
+    const result = probe.then(() => "resolved", () => "rejected");
+
+    yield* Deferred.await(entered);
+    yield* Scope.close(scope, Exit.void);
+    yield* Deferred.succeed(release, undefined);
+    yield* Deferred.await(finished);
+    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+
+    expect(yield* Effect.promise(() => result)).toBe("resolved");
+    expect(watch).toHaveBeenCalledTimes(0);
+    expect(warn).toHaveBeenCalledTimes(0);
+    expect(broadcast).toHaveBeenCalledTimes(0);
+  }), TestClock.layer());
+});
+
 it("closes a real OS-temp watcher on disposal and ignores a later file write", async () => {
   await runWithLayer(Effect.gen(function* () {
     const { scope, skills, watcher } = yield* openFeatures();
@@ -143,7 +175,7 @@ it("closes a real OS-temp watcher on disposal and ignores a later file write", a
     const invalidated = vi.fn();
     skills.subscribe(invalidated);
     watcher.registerDebouncedInvalidateListener(invalidated);
-    watcher.watch(root);
+    yield* Effect.promise(() => watcher.watch(root));
     const acquired = watch.mock.results[0];
     if (acquired?.type !== "return") throw new Error("Expected a filesystem watcher");
     const closed = new Promise<void>((resolve) => acquired.value.once("close", resolve));

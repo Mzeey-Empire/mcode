@@ -77,12 +77,6 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/features/agents/skills/catalog/skill-watcher-service.ts": {
-        "existsSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/agents/turns/parent-assistant-text-worker-recovery-journal.ts": {
         "mkdirSync": {
           "count": 1,
