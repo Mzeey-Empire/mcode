@@ -96,9 +96,11 @@ import {
   type TurnRuntimeEventControl,
 } from "../orchestration/turn-runtime-event-control.js";
 import { TurnRuntimeController } from "../orchestration/turn-runtime-controller.js";
+import { AgentResources } from "./agent-resources.js";
 
 /** Register agent orchestration, event, recovery, and planning services. */
-export function registerAgentServices(container: DependencyContainer): void {
+export function registerAgentServices(container: DependencyContainer, resources: typeof AgentResources.Service = AgentResources.make()): void {
+  container.registerInstance(AgentResources.key, resources);
   container.register(CompletedTurnWatermark, {
     useFactory: instanceCachingFactory((c) => new CompletedTurnWatermark(c.resolve(ThreadProviderSessionRepo))),
   });
@@ -179,11 +181,15 @@ export function registerAgentServices(container: DependencyContainer): void {
   container.register(PlannedRestart, { useClass: PlannedRestart }, { lifecycle: Lifecycle.Singleton });
   container.register(TurnResumeScheduleStore, { useClass: TurnResumeScheduleStore }, { lifecycle: Lifecycle.Singleton });
   container.register(TurnResumeScheduler, {
-    useFactory: instanceCachingFactory((c) => new TurnResumeScheduler(
-      c.resolve(TurnResumeScheduleStore), c.resolve(TurnRecoveryService),
-      (command) => sendRecoveryAttempt(c.resolve(AgentService), command),
-      (event) => broadcast("thread.resumeScheduled", event),
-    )),
+    useFactory: instanceCachingFactory((c) => {
+      const tasks = resources.resumeScheduler(c.resolve("EffectRunner"), c.resolve(PersistenceScope));
+      return new TurnResumeScheduler(
+        c.resolve(TurnResumeScheduleStore), c.resolve(TurnRecoveryService),
+        (command) => sendRecoveryAttempt(c.resolve(AgentService), command),
+        (event) => broadcast("thread.resumeScheduled", event),
+        tasks.clock, tasks,
+      );
+    }),
   });
   container.register(
     PlanQuestionService,
@@ -265,6 +271,8 @@ export function registerAgentServices(container: DependencyContainer): void {
       c.resolve(ProviderSwitchService),
       c.resolve(CompletionHolds),
       c.resolve(ToolCallRecordRepo),
+      resources,
+      c.resolve("EffectRunner"),
     )),
   });
   container.register(BackgroundToolSettlementEffect, { useClass: BackgroundToolSettlementEffect }, { lifecycle: Lifecycle.Singleton });
@@ -282,6 +290,8 @@ export function registerAgentServices(container: DependencyContainer): void {
       // The link funnel is registered by the server bootstrap after the agent services, so resolve on first use.
       () => ({ links: c.resolve(PullRequestLinkFunnel), targets: c.resolve(GithubPullRequestClient) }),
       c.resolve(ThreadTitleService),
+      resources,
+      c.resolve("EffectRunner"),
     )),
   });
   container.register<TurnRuntimeEventControl>(TURN_RUNTIME_EVENT_CONTROL, {

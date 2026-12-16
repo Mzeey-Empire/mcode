@@ -1,4 +1,7 @@
 import * as NodeCrypto from "node:crypto";
+import { Effect, Fiber, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentResources } from "../composition/agent-resources.js";
 import { diag } from "@mcode/shared/diagnostics";
 import { inject, injectable } from "tsyringe";
 import { logger, newHandoffUlid } from "@mcode/shared";
@@ -22,6 +25,8 @@ import {
 import { ToolCallRecordRepo } from "../tools/persistence/tool-call-record-repo.js";
 import { TurnRecoveryError } from "./turn-recovery-error.js";
 import { launchTelemetry } from "../../../runtime/diagnostics/launch-telemetry.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
 import { chooseResumePath, continuationPrompt, NativeResumeWatch, type RestartContext, type ResumePathInput } from "./turn-resume.js";
 import type { SendMessageCommand } from "../orchestration/agent-service.js";
 import type { AgentTurnEnding } from "@mcode/contracts/compat/agent-model";
@@ -89,18 +94,27 @@ export class TurnRecoveryService {
     @inject("IProviderRegistry") private readonly providers: IProviderRegistry,
     @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
     @inject(HandoffStorage) private readonly handoffStorage: HandoffStorage,
+    @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
+
+  private async commitCheckpoint<A>(program: Effect.Effect<A, PersistenceFailure>): Promise<A> {
+    const result = await this.persistence.run(Effect.result(program));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
+  }
 
   /**
    * Interrupt executions for which no current provider can prove the exact live execution. Each one is stamped
    * with this startup's recovery incident id as provenance.
    */
   async reconcileOnStartup(): Promise<{ interrupted: string[] }> {
-    await this.parentAssistantTextCheckpoints.importRecoveryJournals();
+    await this.commitCheckpoint(this.parentAssistantTextCheckpoints.importRecoveryJournalsEffect());
     launchTelemetry.mark("journal import");
     await this.reopenMaterializableTerminalCheckpoints();
     launchTelemetry.mark("terminal checkpoint reopening");
-    await this.parentAssistantTextCheckpoints.retireTerminalCheckpoints();
+    await this.commitCheckpoint(this.parentAssistantTextCheckpoints.retireTerminalCheckpointsEffect());
     launchTelemetry.mark("terminal checkpoint retirement");
     await this.canonicalSink.interruptSavedFamilyChildren(UNPROVED_EXECUTION_REASON, "running");
     launchTelemetry.mark("family child interruption");
@@ -143,7 +157,7 @@ export class TurnRecoveryService {
       turn: checkpoint.turnId, execution: checkpoint.executionId, incident: incident.id,
       cause: "app_closed", reason: UNPROVED_EXECUTION_REASON,
     }));
-    if (chunkCount > 0 && !await this.parentAssistantTextCheckpoints.retire(checkpoint.executionId)) {
+    if (chunkCount > 0 && !await this.commitCheckpoint(this.parentAssistantTextCheckpoints.retireEffect(checkpoint.executionId))) {
       throw new Error(`Recovered assistant text checkpoint was not retired: ${checkpoint.executionId}`);
     }
     return checkpoint.executionId;
@@ -290,32 +304,49 @@ export class TurnRecoveryService {
     onLateFailure: ((error: unknown) => void) | undefined,
   ): Promise<TurnResumeResult> {
     const turnId = NodeCrypto.randomUUID();
-    const watch = new NativeResumeWatch(turnId);
     let releaseRuntime!: () => void;
     const released = new Promise<void>((resolve) => { releaseRuntime = resolve; });
-    try {
-      await this.dispatchAttempt(turnId, {
+    let resolveDecision!: (result: TurnResumeResult) => void;
+    let rejectDecision!: (error: unknown) => void;
+    const decision = new Promise<TurnResumeResult>((resolve, reject) => {
+      resolveDecision = resolve;
+      rejectDecision = reject;
+    });
+    let decided = false;
+    const attempt = Effect.scoped(Effect.gen({ self: this }, function* () {
+      const watch = yield* Effect.acquireRelease(
+        Effect.sync(() => new NativeResumeWatch(turnId)),
+        (watch) => Effect.sync(() => watch.close()),
+      );
+      yield* Effect.tryPromise({ try: () => this.dispatchAttempt(turnId, {
         ...(resendPrompt ? this.retryCommand(target) : this.continuationCommand(target, retry ? target.executionId : undefined, prompt)),
         resumeRequired: true,
         onRuntimeReleased: releaseRuntime,
-      }, dispatch);
-    } catch (error) {
-      watch.close();
-      throw error;
-    }
-    // The fallback hangs off runtime release, not this request, so it still runs after the client stops waiting.
-    const settled = released.then(() => this.settleNativeAttempt(watch, target, turnId, dispatch, prompt, retry));
-    let decided = false;
-    settled.catch((error: unknown) => {
-      logger.error("Seeded resume fallback failed", { threadId: target.thread.id, turnId,
-        error: error instanceof Error ? error.message : String(error) });
-      // A failure before the decision reaches the caller as a rejection; after it, this is the only report.
-      if (decided) onLateFailure?.(error);
-    });
-    return this.awaitNativeDecision(turnId, watch, settled).then((result) => {
+      }, dispatch), catch: (error) => error });
+      // This fiber outlives the decision but is interrupted with the layer, before a late release can dispatch.
+      const settled = yield* Effect.forkChild(Effect.promise(() => released).pipe(
+        Effect.andThen(Effect.tryPromise({
+          try: () => this.settleNativeAttempt(watch, target, turnId, dispatch, prompt, retry),
+          catch: (error) => error,
+        })),
+        Effect.tapError((error) => Effect.sync(() => {
+          logger.error("Seeded resume fallback failed", { threadId: target.thread.id, turnId,
+            error: error instanceof Error ? error.message : String(error) });
+          if (decided) onLateFailure?.(error);
+        })),
+      ));
+      const native: TurnResumeResult = { turnId, mode: "native-session" };
+      const result = yield* Effect.raceAllFirst([
+        Effect.as(Effect.promise(() => watch.started), native),
+        Fiber.join(settled),
+        Effect.as(this.resources.sleep(NATIVE_RESUME_WAIT_MS), native),
+      ]);
       decided = true;
-      return result;
-    });
+      resolveDecision(result);
+      yield* Fiber.join(settled);
+    }));
+    void this.resources.run(this.runner, attempt).catch(rejectDecision);
+    return decision;
   }
 
   /** Runs after the native attempt released its runtime, so a seeded attempt can admit on the same thread. */
@@ -332,23 +363,6 @@ export class TurnRecoveryService {
     const executionId = this.canonicalSink.loadTurn(turnId)?.executionId;
     if (!executionId) throw new Error(`Native resume attempt lost its execution: ${turnId}`);
     return { turnId: await this.dispatchSeededResume(target, retry ? executionId : undefined, dispatch, prompt), mode: "seeded-session" };
-  }
-
-  private async awaitNativeDecision(
-    turnId: string,
-    watch: NativeResumeWatch,
-    settled: Promise<TurnResumeResult>,
-  ): Promise<TurnResumeResult> {
-    const native: TurnResumeResult = { turnId, mode: "native-session" };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const waitBound = new Promise<TurnResumeResult>((resolve) => {
-      timer = setTimeout(() => resolve(native), NATIVE_RESUME_WAIT_MS);
-    });
-    try {
-      return await Promise.race([watch.started.then(() => native), settled, waitBound]);
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   private async dispatchSeededResume(

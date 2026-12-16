@@ -1,4 +1,6 @@
 import { inject, injectable } from "tsyringe";
+import { Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { type IAgentProvider, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ProviderModelInfo } from "@mcode/contracts/providers/models";
@@ -15,6 +17,9 @@ import {
 } from "../../handoff/v2/index.js";
 import type { SwitchHandoffPlan } from "../../handoff/v2/index.js";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
+import { AgentResources } from "../composition/agent-resources.js";
 import { ThreadProviderSessionRepo } from "../../thread-control/persistence/thread-provider-session-repo.js";
 import type { ResolvedProviderSession } from "../../thread-control/persistence/thread-provider-session-repo.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
@@ -94,6 +99,9 @@ export class ProviderSwitchService {
     @inject(TurnRecoveryService) private readonly recovery: Pick<TurnRecoveryService, "retryErroredTurn">,
     @inject(ApplicationDatabaseWriter) private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
     @inject(CanonicalAcceptedProgress, { isOptional: true }) private readonly progress?: CanonicalAcceptedProgress,
+    @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Bind the runtime's send, used to start the fresh attempt after a resume fails. */
@@ -119,7 +127,7 @@ export class ProviderSwitchService {
       ...command,
       onRuntimeReleased: (cause) => {
         command.onRuntimeReleased?.(cause);
-        void this.release(ticket, cause);
+        this.release(ticket, cause);
       },
     };
     return ticket;
@@ -200,9 +208,18 @@ export class ProviderSwitchService {
       settleTerminal,
       unsubscribe: () => undefined,
     };
-    armed.unsubscribe = subscribeCommittedCanonicalEvents((events) => this.observe(ticket, input.threadId, armed, events));
     ticket.armed = armed;
     this.armedByThread.set(input.threadId, ticket);
+    armed.unsubscribe = this.resources.start(this.runner, Effect.scoped(Effect.gen({ self: this }, function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => subscribeCommittedCanonicalEvents((events) => this.observe(ticket, input.threadId, armed, events))),
+        (unsubscribe) => Effect.sync(() => {
+          unsubscribe();
+          if (this.armedByThread.get(input.threadId) === ticket) this.armedByThread.delete(input.threadId);
+        }),
+      );
+      yield* Effect.never;
+    })));
   }
 
   /** Stop watching a ticket whose admission failed before the runtime took it over. */
@@ -237,32 +254,39 @@ export class ProviderSwitchService {
   }
 
   private async commit(ticket: ProviderSwitchTicket, threadId: string, armed: ArmedSwitch): Promise<void> {
-    const plan = ticket.plan;
-    if (!plan) return;
-    const handoffId = newHandoffUlid();
-    if (!(await this.saveSwitch(ticket, threadId, armed, plan, handoffId))) return;
-    await this.writeAudit(ticket, threadId, plan, handoffId);
+    const result = await this.persistence.run(Effect.result(Effect.gen({ self: this }, function* () {
+      const plan = ticket.plan;
+      if (!plan) return;
+      const handoffId = newHandoffUlid();
+      if (!(yield* this.saveSwitch(ticket, threadId, armed, plan, handoffId))) return;
+      yield* Effect.tryPromise({ try: () => this.writeAudit(ticket, threadId, plan, handoffId), catch: (error) => error });
+    })));
+    if (Result.isFailure(result)) throw result.failure;
   }
 
   /** Save the accepted switch, retrying once; a switch that still cannot be saved is reported in the timeline. */
-  private async saveSwitch(ticket: ProviderSwitchTicket, threadId: string, armed: ArmedSwitch, plan: PlannedSwitch, handoffId: string): Promise<boolean> {
-    for (let attempt = 1; attempt <= COMMIT_ATTEMPTS; attempt += 1) {
-      let result: Awaited<ReturnType<ThreadRepo["commitProviderSwitch"]>>;
-      try {
-        result = await this.threads.commitProviderSwitch(threadId, { ...armed.settings, provider: ticket.toProvider },
-          plan.staleSessionId, ticket.fromProvider, handoffId, armed.markerSequence);
-      } catch (error) {
-        logger.error("Provider switch accepted by the target but not saved", {
-          threadId, toProvider: ticket.toProvider, attempt, error: error instanceof Error ? error.message : String(error),
-        });
-        continue;
+  private saveSwitch(ticket: ProviderSwitchTicket, threadId: string, armed: ArmedSwitch, plan: PlannedSwitch, handoffId: string) {
+    return Effect.gen({ self: this }, function* () {
+      for (let attempt = 1; attempt <= COMMIT_ATTEMPTS; attempt += 1) {
+        // Preserve the repository instance call used by the facade's write-failure tests.
+        const saved = yield* Effect.result(repositoryWriteEffect("thread.commitProviderSwitch", () =>
+          this.threads.commitProviderSwitch(threadId, { ...armed.settings, provider: ticket.toProvider },
+            plan.staleSessionId, ticket.fromProvider, handoffId, armed.markerSequence)));
+        if (Result.isFailure(saved)) {
+          const error = saved.failure.cause;
+          logger.error("Provider switch accepted by the target but not saved", {
+            threadId, toProvider: ticket.toProvider, attempt, error: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+        const result = saved.success;
+        broadcast("thread.providerSwitched", { threadId, provider: ticket.toProvider, model: armed.settings.model, ...result });
+        broadcast("thread.modelUpdated", { threadId, model: armed.settings.model, provider: ticket.toProvider });
+        return true;
       }
-      broadcast("thread.providerSwitched", { threadId, provider: ticket.toProvider, model: armed.settings.model, ...result });
-      broadcast("thread.modelUpdated", { threadId, model: armed.settings.model, provider: ticket.toProvider });
-      return true;
-    }
-    await this.reportUnsavedSwitch(threadId, ticket.toProvider);
-    return false;
+      yield* Effect.tryPromise({ try: () => this.reportUnsavedSwitch(threadId, ticket.toProvider), catch: (error) => error });
+      return false;
+    });
   }
 
   /**
@@ -304,24 +328,24 @@ export class ProviderSwitchService {
   }
 
   /** The runtime freed the thread: settle the switch, and retry on a fresh session if the resume failed. */
-  private async release(ticket: ProviderSwitchTicket, cause?: RuntimeReleaseCause): Promise<void> {
+  private release(ticket: ProviderSwitchTicket, cause?: RuntimeReleaseCause): void {
     if (cause === "admission-failed") return this.discard(ticket);
     const armed = ticket.armed;
     if (!armed) return;
-    try {
-      await armed.committing;
+    this.resources.start(this.runner, Effect.gen({ self: this }, function* () {
+      yield* Effect.tryPromise({ try: () => Promise.resolve(armed.committing), catch: (error) => error });
       // Release can fire before the terminal event commits; the resume verdict rides on that event.
-      if (!armed.accepted) await armed.terminal;
-    } finally {
+      if (!armed.accepted) yield* Effect.promise(() => armed.terminal);
+      if (armed.accepted || !armed.resumeUnavailable || ticket.plan?.resumeSessionId == null) return;
+      yield* Effect.tryPromise({ try: () => this.retryFresh(ticket, armed), catch: (error) => error });
+    }).pipe(Effect.ensuring(Effect.sync(() => {
       armed.unsubscribe();
-    }
-    if (this.armedByThread.get(ticket.command.threadId) === ticket) this.armedByThread.delete(ticket.command.threadId);
-    if (armed.accepted || !armed.resumeUnavailable || ticket.plan?.resumeSessionId == null) return;
-    await this.retryFresh(ticket, armed).catch((error: unknown) => {
+      if (this.armedByThread.get(ticket.command.threadId) === ticket) this.armedByThread.delete(ticket.command.threadId);
+    })), Effect.match({ onSuccess: () => {}, onFailure: (error) => {
       logger.error("Fresh-session retry after a failed provider resume did not start", {
         threadId: ticket.command.threadId, error: error instanceof Error ? error.message : String(error),
       });
-    });
+    } })));
   }
 
   private async retryFresh(ticket: ProviderSwitchTicket, armed: ArmedSwitch): Promise<void> {

@@ -1,3 +1,6 @@
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { Database } from "bun:sqlite";
 import { inject, injectable } from "tsyringe";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -71,4 +74,39 @@ export class ParentAssistantTextCheckpointService {
 
   /** Remove a journal after its equivalent canonical projection has committed. */
   discardRecoveryJournal(executionId: string): void { this.reader.discardRecoveryJournal(executionId); }
+
+  /** Commits appendChunk through the Promise facade with typed persistence failures. */
+  appendChunkEffect(...args: Parameters<ParentAssistantTextCheckpointService["appendChunk"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["appendChunk"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(parentAssistantTextWriteOperations.appendChunk.name, () => this.appendChunk(...args));
+  }
+
+  /** Commits appendRecoveredChunk through the Promise facade with typed persistence failures. */
+  appendRecoveredChunkEffect(...args: Parameters<ParentAssistantTextCheckpointService["appendRecoveredChunk"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["appendRecoveredChunk"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(parentAssistantTextWriteOperations.appendRecoveredChunk.name, () => this.appendRecoveredChunk(...args));
+  }
+
+  /** Commits importRecoveryJournals through the Promise facade with typed persistence failures. */
+  importRecoveryJournalsEffect(...args: Parameters<ParentAssistantTextCheckpointService["importRecoveryJournals"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["importRecoveryJournals"]>>, PersistenceFailure> {
+    return repositoryWriteEffect("parentText.importRecoveryJournals", () => this.importRecoveryJournals(...args));
+  }
+
+  /** Commits reset through the Promise facade with typed persistence failures. */
+  resetEffect(...args: Parameters<ParentAssistantTextCheckpointService["reset"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["reset"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(parentAssistantTextWriteOperations.reset.name, () => this.reset(...args));
+  }
+
+  /** Commits resetForRetry through the Promise facade with typed persistence failures. */
+  resetForRetryEffect(...args: Parameters<ParentAssistantTextCheckpointService["resetForRetry"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["resetForRetry"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(parentAssistantTextWriteOperations.resetForRetry.name, () => this.resetForRetry(...args));
+  }
+
+  /** Commits retire through the Promise facade with typed persistence failures. */
+  retireEffect(...args: Parameters<ParentAssistantTextCheckpointService["retire"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["retire"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(parentAssistantTextWriteOperations.retire.name, () => this.retire(...args));
+  }
+
+  /** Commits retireTerminalCheckpoints through the Promise facade with typed persistence failures. */
+  retireTerminalCheckpointsEffect(...args: Parameters<ParentAssistantTextCheckpointService["retireTerminalCheckpoints"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["retireTerminalCheckpoints"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(parentAssistantTextWriteOperations.retireTerminalCheckpoints.name, () => this.retireTerminalCheckpoints(...args));
+  }
 }

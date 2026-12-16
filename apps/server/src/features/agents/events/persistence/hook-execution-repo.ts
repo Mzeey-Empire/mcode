@@ -1,3 +1,6 @@
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { CreateHookExecutionInput } from "./hook-execution-store.js";
 import { commitNarrativeBatches } from "../../conversation/narrative/persistence/narrative-write-batches.js";
 import { ACTIVE_TURN_WRITE_BATCH_LIMITS, type WriteBatchLimits, type WriteBatchResult } from "../../../../runtime/persistence/sqlite/bounded-write-batches.js";
@@ -39,5 +42,20 @@ export class HookExecutionRepo {
   /** Await bounded commands and continue from their committed prefixes. */
   bulkCreateBatched(inputs: readonly CreateHookExecutionInput[], limits: WriteBatchLimits = ACTIVE_TURN_WRITE_BATCH_LIMITS, replaceExisting = false): Promise<WriteBatchResult> {
     return commitNarrativeBatches(this.writer, hookExecutionWriteOperations.createBoundedBatch, inputs, limits, replaceExisting);
+  }
+
+  /** Commits create through the Promise facade with typed persistence failures. */
+  createEffect(...args: Parameters<HookExecutionRepo["create"]>): Effect.Effect<Awaited<ReturnType<HookExecutionRepo["create"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(hookExecutionWriteOperations.create.name, () => this.create(...args));
+  }
+
+  /** Commits bulkCreate through the Promise facade with typed persistence failures. */
+  bulkCreateEffect(...args: Parameters<HookExecutionRepo["bulkCreate"]>): Effect.Effect<Awaited<ReturnType<HookExecutionRepo["bulkCreate"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(hookExecutionWriteOperations.bulkCreate.name, () => this.bulkCreate(...args));
+  }
+
+  /** Commits bulkCreateBatched through the Promise facade with typed persistence failures. */
+  bulkCreateBatchedEffect(...args: Parameters<HookExecutionRepo["bulkCreateBatched"]>): Effect.Effect<Awaited<ReturnType<HookExecutionRepo["bulkCreateBatched"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(hookExecutionWriteOperations.createBoundedBatch.name, () => this.bulkCreateBatched(...args));
   }
 }
