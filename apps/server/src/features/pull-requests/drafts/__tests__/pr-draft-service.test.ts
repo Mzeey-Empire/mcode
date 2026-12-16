@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeFSPromises from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 const { mockComplete } = vi.hoisted(() => ({
@@ -138,8 +139,7 @@ describe("PrDraftService", () => {
     let repoPath: string;
 
     beforeEach(async () => {
-      await NodeFSPromises.mkdir(NodePath.resolve("../../.dev"), { recursive: true });
-      repoPath = await NodeFSPromises.mkdtemp(NodePath.resolve("../../.dev/pr-template-"));
+      repoPath = await NodeFSPromises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "mcode-pr-template-"));
       await NodeFSPromises.mkdir(NodePath.join(repoPath, ".github"));
       mockGitService.resolveWorkingDir.mockReturnValue(repoPath);
       mockWorkspaceRepo.findById.mockReturnValue({ path: repoPath });
