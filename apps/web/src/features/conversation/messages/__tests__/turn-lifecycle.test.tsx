@@ -168,6 +168,23 @@ describe("one lifecycle for the current turn", () => {
     expect(text).not.toMatch(/\bsteps?\b/);
   });
 
+  it("settles a tool-free continuation's time label in the element and type style it ran in", () => {
+    const rendered = (item: Parameters<typeof TranscriptItemRenderer>[0]["item"]) => (
+      <TranscriptItemRenderer item={item} currentTurnMessageIdByThread={{}} threadId={THREAD} showParentAgentProvenance={false} />
+    );
+    const view = render(rendered({ key: "turn-header:live", type: "live-turn-header", startTime: Date.now() }));
+    // Type and height live on the row, not the label, so compare rows; hover and focus styles belong to the button only.
+    const rowTypography = (label: HTMLElement) =>
+      (label.parentElement?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|transition-colors|hover:|focus-visible:)/.test(token)).sort();
+    const runningRow = rowTypography(view.getByText(/^Working for /));
+    view.rerender(rendered({ key: "turn-meta-line:settled", type: "turn-meta-line", messageId: "settled", steps: 0, subagents: 0, durationMs: 3_000, header: true }));
+    expect(runningRow).toContain("text-body-small");
+    expect(rowTypography(view.getByText("Worked for 3s"))).toEqual(runningRow);
+    expect(view.container.querySelector(".font-mono")).toBeNull();
+    expect(view.container.querySelector("[aria-hidden]")).toBeNull();
+    expect(view.container.textContent).not.toMatch(/\bsteps?\b/);
+  });
+
   it("shows a thought-only continuation's wall time once without a fold", () => {
     const saved = { ...answer("continuation-answer", EXECUTION), outcome: "completed" as const };
     const records: PersistedNarrativeRecordsByMessage = { [saved.id]: { approvals: [], hooks: [], tools: [], thoughts: [{

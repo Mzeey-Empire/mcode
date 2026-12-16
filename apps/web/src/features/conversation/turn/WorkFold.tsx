@@ -28,6 +28,12 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
     : `${ENDED_LABELS[outcome]} after ${duration}`;
 }
 
+/**
+ * Row classes of a work header. A settled tool-free continuation reuses them, so its
+ * "Working for" line becomes "Worked for" as a text change, with nothing moving or changing type.
+ */
+export const WORK_HEADER_ROW_CLASS = "flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted";
+
 /** Props for {@link WorkFold}. */
 export interface WorkFoldProps {
   /** Text from {@link workFoldLabel}, or a live step count. */
@@ -76,7 +82,7 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
       onClick={onToggle}
       disabled={clock !== undefined}
       aria-expanded={clock ? undefined : expanded}
-      className="flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted outline-none transition-colors hover:text-ink focus-visible:text-ink"
+      className={cn(WORK_HEADER_ROW_CLASS, "outline-none transition-colors hover:text-ink focus-visible:text-ink")}
       data-testid="work-fold"
       data-turn-id={turnId}
     >

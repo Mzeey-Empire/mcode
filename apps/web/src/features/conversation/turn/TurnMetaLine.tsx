@@ -1,4 +1,4 @@
-import { workFoldLabel } from "./WorkFold";
+import { WORK_HEADER_ROW_CLASS, workFoldLabel } from "./WorkFold";
 
 /** Props for {@link TurnMetaLine}. */
 export interface TurnMetaLineProps {
@@ -22,10 +22,18 @@ export function turnMetaLabel({ steps, subagents, durationMs, header }: TurnMeta
   return labels.join(" · ");
 }
 
-/** Closes a worked turn with its counts, or, as the header variant, opens a tool-free continuation with its time. */
+/** Closes a worked turn with its counts, or, as the header variant, opens a tool-free continuation with its time in the work header's style. */
 export function TurnMetaLine(props: TurnMetaLineProps) {
   const label = turnMetaLabel(props);
   if (!label) return null;
+  // The header stands where a running turn's "Working for" row stood, so it shares that row's markup.
+  if (props.header) {
+    return (
+      <div className={WORK_HEADER_ROW_CLASS} data-testid="turn-meta-line">
+        <span>{label}</span>
+      </div>
+    );
+  }
   return (
     <div className="flex h-6 items-center gap-3" data-testid="turn-meta-line">
       <span className="shrink-0 font-mono text-caption text-muted">{label}</span>
