@@ -4,6 +4,7 @@
  */
 
 import "reflect-metadata";
+import type { CodexLifecyclePort } from "@mcode/providers";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import type { Database } from "bun:sqlite";
 import { container, Lifecycle } from "tsyringe";
@@ -99,6 +100,7 @@ export async function setupContainer(
   options: {
     createDatabaseWriterWorker?: () => DatabaseWriterWorker;
     effectRunner?: BoundaryRunner<never>;
+    codexLifecycle?: CodexLifecyclePort;
     settingsService?: SettingsService;
   } = {},
 ): Promise<typeof container> {
@@ -173,7 +175,7 @@ export async function setupContainer(
   registerPullRequestRepositories(container);
   registerProviderCatalogRepository(container);
 
-  registerProviderAdapters(container, effectRunner);
+  registerProviderAdapters(container, effectRunner, options.codexLifecycle);
   // GitExecutor — registered before services that depend on it
   container.registerInstance(RealGitExecutor, new RealGitExecutor());
   container.register("GitExecutor", {

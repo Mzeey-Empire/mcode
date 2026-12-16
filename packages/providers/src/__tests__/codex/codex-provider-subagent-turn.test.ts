@@ -846,6 +846,49 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     });
   });
 
+  it.each(["stop", "completion", "shutdown"] as const)("cancels a child metadata retry timer on %s", async (end) => {
+    const provider = makeProvider();
+    const sessionId = `mcode-metadata-${end}`;
+    const entry = await startSession(provider, sessionId, `metadata-${end}`);
+    getChildThreadMetadataMock.mockResolvedValueOnce({ model: "gpt-5.6-sol", reasoningEffort: "medium" });
+    vi.useFakeTimers();
+    try {
+      const baselineTimers = vi.getTimerCount();
+      entry.server.emit("notification", {
+        method: "item/completed",
+        params: { threadId: "sdk-thread-1", item: {
+          type: "subAgentActivity", id: "call-retry", kind: "started",
+          agentThreadId: "child-retry", agentPath: "/root/worker",
+        } },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getChildThreadMetadataMock).toHaveBeenCalledExactlyOnceWith("child-retry");
+      expect(vi.getTimerCount()).toBe(baselineTimers + 1);
+
+      if (end === "shutdown") await provider.shutdown();
+      else if (end === "stop") await provider.stopSession(sessionId);
+      else {
+        entry.server.emit("notification", { method: "turn/completed", params: {
+          threadId: "sdk-thread-1", turn: { id: "native-main-turn", status: "completed" },
+        } });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      expect(vi.getTimerCount()).toBe(baselineTimers);
+      entry.server.emit("notification", {
+        method: "item/completed",
+        params: { threadId: "sdk-thread-1", item: {
+          type: "subAgentActivity", id: "call-after-end", kind: "started",
+          agentThreadId: "child-after-end", agentPath: "/root/worker",
+        } },
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(getChildThreadMetadataMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retries child metadata until Codex publishes the display identity", async () => {
     getChildThreadMetadataMock
       .mockResolvedValueOnce({ model: "gpt-5.6-sol", reasoningEffort: "medium" })

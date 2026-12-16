@@ -12,6 +12,8 @@ import { codexCollaborationExtension } from "@mcode/contracts/events/provider-ru
  */
 
 import * as NodeEvents from "node:events";
+import { Effect, Result } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import { approvalReceipt } from "../../approvals/approval-receipt.js";
 import type { ApprovalOutcome, ApprovalChoice } from "@mcode/contracts/models/approval";
 import type { TurnFailure } from "@mcode/contracts/models/turn-failure";
@@ -308,8 +310,6 @@ interface CodexSessionState {
   childExecutionGenerations: Map<string, { executionId: string; generation: number; deliveryAttempt?: number }>;
   /** Monotonic child generation counter, bounded by the child map lifetime. */
   nextChildGeneration: number;
-  /** Child threads already queried for authoritative model metadata this session. */
-  childMetadataFetches: Set<string>;
   backgroundCommands?: Map<string, CodexBackgroundCommand>;
   /** Child events awaiting an authoritative parent/child execution mapping. */
   pendingChildEvents: PendingChildEvent[];
@@ -794,12 +794,15 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * remaining output and real end still need their execution identity.
    */
   private readonly codexServerSessions = new WeakMap<CodexAppServer, CodexSessionState>();
+  private readonly childMetadataFetches = new WeakMap<CodexSessionState, Map<string, { stop: () => void; done: Promise<void> }>>();
   /** Browser scope staged only until a fresh main app-server process starts. */
   private pendingBrowserAccess = new Map<string, {
     stage: BrowserAutomationSessionLeaseStage;
     workspaceId: string;
     permissionCapability: "observe" | "interact" | "privileged";
   }>();
+
+  private readonly effectRunner: BoundaryRunner<never>;
 
   constructor(
     private readonly host: ProviderHostPorts,
@@ -808,7 +811,8 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     private readonly stopDrainReuseTimeoutMs: number = STOP_DRAIN_REUSE_TIMEOUT_MS,
   ) {
     super();
-    this.canonicalEventPublisher = new CodexCanonicalEventPublisher(host.events);
+    this.effectRunner = host.effect.codexLifecycle?.runner ?? host.effect.runner;
+    this.canonicalEventPublisher = new CodexCanonicalEventPublisher(host.events, this.effectRunner);
     this.canonicalEventPublisher.setBackpressureHandler((threadId, paused) => {
       // Active servers include one still in its handshake, which the session pool does not list yet.
       for (const [sessionId, server] of this.activeCodexServers) {
@@ -827,6 +831,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
       envService: { getEnv: () => ({ ...this.host.environment.snapshot() }) },
       idleTtlMs: idleSessionTtlMs,
     });
+    host.effect.codexLifecycle?.own(() => this.shutdown());
   }
 
   /**
@@ -1486,13 +1491,11 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     if (this.consumePendingCodexStop(turn)) { this.releasePendingCodexRequest(sessionId, turn.signal); return; }
     const drain = this.codexReuseDrain(state);
     if (drain) {
-      const drained = await Promise.race([
-        drain.then((settled) => settled ? "settled" as const : "timedOut" as const, () => "failed" as const),
-        new Promise<"timedOut">((resolve) => {
-          const timer = setTimeout(() => resolve("timedOut"), this.stopDrainReuseTimeoutMs);
-          timer.unref?.();
-        }),
-      ]);
+      const drained = await this.waitWithDeadline(
+        () => drain.then((settled) => settled ? "settled" as const : "timedOut" as const, () => "failed" as const),
+        this.stopDrainReuseTimeoutMs,
+        "timedOut",
+      );
       if (drained === "timedOut") state.abandonedTurnExecutionId = state.currentTurnExecutionId;
       if (this.consumePendingCodexStop(turn)) { this.releasePendingCodexRequest(sessionId, turn.signal); return; }
       const pooled = this.runtime.get(sessionId);
@@ -1649,6 +1652,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     instructionSections: readonly McodeInstructionSection[],
   ): CodexAppServer {
     return new CodexAppServer({
+      scope: this.host.effect.codexLifecycle?.scope,
       cliPath: context.cliPath,
       platform: this.host.runtime.platform,
       workingDirectory: context.cwd,
@@ -1970,7 +1974,6 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
       nextChildGeneration: 0, pendingChildEvents: [], deliveredChildEventKeys: new Set(),
       workspaceId: context.browserAccess?.workspaceId ?? "unknown-workspace",
       browserPermissionCapability: context.browserAccess?.permissionCapability ?? "interact",
-      childMetadataFetches: new Set(),
     };
     if (context.browserGrant) {
       state.browserCredential = { credentialId: context.browserGrant.credentialId, expiresAt: context.browserGrant.expiresAt };
@@ -2039,7 +2042,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
       this.bindMainNativeTurnStart(state, nativeTurnId, executionId);
     }
     state.nextTurnExecutionId = undefined;
-    state.childMetadataFetches.clear();
+    void this.cancelChildMetadata(state);
   }
 
   private bindMainNativeTurnStart(state: CodexSessionState, nativeTurnId: string, executionId: string): void {
@@ -2457,27 +2460,41 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     captureParentMessage = false,
   ): void {
     const state = this.runtime.get(sessionId);
-    if (!state || state.mapper !== mapper || state.childMetadataFetches.has(childThreadId)) return;
-    state.childMetadataFetches.add(childThreadId);
+    if (!state || state.mapper !== mapper || state.turnBindingPhase === "idle") return;
+    const existing = this.childMetadataFetches.get(state);
+    if (existing?.has(childThreadId)) return;
     const runTurnSeq = state.runTurnSeq;
 
-    void this.lookupChildThreadMetadata({ sessionId, threadId, server, mapper, childThreadId, turnExecutionId, captureParentMessage, runTurnSeq })
-      .catch((error: unknown) => {
-        logger.debug("Codex child metadata lookup failed", {
-          sessionId,
-          childThreadId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      })
-      .finally(() => {
-        const currentState = this.runtime.get(sessionId);
-        if (currentState?.mapper === mapper && currentState.runTurnSeq === runTurnSeq) {
-          currentState.childMetadataFetches.delete(childThreadId);
-        }
-      });
+    let finish!: () => void;
+    const task = { stop: () => {}, done: new Promise<void>((resolve) => { finish = resolve; }) };
+    const tasks = existing ?? new Map([[childThreadId, task]]);
+    tasks.set(childThreadId, task);
+    this.childMetadataFetches.set(state, tasks);
+    task.stop = this.effectRunner.start(Effect.scoped(
+      this.lookupChildThreadMetadata({ sessionId, threadId, server, mapper, childThreadId, turnExecutionId, captureParentMessage, runTurnSeq })
+        .pipe(Effect.catch((error: unknown) => Effect.sync(() => {
+          logger.debug("Codex child metadata lookup failed", {
+            sessionId,
+            childThreadId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })), Effect.ensuring(Effect.sync(() => {
+          if (tasks.get(childThreadId) === task) tasks.delete(childThreadId);
+          finish();
+        }))),
+    ));
   }
 
-  private async lookupChildThreadMetadata(args: {
+  private cancelChildMetadata(state: CodexSessionState): Promise<void> {
+    const fetches = this.childMetadataFetches.get(state);
+    if (!fetches) return Promise.resolve();
+    const tasks = [...fetches.values()];
+    this.childMetadataFetches.delete(state);
+    for (const task of tasks) task.stop();
+    return Promise.all(tasks.map((task) => task.done)).then(() => {});
+  }
+
+  private lookupChildThreadMetadata(args: {
     sessionId: string;
     threadId: string;
     server: CodexAppServer;
@@ -2486,22 +2503,21 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     turnExecutionId: string | undefined;
     captureParentMessage: boolean;
     runTurnSeq: number;
-  }): Promise<void> {
-    for (const delayMs of [0, 100, 300, 1_000] as const) {
-      await this.waitForChildMetadataRetry(delayMs);
-      const state = this.activeChildMetadataState(args.sessionId, args.mapper, args.runTurnSeq);
-      if (!state) return;
-      const metadata = await this.readChildThreadMetadata(args.server, args.childThreadId);
-      if (!metadata) continue;
-      const currentState = this.activeChildMetadataState(args.sessionId, args.mapper, args.runTurnSeq);
-      if (!currentState) return;
-      this.emitChildThreadMetadata(args, currentState, metadata);
-      if (this.isCompleteChildMetadata(metadata, args.captureParentMessage)) return;
-    }
-  }
-
-  private async waitForChildMetadataRetry(delayMs: number): Promise<void> {
-    if (delayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+  }): Effect.Effect<void, unknown> {
+    const provider = this;
+    return Effect.gen(function* () {
+      for (const delayMs of [0, 100, 300, 1_000] as const) {
+        if (delayMs > 0) yield* Effect.sleep(delayMs);
+        const state = provider.activeChildMetadataState(args.sessionId, args.mapper, args.runTurnSeq);
+        if (!state) return;
+        const metadata = yield* Effect.promise(() => provider.readChildThreadMetadata(args.server, args.childThreadId));
+        if (!metadata) continue;
+        const currentState = provider.activeChildMetadataState(args.sessionId, args.mapper, args.runTurnSeq);
+        if (!currentState) return;
+        yield* Effect.try(() => provider.emitChildThreadMetadata(args, currentState, metadata));
+        if (provider.isCompleteChildMetadata(metadata, args.captureParentMessage)) return;
+      }
+    });
   }
 
   private activeChildMetadataState(sessionId: string, mapper: CodexEventMapper, runTurnSeq: number): CodexSessionState | undefined {
@@ -2576,6 +2592,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * interrupted; a `turn/start` that fails ends its own turn.
    */
   async interrupt(state: CodexSessionState): Promise<void> {
+    await this.cancelChildMetadata(state);
     // A bounded interrupt wait already expired on this turn, so asking again only delays the teardown.
     if (isAbandonedTurn(state, state.currentTurnExecutionId)) return;
     if (!state.currentNativeTurnId && state.turnStartResponsePending) await state.turnStartPromise;
@@ -2615,6 +2632,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * Drives shutdown, eviction, and stale-discard, but not turn cancellation.
    */
   async close(state: CodexSessionState): Promise<void> {
+    await this.cancelChildMetadata(state);
     if (this.activeCodexServers.get(state.sessionId) === state.server) this.activeCodexServers.delete(state.sessionId);
     await this.host.mcode.close(state.sessionId);
     this.liveSessionIds.delete(state.sessionId);
@@ -2787,6 +2805,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     entry.pendingChildEvents = [];
     entry.abortPendingTurnWait?.();
     entry.abortPendingTurnWait = undefined;
+    void this.cancelChildMetadata(entry);
     entry.runTurnSeq += 1;
     entry.pendingTurnId = null;
     return { entry, seq: entry.runTurnSeq };
@@ -3009,6 +3028,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   private clearCodexTurnRunState(entry: CodexSessionState): void {
+    void this.cancelChildMetadata(entry);
     entry.pendingTurnId = null;
     entry.turnBindingPhase = "idle";
     entry.turnStartResponsePending = false;
@@ -3212,16 +3232,20 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     return "stopped";
   }
 
-  private async waitForBackgroundSettlement(command: CodexBackgroundCommand): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        command.settlement.then(() => true),
-        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), BACKGROUND_STOP_SETTLE_TIMEOUT_MS); }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+  private async waitWithDeadline<A>(wait: () => Promise<A>, durationMs: number, onTimeout: A): Promise<A> {
+    const result = await this.effectRunner.run(Effect.result(Effect.tryPromise({
+      try: wait,
+      catch: (cause: unknown) => cause,
+    }).pipe(Effect.timeoutOrElse({
+      duration: durationMs,
+      orElse: () => Effect.succeed(onTimeout),
+    }))));
+    if (Result.isFailure(result)) throw result.failure;
+    return result.success;
+  }
+
+  private waitForBackgroundSettlement(command: CodexBackgroundCommand): Promise<boolean> {
+    return this.waitWithDeadline(() => command.settlement.then(() => true), BACKGROUND_STOP_SETTLE_TIMEOUT_MS, false);
   }
 
   private async requestCodexBackgroundStop(state: CodexSessionState, command: CodexBackgroundCommand): Promise<boolean> {
@@ -3255,6 +3279,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
       // The reply's text stays open until the turn's output ends. A user Stop fences the execution
       // before calling here, so nothing published after this point reaches the turn either way.
       state.cancelledTurnExecutionId = pending?.executionId ?? state.nextTurnExecutionId;
+      await this.cancelChildMetadata(state);
       const drain = this.awaitStopSettled(state);
       state.interruptDrain = drain;
       const settled = await drain.catch(() => false);
@@ -3294,22 +3319,12 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     const attempt = (async () => {
       if (this.isBusy(state)) await this.interrupt(state);
     })();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const timedOut = await Promise.race([
-        attempt.then(() => false),
-        new Promise<true>((resolve) => {
-          timer = setTimeout(() => resolve(true), STOP_SETTLE_TIMEOUT_MS);
-        }),
-      ]);
-      if (!timedOut) return true;
-      state.abandonedTurnExecutionId = state.currentTurnExecutionId;
-      // Discard below kills the server, so a late interrupt rejection is expected.
-      void attempt.catch(() => {});
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
+    const timedOut = await this.waitWithDeadline(() => attempt.then(() => false), STOP_SETTLE_TIMEOUT_MS, true);
+    if (!timedOut) return true;
+    state.abandonedTurnExecutionId = state.currentTurnExecutionId;
+    // Discard below kills the server, so a late interrupt rejection is expected.
+    void attempt.catch(() => {});
+    return false;
   }
 
   /** Interrupt one exact native child turn while retaining the parent session. */

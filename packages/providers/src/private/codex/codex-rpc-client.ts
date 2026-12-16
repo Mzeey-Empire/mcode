@@ -9,6 +9,8 @@
 import * as NodeEvents from "node:events";
 import type * as NodeStream from "node:stream";
 import { logger } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
+import { Data, Effect, Result } from "effect";
 
 /**
  * The app-server answered a request with a JSON-RPC error. Unlike a timeout or a lost
@@ -36,12 +38,34 @@ export class CodexTransportError extends Error {
 /** Default timeout in milliseconds for RPC requests. */
 const DEFAULT_TIMEOUT_MS = 20_000;
 
+class RpcTimedOut extends Data.TaggedError("RpcTimedOut")<{
+  readonly method: string;
+  readonly timeoutMs: number;
+}> {}
+class RpcDisposed extends Data.TaggedError("RpcDisposed") {}
+class RpcStreamClosed extends Data.TaggedError("RpcStreamClosed")<{
+  readonly message: string;
+}> {}
+class RpcRemoteError extends Data.TaggedError("RpcRemoteError")<{
+  readonly message: string;
+  readonly code?: number | string;
+  readonly data?: unknown;
+}> {}
+
+function requestError(error: unknown): unknown {
+  if (error instanceof RpcTimedOut) {
+    return new CodexTransportError(`Timed out waiting for ${error.method} (${error.timeoutMs}ms)`);
+  }
+  if (error instanceof RpcDisposed) return new CodexTransportError("RPC client disposed");
+  if (error instanceof RpcStreamClosed) return new CodexTransportError(error.message);
+  if (error instanceof RpcRemoteError) return new CodexRpcResponseError(error.message, error.code);
+  return error;
+}
+
 /** Internal record tracking an in-flight request. */
 interface PendingRequest {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  resolve: (value: any) => void;
-  reject: (reason: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
 }
 
 /**
@@ -104,26 +128,26 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
       // Held lines may include responses, so they settle their requests before the rest are rejected.
       this.releaseBackpressure();
       this.disposed = true;
-      this.rejectAll(new CodexTransportError("Stream closed while waiting for response"));
+      this.rejectAll(new RpcStreamClosed({ message: "Stream closed while waiting for response" }));
     };
 
     this.onError = (err: Error) => {
       logger.error("CodexRpcClient: stdout stream error", { err });
       this.releaseBackpressure();
       this.disposed = true;
-      this.rejectAll(new CodexTransportError(`Stream error: ${err.message}`));
+      this.rejectAll(new RpcStreamClosed({ message: `Stream error: ${err.message}` }));
     };
 
     this.onStdinError = (err: Error) => {
       logger.error("CodexRpcClient: stdin stream error", { err });
       this.disposed = true;
-      this.rejectAll(new CodexTransportError(`stdin error: ${err.message}`));
+      this.rejectAll(new RpcStreamClosed({ message: `stdin error: ${err.message}` }));
     };
 
     this.onStdinClose = () => {
       logger.warn("CodexRpcClient: stdin stream closed");
       this.disposed = true;
-      this.rejectAll(new CodexTransportError("stdin closed while requests pending"));
+      this.rejectAll(new RpcStreamClosed({ message: "stdin closed while requests pending" }));
     };
 
     this.stdout.setEncoding("utf8");
@@ -131,7 +155,6 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.stdout.on("close", this.onClose);
     this.stdout.on("end", this.onClose);
     this.stdout.on("error", this.onError);
-
     this.stdin.on("error", this.onStdinError);
     this.stdin.on("close", this.onStdinClose);
   }
@@ -158,27 +181,45 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     const id = this.nextId++;
     const message = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
 
-    return new Promise<TResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new CodexTransportError(`Timed out waiting for ${method} (${timeoutMs}ms)`));
-      }, timeoutMs);
-
-      const resolveResult = mapResult ? (value: unknown) => {
-        try {
-          resolve(mapResult(value));
-        } catch (error) {
-          reject(error);
-        }
-      } : resolve;
-      this.pending.set(id, { resolve: resolveResult, reject, timer });
-      this.stdin.write(message, (err) => {
-        if (err) {
-          clearTimeout(timer);
-          this.pending.delete(id);
-          reject(new CodexTransportError(`stdin write failed for ${method}: ${err.message}`));
-        }
+    const program = Effect.scoped(Effect.gen({ self: this }, function* () {
+      const response = yield* Effect.acquireRelease(
+        Effect.sync(() => new Promise<TResult>((resolve, reject) => {
+          const settle = (complete: () => void) => {
+            if (!this.pending.delete(id)) return;
+            complete();
+          };
+          this.pending.set(id, {
+            resolve: (value) => settle(() => {
+              // Decode here, before the stream dispatches the next notification.
+              try {
+                resolve(mapResult ? mapResult(value) : value as TResult);
+              } catch (error) {
+                reject(error);
+              }
+            }),
+            reject: (error) => settle(() => reject(error)),
+          });
+        })),
+        () => Effect.sync(() => this.pending.get(id)?.reject(new RpcDisposed())),
+      );
+      return yield* Effect.tryPromise({
+        try: () => {
+          this.stdin.write(message, (err) => {
+            if (err) this.pending.get(id)?.reject(new RpcStreamClosed({
+              message: `stdin write failed for ${method}: ${err.message}`,
+            }));
+          });
+          return response;
+        },
+        catch: (error) => error,
       });
+    })).pipe(Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () => Effect.fail(new RpcTimedOut({ method, timeoutMs })),
+    }));
+    return runBoundary(Effect.result(program)).then((result) => {
+      if (Result.isFailure(result)) throw requestError(result.failure);
+      return result.success;
     });
   }
 
@@ -293,15 +334,13 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.detached = true;
     this.stopWaitingForOutputEnd?.();
 
+    this.rejectAll(new RpcDisposed());
     this.stdout.off("data", this.onData);
     this.stdout.off("close", this.onClose);
     this.stdout.off("end", this.onClose);
     this.stdout.off("error", this.onError);
-
     this.stdin.off("error", this.onStdinError);
     this.stdin.off("close", this.onStdinClose);
-
-    this.rejectAll(new CodexTransportError("RPC client disposed"));
   }
 
   // ---------------------------------------------------------------------------
@@ -393,22 +432,18 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
       logger.warn("CodexRpcClient: received response for unknown id", { id });
       return;
     }
-    clearTimeout(entry.timer);
-    this.pending.delete(id);
-    const error = msg["error"] as { message?: string; code?: number | string } | undefined;
+    const error = msg["error"] as { message?: string; code?: number | string; data?: unknown } | undefined;
     if (!error) {
       entry.resolve(msg["result"]);
       return;
     }
-    entry.reject(new CodexRpcResponseError(error.message ?? "RPC error", error.code));
+    entry.reject(new RpcRemoteError({ message: error.message ?? "RPC error", code: error.code, data: error.data }));
   }
 
   /** Rejects all pending requests with the given error and clears the map. */
-  private rejectAll(err: Error): void {
-    for (const [id, entry] of this.pending) {
-      clearTimeout(entry.timer);
+  private rejectAll(err: unknown): void {
+    for (const entry of this.pending.values()) {
       entry.reject(err);
-      this.pending.delete(id);
     }
   }
 }

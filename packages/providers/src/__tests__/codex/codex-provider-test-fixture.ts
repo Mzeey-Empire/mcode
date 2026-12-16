@@ -201,13 +201,14 @@ export class CodexProvider extends PackageCodexProvider {
     },
     eventSink?: ProviderEventSinkPort,
     settleBackgroundTool: ProviderHostPorts["turns"]["settleBackgroundTool"] = async () => {},
+    effect: ProviderHostPorts["effect"] = { runner: { run: runBoundary, start: startBoundary } },
   ) {
     const observers = new Set<(event: ProviderRuntimeEvent) => void>();
     const delegatedSettingsService = { get: () => settings.get() };
     const host: ProviderHostPorts = {
       occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
       runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
-      effect: { runner: { run: runBoundary, start: startBoundary } },
+      effect,
       environment: { snapshot: () => environment.getEnv() },
       processes: { open: () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process sessions"); }, run: async () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process runs"); }, attach: () => undefined, terminateTree: async () => undefined },
       browser: {

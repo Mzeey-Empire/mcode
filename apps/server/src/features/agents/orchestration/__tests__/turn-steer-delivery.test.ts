@@ -85,7 +85,7 @@ describe("durable Send now", () => {
   let occupancy: SessionOccupancyRegistry;
   let occupancyNow: number;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-turn-steer-"));
     dbPath = NodePath.join(directory, "app.sqlite");
     workspaceDir = NodePath.join(directory, "repo");
@@ -96,6 +96,7 @@ describe("durable Send now", () => {
     db.prepare("INSERT INTO threads (id, workspace_id, title, branch, provider, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(THREAD, "workspace", "Thread", "main", "codex", NOW, NOW);
     writer = new ApplicationDatabaseWriter(dbPath);
+    await writer.whenReady();
     repo = new TurnSteerRepo(db, writer);
     runtime = new FakeTurnRuntime(repo);
     occupancyNow = 100;
@@ -305,6 +306,8 @@ Roll out region by region.
 
   it("returns delivery_unknown when the provider gives no answer or the call throws", async () => {
     await steerUncertain();
+    // Held rows sort by time, then ID; give the older row a distinct fixture timestamp.
+    db.prepare("UPDATE turn_steers SET created_at = ? WHERE message_id = ?").run(NOW, STEER_ID);
 
     runtime.respond = async () => { throw new Error("connection reset"); };
     const other = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
