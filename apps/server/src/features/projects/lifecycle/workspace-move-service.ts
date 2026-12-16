@@ -142,7 +142,7 @@ type MoveDeps = WorkspaceMoveDeleteOptions & {
   claimDestination?: (path: string) => Promise<void>;
   openCopyDestination?: typeof NodeFSPromises.open;
   publishProgress(frame: WorkspaceMoveFrame): void;
-  publishConverted(workspace: Workspace, sharers: ReturnType<WorkspaceMoveStore["convert"]>): void;
+  publishConverted(workspace: Workspace, sharers: ReturnType<WorkspaceMoveStore["convert"]>): void | Promise<void>;
   now?: () => Date;
 };
 
@@ -579,7 +579,7 @@ export class WorkspaceMoveService {
       ? { cleanup: "pending" as const, sourceRetainUntil: noProjectRetentionDeadline(this.now()) }
       : {};
     await this.save(move, { phase: "done", ...retainedSource });
-    this.publishProject(move, sharers);
+    await this.publishProject(move, sharers);
   }
 
   private async gitPlacement(path: string): Promise<Placement | null> {
@@ -615,9 +615,9 @@ export class WorkspaceMoveService {
     return (this.deps.now?.() ?? new Date()).toISOString();
   }
 
-  private publishProject(move: WorkspaceMove, sharers: ReturnType<WorkspaceMoveStore["convert"]>): void {
+  private async publishProject(move: WorkspaceMove, sharers: ReturnType<WorkspaceMoveStore["convert"]>): Promise<void> {
     const workspace = this.deps.workspaces.findById(move.workspaceId);
-    if (workspace) this.deps.publishConverted(workspace, sharers.map(({ thread, marker }) => ({
+    if (workspace) await this.deps.publishConverted(workspace, sharers.map(({ thread, marker }) => ({
       thread: this.deps.threads.findById(thread.id) ?? thread, marker,
     })));
   }

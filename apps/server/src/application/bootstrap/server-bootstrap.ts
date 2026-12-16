@@ -735,13 +735,13 @@ const workspaceMoveService = new WorkspaceMoveService(getMcodeDir(), {
     broadcast("workspace.move.progress", frame);
     portPush.send("workspace.move.progress", frame);
   },
-  publishConverted: (workspace, sharers) => {
+  publishConverted: async (workspace, sharers) => {
     broadcast("workspace.orderChanged", {});
     for (const { thread, marker } of sharers) {
       broadcast("thread.movedToProject", { threadId: thread.id, thread, marker });
     }
     if (workspace.is_git_repo) {
-      void gitWatcherService.retryWatch(workspace.id, workspace.path).catch((error: unknown) => {
+      await gitWatcherService.retryWatch(workspace.id, workspace.path).catch((error: unknown) => {
         logger.warn("Could not watch the converted project", { workspaceId: workspace.id, error: String(error) });
       });
     }
@@ -1022,10 +1022,10 @@ async function initializeWorkspaceWatchers(): Promise<ReturnType<typeof workspac
 /** Starts watchers and repairs metadata for one persisted workspace. */
 async function initializeWorkspaceWatcher(workspace: ReturnType<typeof workspaceRepo.listAll>[number]): Promise<void> {
   if (workspace.kind === "no_project") return;
-  gitWatcherService.watchWorkspace(workspace.id, workspace.path);
+  await gitWatcherService.watchWorkspace(workspace.id, workspace.path);
   for (const thread of threadService.list(workspace.id)) {
     if (thread.mode === "worktree" && thread.worktree_path) {
-      gitWatcherService.watchThreadWorktree(thread.id, thread.worktree_path);
+      await gitWatcherService.watchThreadWorktree(thread.id, thread.worktree_path);
     }
   }
   if (!workspace.is_git_repo && NodeFS.existsSync(NodePath.join(workspace.path, ".git"))) {
