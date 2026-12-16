@@ -58,7 +58,7 @@ export class ModelCacheService {
 
   /** In-flight refresh promises to coalesce concurrent fetches. */
   private inflight = new Map<string, Promise<ProviderModelInfo[]>>();
-  private readonly activeRefreshes = new Set<Promise<ProviderModelInfo[]>>();
+  private readonly activeRefreshes = new Set<Promise<Result.Result<ProviderModelInfo[], unknown>>>();
   private closing = false;
   private closeTask: Promise<void> | undefined;
 
@@ -178,15 +178,16 @@ export class ModelCacheService {
     const existing = this.inflight.get(providerId);
     if (existing) return existing;
 
-    const promise = this.doRefresh(providerId);
+    const refresh = this.doRefresh(providerId);
+    const promise = refresh.then((result) => Result.getOrThrowWith(result, (cause) => cause));
     this.inflight.set(providerId, promise);
-    this.activeRefreshes.add(promise);
+    this.activeRefreshes.add(refresh);
 
     try {
       return await promise;
     } finally {
       if (this.inflight.get(providerId) === promise) this.inflight.delete(providerId);
-      this.activeRefreshes.delete(promise);
+      this.activeRefreshes.delete(refresh);
     }
   }
 
@@ -200,14 +201,17 @@ export class ModelCacheService {
     await Promise.allSettled(promises);
   }
 
-  private async doRefresh(providerId: string): Promise<ProviderModelInfo[]> {
+  private async doRefresh(providerId: string): Promise<Result.Result<ProviderModelInfo[], unknown>> {
     const genAtStart = this.generation.get(providerId) ?? 0;
     const provider = this.registry.resolve(providerId as never);
     const command: Effect.Effect<ProviderModelInfo[], Effect.Error<ReturnType<typeof provider.listModels>>> = provider.listModels();
     const result = await this.effectRunner.run(Effect.result(command));
-    // Keep the existing Promise boundary's rejection while retaining native failures until this point.
-    const models = Result.getOrThrowWith(result, (failure) => failure.cause);
+    // Discovery failures belong to the lookup caller. Only failed cache saves fail shutdown.
+    if (Result.isFailure(result)) return Result.fail(result.failure.cause);
+    return Result.succeed(await this.saveModels(providerId, provider.id, result.success, genAtStart));
+  }
 
+  private async saveModels(providerId: string, registeredProviderId: ProviderId, models: ProviderModelInfo[], genAtStart: number): Promise<ProviderModelInfo[]> {
     if ((this.generation.get(providerId) ?? 0) !== genAtStart) {
       return models;
     }
@@ -232,9 +236,9 @@ export class ModelCacheService {
       });
     }
 
-    await this.recordSightings(provider.id, models, now);
+    await this.recordSightings(registeredProviderId, models, now);
     if ((this.generation.get(providerId) ?? 0) === genAtStart && changed) {
-      this.listeners.forEach((listener) => listener(provider.id));
+      this.listeners.forEach((listener) => listener(registeredProviderId));
     }
     return models;
   }

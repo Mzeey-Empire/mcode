@@ -196,12 +196,23 @@ export function recordServerExitError(error: unknown): void {
   exitError = error;
 }
 
-function exitErrors(): { name: string; message: string }[] | undefined {
+/** Preserves the cause's identity and stack at the Promise shutdown boundary. */
+export function describeShutdownCause(cause: unknown) {
+  return cause instanceof Error
+    ? { name: cause.name, message: cause.message, stack: cause.stack }
+    : { name: "Error", message: String(cause) };
+}
+
+function exitErrors(): EventPayload<"app.exit">["errors"] {
   if (exitError === undefined) return undefined;
   const errors: unknown[] = exitError instanceof AggregateError ? exitError.errors.slice(0, 3) : [exitError];
   return errors.map((error) => ({
     name: error instanceof Error ? error.name : "Error",
     message: (error instanceof Error ? error.message : String(error)).split(/\r?\n/, 1)[0].slice(0, 200),
+    ...(error instanceof Error && "phase" in error && typeof error.phase === "string" ? {
+      phase: error.phase,
+      cause: describeShutdownCause(error.cause),
+    } : {}),
   }));
 }
 

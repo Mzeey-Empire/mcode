@@ -309,6 +309,37 @@ describe("ModelCacheService", () => {
     expect(provider.listModels).toHaveBeenCalledTimes(1);
   });
 
+  it("finishes closing when an admitted provider lookup fails, while reporting the failure to its caller", async () => {
+    const lookup = Promise.withResolvers<ProviderModelInfo[]>();
+    const provider = makeProvider([]);
+    provider.listModels.mockReturnValue(lookup.promise);
+    const service = createService(makeRegistry(new Map([["test-provider", provider]])));
+    const refresh = service.refreshProvider("test-provider");
+    const failure = new Error("provider denied model discovery");
+    const rejected = expect(refresh).rejects.toBe(failure);
+    const closed = service.close();
+    lookup.reject(failure);
+    await rejected;
+    await expect(closed).resolves.toBeUndefined();
+    expect(repo.get("test-provider")).toBeNull();
+  });
+
+  it("fails closing when an admitted refresh cannot persist its models", async () => {
+    const lookup = Promise.withResolvers<ProviderModelInfo[]>();
+    const provider = makeProvider([]);
+    provider.listModels.mockReturnValue(lookup.promise);
+    const service = new ModelCacheService(repo, makeRegistry(new Map([["test-provider", provider]])), new ModelSightingsRepo(db, owned.writer));
+    const refresh = service.refreshProvider("test-provider");
+    const rejected = expect(refresh).rejects.toBeInstanceOf(Error);
+    const closed = service.close();
+    const closeRejected = expect(closed).rejects.toBeInstanceOf(AggregateError);
+    await owned.writer.close();
+    lookup.resolve([{ id: "fresh", name: "Fresh" }]);
+    await rejected;
+    await closeRejected;
+    expect(repo.get("test-provider")).toBeNull();
+  });
+
   it("still drains a fetch removed from the coalescing map by invalidation", async () => {
     let finish!: (models: ProviderModelInfo[]) => void;
     const provider = makeProvider([]);

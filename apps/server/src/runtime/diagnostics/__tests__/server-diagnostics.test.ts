@@ -393,6 +393,29 @@ describe("recordFatalError", () => {
       expect.objectContaining({ code: 1, errors: [{ name: "TypeError", message: "first" }, { name: "Error", message: "second" }] }),
     ]);
   });
+  it("records the failed release phase and aggregate cause on an explicit failed exit", () => {
+    const result = NodeChildProcess.spawnSync("bun", ["-e", `
+      import { diag } from "@mcode/shared/diagnostics";
+      import { installServerDiagnostics, recordServerExitError } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+      import { ServerShutdownFailed } from ${JSON.stringify(NodePath.resolve("src/application/bootstrap/server-release.ts"))};
+      diag.configure({ dir: ${JSON.stringify(dir)}, enabled: true });
+      installServerDiagnostics();
+      recordServerExitError(new ServerShutdownFailed({ phase: "drain provider catalogs", cause: new AggregateError([new TypeError("discovery denied")], "catalog drain failed") }));
+      process.exit(1);
+    `], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(1);
+    const rows = NodeFS.readdirSync(NodePath.join(dir, "p")).flatMap((file) =>
+      NodeFS.readFileSync(NodePath.join(dir, "p", file), "utf8").split("\n").map(parseDiagLine));
+    expect(rows.filter((row) => row?.ch === "app.exit").map((row) => row?.d)).toEqual([
+      expect.objectContaining({ code: 1, errors: [{
+        name: "ServerShutdownFailed", message: "", phase: "drain provider catalogs",
+        cause: {
+          name: "AggregateError", message: "catalog drain failed", stack: expect.stringContaining("AggregateError: catalog drain failed"),
+        },
+      }] }),
+    ]);
+  });
+
   it("writes the fatal record to today's log and server-fatal.log", () => {
     recordFatalError("uncaughtException", new Error("boom"));
 
