@@ -103,7 +103,16 @@ const workspaceThreadHandlers = {
   "workspace.touchLastOpened": async (deps, params) => {
     await deps.workspaceRepo.touchLastOpened(params.id);
     const workspace = deps.workspaceService.findById(params.id);
-    if (workspace?.kind === "project" && !workspace.is_git_repo) await deps.gitWatcherService.retryWatch(workspace.id, workspace.path);
+    if (workspace?.kind === "project" && !workspace.is_git_repo) {
+      try {
+        await deps.gitWatcherService.retryWatch(workspace.id, workspace.path);
+      } catch (error) {
+        logger.warn("Failed to start branch watcher for workspace", {
+          workspaceId: workspace.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return { ok: true as const };
   },
   "workspace.reorder": async (deps, params) => {
