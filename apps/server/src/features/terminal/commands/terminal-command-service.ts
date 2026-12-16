@@ -148,7 +148,7 @@ export class TerminalCommandService {
   }): Promise<TerminalCommandPreparation> {
     let checkoutPath: string;
     try {
-      checkoutPath = resolveTerminalScope(input.scope, this.deps);
+      checkoutPath = await resolveTerminalScope(input.scope, this.deps);
     } catch (error) {
       if (error instanceof TerminalScopeResolutionError) {
         return unavailablePreparation("The current Thread checkout is unavailable");
