@@ -175,6 +175,10 @@ class NativeTestCodexProvider extends PackageCodexProvider {
   }
 
   async flushCanonicalEvents(): Promise<void> {
+    const runtime = (this as unknown as { runtime: { states(): Array<{
+      server: { waitForNotifications(): Promise<void> };
+    }> } }).runtime;
+    for (const { server } of runtime.states()) await server.waitForNotifications();
     for (const request of this.canonicalRequests.values()) {
       const result = await runBoundary(Effect.result(this.waitForCanonicalTurnEvents({
         threadId: request.threadId, turnId: request.turnId,

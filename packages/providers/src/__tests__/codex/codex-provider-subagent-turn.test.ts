@@ -28,6 +28,13 @@ const { sendTurnMock, getChildThreadMetadataMock, interruptChildTurnMock } = vi.
 vi.mock("../../private/codex/codex-app-server.js", async () => {
   const { EventEmitter } = await import("node:events");
   class MockCodexAppServer extends EventEmitter {
+    private projection: ((notification: unknown) => Promise<void>) | undefined;
+    setNotificationProjection(handler: (notification: unknown) => Promise<void>): void { this.projection = handler; }
+    async waitForNotifications(): Promise<void> {}
+    async notify(notification: unknown): Promise<void> {
+      await this.projection?.(notification);
+      this.emit("notification", notification);
+    }
     isAlive = true;
     threadId = "sdk-thread-1";
     resumeFailed = false;
@@ -46,7 +53,7 @@ vi.mock("../../private/codex/codex-app-server.js", async () => {
     releaseOutput(): void {}
     async interruptTurn(): Promise<void> {}
     async interruptTurnAndDrain(nativeTurnId: string): Promise<void> {
-      this.emit("notification", { method: "turn/completed", params: {
+      await this.notify({ method: "turn/completed", params: {
         threadId: this.threadId, turn: { id: nativeTurnId, status: "interrupted" },
       } });
     }
@@ -65,7 +72,7 @@ import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runt
 
 interface PoolEntry {
   pendingTurnId: string | null;
-  server: { emit: (event: string, payload: unknown) => void };
+  server: { emit: (event: string, payload: unknown) => void; notify: (notification: unknown) => Promise<void> };
   mapper: { prepareForTurn: () => void };
 }
 
@@ -165,10 +172,10 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     state.turnDiffRouting = { turnId: "test-turn", turnExecutionId: "7ec4dc86-bd75-49d9-8019-1680eb92b8bc", deliveryAttempt: 2 };
     const item = { type: "fileChange", id: "edit", changes: [{ path: "tracked.txt", kind: "edit" }] };
 
-    entry.server.emit("notification", { method: "item/started",
+    await entry.server.notify({ method: "item/started",
       params: { threadId: "early-child", turnId: "old-native", item } });
 
-    entry.server.emit("notification", { method: "item/started",
+    await entry.server.notify({ method: "item/started",
       params: { threadId: "early-child", turnId: "bound-native", item: { ...item, id: "edit-current" } } });
 
     await provider.flushCanonicalEvents();
@@ -188,7 +195,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       toolCallId: "edit-current", turnExecutionId: "7ec4dc86-bd75-49d9-8019-1680eb92b8bc", deliveryAttempt: 1,
     });
     state.nativeExecutionConflictKeys.add("bound-native");
-    entry.server.emit("notification", { method: "item/started",
+    await entry.server.notify({ method: "item/started",
       params: { threadId: "early-child", turnId: "bound-native", item: { ...item, id: "edit-conflicted" } } });
 
     await provider.flushCanonicalEvents();
@@ -216,7 +223,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     state.turnStartResponsePending = true;
     state.currentNativeTurnId = undefined;
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1",
@@ -225,12 +232,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "early-native-turn", delta: "early text" },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -291,7 +298,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await provider.flushCanonicalEvents();
     expect(resolveNativeTurn).toEqual(expect.any(Function));
 
-    entry!.server.emit("notification", {
+    await entry!.server.notify({
       method: "turn/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -351,7 +358,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     // A child thread/started notification without parentThreadId can churn the
     // app-server's mutable thread id while the root turn remains in flight.
     (entry!.server as unknown as { threadId: string }).threadId = "child-native-thread";
-    entry!.server.emit("notification", {
+    await entry!.server.notify({
       method: "turn/completed",
       params: {
         threadId: "child-native-thread",
@@ -359,12 +366,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry!.server.emit("notification", {
+    await entry!.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "root-native-turn", delta: "root final" },
     });
 
-    entry!.server.emit("notification", {
+    await entry!.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -373,7 +380,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry!.server.emit("notification", {
+    await entry!.server.notify({
       method: "turn/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -419,7 +426,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     state.turnExecutionIdsByNativeTurn.set("main-native-turn", "4bdd2783-2837-44a1-87e2-bf624bba01ae");
     state.childExecutionGenerations.set("child-buffered", { executionId: "4bdd2783-2837-44a1-87e2-bf624bba01ae", generation: 1 });
     state.nativeThreadExecutionIds.set("child-buffered", "4bdd2783-2837-44a1-87e2-bf624bba01ae");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -433,7 +440,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "child-buffered",
@@ -445,7 +452,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await provider.flushCanonicalEvents();
     expect(events.find((runtimeEvent) => runtimeEvent.event.type === AgentEventType.ToolUse && runtimeEvent.event.toolCallId === "child-tool")).toBeUndefined();
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-buffered", turn: { id: "child-native-turn" } },
     });
@@ -463,7 +470,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
 
     await provider.flushCanonicalEvents();
     expect(childToolEvents).toHaveLength(1);
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "child-buffered",
@@ -478,7 +485,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     ))).toHaveLength(1);
 
     for (let i = 0; i < 140; i++) {
-      entry.server.emit("notification", {
+      await entry.server.notify({
         method: "item/started",
         params: {
           threadId: "child-buffered",
@@ -514,7 +521,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     state.currentNativeTurnId = "main-native-turn";
     state.turnExecutionIdsByNativeTurn.set("main-native-turn", state.currentTurnExecutionId);
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1",
@@ -530,22 +537,22 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
 
     state.childExecutionGenerations.set("child-assistant-stream", { executionId: state.currentTurnExecutionId, generation: 1 });
     state.nativeThreadExecutionIds.set("child-assistant-stream", state.currentTurnExecutionId);
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-assistant-stream", turn: { id: "child-native-turn" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "child-assistant-stream", turnId: "child-native-turn", itemId: "child-message", delta: "A" },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "child-assistant-stream", turnId: "child-native-turn", itemId: "child-message", delta: "A" },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-assistant-stream",
@@ -598,7 +605,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     state.turnDeliveryAttemptsByNativeTurn.set("main-native-turn", 2);
     state.turnDiffRouting = { turnId: "test-turn", turnExecutionId: state.currentTurnExecutionId, deliveryAttempt: 2 };
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1",
@@ -613,7 +620,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     });
 
     state.activeParentTurnExecutionId = undefined;
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "child-two-layer",
@@ -621,7 +628,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-two-layer",
@@ -635,7 +642,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-two-layer", turn: { id: "child-two-layer-turn" } },
     });
@@ -644,7 +651,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     expect(state.pendingChildEvents).toHaveLength(3);
 
     state.activeParentTurnExecutionId = state.currentTurnExecutionId;
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1",
@@ -702,7 +709,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await provider.flushCanonicalEvents();
     expect(new Set(childEventIds).size).toBe(3);
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-two-layer",
@@ -728,7 +735,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-subagent-metadata", "subagent-metadata");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -742,7 +749,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-outer",
@@ -756,7 +763,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-outer",
@@ -805,7 +812,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-collab-metadata", "collab-metadata");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1",
@@ -854,7 +861,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     vi.useFakeTimers();
     try {
       const baselineTimers = vi.getTimerCount();
-      entry.server.emit("notification", {
+      await entry.server.notify({
         method: "item/completed",
         params: { threadId: "sdk-thread-1", item: {
           type: "subAgentActivity", id: "call-retry", kind: "started",
@@ -868,14 +875,14 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       if (end === "shutdown") await provider.shutdown();
       else if (end === "stop") await provider.stopSession(sessionId);
       else {
-        entry.server.emit("notification", { method: "turn/completed", params: {
+        await entry.server.notify({ method: "turn/completed", params: {
           threadId: "sdk-thread-1", turn: { id: "native-main-turn", status: "completed" },
         } });
         await vi.advanceTimersByTimeAsync(0);
       }
 
       expect(vi.getTimerCount()).toBe(baselineTimers);
-      entry.server.emit("notification", {
+      await entry.server.notify({
         method: "item/completed",
         params: { threadId: "sdk-thread-1", item: {
           type: "subAgentActivity", id: "call-after-end", kind: "started",
@@ -902,7 +909,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-subagent-late-identity", "subagent-late-identity");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -917,7 +924,8 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     });
 
 
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
+      await provider.flushCanonicalEvents();
       expect(events.some((runtimeEvent) => (
         runtimeEvent.event.type === AgentEventType.ToolUse
         && runtimeEvent.event.toolCallId === "call-late-identity"
@@ -956,7 +964,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-subagent-delayed-task", "subagent-delayed-task");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -976,7 +984,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     await new Promise<void>((resolve) => setImmediate(resolve));
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: {
         threadId: "child-delayed-task",
@@ -988,7 +996,8 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await vi.waitFor(() => {
       expect(getChildThreadMetadataMock).toHaveBeenCalledTimes(5);
     });
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
+      await provider.flushCanonicalEvents();
       const childResult = events.find((runtimeEvent) => (
         runtimeEvent.event.type === AgentEventType.ToolResult
         && runtimeEvent.event.toolCallId === "call-delayed-task"
@@ -1018,7 +1027,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-subagent-read-race", "subagent-read-race");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1",
@@ -1061,15 +1070,15 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     };
 
-    entry.server.emit("notification", childActivity);
+    await entry.server.notify(childActivity);
 
     await new Promise<void>((resolve) => setImmediate(resolve));
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-next" } },
     });
 
-    entry.server.emit("notification", childActivity);
+    await entry.server.notify(childActivity);
 
     await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -1101,7 +1110,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     };
 
-    entry.server.emit("notification", oldActivity);
+    await entry.server.notify(oldActivity);
 
     await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -1127,12 +1136,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
 
     await provider.flushCanonicalEvents();
     expect(sendTurnMock).toHaveBeenCalledTimes(2);
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-next" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       ...oldActivity,
       params: {
         ...oldActivity.params,
@@ -1168,7 +1177,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const provider = makeProvider();
     const entry = await startSession(provider, "mcode-subagent-a", "subagent-a");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-main" } },
     });
@@ -1176,7 +1185,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await provider.flushCanonicalEvents();
     expect(entry.pendingTurnId).toBe("turn-main");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-thread-9", turn: { id: "turn-child" } },
     });
@@ -1193,20 +1202,20 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
 
     const entry = await startSession(provider, "mcode-subagent-b", "subagent-b");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-main" } },
     });
 
 
     // Child completion with its own turn id.
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "child-thread-9", turn: { id: "turn-child", status: "completed" } },
     });
 
     // Child completion without a turn id (shape observed from wait-less collabs).
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "child-thread-10", turn: { status: "completed" } },
     });
@@ -1224,7 +1233,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
         if (runtimeEvent.event.type === AgentEventType.Ended && runtimeEvent.event.threadId === "subagent-b") resolve();
       });
     });
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-main", status: "completed" } },
     });
@@ -1237,12 +1246,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-origin-a", "origin-a");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "turn-a", delta: "A" },
     });
@@ -1263,17 +1272,17 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     await new Promise<void>((resolve) => setImmediate(resolve));
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-b", turn: { id: "child-turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-b",
@@ -1301,12 +1310,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-origin-immutable", "origin-immutable");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -1320,12 +1329,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-a", turn: { id: "child-turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a", status: "completed" } },
     });
@@ -1354,7 +1363,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
     await new Promise<void>((resolve) => setImmediate(resolve));
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
@@ -1362,27 +1371,27 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
 
     // Replayed A lifecycle ids must not overwrite either native map or leak
     // completed main-turn text into B.
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "turn-a", delta: "late A" },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-a", turn: { id: "child-turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "child-a", turnId: "child-turn-a", delta: "late child A" },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "child-a", turn: { id: "child-turn-a", status: "completed" } },
     });
@@ -1403,12 +1412,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await provider.flushCanonicalEvents();
     expect(nativeMaps.nativeThreadExecutionIds.get("child-a")).toBe("b19d6e35-9407-4ac5-8794-8a3eabd2f2bd");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "turn-b", delta: "B" },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b", status: "completed" } },
     });
@@ -1436,7 +1445,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-late-completion", "late-completion");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
@@ -1459,7 +1468,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a", status: "completed" } },
     });
@@ -1469,12 +1478,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     await provider.flushCanonicalEvents();
     expect(events.some((runtimeEvent) => runtimeEvent.event.type === AgentEventType.Ended && runtimeEvent.event.turnExecutionId === "c6239384-cf6e-4b69-809a-6d00ed0980c6")).toBe(false);
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b", status: "completed" } },
     });
@@ -1491,7 +1500,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-evicted-turn", "evicted-turn");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
@@ -1512,24 +1521,24 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     for (let i = 0; i < 20 && sendTurnMock.mock.calls.length < 2; i++) {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
     for (let i = 0; i < 129; i++) {
-      entry.server.emit("notification", {
+      await entry.server.notify({
         method: "turn/started",
         params: { threadId: `child-${i}`, turn: { id: `child-turn-${i}` } },
       });
 
     }
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a", status: "completed" } },
     });
@@ -1546,7 +1555,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-parent-no-turn", "parent-no-turn");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
@@ -1568,12 +1577,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", delta: "B no turn id" },
     });
@@ -1586,7 +1595,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     sendTurnMock.mockResolvedValueOnce("turn-a").mockResolvedValueOnce("turn-b");
     const provider = makeProvider();
     const entry = await startSession(provider, "mcode-conflict-bound", "conflict-bound");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
@@ -1608,13 +1617,13 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
     for (let i = 0; i < 200; i++) {
-      entry.server.emit("notification", {
+      await entry.server.notify({
         method: "turn/started",
         params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
       });
@@ -1635,7 +1644,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-null-before", "null-before");
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-null-before" } },
     });
@@ -1652,7 +1661,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
 
     await provider.flushCanonicalEvents();
     expect((entry as PoolEntry & { turnBindingPhase?: string }).turnBindingPhase).toBe("idle");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-null-before", status: "completed" } },
     });
@@ -1667,7 +1676,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const entry = await startSession(provider, "mcode-null-after", "null-after");
 
     await new Promise<void>((resolve) => setImmediate(resolve));
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-null-after" } },
     });
@@ -1690,7 +1699,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-pruned-text", "pruned-text");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
@@ -1712,7 +1721,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
@@ -1726,12 +1735,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     }
     await new Promise<void>((resolve) => setImmediate(resolve));
     maps.turnExecutionIdsByNativeTurn.delete("turn-a");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "turn-a", delta: "late pruned A" },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1",
@@ -1759,12 +1768,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-child-generation", "child-generation");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -1773,7 +1782,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-reused", turn: { id: "child-turn-a" } },
     });
@@ -1795,17 +1804,17 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-first", turn: { id: "child-turn-first" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-reused", turn: { id: "child-turn-prelink-reused" } },
     });
@@ -1819,7 +1828,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
 
     await provider.flushCanonicalEvents();
     expect(preLinkMaps.turnExecutionIdsByNativeTurn.get("child-turn-prelink-reused")).toBeUndefined();
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -1828,7 +1837,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -1837,12 +1846,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-new", turn: { id: "child-turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-reused", turn: { id: "child-turn-b-reused" } },
     });
@@ -1875,12 +1884,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-late-parent", "late-parent");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -1889,7 +1898,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-reused", turn: { id: "child-turn-a" } },
     });
@@ -1911,12 +1920,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -1925,12 +1934,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -1939,12 +1948,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-reused", turn: { id: "child-turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-reused",
@@ -1974,7 +1983,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const entry = await startSession(provider, "mcode-stale-main", "stale-main");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
@@ -1996,12 +2005,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -2010,17 +2019,17 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-stale-main", turn: { id: "child-turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "child-stale-main",
@@ -2037,7 +2046,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     sendTurnMock.mockResolvedValueOnce("turn-a").mockResolvedValueOnce("turn-b");
     const provider = makeProvider();
     const entry = await startSession(provider, "mcode-parent-no-turn", "parent-no-turn");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
@@ -2059,12 +2068,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -2072,7 +2081,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-no-turn", turn: { id: "child-turn-b" } },
     });
@@ -2089,12 +2098,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     sendTurnMock.mockResolvedValueOnce("turn-a").mockResolvedValueOnce("turn-b");
     const provider = makeProvider();
     const entry = await startSession(provider, "mcode-child-replay-events", "child-replay-events");
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-a" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -2103,7 +2112,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-replay", turn: { id: "child-turn-a" } },
     });
@@ -2125,12 +2134,12 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     (entry as PoolEntry & { nextTurnExecutionId?: string }).nextTurnExecutionId = "c6239384-cf6e-4b69-809a-6d00ed0980c6";
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-b" } },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -2139,7 +2148,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "item/completed",
       params: {
         threadId: "sdk-thread-1",
@@ -2148,7 +2157,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
       },
     });
 
-    entry.server.emit("notification", {
+    await entry.server.notify({
       method: "turn/started",
       params: { threadId: "child-replay", turn: { id: "child-turn-b" } },
     });

@@ -29,6 +29,7 @@ import { parseCodexNotification } from "./codex-notification-validation.js";
 import { CODEX_MCP_ELICITATION_METHOD, codexMcpToolApproval, mapDecisionToCodexResponse } from "./codex-permission-mapper.js";
 import type { CodexQuestionRequest } from "./codex-plan-questions.js";
 import type {
+  CodexNotification,
   AdditionalContextEntry,
   ThreadInjectItemsParams,
   ThreadInjectItemsResult,
@@ -1134,15 +1135,17 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   private wireRpc(): void {
-    this.rpc.on("notification", (notification) => this.handleNotification(notification));
+    this.rpc.setNotificationHandler((notification) => this.handleNotification(notification));
+    this.rpc.on("error", (error: unknown) => {
+      this.emitFatal(error instanceof Error ? error.message : String(error), "fatal");
+    });
     this.rpc.on("serverRequest", (request) => this.handleServerRequest(request));
   }
 
-  private handleNotification(notification: unknown): void {
+  private handleNotification(notification: unknown): void | Promise<void> {
     const parsed = parseCodexNotification(notification);
     if (!parsed) {
-      this.emit("invalidNotification");
-      return;
+      return this.publishProjectedNotification(undefined);
     }
     const message = parsed as { method: string; params?: Record<string, unknown> };
     const method = message.method ?? "";
@@ -1150,8 +1153,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     this.lastActivity = { method: diagnosticMethod, timestamp: Date.now() };
     if (method === "account/rateLimits/updated" || method === "account/updated") {
       this.emit("activity");
-      this.emit("notification", parsed);
-      return;
+      return this.publishProjectedNotification(parsed);
     }
     if (this.handleThreadStartedNotification(message.params, method, diagnosticMethod)) return;
     this.trackTurnNotification(message.params, method);
@@ -1165,7 +1167,39 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       logger.debug("Codex notification disposition", { method: diagnosticMethod, kind: "ignored-with-reason", reason: ignoredReason });
       return;
     }
-    this.emit("notification", parsed);
+    return this.publishProjectedNotification(parsed);
+  }
+
+  private notificationProjection: ((notification: CodexNotification | undefined) => void | Promise<void>) | undefined;
+
+  private publishProjectedNotification(notification: CodexNotification | undefined): void | Promise<void> {
+    const publish = () => {
+      if (notification) this.emit("notification", notification);
+      else this.emit("invalidNotification");
+    };
+    const projection = this.notificationProjection?.(notification);
+    if (projection instanceof Promise) {
+      return projection.then(() => {
+        // kill() stops waiting for a projection at the drain deadline, so a write that finishes later belongs to a torn-down server.
+        if (!this.outputEnded) publish();
+      });
+    }
+    publish();
+  }
+
+  /** True once the RPC output drain expired or the client was disposed; a projection that outlives it publishes nothing. */
+  get outputEnded(): boolean {
+    return this.rpc?.outputEnded ?? false;
+  }
+
+  /** Projects artifact-backed events before native lifecycle listeners observe completion. */
+  setNotificationProjection(handler: (notification: CodexNotification | undefined) => void | Promise<void>): void {
+    this.notificationProjection = handler;
+  }
+
+  /** Waits for received notifications before a caller waits for their canonical events. */
+  async waitForNotifications(): Promise<void> {
+    await this.rpc?.waitForNotifications();
   }
 
   private restoreInstructionsAfterCompaction(params: Record<string, unknown> | undefined): void {

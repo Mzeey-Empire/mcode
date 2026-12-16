@@ -44,6 +44,8 @@ vi.mock("../../../../../../../packages/providers/src/private/codex/codex-app-ser
     pauseOutput() {}
     resumeOutput() {}
     releaseOutput() {}
+    setNotificationProjection() {}
+    async waitForNotifications() {}
   },
   warmCodexAppServer: async () => undefined,
 }));

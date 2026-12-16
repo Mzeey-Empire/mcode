@@ -753,18 +753,62 @@ describe("Codex provider lifecycle through native transport", () => {
     }
   });
 
-  it("consumes native completion even when its optional mapper throws", async () => {
+  it.each(["synchronous", "asynchronous"])("consumes native completion even when its optional mapper fails %s", async (mode) => {
     const { provider, complete, events } = createProvider();
     let mapperFault: ReturnType<typeof vi.spyOn> | undefined;
     try {
       await provider.sendTurn(request);
-      mapperFault = vi.spyOn(CodexEventMapper.prototype, "mapNotification").mockImplementationOnce(() => { throw new Error("optional projection failed"); });
+      const failure = Object.assign(new Error("optional projection failed"), { code: "ENOSPC" });
+      mapperFault = vi.spyOn(CodexEventMapper.prototype, "mapValidatedNotification").mockImplementationOnce(() => {
+        if (mode === "asynchronous") return Promise.reject(failure);
+        throw failure;
+      });
       await complete(1, request.turnExecutionId);
       expect(events.filter(({ event }) => event.type === AgentEventType.Ended)).toHaveLength(1);
       expect(events.some(({ event }) => event.type === AgentEventType.Error)).toBe(false);
     } finally {
       mapperFault?.mockRestore();
       await provider.shutdown();
+    }
+  });
+
+  it("publishes nothing from an artifact projection that outlives the shutdown output drain", async () => {
+    const { provider, child, complete, events } = createProvider();
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const write = new Promise<void>((resolve) => { release = resolve; });
+    const mapValidated = CodexEventMapper.prototype.mapValidatedNotification;
+    let heldWrite: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      await provider.sendTurn(request);
+      await complete(1, request.turnExecutionId);
+      heldWrite = vi.spyOn(CodexEventMapper.prototype, "mapValidatedNotification").mockImplementationOnce(
+        async function (this: CodexEventMapper, ...args: Parameters<typeof mapValidated>) {
+          enter();
+          await write;
+          return mapValidated.apply(this, args);
+        },
+      );
+      child.stdout.write(JSON.stringify({ method: "configWarning", params: { summary: "Late config warning", details: null } }) + "\n");
+      await entered;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const shutdown = Promise.resolve(provider.shutdown());
+      await vi.advanceTimersByTimeAsync(20_000);
+      await shutdown;
+      vi.useRealTimers();
+      await provider.flushCanonicalEvents();
+      const afterTeardown = events.length;
+
+      release();
+      await vi.waitFor(() => expect(heldWrite).toHaveReturned());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await provider.flushCanonicalEvents();
+      expect(events.slice(afterTeardown)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      release();
+      heldWrite?.mockRestore();
     }
   });
 
