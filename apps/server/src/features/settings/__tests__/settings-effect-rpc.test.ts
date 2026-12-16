@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { ManagedRuntime } from "effect";
@@ -10,6 +11,10 @@ import { broadcast } from "../../../application/transport/push.js";
 import { SettingsEffects, SettingsLive } from "../settings-service.js";
 
 vi.mock("../../../application/transport/push.js", () => ({ broadcast: vi.fn() }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, writeFile: vi.fn(actual.writeFile) };
+});
 
 describe("settings Effect RPC boundary", () => {
   let directory: string;
@@ -96,5 +101,42 @@ describe("settings Effect RPC boundary", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(themes).toEqual(["dark"]);
     expect(deps.settingsService.get().appearance.theme).toBe("dark");
+  });
+
+  it("awaits accepted writes during runtime disposal and rejects new operations", async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const writing = new Promise<void>((resolve) => { entered = resolve; });
+    const { writeFile } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(NodeFSPromises.writeFile).mockImplementationOnce(async (...args) => {
+      entered();
+      await barrier;
+      await writeFile(...args);
+    });
+    const changes: string[] = [];
+    deps.settingsService.on("change", (settings) => changes.push(settings.appearance.theme));
+    const first = deps.settingsService.update({ appearance: { theme: "dark" } });
+    await writing;
+    const second = deps.settingsService.update({ agent: { defaults: { mode: "plan" } } });
+    let disposed = false;
+    const disposal = runtime.dispose().then(() => { disposed = true; });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(disposed).toBe(false);
+      await expect(deps.settingsService.update({ appearance: { theme: "light" } })).rejects.toThrow(/disposed/);
+      await expect(deps.settingsService.load()).rejects.toThrow(/disposed/);
+      expect(changes).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([first, second, disposal]);
+    }
+    expect(disposed).toBe(true);
+    expect(JSON.parse(await NodeFSPromises.readFile(NodePath.join(directory, "settings.json"), "utf8"))).toMatchObject({
+      appearance: { theme: "dark" }, agent: { defaults: { mode: "plan" } },
+    });
+    expect(changes).toEqual(["dark", "dark"]);
+    await expect(deps.settingsService.update({ appearance: { theme: "light" } })).rejects.toThrow(/disposed/);
+    expect(changes).toEqual(["dark", "dark"]);
   });
 });

@@ -408,6 +408,7 @@ class SettingsState {
 
   /** Runs `operation` after every earlier owner operation has settled. */
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.disposed) return Promise.reject(new Error("SettingsService has been disposed"));
     const result = this.queue.then(operation);
     // The caller receives the outcome; the queue only needs to know it settled.
     this.queue = result.then(() => undefined, () => undefined);
@@ -634,11 +635,12 @@ class SettingsState {
     };
   }
 
-  /** Stop watching the settings file and clean up timers. */
-  dispose(): void {
+  /** Stops new work and observation, then drains accepted operations before releasing listeners. */
+  async dispose(): Promise<void> {
     this.disposed = true;
-    this.changeListeners = [];
     this.stopWatching();
+    await this.queue;
+    this.changeListeners = [];
   }
 
   private stopWatching(): void {
@@ -788,8 +790,8 @@ export class SettingsService {
     return this.state.on(event, cb);
   }
   /** The server runtime owns scoped watchers; standalone callers own their instance. */
-  dispose(): void {
-    if (!this.scopeOwned) this.state.dispose();
+  async dispose(): Promise<void> {
+    if (!this.scopeOwned) await this.state.dispose();
   }
 
   /** Reads settings inside the server runtime. */
@@ -819,7 +821,7 @@ export class SettingsEffects extends Context.Service<SettingsEffects, SettingsSe
 export const SettingsLive = Layer.effect(SettingsEffects)(Effect.gen(function* () {
   const state = yield* Effect.acquireRelease(
     Effect.sync(() => new SettingsState()),
-    (state) => Effect.sync(() => state.dispose()),
+    (state) => Effect.promise(() => state.dispose()),
   );
   yield* Effect.tryPromise(() => state.load()).pipe(Effect.orDie);
   return new SettingsService({ state });

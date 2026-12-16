@@ -22,6 +22,7 @@ async function dependencies() {
   const workspaces = new WorkspaceRepo(persistence.reader, persistence.writer);
   const git = new FakeGitExecutor();
   const settings = new SettingsService();
+  await settings.load();
   const { profiles } = createTerminalPreferences({
     database: persistence.reader, writer: persistence.writer, settings, hostRuntime,
   });
@@ -59,6 +60,7 @@ describe("legacy terminal construction", () => {
       expect(backend.listActiveSessions()).toEqual([]);
     } finally {
       await services.terminal.shutdown();
+      await inputs.settings.dispose();
     }
   });
 
@@ -92,6 +94,7 @@ describe("legacy terminal construction", () => {
       });
     } finally {
       await services.terminal.shutdown();
+      await inputs.settings.dispose();
     }
   });
 });

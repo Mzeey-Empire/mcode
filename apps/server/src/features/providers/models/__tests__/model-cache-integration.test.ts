@@ -19,8 +19,11 @@ import { projectRootTestFixture } from "../../../projects/composition/project-ro
 describe("ModelCacheService DI integration", () => {
   let db: Database | undefined;
   let owned: OwnedTestDatabase | undefined;
+  let settings: SettingsService | undefined;
 
   afterEach(async () => {
+    await settings?.dispose();
+    settings = undefined;
     await owned?.close();
     db = undefined;
   });
@@ -38,12 +41,15 @@ describe("ModelCacheService DI integration", () => {
     const registry = nativeProviderFixture({
       resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
     });
+    settings = new SettingsService();
+    await settings.load();
+    const loadedSettings = settings;
 
     await runBoundary(Effect.gen(function* () {
       const resources = yield* ProviderResources;
       resources.registerNative(registry.resolve("claude"));
       const { models: service } = createProviderRuntimeServices({
-        settings: new SettingsService(), registry: resources.nativeRegistry,
+        settings: loadedSettings, registry: resources.nativeRegistry,
         resources, runner: { run: runBoundary, start: startBoundary }, repositories,
       });
       expect(service).toBeInstanceOf(ModelCacheService);
@@ -60,10 +66,13 @@ describe("ModelCacheService DI integration", () => {
     db = owned.db;
     const repositories = createProviderRepositories({ db, writer: owned.writer });
     await repositories.models.upsert("claude", [{ id: "persisted-model", name: "Persisted model" }]);
+    settings = new SettingsService();
+    await settings.load();
+    const loadedSettings = settings;
     await runBoundary(Effect.gen(function* () {
       const resources = yield* ProviderResources;
       const { models } = createProviderRuntimeServices({
-        settings: new SettingsService(), registry: nativeProviderFixture(),
+        settings: loadedSettings, registry: nativeProviderFixture(),
         resources, runner: { run: runBoundary, start: startBoundary }, repositories,
       });
       expect(models.getCached("claude")).toEqual([{ id: "persisted-model", name: "Persisted model" }]);
