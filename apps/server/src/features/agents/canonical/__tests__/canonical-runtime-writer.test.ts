@@ -142,6 +142,87 @@ describe("canonical runtime persistence", () => {
     expect(NodeFS.existsSync(journalPath)).toBe(false);
   });
 
+  describe("serving-side recovery journal operations", () => {
+    const secondExecutionId = "00000000-0000-4000-8000-000000000002";
+    const journalDirectory = () => NodePath.join(directory, "app.sqlite.recovery", "parent-assistant-text");
+    const journalFile = (id: string) => NodePath.join(journalDirectory(), id + ".journal");
+    const plant = (id: string, sequence: number, body: string) =>
+      text.recoveryJournal.append([{ executionId: id, threadId, turnId: id === executionId ? turnId : "turn-2", sequence, text: body }]);
+
+    it("removes a journal only after the writer commits the reset, retry reset or retirement that covers it", async () => {
+      parents.start(start);
+      plant(executionId, 1, "Journal only");
+
+      expect(await text.reset(executionId)).toBe(false);
+      expect(await text.retire(executionId)).toBe(false);
+      expect(NodeFS.existsSync(journalFile(executionId))).toBe(true);
+
+      expect(await text.resetForRetry(executionId)).toBe(true);
+      expect(NodeFS.existsSync(journalFile(executionId))).toBe(false);
+
+      await text.appendChunk([{ executionId, threadId, turnId, sequence: 1, text: "Committed" }]);
+      plant(executionId, 2, " and journaled");
+      expect(await text.reset(executionId)).toBe(true);
+      expect(NodeFS.existsSync(journalFile(executionId))).toBe(false);
+
+      plant(executionId, 1, "Terminal tail");
+      startDatabase.run("UPDATE canonical_agent_ingest_checkpoints SET terminal_outcome = 'completed' WHERE execution_id = ?", [executionId]);
+      expect(await text.retire(executionId)).toBe(true);
+      expect(NodeFS.existsSync(journalFile(executionId))).toBe(false);
+    });
+
+    it("never deletes outside its directory for an unsafe execution identity", () => {
+      plant(executionId, 1, "Keep me");
+      const outside = NodePath.join(directory, "app.sqlite.recovery", "victim.journal");
+      NodeFS.writeFileSync(outside, "outside");
+
+      expect(() => text.discardRecoveryJournal("../victim")).not.toThrow();
+
+      expect(NodeFS.readFileSync(outside, "utf8")).toBe("outside");
+      expect(NodeFS.existsSync(journalFile(executionId))).toBe(true);
+    });
+
+    it("imports every safely named journal and ignores other files", async () => {
+      parents.start(start);
+      parents.start({ ...start, turnId: "turn-2", executionId: secondExecutionId,
+        userMessage: { kind: "create", messageId: "user-2", content: "Second", sequence: 2 } });
+      plant(executionId, 1, "First execution");
+      plant(secondExecutionId, 1, "Second execution");
+      NodeFS.writeFileSync(NodePath.join(journalDirectory(), "notes.txt"), "keep");
+      NodeFS.writeFileSync(NodePath.join(journalDirectory(), "not-an-execution.journal"), "keep");
+
+      expect((await text.importRecoveryJournals()).sort()).toEqual([executionId, secondExecutionId]);
+
+      expect(text.restore(executionId)).toBe("First execution");
+      expect(text.restore(secondExecutionId)).toBe("Second execution");
+      expect(NodeFS.readdirSync(journalDirectory()).sort()).toEqual(["not-an-execution.journal", "notes.txt"]);
+    });
+
+    it("keeps the journal and imports its committed prefix once when a later record is rejected", async () => {
+      parents.start(start);
+      plant(executionId, 1, "first");
+      plant(executionId, 3, "after a gap");
+
+      await expect(text.importRecoveryJournals()).rejects.toThrow("expected 2, received 3");
+      await expect(text.importRecoveryJournals()).rejects.toThrow("expected 2, received 3");
+
+      expect(text.restore(executionId)).toBe("first");
+      expect(text.restoreChunks(executionId)).toHaveLength(1);
+      expect(NodeFS.existsSync(journalFile(executionId))).toBe(true);
+    });
+
+    it("imports nothing from a journal whose final record is incomplete", async () => {
+      parents.start(start);
+      plant(executionId, 1, "complete");
+      NodeFS.appendFileSync(journalFile(executionId), "{\"version\":1");
+
+      await expect(text.importRecoveryJournals()).rejects.toThrow("incomplete final record");
+
+      expect(text.restore(executionId)).toBe("");
+      expect(NodeFS.existsSync(journalFile(executionId))).toBe(true);
+    });
+  });
+
   it("materializes existing conversation rows through writer checkpoints and groups child publications", async () => {
     const messages = new MessageRepo(reader, writer);
     await messages.create(threadId, "user", "Legacy question", 1);

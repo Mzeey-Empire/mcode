@@ -5,6 +5,8 @@ import type { Database } from "bun:sqlite";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ParentAssistantTextCheckpointStore, type ParentAssistantTextCheckpointInput,
   type ParentAssistantTextRecoveryJournalChunk, type ParentAssistantTextRecoveryJournalOptions } from "./parent-assistant-text-checkpoint-store.js";
+import { resolveRecoveryJournalDirectory } from "./parent-assistant-text-recovery-journal-record.js";
+import { ParentAssistantTextServingRecoveryJournal } from "./parent-assistant-text-serving-recovery-journal.js";
 import { parentAssistantTextWriteOperations } from "./parent-assistant-text-write-operations.js";
 
 export * from "./parent-assistant-text-checkpoint-store.js";
@@ -12,13 +14,15 @@ export * from "./parent-assistant-text-checkpoint-store.js";
 /** Read provisional text on main and commit its mutations through the application writer. */
 export class ParentAssistantTextCheckpointService {
   private readonly reader: ParentAssistantTextCheckpointStore;
+  private readonly servingJournal: ParentAssistantTextServingRecoveryJournal;
   constructor(db: Database,
     private readonly writer: ApplicationDatabaseWriter,
     options: ParentAssistantTextRecoveryJournalOptions = {}) {
     this.reader = new ParentAssistantTextCheckpointStore(db, undefined, options);
+    this.servingJournal = new ParentAssistantTextServingRecoveryJournal(resolveRecoveryJournalDirectory(db, options));
   }
 
-  /** The filesystem fallback remains available while SQLite writes are delayed. */
+  /** Worker-owned journal handle for tests and startup fixtures that plant a crashed worker's journal. */
   get recoveryJournal() { return this.reader.recoveryJournal; }
 
   /** Commit one bounded ordered chunk before reporting its durable position. */
@@ -33,7 +37,7 @@ export class ParentAssistantTextCheckpointService {
 
   /** Remove recovery journals only after their complete records have committed. */
   importRecoveryJournals(): Promise<string[]> {
-    return this.recoveryJournal.drainAllAsync(async (input) => {
+    return this.servingJournal.drainAllAsync(async (input) => {
       await this.appendRecoveredChunk(input);
     });
   }
@@ -71,7 +75,7 @@ export class ParentAssistantTextCheckpointService {
   }
 
   /** Remove a journal after its equivalent canonical projection has committed. */
-  discardRecoveryJournal(executionId: string): void { this.reader.discardRecoveryJournal(executionId); }
+  discardRecoveryJournal(executionId: string): void { this.servingJournal.discard(executionId); }
 
   /** Commits appendChunk through the Promise facade with typed persistence failures. */
   appendChunkEffect(...args: Parameters<ParentAssistantTextCheckpointService["appendChunk"]>): Effect.Effect<Awaited<ReturnType<ParentAssistantTextCheckpointService["appendChunk"]>>, PersistenceFailure> {

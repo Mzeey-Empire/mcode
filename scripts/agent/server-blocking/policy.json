@@ -89,46 +89,68 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/features/agents/turns/parent-assistant-text-checkpoint-store.ts": {
-        "mkdirSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "openSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "writeSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "fsyncSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "closeSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
+      "apps/server/src/features/agents/turns/parent-assistant-text-serving-recovery-journal.ts": {
         "existsSync": {
-          "count": 5,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "count": 3,
+          "reason": "Serving-owned recovery journal operations (drainAsync, drainAllAsync, discard); these calls are the set the serving conversion removes. Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         },
         "unlinkSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "count": 2,
+          "reason": "Serving-owned recovery journal operations (drainAsync, drainAllAsync, discard); these calls are the set the serving conversion removes. Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         },
         "readdirSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "count": 1,
+          "reason": "Serving-owned recovery journal operations (drainAsync, drainAllAsync, discard); these calls are the set the serving conversion removes. Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         },
         "statSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving-owned recovery journal operations (drainAsync, drainAllAsync, discard); these calls are the set the serving conversion removes. Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         },
         "readFileSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving-owned recovery journal operations (drainAsync, drainAllAsync, discard); these calls are the set the serving conversion removes. Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/parent-assistant-text-worker-recovery-journal.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "openSync": {
+          "count": 1,
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeSync": {
+          "count": 1,
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "fsyncSync": {
+          "count": 1,
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "closeSync": {
+          "count": 1,
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "existsSync": {
+          "count": 3,
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 2,
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
       "apps/server/src/features/agents/turns/turn-admission-dispatch-coordinator.ts": {

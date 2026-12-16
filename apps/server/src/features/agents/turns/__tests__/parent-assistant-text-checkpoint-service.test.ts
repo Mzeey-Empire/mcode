@@ -204,6 +204,39 @@ describe("ParentAssistantTextCheckpointService", () => {
     }
   });
 
+  it("imports every safely named journal in the worker and ignores other files", () => {
+    const journalDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-parent-text-worker-import-"));
+    const journalService = new ParentAssistantTextCheckpointService(db, undefined, { directory: journalDirectory });
+    try {
+      journalService.recoveryJournal.append([input(1, "journaled")]);
+      NodeFS.writeFileSync(NodePath.join(journalDirectory, "notes.txt"), "keep");
+      NodeFS.writeFileSync(NodePath.join(journalDirectory, "not-an-execution.journal"), "keep");
+
+      expect(journalService.importRecoveryJournals()).toEqual([EXECUTION_ID]);
+
+      expect(journalService.restore(EXECUTION_ID)).toBe("journaled");
+      expect(NodeFS.readdirSync(journalDirectory).sort()).toEqual(["not-an-execution.journal", "notes.txt"]);
+    } finally {
+      NodeFS.rmSync(journalDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("never deletes outside its directory for an unsafe execution identity in the worker", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-parent-text-worker-escape-"));
+    const journalService = new ParentAssistantTextCheckpointService(db, undefined, { directory: NodePath.join(root, "journal") });
+    try {
+      journalService.recoveryJournal.append([input(1, "journaled")]);
+      NodeFS.writeFileSync(NodePath.join(root, "victim.journal"), "outside");
+
+      expect(() => journalService.discardRecoveryJournal("../victim")).not.toThrow();
+
+      expect(NodeFS.readFileSync(NodePath.join(root, "victim.journal"), "utf8")).toBe("outside");
+      expect(NodeFS.existsSync(NodePath.join(root, "journal", EXECUTION_ID + ".journal"))).toBe(true);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("does not disable journaling when a persistent database path cannot be resolved", () => {
     const persistentDatabase = {
       filename: "",
