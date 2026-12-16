@@ -4,9 +4,12 @@ import {
   ClientSideConnection,
   ndJsonStream,
   PROTOCOL_VERSION,
+  RequestError,
   type Client,
 } from "@agentclientprotocol/sdk";
-import type { ProviderProcessPort } from "../../../host-ports.js";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Fiber, Result, Scope } from "effect";
+import type { ProviderHostPorts, ProviderProcessPort } from "../../../host-ports.js";
 import { SessionResumeUnavailableError } from "../../../provider-turn-error.js";
 import type {
   AcpClientFactory,
@@ -47,6 +50,8 @@ export type AcpSessionRuntimeOptions = {
   onSessionOperation?: (operation: AcpSessionOperation) => void;
   /** Server-owned authority for terminating an ACP child before session ownership begins. */
   processes: ProviderProcessPort;
+  /** Uses the host clock and runner when supplied by the adapter. */
+  effect?: ProviderHostPorts["effect"];
   transportFactory?: (spec: AcpSpawnSpec, client: Client) => Promise<AcpTransport>;
 };
 
@@ -72,8 +77,19 @@ type ReplayGate = {
   targetSessionId: string;
   phase: "loading";
   settle: (outcome: "timeout" | "closed") => void;
-  timer: ReturnType<typeof setTimeout>;
+  cancelTimer: () => void;
 };
+
+class AcpTransportFailure extends Data.TaggedError("AcpTransportFailure")<{ readonly cause: unknown }> {}
+class AcpRemoteFailure extends Data.TaggedError("AcpRemoteFailure")<{
+  readonly cause: RequestError;
+  readonly code: number;
+  readonly data: unknown;
+}> {}
+class AcpRecoveryFailure extends Data.TaggedError("AcpRecoveryFailure")<{
+  readonly reason: "timeout" | "closed";
+  readonly cause: SessionRecoveryFailedError;
+}> {}
 
 const DEFAULT_SESSION_LOAD_TIMEOUT_MS = 10_000;
 
@@ -87,17 +103,23 @@ export class AcpSessionRuntime {
   private readonly sessionLoadTimeoutMs: number;
   private readonly recoveryFailurePolicy: "fallback-to-new" | "fail-without-replacement";
   private readonly onSessionOperation: ((operation: AcpSessionOperation) => void) | undefined;
-  private readonly processes: ProviderProcessPort;
   private promptChain: Promise<void> = Promise.resolve();
   private closed = false;
+  private disposed = false;
   private outputRelease: AbortController;
   private openAttemptId = 0;
   private replayGate: ReplayGate | null = null;
   private openingSession: Promise<{ sessionId: string; reloaded: boolean }> | null = null;
+  private readonly requests = new AbortController();
+  private closing: Promise<void> | undefined;
+  private releaseTransport: () => Promise<void> = async () => {};
 
   private constructor(
     transport: AcpTransport,
     options: AcpSessionRuntimeOptions,
+    private readonly runner: BoundaryRunner<never>,
+    private readonly scope: Scope.Closeable,
+    private readonly sessionScope: Scope.Closeable,
     outputRelease = new AbortController(),
   ) {
     this.outputRelease = outputRelease;
@@ -106,7 +128,6 @@ export class AcpSessionRuntime {
     this.clientCapabilities = options.clientCapabilities ?? defaultAcpClientCapabilities();
     this.clientInfo = options.clientInfo ?? { name: "mcode", title: "Mcode", version: "0.0.1" };
     this.ignoreAuthenticationErrors = options.ignoreAuthenticationErrors ?? false;
-    this.processes = options.processes;
     this.sessionLoadTimeoutMs = resolveAcpSessionLoadTimeout(options);
     this.recoveryFailurePolicy = options.recoveryFailurePolicy ?? "fallback-to-new";
     this.onSessionOperation = options.onSessionOperation;
@@ -114,12 +135,25 @@ export class AcpSessionRuntime {
 
   /** Spawns an ACP child and creates its JSON-lines transport. */
   static async start(options: AcpSessionRuntimeOptions): Promise<AcpSessionRuntime> {
+    const runner = options.effect?.runner ?? { run: runBoundary, start: startBoundary };
+    const scope = await runner.run(Scope.make());
+    const sessionScope = await runner.run(Scope.fork(scope));
     let runtimeRef: AcpSessionRuntime | undefined;
     const callbacks: AcpSessionCallbacks = {
       ...options.callbacks,
+      onPermissionRequest: async (request) => {
+        const runtime = runtimeRef;
+        if (!runtime || runtime.closed) return { outcome: { outcome: "cancelled" } };
+        try {
+          return await runtime.request(() => options.callbacks.onPermissionRequest(request));
+        } catch (error) {
+          if (runtime.requests.signal.aborted) return { outcome: { outcome: "cancelled" } };
+          throw error;
+        }
+      },
       onSessionUpdate: async (update) => {
         const runtime = runtimeRef;
-        if (!runtime) return;
+        if (!runtime || runtime.disposed) return;
         const parsedUpdate = validateAcpSessionUpdate(update);
         if (runtime.replayGate?.phase === "loading" && parsedUpdate.sessionId === runtime.replayGate.targetSessionId) {
           runtime.resetReplayInactivityTimer(runtime.replayGate);
@@ -130,62 +164,102 @@ export class AcpSessionRuntime {
         await options.callbacks.onSessionUpdate(parsedUpdate);
       },
     };
-    if (options.transportFactory) {
-      const client = (options.clientFactory ?? createAcpClientHandlers)(callbacks);
-      runtimeRef = new AcpSessionRuntime(
-        await options.transportFactory(options.spawnSpec, client),
-        options,
-      );
-      return runtimeRef;
-    }
     let child: NodeChildProcess.ChildProcess | undefined;
+    let releaseStreams: () => Promise<void> = async () => {};
     try {
-      child = NodeChildProcess.spawn(options.spawnSpec.command, [...options.spawnSpec.args], {
-        stdio: ["pipe", "pipe", "pipe"],
-        cwd: options.spawnSpec.cwd,
-        env: options.spawnSpec.env,
-        shell: options.spawnSpec.shell,
-        windowsHide: true,
-      });
-      if (!child.stdin || !child.stdout) throw new Error("ACP stdio pipes unavailable");
       const client: Client = (options.clientFactory ?? createAcpClientHandlers)(callbacks);
-      const outputRelease = new AbortController();
-      const reader = NodeStream.Readable.toWeb(child.stdout).getReader();
-      const output = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          await options.waitForOutputCapacity(runtimeRef?.outputRelease.signal ?? outputRelease.signal);
-          const next = await reader.read();
-          if (next.done) controller.close();
-          else controller.enqueue(next.value);
-        },
-      });
-      child.once("exit", () => (runtimeRef?.outputRelease ?? outputRelease).abort());
-      const stream = ndJsonStream(
-        NodeStream.Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-        output,
-      );
-      const connection = new ClientSideConnection(() => client, stream);
-      runtimeRef = new AcpSessionRuntime({ child, connection }, options, outputRelease);
+      if (options.transportFactory) {
+        const transport = await options.transportFactory(options.spawnSpec, client);
+        child = transport.child;
+        runtimeRef = new AcpSessionRuntime(transport, options, runner, scope, sessionScope);
+      } else {
+        child = NodeChildProcess.spawn(options.spawnSpec.command, [...options.spawnSpec.args], {
+          stdio: ["pipe", "pipe", "pipe"],
+          cwd: options.spawnSpec.cwd,
+          env: options.spawnSpec.env,
+          shell: options.spawnSpec.shell,
+          windowsHide: true,
+        });
+        if (!child.stdin || !child.stdout) throw new Error("ACP stdio pipes unavailable");
+        const outputRelease = new AbortController();
+        const reader = NodeStream.Readable.toWeb(child.stdout).getReader();
+        const output = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await options.waitForOutputCapacity(runtimeRef?.outputRelease.signal ?? outputRelease.signal);
+            const next = await reader.read();
+            if (next.done) controller.close();
+            else controller.enqueue(next.value);
+          },
+        });
+        const releaseOutput = (): void => (runtimeRef?.outputRelease ?? outputRelease).abort();
+        child.once("exit", releaseOutput);
+        const transportChild = child;
+        releaseStreams = async () => {
+          transportChild.removeListener("exit", releaseOutput);
+          try { await reader.cancel(); } finally {
+            reader.releaseLock();
+            transportChild.stdin?.destroy();
+            transportChild.stdout?.destroy();
+            transportChild.stderr?.destroy();
+          }
+        };
+        const stream = ndJsonStream(
+          NodeStream.Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+          output,
+        );
+        const connection = new ClientSideConnection(() => client, stream);
+        runtimeRef = new AcpSessionRuntime({ child, connection }, options, runner, scope, sessionScope, outputRelease);
+      }
+      await runtimeRef.ownTransport(options.processes, releaseStreams);
       return runtimeRef;
     } catch (error) {
       await terminateAcpChild(options.processes, child);
+      await releaseStreams();
+      await runner.run(Scope.close(scope, Exit.void));
       throw error;
     }
+  }
+
+  private async ownTransport(processes: ProviderProcessPort, releaseStreams: () => Promise<void>): Promise<void> {
+    const { child, connection } = this.state;
+    const signal = connection.signal;
+    const onClosed = (): void => {
+      this.requests.abort(signal.reason);
+      void this.close();
+    };
+    const onError = (error: Error): void => {
+      this.requests.abort(error);
+      void this.close();
+    };
+    child.on("error", onError);
+    signal?.addEventListener("abort", onClosed, { once: true });
+    let releasing: Promise<void> | undefined;
+    this.releaseTransport = () => releasing ??= (async () => {
+      await terminateAcpChild(processes, child);
+      await this.drainOutput();
+      this.requests.abort(new Error("ACP connection closed"));
+      child.removeListener("error", onError);
+      signal?.removeEventListener("abort", onClosed);
+      await releaseStreams();
+      this.disposed = true;
+    })();
+    await this.runner.run(Scope.addFinalizer(this.sessionScope, Effect.promise(this.releaseTransport)));
+    if (signal?.aborted) onClosed();
   }
 
   /** Performs initialize and optional authentication, returning agent capabilities. */
   async initialize(): Promise<unknown> {
     try {
-      const result = validateAcpInitializeResult(await this.state.connection.initialize({
+      const result = validateAcpInitializeResult(await this.request(() => this.state.connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
         clientInfo: this.clientInfo,
         clientCapabilities: this.clientCapabilities,
-      }));
+      })));
       this.state.agentCapabilities = result.agentCapabilities;
       const methodId = this.selectAuthMethod(result.authMethods ?? []);
       if (methodId) {
         try {
-          await this.state.connection.authenticate({ methodId });
+          await this.request(() => this.state.connection.authenticate({ methodId }));
         } catch (error) {
           if (!this.ignoreAuthenticationErrors) throw error;
         }
@@ -199,6 +273,7 @@ export class AcpSessionRuntime {
 
   /** Opens a logical session, loading a persisted id only when requested. */
   async openSession(input: AcpSessionOpenInput): Promise<{ sessionId: string; reloaded: boolean }> {
+    if (this.closed) throw new SessionRecoveryFailedError();
     if (this.state.sessionId) {
       this.recordSessionOperation("reuse", this.state.sessionId);
       return { sessionId: this.state.sessionId, reloaded: true };
@@ -228,10 +303,10 @@ export class AcpSessionRuntime {
       if (resumeFrom && this.recoveryFailurePolicy === "fail-without-replacement") {
         throw new SessionRecoveryFailedError();
       }
-      const created = await this.state.connection.newSession({
+      const created = await this.request(() => this.state.connection.newSession({
         cwd: input.cwd,
         mcpServers: [...input.mcpServers],
-      });
+      }));
       this.state.sessionId = parseAcpIdentifier(created.sessionId, "ACP new session");
       this.recordSessionOperation("new", this.state.sessionId);
       return { sessionId: this.state.sessionId, reloaded: false };
@@ -245,10 +320,10 @@ export class AcpSessionRuntime {
   async prompt<T>(prompt: { sessionId?: string; prompt: readonly unknown[] }): Promise<T> {
     if (this.outputRelease.signal.aborted) this.outputRelease = new AbortController();
     const run = this.promptChain.then(async () => {
-      const response = await this.state.connection.prompt({
+      const response = await this.request(() => this.state.connection.prompt({
         sessionId: prompt.sessionId ?? this.state.sessionId,
         prompt: [...prompt.prompt] as never,
-      });
+      }));
       return response as T;
     });
     this.promptChain = run.then(() => undefined, () => undefined);
@@ -264,39 +339,55 @@ export class AcpSessionRuntime {
     // Release the current read for Stop, but keep a cancel-ignoring agent bounded.
     this.outputRelease = new AbortController();
     if (!this.state.sessionId) return;
-    await this.state.connection.cancel({ sessionId: this.state.sessionId });
+    await this.request(() => this.state.connection.cancel({ sessionId: this.state.sessionId }));
   }
 
   /** Disposes the ACP transport and child after setup or runtime failure. */
-  async close(): Promise<void> {
+  close(): Promise<void> {
     this.outputRelease.abort();
-    if (this.closed) return;
+    if (this.closing) return this.closing;
     this.closed = true;
     this.openAttemptId += 1;
     this.clearReplayGate(undefined, "closed");
-    await terminateAcpChild(this.processes, this.state.child);
-    await this.drainOutput();
+    // Preserve the terminal response and accepted output before interrupting SDK waits.
+    this.closing = this.releaseTransport().then(() => this.runner.run(Scope.close(this.scope, Exit.void)));
+    return this.closing;
   }
 
   /** Reads final protocol messages before callers retire their event routes. */
   async drainOutput(): Promise<void> {
     this.outputRelease.abort();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      // A descendant can inherit stdout and keep the pipe open after its owner exits.
-      await Promise.race([
-        this.state.connection.closed,
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    // A descendant can inherit stdout and keep the pipe open after its owner exits.
+    await this.runner.run(Effect.promise(async () => { await this.state.connection.closed; }).pipe(
+      Effect.timeoutOption(2_000),
+      Effect.asVoid,
+    ));
+  }
+
+  private async request<A>(operation: () => Promise<A>): Promise<A> {
+    if (this.closed) throw new Error("ACP connection closed");
+    const result = await this.runner.run(Effect.withFiber((fiber) => {
+      Fiber.runIn(fiber, this.sessionScope);
+      return Effect.result(Effect.callback<A, AcpTransportFailure | AcpRemoteFailure>((resume) => {
+        const fail = (cause: unknown): void => resume(Effect.fail(cause instanceof RequestError
+          ? new AcpRemoteFailure({ cause, code: cause.code, data: cause.data })
+          : new AcpTransportFailure({ cause })));
+        const onClosed = (): void => fail(this.requests.signal.reason);
+        if (this.requests.signal.aborted) { onClosed(); return; }
+        if (this.closed) { fail(new Error("ACP connection closed")); return; }
+        this.requests.signal.addEventListener("abort", onClosed, { once: true });
+        try { operation().then((value) => resume(Effect.succeed(value)), fail); } catch (error) { fail(error); }
+        return Effect.sync(() => this.requests.signal.removeEventListener("abort", onClosed));
+      }));
+    }));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
   private clearReplayGate(attemptId?: number, outcome?: "closed"): void {
     const gate = this.replayGate;
     if (!gate || (attemptId !== undefined && gate.attemptId !== attemptId)) return;
-    clearTimeout(gate.timer);
+    gate.cancelTimer();
     this.replayGate = null;
     if (outcome) gate.settle(outcome);
   }
@@ -318,17 +409,19 @@ export class AcpSessionRuntime {
   ): Promise<boolean> {
     const attemptId = ++this.openAttemptId;
     let settleGate!: (outcome: "timeout" | "closed") => void;
-    const gateWait = new Promise<"timeout" | "closed">((resolve) => { settleGate = resolve; });
+    const gateWait = new Promise<AcpRecoveryFailure>((resolve) => {
+      settleGate = (reason) => resolve(new AcpRecoveryFailure({ reason, cause: new SessionRecoveryFailedError() }));
+    });
     this.replayGate = {
       attemptId,
       targetSessionId: resumeFrom,
       phase: "loading",
       settle: settleGate,
-      timer: undefined as unknown as ReturnType<typeof setTimeout>,
+      cancelTimer: () => {},
     };
     this.resetReplayInactivityTimer(this.replayGate);
 
-    const recovery = (method === "resume"
+    const recovery = this.request(() => method === "resume"
       ? this.state.connection.resumeSession({
         cwd: input.cwd,
         mcpServers: [...input.mcpServers],
@@ -343,20 +436,23 @@ export class AcpSessionRuntime {
     const outcome = await Promise.race([recovery, gateWait]);
     this.clearReplayGate(attemptId);
     if (outcome === true && this.openAttemptId === attemptId) return true;
-    if (outcome === "timeout") {
+    if (outcome instanceof AcpRecoveryFailure && outcome.reason === "timeout") {
       if (this.recoveryFailurePolicy === "fail-without-replacement") {
         await this.close();
-        throw new SessionRecoveryFailedError();
+        throw outcome.cause;
       }
       return false;
     }
-    if (outcome === "closed") throw new SessionRecoveryFailedError();
+    if (outcome instanceof AcpRecoveryFailure) throw outcome.cause;
     return false;
   }
 
   private resetReplayInactivityTimer(gate: ReplayGate): void {
-    clearTimeout(gate.timer);
-    gate.timer = setTimeout(() => gate.settle("timeout"), this.sessionLoadTimeoutMs);
+    gate.cancelTimer();
+    gate.cancelTimer = this.runner.start(Effect.withFiber((fiber) => {
+      Fiber.runIn(fiber, this.sessionScope);
+      return Effect.sleep(this.sessionLoadTimeoutMs).pipe(Effect.andThen(Effect.sync(() => gate.settle("timeout"))));
+    }));
   }
 
   private recordSessionOperation(operation: AcpSessionOperation["operation"], sessionId: string): void {

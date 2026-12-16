@@ -1,7 +1,7 @@
 import { Lifecycle, type DependencyContainer } from "tsyringe";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import type { BoundaryRunner } from "@mcode/shared/effect";
-import type { ClaudeLifecyclePort, CodexLifecyclePort } from "@mcode/providers";
+import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort } from "@mcode/providers";
 import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 
 import { ProviderRegistry } from "./provider-registry.js";
@@ -20,7 +20,7 @@ import {
 } from "./provider-event-ingress.js";
 
 /** Register provider adapters, the provider registry, and provider host ports. */
-export function registerProviderAdapters(container: DependencyContainer, effectRunner: BoundaryRunner<never>, codexLifecycle?: CodexLifecyclePort, claudeLifecycle?: ClaudeLifecyclePort): void {
+export function registerProviderAdapters(container: DependencyContainer, effectRunner: BoundaryRunner<never>, codexLifecycle?: CodexLifecyclePort, claudeLifecycle?: ClaudeLifecyclePort, acpLifecycle?: AcpLifecyclePort): void {
   container.registerInstance(SessionOccupancyRegistry, new SessionOccupancyRegistry({ now: Date.now }));
   container.register(
     ProviderEventIngress,
@@ -41,7 +41,7 @@ export function registerProviderAdapters(container: DependencyContainer, effectR
   });
   container.register("ProviderHostPorts", {
     useFactory: (c) => createProviderHostPorts({
-      effect: { runner: effectRunner, codexLifecycle, claudeLifecycle },
+      effect: { runner: effectRunner, codexLifecycle, claudeLifecycle, acpLifecycle },
       occupancy: c.resolve(SessionOccupancyRegistry),
       runtime: hostRuntime,
       envService: c.resolve(EnvService),
