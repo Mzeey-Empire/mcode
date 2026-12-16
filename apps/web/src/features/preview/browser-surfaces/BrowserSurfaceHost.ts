@@ -1,5 +1,7 @@
 import { BROWSER_TAB_INFO_STRING_MAX } from "@mcode/contracts/models/browser-tab";
+import { BrowserSurfaceScope } from "@/transport/browserSurfaceHostLayer";
 import { normalizeBrowserSurfaceAddress } from "./browserSurfaceAddress";
+import { closePreviewNavigationSessions } from "../navigation/previewNavigationSession";
 
 /** Complete identity of one Browser surface in a renderer window. */
 export interface BrowserSurfaceIdentity {
@@ -203,10 +205,10 @@ function defaultVisibility(): BrowserSurfaceVisibility {
     const hidden = documentRef?.visibilityState === "hidden";
     for (const listener of listeners) listener(hidden);
   };
-  documentRef?.addEventListener("visibilitychange", notify);
   return {
     isHidden: () => documentRef?.visibilityState === "hidden",
     subscribe: (listener) => {
+      if (listeners.size === 0) documentRef?.addEventListener("visibilitychange", notify);
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
@@ -284,12 +286,12 @@ function sameStateValue(left: unknown, right: unknown): boolean {
  * identity-scoped frame-batched publication.
  */
 export class BrowserSurfaceHost {
+  private lifetime: BrowserSurfaceScope;
   private readonly records = new Map<string, SurfaceRecord>();
   private readonly materializedListeners = new Set<BrowserSurfaceMaterializedListener>();
   private readonly scheduling: BrowserSurfaceScheduling;
   private readonly visibility: BrowserSurfaceVisibility;
   private readonly normalizeAddress: (address: string) => string;
-  private readonly stopVisibility: () => void;
   private nextGeneration = 1;
 
   /** Creates a host with injected adapter, scheduling, and visibility seams. */
@@ -297,11 +299,21 @@ export class BrowserSurfaceHost {
     this.scheduling = options.scheduling ?? defaultScheduling();
     this.visibility = options.visibility ?? defaultVisibility();
     this.normalizeAddress = options.normalizeAddress ?? normalizeBrowserSurfaceAddress;
-    this.stopVisibility = this.visibility.subscribe((hidden) => {
+    this.lifetime = this.createLifetime();
+    this.adapterFactory = options.adapterFactory;
+  }
+
+  private createLifetime(): BrowserSurfaceScope {
+    const scope = new BrowserSurfaceScope();
+    scope.acquire(() => this.visibility.subscribe((hidden) => {
       if (hidden ?? this.visibility.isHidden()) return;
       this.publishVisibleRecords();
+    }), (stop) => stop());
+    scope.acquire(() => undefined, () => {
+      this.disposeAll();
+      this.materializedListeners.clear();
     });
-    this.adapterFactory = options.adapterFactory;
+    return scope;
   }
 
   private readonly adapterFactory: BrowserSurfaceAdapterFactory;
@@ -373,25 +385,31 @@ export class BrowserSurfaceHost {
     prior: SurfaceRecord | undefined,
     retainedMetadata: RetainedBrowserSurfaceMetadata | undefined,
   ): SurfaceRecord & { adapter: BrowserSurfaceAdapter; state: BrowserSurfacePageState } {
-    const adapter = this.adapterFactory(identity, generation);
+    const scope = this.lifetime.fork();
+    const adapter = scope.acquire(() => this.adapterFactory(identity, generation), (resource) => resource.dispose(record.disposalReason));
     const state = initialPageState(identity, generation, address, retainedMetadata);
-    return {
+    const record: SurfaceRecord & { adapter: BrowserSurfaceAdapter; state: BrowserSurfacePageState } = {
       identity,
       generation,
+      scope,
+      disposalReason: "dispose",
       adapter,
       state,
       recoveryAddress: state.recoveryAddress,
-      stopAdapter: () => undefined,
       frameHandle: null,
       disposed: false,
       operationPins: 0,
       capturePins: 0,
       ...this.retainedRecordFields(prior, retainedMetadata),
     };
+    return record;
   }
 
   private startRecord(record: SurfaceRecord, address: string | undefined): void {
-    record.stopAdapter = record.adapter!.subscribe((event) => this.handleEvent(event));
+    record.scope.acquire(
+      () => record.adapter!.subscribe((event) => this.handleEvent(event)),
+      (stop) => stop(),
+    );
     for (const listener of this.materializedListeners) listener(record.identity, record.generation);
     record.adapter!.create?.();
     if (address !== undefined) void record.adapter!.navigate(address);
@@ -401,6 +419,7 @@ export class BrowserSurfaceHost {
 
   /** Creates or replaces the adapter for an identity and returns its snapshot. */
   public create(identity: BrowserSurfaceIdentity, optionsOrGeneration: BrowserSurfaceCreateOptions | number = {}): BrowserSurfacePageState {
+    if (this.lifetime.isClosed) this.lifetime = this.createLifetime();
     const options = this.createOptions(optionsOrGeneration);
     const key = surfaceKey(identity);
     const prior = this.records.get(key);
@@ -550,6 +569,7 @@ export class BrowserSurfaceHost {
 
   /** Disposes an identity and cancels any queued publication for its generation. */
   public dispose(identity: BrowserSurfaceIdentity): void {
+    closePreviewNavigationSessions(identity.workspaceId, identity.scope.id);
     const key = surfaceKey(identity);
     const record = this.records.get(key);
     if (!record || !sameIdentity(record.identity, identity)) return;
@@ -558,6 +578,7 @@ export class BrowserSurfaceHost {
 
   /** Disposes every surface in one exact workspace-qualified scope. */
   public disposeScope(workspaceId: string, scope: BrowserSurfaceIdentity["scope"]): void {
+    closePreviewNavigationSessions(workspaceId, scope.id);
     for (const [key, record] of this.records) {
       if (
         record.identity.workspaceId === workspaceId &&
@@ -569,6 +590,7 @@ export class BrowserSurfaceHost {
 
   /** Disposes every surface owned by one workspace. */
   public disposeWorkspace(workspaceId: string): void {
+    closePreviewNavigationSessions(workspaceId);
     for (const [key, record] of this.records) {
       if (record.identity.workspaceId === workspaceId) this.disposeRecord(key, record, true);
     }
@@ -576,13 +598,12 @@ export class BrowserSurfaceHost {
 
   /** Stops host visibility and disposes every registered surface. */
   public disposeHost(): void {
-    this.stopVisibility();
-    this.disposeAll();
-    this.materializedListeners.clear();
+    this.lifetime.close();
   }
 
   /** Disposes every surface while retaining host-level visibility resources. */
   public disposeAll(): void {
+    closePreviewNavigationSessions();
     for (const [key, record] of this.records) this.disposeRecord(key, record, true);
   }
 
@@ -591,8 +612,8 @@ export class BrowserSurfaceHost {
     if (record.frameHandle !== null) this.scheduling.cancelAnimationFrame(record.frameHandle);
     record.frameHandle = null;
     record.publicationPending = false;
-    record.stopAdapter();
-    record.adapter?.dispose(remove ? "dispose" : "replace");
+    record.disposalReason = remove ? "dispose" : "replace";
+    record.scope.close();
     record.adapter = null;
     record.state = null;
     if (remove) record.listeners.clear();
@@ -741,9 +762,8 @@ export class BrowserSurfaceHost {
     if (record.frameHandle !== null) this.scheduling.cancelAnimationFrame(record.frameHandle);
     record.frameHandle = null;
     record.publicationPending = false;
-    record.stopAdapter();
-    record.stopAdapter = () => undefined;
-    record.adapter?.dispose(reason);
+    record.disposalReason = reason;
+    record.scope.close();
     record.adapter = null;
     record.state = null;
   }
@@ -790,6 +810,8 @@ export class BrowserSurfaceHost {
 }
 
 interface SurfaceRecord {
+  readonly scope: BrowserSurfaceScope;
+  disposalReason: BrowserSurfaceDisposalReason;
   readonly identity: BrowserSurfaceIdentity;
   readonly generation: number;
   adapter: BrowserSurfaceAdapter | null;
@@ -798,7 +820,6 @@ interface SurfaceRecord {
   recoveryAddress: string | null;
   title: string;
   favicon: string | null;
-  stopAdapter: () => void;
   frameHandle: number | null;
   publicationPending: boolean;
   disposed: boolean;

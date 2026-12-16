@@ -55,6 +55,7 @@ const root = document.getElementById("root")!;
 initRendererErrorReporting();
 
 const transportReady = initTransport();
+if (import.meta.hot) import.meta.hot.dispose(() => { void disposeTransport(); });
 const disposeUsableLaunch = observeUsableLaunch(useWorkspaceStore, transportReady);
 onTransportDispose(disposeUsableLaunch);
 transportReady

@@ -1,6 +1,12 @@
 import type { McodeTransport } from "./types";
 import { makeBoundaryRunner, type BoundaryRunner } from "@mcode/shared/effect";
-import { Data, Effect, ManagedRuntime } from "effect";
+import { Data, Effect, Layer, ManagedRuntime } from "effect";
+import { DesktopPower, makeDesktopPowerLayer, type DesktopPowerControl } from "@/lib/desktop-power";
+import { PreviewNoteSnapshots, makePreviewNoteSnapshotsLayer, type PreviewNoteSnapshotsControl } from "@/features/preview/notes/previewNoteSnapshotsService";
+import { ThreadSubscriptions, makeThreadSubscriptionsLayer, type ThreadSubscriptionsControl } from "./threadSubscriptionsLayer";
+import { TerminalClients, type TerminalClientControl } from "./terminalClientLayer";
+import { BrowserAutomationHosts, makeBrowserAutomationHostLayer, type BrowserAutomationHostsControl } from "./browserAutomationHostLayer";
+import { BrowserSurfaceWaitOwners, makeBrowserSurfaceHostLayer } from "./browserSurfaceHostLayer";
 import { reportLaunchMark } from "./launch-marks";
 import { makeWsTransportLayer, WsTransportService, type WsTransportFacade } from "./ws-transport";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -147,7 +153,14 @@ async function readSingleInstanceServerUrl(signal?: AbortSignal): Promise<string
 const CONNECT_TIMEOUT_MS = 5000;
 
 let transport: WsTransportFacade | null = null;
-let transportRuntime: ManagedRuntime.ManagedRuntime<WsTransportService, never> | null = null;
+let transportRuntime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> | null = null;
+let desktopPower: DesktopPowerControl | null = null;
+let previewNoteSnapshots: PreviewNoteSnapshotsControl | null = null;
+let threadSubscriptions: ThreadSubscriptionsControl | null = null;
+let terminalClients: TerminalClientControl | null = null;
+let browserAutomationHosts: BrowserAutomationHostsControl | null = null;
+let disposal: Promise<void> | null = null;
+let generation = 0;
 
 class ServerDiscoveryFailed extends Data.TaggedError("ServerDiscoveryFailed") {}
 
@@ -219,10 +232,21 @@ function releaseTransportResources(): void {
  * creates a persistent connection. Subsequent calls return the same instance.
  */
 export async function initTransport(): Promise<McodeTransport> {
+  if (disposal) {
+    await disposal;
+    return initTransport();
+  }
   if (transport) return transport;
   if (initPromise) return initPromise;
 
+  const initializingGeneration = generation;
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) void disposeTransport();
+  };
+  window.addEventListener("pagehide", onPageHide);
+  onTransportDispose(() => window.removeEventListener("pagehide", onPageHide));
   initPromise = resolveServerUrl().then(async ({ url, ipcPath }) => {
+    if (initializingGeneration !== generation) throw new Error("Renderer is shutting down");
     // Persist the auth token from the initial URL so browser-mode reconnects
     // can re-discover the server with a valid token after a restart.
     try {
@@ -235,7 +259,9 @@ export async function initTransport(): Promise<McodeTransport> {
     const recheckCliProblems = () => void useProviderAvailabilityStore.getState().recheckCliProblems();
     window.addEventListener("focus", recheckCliProblems);
     onTransportDispose(() => window.removeEventListener("focus", recheckCliProblems));
-    const runtime: ManagedRuntime.ManagedRuntime<WsTransportService, never> = ManagedRuntime.make(makeWsTransportLayer(url, {
+    const runtime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> = ManagedRuntime.make(Layer.mergeAll(makeBrowserSurfaceHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeBrowserAutomationHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeDesktopPowerLayer({
+      start: (program) => runner.start(program),
+    }), makePreviewNoteSnapshotsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeThreadSubscriptionsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) })).pipe(Layer.provideMerge(makeWsTransportLayer(url, {
       onStatusChange: (status) => {
         useConnectionStore.getState().setStatus(status);
         // Re-fetch settings on reconnect so stale state from a server restart
@@ -252,26 +278,24 @@ export async function initTransport(): Promise<McodeTransport> {
       onDispose: releaseTransportResources,
     }, {
       runner: { run: (program) => runner.run(program) },
-      dispose: () => runtime.dispose(),
-    }));
-    const runner: BoundaryRunner<WsTransportService> = makeBoundaryRunner(runtime);
+      dispose: disposeTransport,
+    }))));
+    const runner: BoundaryRunner<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners> = makeBoundaryRunner(runtime);
     transportRuntime = runtime;
-    transport = runtime.runSync(WsTransportService);
+    transport = { ...runtime.runSync(WsTransportService), dispose: disposeTransport };
+    desktopPower = runtime.runSync(DesktopPower);
+    previewNoteSnapshots = runtime.runSync(PreviewNoteSnapshots);
+    threadSubscriptions = runtime.runSync(ThreadSubscriptions);
+    terminalClients = runtime.runSync(TerminalClients);
+    browserAutomationHosts = runtime.runSync(BrowserAutomationHosts);
+    const initializedTransport = transport;
 
-    try {
-      await transport.waitForConnection(CONNECT_TIMEOUT_MS);
-      await transport.terminalCapabilities();
-    } catch (err) {
-      await transport.dispose();
-      transport = null;
-      transportRuntime = null;
-      initPromise = null;
-      throw err;
-    }
-    return transport;
-  }).catch((error: unknown) => {
-    releaseTransportResources();
-    initPromise = null;
+    await initializedTransport.waitForConnection(CONNECT_TIMEOUT_MS);
+    await initializedTransport.terminalCapabilities();
+    if (initializingGeneration !== generation) throw new Error("Renderer is shutting down");
+    return initializedTransport;
+  }).catch(async (error: unknown) => {
+    if (initializingGeneration === generation) await disposeTransport();
     throw error;
   });
 
@@ -279,13 +303,41 @@ export async function initTransport(): Promise<McodeTransport> {
 }
 
 /** Releases the transport runtime and allows a later initialization. */
-export async function disposeTransport(): Promise<void> {
-  transport?.close();
-  await transportRuntime?.dispose();
-  releaseTransportResources();
+export function disposeTransport(): Promise<void> {
+  if (disposal) return disposal;
+  generation++;
+  const runtime = transportRuntime;
+  const power = desktopPower;
+  const snapshots = previewNoteSnapshots;
+  const subscriptions = threadSubscriptions;
+  const terminals = terminalClients;
+  const browserHosts = browserAutomationHosts;
+  const closingTransport = transport;
+  power?.closeAdmission();
+  snapshots?.closeAdmission();
+  subscriptions?.closeAdmission();
+  terminals?.closeAdmission();
+  browserHosts?.closeAdmission();
   transport = null;
   transportRuntime = null;
+  desktopPower = null;
+  previewNoteSnapshots = null;
+  threadSubscriptions = null;
+  terminalClients = null;
+  browserAutomationHosts = null;
   initPromise = null;
+  releaseTransportResources();
+  disposal = (async () => {
+    // Feature finalizers may still need the connection for their last RPCs.
+    if (runtime) {
+      for (const feature of [power, snapshots, subscriptions, terminals, browserHosts]) {
+        if (feature) await makeBoundaryRunner(runtime).run(feature.dispose);
+      }
+    }
+    closingTransport?.close();
+    await runtime?.dispose();
+  })().finally(() => { disposal = null; });
+  return disposal;
 }
 
 /**

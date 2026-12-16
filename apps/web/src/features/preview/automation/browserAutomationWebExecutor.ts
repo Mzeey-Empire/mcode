@@ -2,6 +2,7 @@ import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_ELEMENTS, B
 import { browserAutomationTargetKey, useBrowserAutomationStore } from "./browserAutomationStore";
 import { captureVisibleWebScreenshot } from "./web-browser-automation/capture";
 import { getWebBrowserSemanticRegistry } from "./webBrowserSemanticRegistry";
+import { waitForBrowserRequest } from "./services/browserAutomationRequestWait";
 
 const WEB_SNAPSHOT_MAX_SCAN_NODES = 8_192;
 const WEB_SNAPSHOT_MAX_ELEMENT_TEXT = 1_024;
@@ -439,37 +440,17 @@ function waitForLoad(
 ): Promise<BrowserAutomationResponse | null> {
   const aborted = checkAbort(dispatch, signal);
   if (aborted) return Promise.resolve(aborted);
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(() => {
-      cleanup();
-      resolve(failure(dispatch, "DEADLINE_EXCEEDED", "Browser navigation timed out"));
-    }, Math.max(1, dispatch.request.deadline - Date.now()));
-    const onLoad = () => {
-      cleanup();
-      resolve(checkAbort(dispatch, signal));
-    };
-    const onAbort = () => {
-      cleanup();
-      resolve(failure(dispatch, "OPERATION_CANCELLED", "Browser operation was cancelled"));
-    };
-    const cleanup = () => {
-      window.clearTimeout(timer);
-      iframe.removeEventListener("load", onLoad);
-      signal.removeEventListener("abort", onAbort);
-    };
-    iframe.addEventListener("load", onLoad, { once: true });
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) {
-      cleanup();
-      resolve(failure(dispatch, "OPERATION_CANCELLED", "Browser operation was cancelled"));
-      return;
-    }
-    try {
-      startNavigation();
-    } catch {
-      cleanup();
-      resolve(failure(dispatch, "NAVIGATION_FAILED", "Web Preview navigation failed"));
-    }
+  return waitForBrowserRequest<BrowserAutomationResponse | null>({
+    signal,
+    deadline: dispatch.request.deadline,
+    cancelled: failure(dispatch, "OPERATION_CANCELLED", "Browser operation was cancelled"),
+    expired: failure(dispatch, "DEADLINE_EXCEEDED", "Browser navigation timed out"),
+    acquire: (finish) => {
+      const onLoad = () => finish(checkAbort(dispatch, signal));
+      iframe.addEventListener("load", onLoad, { once: true });
+      try { startNavigation(); } catch { finish(failure(dispatch, "NAVIGATION_FAILED", "Web Preview navigation failed")); }
+      return () => iframe.removeEventListener("load", onLoad);
+    },
   });
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS, BrowserAutomationHostDispatchSchema, BrowserAutomationPointerEventSchema, type BrowserAutomationHostDispatch, type BrowserAutomationHostDispatchTarget, type BrowserAutomationErrorCode, type BrowserAutomationOperation, type BrowserAutomationResponse, type BrowserAutomationRequest, type BrowserAutomationTargetIdentity } from "@mcode/contracts/models/browser-automation";
 import { getTransport, pushEmitter } from "@/transport";
+import { createBrowserAutomationHostSupervisor } from "@/transport/browserAutomationHostLayer";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -18,6 +19,7 @@ import {
 } from "./browserAutomationStore";
 import { useDiffStore } from "@/stores/diffStore";
 import { previewTabsScopeKey, usePreviewTabsStore } from "@/features/preview/state/previewTabsStore";
+import { useBrowserAutomationRecorder } from "./useBrowserAutomationRecorder";
 import { BrowserAutomationRecorder } from "./browserAutomationRecorder";
 import {
   resolveSameOriginFrame,
@@ -37,8 +39,10 @@ import {
 } from "./services/browserSessionDriver";
 import { WebBrowserSessionAdapter } from "./services/webBrowserSessionAdapter";
 import {
-  BrowserAutomationHostSupervisor,
+  type BrowserAutomationHostSupervisor,
   type BrowserAutomationHostLease,
+  checkBrowserAutomationHostLease,
+  StaleLease,
 } from "./services/browserAutomationHostSupervisor";
 import {
   completeViewportControlRun as completeViewportControlRunImplementation,
@@ -53,7 +57,6 @@ import {
 import { createBrowserAutomationBootstrapLifecycle } from "./browserAutomationHostLifecycle";
 import { OverlayGateContext } from "@/components/ui/overlay-gate";
 
-const HEARTBEAT_INTERVAL_MS = 10_000;
 const HOST_REGISTRATION_RETRY_MS = 1_000;
 const TARGET_DISCOVERY_RETRY_MS = 50;
 const TARGET_DISCOVERY_MAX_ATTEMPTS = 40;
@@ -152,8 +155,9 @@ function failureResponse(
 async function completeViewportControlRun(
   dispatch: BrowserAutomationHostDispatch,
   response: BrowserAutomationResponse,
+  signal: AbortSignal,
 ): Promise<BrowserAutomationResponse> {
-  return completeViewportControlRunImplementation(dispatch, response);
+  return completeViewportControlRunImplementation(dispatch, response, signal);
 }
 
 function interruptViewportCoordinator(dispatch: BrowserAutomationHostDispatch): void {
@@ -321,6 +325,7 @@ interface BrowserAutomationHostRequestState {
   readonly recorder: BrowserAutomationRecorder;
   readonly sessionDriver: BrowserSessionDriver;
   readonly getLease: () => BrowserAutomationHostLease | null;
+  readonly getSupervisor: () => BrowserAutomationHostSupervisor | null;
 }
 
 interface BrowserAutomationWebRequestFlags {
@@ -355,10 +360,8 @@ function parseBrowserAutomationRequest(
   getLease: () => BrowserAutomationHostLease | null,
 ): { readonly dispatch: BrowserAutomationHostDispatch; readonly lease: BrowserAutomationHostLease } | null {
   const payload = input as { hostId?: unknown; generation?: unknown; dispatch?: unknown };
-  const lease = getLease();
-  if (!lease) return null;
-  if (payload.hostId !== lease.hostId) return null;
-  if (payload.generation !== lease.generation) return null;
+  const lease = checkBrowserAutomationHostLease(getLease(), payload.hostId, payload.generation);
+  if (lease instanceof StaleLease) return null;
   const parsed = BrowserAutomationHostDispatchSchema().safeParse(payload.dispatch);
   if (!parsed.success) return null;
   return { dispatch: parsed.data, lease };
@@ -665,9 +668,10 @@ async function respondToBrowserAutomationRequest(
   context: BrowserAutomationRequestContext,
   response: BrowserAutomationResponse,
 ): Promise<void> {
-  if (context.state.getLease() !== context.lease || context.state.cancelled.has(context.key)) return;
-  const completedResponse = await completeViewportControlRun(context.dispatch, response);
+  if (!context.state.getSupervisor()?.hasRequest(context.lease, context.key) || context.state.getLease() !== context.lease || context.state.cancelled.has(context.key)) return;
+  const completedResponse = await completeViewportControlRun(context.dispatch, response, context.controller.signal);
   const settledResponse = await releaseHandedOffBrowserControl(context.dispatch, completedResponse);
+  if (!context.state.getSupervisor()?.hasRequest(context.lease, context.key) || context.state.getLease() !== context.lease || context.state.cancelled.has(context.key)) return;
   const target = context.state.sessionDriver.responseTarget(context.dispatch, settledResponse);
   if (includesResponseTarget(context)) {
     await getTransport().respondToBrowserAutomationRequest(
@@ -700,11 +704,29 @@ function cleanupBrowserAutomationRequest(context: BrowserAutomationRequestContex
 }
 
 function startBrowserAutomationRequest(context: BrowserAutomationRequestContext): void {
-  const operation = guardBrowserAutomationOperation(context, selectBrowserAutomationOperation(context));
-  void operation
-    .then((response) => respondToBrowserAutomationRequest(context, response))
-    .catch(() => undefined)
-    .finally(() => cleanupBrowserAutomationRequest(context));
+  const targetKey = browserAutomationTargetKey(context.dispatch.scope.workspaceId, context.dispatch.target.threadId, context.dispatch.target.tabId);
+  const started = context.state.getSupervisor()?.startRequest(
+    context.lease,
+    context.key,
+    context.controller,
+    () => guardBrowserAutomationOperation(context, selectBrowserAutomationOperation(context))
+      .then((response) => respondToBrowserAutomationRequest(context, response))
+      // Keep correlation reserved until even a non-cooperative executor settles.
+      .finally(() => {
+        cleanupBrowserAutomationRequest(context);
+        if (context.state.getLease() === context.lease && !useBrowserAutomationStore.getState().liveTargets.has(targetKey)) {
+          context.state.getSupervisor()?.closeTarget(targetKey);
+        }
+      }),
+    () => {},
+    {
+      key: targetKey,
+      releaseSession: () => context.state.sessionDriver.clearIdempotencyForTarget(
+        context.dispatch.scope.workspaceId, context.dispatch.target.threadId, context.dispatch.target.tabId,
+      ),
+    },
+  );
+  if (!started) cleanupBrowserAutomationRequest(context);
 }
 
 function handleBrowserAutomationRequest(
@@ -756,6 +778,7 @@ function cancelBrowserAutomationRequest(
   state.recorder.cancel(dispatch);
   state.requestAbort.get(key)?.abort(new Error("Browser operation was cancelled"));
   if (bridge) void bridge.cancel(payload.requestId);
+  state.getSupervisor()?.cancelRequest(key);
 }
 
 function createBrowserAutomationRequestHandler(
@@ -930,6 +953,7 @@ export function BrowserAutomationHost() {
     };
   }, []);
   const recorderRef = useRef(new BrowserAutomationRecorder());
+  useBrowserAutomationRecorder(recorderRef);
   const inFlightRef = useRef(new Map<string, BrowserAutomationHostDispatch>());
   const requestAbortRef = useRef(new Map<string, AbortController>());
   const webAbortRef = useRef(new Map<string, AbortController>());
@@ -1146,6 +1170,7 @@ export function BrowserAutomationHost() {
     recorderRef.current.cancel(dispatch);
     void window.desktopBridge?.preview?.automation?.cancel(dispatch.request.requestId);
     cancelRemoteHostedRequest(leaseOverride ?? leaseRef.current, dispatch, reason);
+    supervisorRef.current?.cancelRequest(key);
     useBrowserAutomationStore.getState().clearActiveRequest(
       dispatch.request.requestId,
       dispatch.request.sequence,
@@ -1193,7 +1218,7 @@ export function BrowserAutomationHost() {
     const registeredBootstrapAbort = bootstrapAbortRef.current;
     const registeredSessionDriver = sessionDriverRef.current;
     const registeredAgentOpenTabs = agentOpenTabsRef.current;
-    const supervisor = new BrowserAutomationHostSupervisor({
+    const supervisor = createBrowserAutomationHostSupervisor({
       register: async () => {
         const result = await transport.registerBrowserAutomationHost({
           contractVersion: BROWSER_AUTOMATION_CONTRACT_VERSION,
@@ -1404,35 +1429,17 @@ export function BrowserAutomationHost() {
       removeOpenTargetMappings(removed);
       recorderRef.current.disposeTarget(workspaceId, threadId, tabId);
       cancelRequestsForDetachedTarget(workspaceId, threadId, tabId);
+      // A close/finalize request must send its own result before its target scope ends.
+      if (![...inFlightRef.current.values()].some((dispatch) =>
+        browserAutomationTargetKey(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId) === removed &&
+        requestRemovesBrowserTarget(dispatch),
+      )) supervisorRef.current?.closeTarget(removed);
     }
     priorLiveTargetKeysRef.current = next;
     priorLiveTargetRevisionsRef.current = new Map(
       [...liveTargets].map(([key, target]) => [key, target.revision]),
     );
   }, [cancelHostedRequest, liveTargets]);
-
-  useEffect(() => {
-    const supervisor = supervisorRef.current;
-    if (!supervisor || connectionStatus !== "connected") return;
-    const heartbeat = (): void => {
-      void supervisor.pulse();
-    };
-    const onVisible = (): void => {
-      if (document.visibilityState === "visible") heartbeat();
-    };
-    const desktopAutomation = window.desktopBridge?.preview?.automation;
-    const unsubscribeDesktop = desktopAutomation?.onHostHeartbeat(heartbeat);
-    const timer = desktopAutomation ? null : window.setInterval(heartbeat, HEARTBEAT_INTERVAL_MS);
-    if (!desktopAutomation) heartbeat();
-    window.addEventListener("focus", heartbeat);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      unsubscribeDesktop?.();
-      if (timer !== null) window.clearInterval(timer);
-      window.removeEventListener("focus", heartbeat);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [connectionStatus, workspaceSignature, liveTargets.size, registered]);
 
   useEffect(() => {
     const bridge = window.desktopBridge?.preview?.automation;
@@ -1448,6 +1455,7 @@ export function BrowserAutomationHost() {
       recorder: recorderRef.current,
       sessionDriver: sessionDriverRef.current!,
       getLease: () => leaseRef.current,
+      getSupervisor: () => supervisorRef.current,
     };
     const unsubscribeRequest = pushEmitter.on(
       "browserAutomation.request",
@@ -1470,6 +1478,7 @@ export function BrowserAutomationHost() {
       bridge,
       sessionDriver: sessionDriverRef.current!,
       getLease: () => leaseRef.current,
+      getSupervisor: () => supervisorRef.current,
       state: {
         inFlight: inFlightRef.current,
         requestAbort: requestAbortRef.current,
@@ -1698,7 +1707,6 @@ export function BrowserAutomationHost() {
     inFlightRef.current.clear();
     cancelledRef.current.clear();
     webNavigationRef.current.clear();
-    recorderRef.current.dispose();
     for (const abort of webAbortRef.current.values()) abort.abort(new Error("Browser host was replaced"));
     for (const dispose of webObserverRef.current.values()) dispose();
     webAbortRef.current.clear();

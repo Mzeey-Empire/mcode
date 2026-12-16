@@ -1,26 +1,35 @@
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_RECORDING_BYTES, type BrowserAutomationHostDispatch, type BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { Effect, Exit, Scope } from "effect";
 import type { PreviewAutomationBridge } from "@/transport/desktop-bridge";
 import { browserAutomationRequestKey, browserAutomationTargetKey } from "./browserAutomationStore";
+import { browserRequestDomWait, browserRequestWaitOwner, waitForBrowserRequest } from "./services/browserAutomationRequestWait";
 
 const MAX_RECORDING_DURATION_MS = 10 * 60_000;
 const RECORDING_TIMESLICE_MS = 250;
 const SAFE_RECORDING_BYTES = Math.min(BROWSER_AUTOMATION_MAX_RECORDING_BYTES, 360 * 1_024);
+type RecordingBridge = Pick<PreviewAutomationBridge, "getMediaSourceId" | "setRecordingCursor">;
 
 async function acquireBeforeDeadline<T>(
   promise: Promise<T>,
   deadline: number,
+  signal?: AbortSignal,
 ): Promise<{ ok: true; value: T } | { ok: false }> {
-  let timer = 0;
-  try {
-    return await Promise.race([
-      promise.then((value) => ({ ok: true as const, value })),
-      new Promise<{ ok: false }>((resolve) => {
-        timer = window.setTimeout(() => resolve({ ok: false }), Math.max(1, deadline - Date.now()));
-      }),
-    ]);
-  } finally {
-    window.clearTimeout(timer);
-  }
+  const result = await waitForBrowserRequest<
+    { ok: true; value: T } | { ok: false } | { rejected: unknown }
+  >({
+    signal, deadline, cancelled: { ok: false }, expired: { ok: false },
+    acquire: (complete) => {
+      let active = true;
+      void promise.then(
+        (value) => { if (active) complete({ ok: true, value }); },
+        (error: unknown) => { if (active) complete({ rejected: error }); },
+      );
+      return () => { active = false; };
+    },
+  });
+  if ("rejected" in result) throw result.rejected;
+  return result;
 }
 
 interface RecordingSession {
@@ -35,8 +44,9 @@ interface RecordingSession {
   retainedBytes: number;
   totalBytes: number;
   stopped: Promise<void>;
-  stopTimer: number;
+  release: () => void;
   error: string | null;
+  accepted: boolean;
   /** Turns the in-page agent cursor off; tab capture cannot see the host overlay, so the page draws it. */
   readonly releaseCursor: () => void;
 }
@@ -50,6 +60,7 @@ interface PendingRecordingAcquisition {
   readonly workspaceId: string;
   readonly threadId: string;
   cancelled: boolean;
+  readonly signal?: AbortSignal;
 }
 
 type RecordingStartResult<T> =
@@ -90,7 +101,7 @@ export class BrowserAutomationRecorder {
   }
 
   private acquisitionWasCancelled(acquisition: PendingRecordingAcquisition): boolean {
-    return this.disposed || acquisition.cancelled;
+    return this.disposed || acquisition.cancelled || acquisition.signal?.aborted === true;
   }
 
   private stopStream(stream: MediaStream): void {
@@ -99,7 +110,7 @@ export class BrowserAutomationRecorder {
 
   private async acquireMediaSource(
     dispatch: BrowserAutomationHostDispatch,
-    bridge: PreviewAutomationBridge,
+    bridge: RecordingBridge,
     key: string,
     acquisition: PendingRecordingAcquisition,
   ): Promise<RecordingStartResult<RecordingMediaSource>> {
@@ -109,7 +120,7 @@ export class BrowserAutomationRecorder {
         threadId: dispatch.target.threadId,
         tabId: dispatch.target.tabId,
         targetGeneration: dispatch.target.targetGeneration,
-      }), dispatch.request.deadline);
+      }), dispatch.request.deadline, acquisition.signal);
       if (!source.ok) {
         acquisition.cancelled = true;
         this.clearPendingAcquisition(key, acquisition);
@@ -159,6 +170,7 @@ export class BrowserAutomationRecorder {
       const stream = await acquireBeforeDeadline(
         streamPromise,
         Math.min(dispatch.request.deadline, source.expiresAt),
+        acquisition.signal,
       );
       if (!stream.ok) {
         acquisition.cancelled = true;
@@ -194,7 +206,7 @@ export class BrowserAutomationRecorder {
 
   private createSession(
     dispatch: BrowserAutomationHostDispatch,
-    bridge: PreviewAutomationBridge,
+    bridge: RecordingBridge,
     key: string,
     recorder: MediaRecorder,
     stream: MediaStream,
@@ -217,8 +229,9 @@ export class BrowserAutomationRecorder {
       retainedBytes: 0,
       totalBytes: 0,
       stopped,
-      stopTimer: 0,
+      release: () => {},
       error: null,
+      accepted: false,
       releaseCursor: () => {
         if (cursorReleased) return;
         cursorReleased = true;
@@ -232,7 +245,7 @@ export class BrowserAutomationRecorder {
     session: RecordingSessionWithResolver,
     key: string,
     acquisition: PendingRecordingAcquisition,
-  ): RecordingSession {
+  ): RecordingSessionWithResolver {
     const { recorder, stream } = session;
     recorder.ondataavailable = (event) => {
       session.totalBytes += event.data.size;
@@ -245,7 +258,6 @@ export class BrowserAutomationRecorder {
     };
     recorder.onstop = () => {
       session.releaseCursor();
-      window.clearTimeout(session.stopTimer);
       this.stopStream(stream);
       this.clearPendingAcquisition(key, acquisition);
       session.resolveStopped();
@@ -253,7 +265,6 @@ export class BrowserAutomationRecorder {
     recorder.onerror = () => {
       session.error = "The browser recording encoder failed";
       session.releaseCursor();
-      window.clearTimeout(session.stopTimer);
       if (recorder.state !== "inactive") recorder.stop();
       this.stopStream(stream);
       session.resolveStopped();
@@ -261,7 +272,7 @@ export class BrowserAutomationRecorder {
     return session;
   }
 
-  private async enableRecordingCursor(dispatch: BrowserAutomationHostDispatch, bridge: PreviewAutomationBridge): Promise<void> {
+  private async enableRecordingCursor(dispatch: BrowserAutomationHostDispatch, bridge: RecordingBridge): Promise<void> {
     try {
       const enabled = await bridge.setRecordingCursor({ threadId: dispatch.target.threadId, tabId: dispatch.target.tabId, enabled: true });
       if (!enabled) warnRecordingCursorFailure(new Error("The recorded tab is no longer the current target"));
@@ -307,19 +318,22 @@ export class BrowserAutomationRecorder {
   /** Start one target-scoped WebM recording from the desktop-issued media source. */
   async start(
     dispatch: BrowserAutomationHostDispatch,
-    bridge: PreviewAutomationBridge,
+    bridge: RecordingBridge,
+    signal?: AbortSignal,
   ): Promise<BrowserAutomationResponse> {
     const key = browserAutomationTargetKey(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId);
     const requestKey = browserAutomationRequestKey(dispatch.request.requestId, dispatch.request.sequence);
-    if (this.sessions.has(key) || this.pendingAcquisitions.has(key)) {
-      return failure(dispatch, "A recording is already active for this browser tab");
-    }
     const acquisition: PendingRecordingAcquisition = {
       requestKey,
       workspaceId: dispatch.scope.workspaceId,
       threadId: dispatch.target.threadId,
       cancelled: false,
+      signal,
     };
+    if (this.acquisitionWasCancelled(acquisition)) return failure(dispatch, "Browser recording was cancelled");
+    if (this.sessions.has(key) || this.pendingAcquisitions.has(key)) {
+      return failure(dispatch, "A recording is already active for this browser tab");
+    }
     this.pendingAcquisitions.set(key, acquisition);
     const source = await this.acquireMediaSource(dispatch, bridge, key, acquisition);
     if (!source.ok) return source.response;
@@ -335,17 +349,51 @@ export class BrowserAutomationRecorder {
     const session = this.configureRecorder(this.createSession(dispatch, bridge, key, recorder.value, stream.value), key, acquisition);
     const startFailure = this.startRecorder(dispatch, session, key, acquisition);
     if (startFailure) return startFailure;
-    const requestedDuration = dispatch.request.operation === "recordingStart"
-      ? dispatch.request.args.maxDurationMs
-      : MAX_RECORDING_DURATION_MS;
-    session.stopTimer = window.setTimeout(() => {
-      if (session.recorder.state !== "inactive") session.recorder.stop();
-    }, Math.min(requestedDuration, MAX_RECORDING_DURATION_MS));
     this.sessions.set(key, session);
+    this.ownSession(session, signal, dispatch);
     this.clearPendingAcquisition(key, acquisition);
     // Awaited so the agent's first point after recordingStart is already in the video.
     await this.enableRecordingCursor(dispatch, bridge);
+    if (this.acquisitionWasCancelled(acquisition)) {
+      session.release();
+      return failure(dispatch, "Browser recording was cancelled");
+    }
+    session.accepted = true;
     return this.recordingStartedResponse(dispatch, session);
+  }
+
+  private ownSession(session: RecordingSessionWithResolver, signal: AbortSignal | undefined, dispatch: BrowserAutomationHostDispatch): void {
+    const requestedDuration = dispatch.request.operation === "recordingStart"
+      ? dispatch.request.args.maxDurationMs
+      : MAX_RECORDING_DURATION_MS;
+    const owner = browserRequestWaitOwner(signal);
+    const scope = owner ? Scope.forkUnsafe(owner.targetScope()) : Scope.makeUnsafe();
+    const runner = owner?.runner ?? { run: runBoundary, start: startBoundary };
+    session.release = () => { runner.start(Scope.close(scope, Exit.void)); };
+    if (owner) {
+      runner.start(Effect.acquireRelease(Effect.succeed(session), (current) => Effect.sync(() => {
+        // Only a successful recordingStart hands the recorder over to its target.
+        if (!current.accepted) current.release();
+      })).pipe(Effect.provideService(Scope.Scope, owner.scope)));
+    }
+    runner.start(Effect.acquireRelease(Effect.succeed(session), (current) => Effect.sync(() => {
+      // A late old-target finalizer must never remove its replacement's recording.
+      if (this.sessions.get(current.targetKey) === current) this.sessions.delete(current.targetKey);
+      current.recorder.ondataavailable = null;
+      current.recorder.onstop = null;
+      current.recorder.onerror = null;
+      if (current.recorder.state !== "inactive") current.recorder.stop();
+      this.stopStream(current.stream);
+      current.releaseCursor();
+      current.chunks.length = 0;
+      current.resolveStopped();
+    })).pipe(Effect.provideService(Scope.Scope, scope)));
+    runner.start(Effect.raceFirst(
+      Effect.promise(() => session.stopped),
+      (owner?.wait ?? browserRequestDomWait)(Math.min(requestedDuration, MAX_RECORDING_DURATION_MS)).pipe(Effect.andThen(Effect.sync(() => {
+        if (session.recorder.state !== "inactive") session.recorder.stop();
+      }))),
+    ).pipe(Effect.forkIn(scope, { startImmediately: true })));
   }
 
   /** Report whether a thread owns an active or pending recording lease. */
@@ -355,30 +403,21 @@ export class BrowserAutomationRecorder {
   }
 
   /** Stop one exact recording and return a bounded base64 WebM result. */
-  async stop(dispatch: BrowserAutomationHostDispatch): Promise<BrowserAutomationResponse> {
+  async stop(dispatch: BrowserAutomationHostDispatch, signal?: AbortSignal): Promise<BrowserAutomationResponse> {
     const key = browserAutomationTargetKey(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId);
     const session = this.sessions.get(key);
     if (!session) return failure(dispatch, "No recording is active for this browser tab");
     if (session.recorder.state !== "inactive") session.recorder.stop();
-    let stopTimedOut = false;
-    let stopTimeout = 0;
-    await Promise.race([
-      session.stopped,
-      new Promise<void>((resolve) => {
-        stopTimeout = window.setTimeout(() => {
-        stopTimedOut = true;
-        for (const track of session.stream.getTracks()) track.stop();
-        resolve();
-        }, 1_000);
-      }),
-    ]);
-    window.clearTimeout(stopTimeout);
-    this.sessions.delete(key);
+    const stopped = await acquireBeforeDeadline(session.stopped, Date.now() + 1_000, signal);
+    if (this.sessions.get(key) === session) this.sessions.delete(key);
     session.releaseCursor();
-    if (stopTimedOut) return failure(dispatch, "The browser recording encoder did not stop");
-    if (session.error) return failure(dispatch, session.error);
+    if (!stopped.ok || signal?.aborted || session.error) {
+      session.release();
+      return failure(dispatch, session.error ?? "The browser recording encoder did not stop");
+    }
     const retained = new Uint8Array(await new Blob(session.chunks, { type: "video/webm" }).arrayBuffer());
     const truncated = session.totalBytes > retained.byteLength;
+    session.release();
     return {
       contractVersion: BROWSER_AUTOMATION_CONTRACT_VERSION,
       requestId: dispatch.request.requestId,
@@ -416,11 +455,7 @@ export class BrowserAutomationRecorder {
     if (acquisition) acquisition.cancelled = true;
     const session = this.sessions.get(key);
     if (!session) return;
-    this.sessions.delete(session.targetKey);
-    session.releaseCursor();
-    window.clearTimeout(session.stopTimer);
-    if (session.recorder.state !== "inactive") session.recorder.stop();
-    for (const track of session.stream.getTracks()) track.stop();
+    session.release();
   }
 
   /** Release every recorder, media track, timer, and pending acquisition. */

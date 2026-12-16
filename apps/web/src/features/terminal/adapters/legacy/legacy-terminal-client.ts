@@ -2,6 +2,7 @@ import { LegacyTerminalRecordSchema, type LegacyTerminalCreateResult } from "@mc
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { TerminalDiagnosticsBundleSchema, type TerminalDiagnosticsBundle } from "@mcode/contracts/models/terminal-diagnostics";
 import { withTerminalTimeout } from "../terminal-client";
+import { detachTerminal, subscribeTerminal, type TerminalClientControl } from "@/transport/terminalClientLayer";
 import type {
   TerminalClient,
   TerminalCheckpoint,
@@ -12,16 +13,14 @@ import type {
 import type { TerminalDataClient } from "../terminal-data-socket";
 import {
   emitPtyReconnectGap,
-  onPtyData,
-  onPtyExit,
-  onPtyReconnectGap,
 } from "../pty-data-registry";
 
 /** Validates and adapts version 0 Terminal RPCs to the client transport seam. */
 export class LegacyTerminalClient implements TerminalClient {
   constructor(
     private readonly rpc: TerminalRpcCall,
-    private readonly data: TerminalDataClient,
+    private readonly data: Pick<TerminalDataClient, "checkpoint" | "pause">,
+    private readonly lifecycle?: TerminalClientControl,
   ) {}
 
   /** Creates one legacy PTY. */
@@ -49,35 +48,14 @@ export class LegacyTerminalClient implements TerminalClient {
     ptyId: string,
     checkpoint?: Promise<TerminalCheckpoint | undefined>,
   ): Promise<void> {
-    const state = checkpoint
-      ? await withTerminalTimeout(checkpoint).catch(() => undefined)
-      : undefined;
-    await withTerminalTimeout(
-      (state ? this.data.checkpoint(ptyId, state.seq, state.data, state.size) : Promise.resolve())
-        .catch(() => undefined)
-        .then(() => this.data.pause(ptyId)),
-    );
+    const detach = this.lifecycle?.detach ?? detachTerminal;
+    const bounded = this.lifecycle?.deadline ?? withTerminalTimeout;
+    await detach(checkpoint, (state) => bounded(this.data.checkpoint(ptyId, state.seq, state.data, state.size)), async () => this.data.pause(ptyId));
   }
 
   /** Bridges legacy global push events during the compatibility window. */
   subscribe(ptyId: string, subscription: TerminalClientSubscription): () => void {
-    const unsubs = [
-      subscription.onData ? onPtyData(ptyId, subscription.onData) : undefined,
-      subscription.onExit
-        ? onPtyExit(ptyId, (detail) => subscription.onExit?.({
-            seq: detail.seq,
-            runSeq: detail.runSeq,
-            ptyId: detail.ptyId,
-            code: detail.code,
-            state: "exited",
-            exit: { code: detail.exitCode === undefined ? detail.code : detail.exitCode, signal: null, reason: "natural" },
-          }))
-        : undefined,
-      subscription.onReconnectGap
-        ? onPtyReconnectGap(ptyId, () => subscription.onReconnectGap?.())
-        : undefined,
-    ].filter((unsubscribe): unsubscribe is () => void => Boolean(unsubscribe));
-    return () => unsubs.forEach((unsubscribe) => unsubscribe());
+    return (this.lifecycle?.subscribe ?? subscribeTerminal)(ptyId, subscription);
   }
 
   /** Delivers a reconnect gap through the legacy compatibility registry. */
