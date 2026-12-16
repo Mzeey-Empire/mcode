@@ -7,10 +7,13 @@ import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";
+import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
+import * as NodeFSPromises from "node:fs/promises";
 
-const { watchMock, existsSyncMock, broadcastMock } = vi.hoisted(() => ({
+const { watchMock, accessMock, broadcastMock } = vi.hoisted(() => ({
   watchMock: vi.fn(),
-  existsSyncMock: vi.fn<typeof NodeFS.existsSync>(() => true),
+  accessMock: vi.fn<typeof NodeFSPromises.access>().mockResolvedValue(undefined),
   broadcastMock: vi.fn(),
 }));
 
@@ -19,9 +22,13 @@ vi.mock("fs", async () => {
   return {
     ...actual,
     watch: watchMock,
-    existsSync: existsSyncMock,
   };
 });
+
+vi.mock("node:fs/promises", async () => ({
+  ...await vi.importActual<typeof NodeFSPromises>("node:fs/promises"),
+  access: accessMock,
+}));
 
 vi.mock("../../../../application/transport/push.js", () => ({
   broadcast: broadcastMock,
@@ -34,6 +41,7 @@ import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../testing/o
 import type { GitExecutor } from "../execution/index.js";
 import { GitRepositoryService } from "../git-repository-service.js";
 import type { HandoffCheckoutService } from "../../../handoff/index.js";
+import { RealGitExecutor } from "../execution/real-git-executor.js";
 
 class MockWatcher extends NodeEvents.EventEmitter {
   close = vi.fn();
@@ -49,8 +57,6 @@ describe("GitWatcherService", () => {
   let workspaceRepo: WorkspaceRepo;
 
   beforeAll(async () => {
-    const actual = await vi.importActual<typeof import("fs")>("fs");
-    existsSyncMock.mockImplementation(actual.existsSync);
     owned = createOwnedTestDatabase();
     reader = openReadOnlyDatabase(owned.db.filename);
     workspaceRepo = new WorkspaceRepo(reader, owned.writer);
@@ -70,7 +76,7 @@ describe("GitWatcherService", () => {
     vi.useFakeTimers();
     callbacks = [];
     watchMock.mockReset();
-    existsSyncMock.mockReturnValue(true);
+    accessMock.mockReset().mockResolvedValue(undefined);
     broadcastMock.mockReset();
     watchMock.mockImplementation((_path: string, cb: (eventType: string, filename: string) => void) => {
       callbacks.push(cb);
@@ -116,6 +122,106 @@ describe("GitWatcherService", () => {
       workspaceId: "ws-1",
       branch: "main",
     });
+  });
+
+  it("awaits detached HEAD backfill before watcher setup completes", async () => {
+    let release!: () => void;
+    const pending = new Promise<null>((resolve) => { release = () => resolve(null); });
+    vi.mocked(handoffCheckoutService.backfillDetachedHeadSha).mockReturnValueOnce(pending);
+    let completed = false;
+    const watching = service.watchThreadWorktree("thread-1", "/repo-wt").then(() => { completed = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    const completedBeforeRelease = completed;
+    release();
+    await watching;
+    expect(completedBeforeRelease).toBe(false);
+  });
+
+  it.each(["unwatch", "dispose"] as const)("resolves watcher setup when %s interrupts a pending backfill", async (stop) => {
+    const started = Promise.withResolvers<void>();
+    const backfill = Promise.withResolvers<null>();
+    vi.mocked(handoffCheckoutService.backfillDetachedHeadSha).mockImplementationOnce(() => {
+      started.resolve();
+      return backfill.promise;
+    });
+    const watching = service.watchThreadWorktree("thread-1", "/repo-wt");
+    const resolved = expect(watching).resolves.toBeUndefined();
+    try {
+      await started.promise;
+      if (stop === "dispose") {
+        service.dispose();
+      } else {
+        service.unwatchThreadWorktree("thread-1");
+      }
+      await resolved;
+    } finally {
+      backfill.resolve(null);
+    }
+  });
+
+  it("waits for the HEAD probe before starting the watcher", async () => {
+    let release!: () => void;
+    accessMock.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
+    const watching = service.watchWorkspace("ws-1", "/repo");
+    await vi.advanceTimersByTimeAsync(0);
+    const watchersBeforeRelease = callbacks.length;
+    release();
+    await watching;
+    expect(watchersBeforeRelease).toBe(0);
+    callbacks[0]("change", "HEAD");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(broadcastMock).toHaveBeenCalledWith("branch.changed", { workspaceId: "ws-1", branch: "main" });
+  });
+
+  it("skips a missing HEAD without opening a watcher", async () => {
+    accessMock.mockRejectedValueOnce(Object.assign(new Error("Missing HEAD"), { code: "ENOENT" }));
+    await service.watchWorkspace("ws-1", "/repo");
+    expect(watchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports unexpected HEAD probe failures without opening a watcher", async () => {
+    accessMock.mockRejectedValueOnce(Object.assign(new Error("Disk failure"), { code: "EIO" }));
+    await expect(service.watchWorkspace("ws-1", "/repo")).rejects.toMatchObject({ code: "EIO" });
+    expect(watchMock).not.toHaveBeenCalled();
+    await service.watchWorkspace("ws-1", "/repo");
+    expect(watchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("detects real commits and branch switches and skips a missing HEAD", async () => {
+    vi.useRealTimers();
+    const actualFS = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const actualPromises = await vi.importActual<typeof NodeFSPromises>("node:fs/promises");
+    watchMock.mockImplementation(actualFS.watch);
+    accessMock.mockImplementation(actualPromises.access);
+    await actualPromises.mkdir(".dev", { recursive: true });
+    const directory = await actualPromises.mkdtemp(NodePath.resolve(".dev/git-watcher-"));
+    const git = (...args: string[]) => NodeChildProcess.execFileSync("git", ["-C", directory, ...args], { encoding: "utf8" });
+    const executor = new RealGitExecutor();
+    service.dispose();
+    service = new GitWatcherService(workspaceRepo, executor, new GitRepositoryService(workspaceRepo, executor), handoffCheckoutService);
+    try {
+      git("init", "-b", "main");
+      git("config", "user.name", "Watcher Test");
+      git("config", "user.email", "watcher@example.test");
+      git("config", "commit.gpgSign", "false");
+      git("config", "core.hooksPath", "/dev/null");
+      git("commit", "--allow-empty", "-m", "initial");
+      git("switch", "--detach", "main");
+      await service.watchWorkspace("ws-real", directory);
+      git("commit", "--allow-empty", "-m", "next");
+      await vi.waitFor(() => expect(broadcastMock).toHaveBeenCalledWith("branch.changed", { workspaceId: "ws-real", branch: "HEAD" }));
+      broadcastMock.mockClear();
+      git("switch", "-c", "feature");
+      await vi.waitFor(() => expect(broadcastMock).toHaveBeenCalledWith("branch.changed", { workspaceId: "ws-real", branch: "feature" }));
+      service.unwatchWorkspace("ws-real");
+      await actualPromises.unlink(NodePath.join(directory, ".git", "HEAD"));
+      watchMock.mockClear();
+      await service.watchWorkspace("ws-missing", directory);
+      expect(watchMock).not.toHaveBeenCalled();
+    } finally {
+      service.dispose();
+      await actualPromises.rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("syncs and broadcasts thread.checkoutChanged for thread worktree HEAD changes", async () => {

@@ -5,6 +5,7 @@
  */
 
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { logger } from "@mcode/shared";
 import { Effect, Exit, Fiber, Scope } from "effect";
@@ -72,7 +73,11 @@ export class GitWatcherService {
       : NodePath.join(workspacePath, gitDir);
 
     const headFile = NodePath.join(resolvedGitDir, "HEAD");
-    if (!NodeFS.existsSync(headFile)) {
+    try {
+      await NodeFSPromises.access(headFile);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EACCES" && code !== "EPERM") throw error;
       logger.warn("GitWatcherService: HEAD file not found, skipping watcher", {
         headFile,
       });
@@ -120,11 +125,11 @@ export class GitWatcherService {
     if (!entry) return;
 
     // A detached thread created before `head_sha` existed has no HEAD event coming to fill it in.
-    this.effectRunner.start(Effect.forkIn(Effect.promise(() => this.publishCheckoutSync(
+    await this.effectRunner.run(Effect.forkIn(Effect.promise(() => this.publishCheckoutSync(
       threadId,
       this.handoffCheckoutService.backfillDetachedHeadSha(threadId),
       () => this.threadWatchers.get(threadId) === entry,
-    )), entry.scope, { startImmediately: true }));
+    )), entry.scope, { startImmediately: true }).pipe(Effect.flatMap(Fiber.await), Effect.asVoid));
   }
 
   private async watchHead(
@@ -136,7 +141,13 @@ export class GitWatcherService {
     if (watchers.has(id)) return null;
     const entry: WatcherEntry = { scope: Scope.makeUnsafe(), debounce: null };
     watchers.set(id, entry);
-    const headFile = await this.resolveHeadFile(workspacePath);
+    let headFile: string | null;
+    try {
+      headFile = await this.resolveHeadFile(workspacePath);
+    } catch (error) {
+      if (watchers.get(id) === entry) this.stopWatching(watchers, id);
+      throw error;
+    }
     if (watchers.get(id) !== entry) return null;
     if (!headFile) {
       this.stopWatching(watchers, id);
