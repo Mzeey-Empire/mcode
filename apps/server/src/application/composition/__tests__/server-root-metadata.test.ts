@@ -59,6 +59,7 @@ it("builds the bootstrap root and persists a project without reflect metadata", 
       assert.equal(root.repositories.projects.workspaces.findById(project.id)?.name, "Root metadata proof");
       await root.terminals.host.shutdown();
       await root.agents.workers.close();
+      await root.settingsService.dispose();
       await root.persistenceScope.close();
       await root.databaseWriter.close();
       root.db.close(true);

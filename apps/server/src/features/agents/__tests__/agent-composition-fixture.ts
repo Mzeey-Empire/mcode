@@ -180,6 +180,7 @@ export async function closeAgentTestOwners(composition: Awaited<ReturnType<typeo
   await composition.projectEnvironment.environment.dispose();
   await composition.terminals.host.shutdown();
   await composition.memoryPressure.dispose();
+  await composition.settingsService.dispose();
 }
 
 /** Release the owners before their database or temporary directory can disappear. */
