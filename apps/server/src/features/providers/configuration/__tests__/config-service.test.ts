@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
