@@ -481,12 +481,12 @@ export class CleanupWorker {
     const threads = await Promise.all(linked.map(async (candidate) => {
       if (!candidate.worktree_path) return null;
       if (!canonicalWorktreePath) {
-        return this.cleanupPolicy.isSameSandboxPath(candidate.worktree_path, worktreePath)
+        return await this.cleanupPolicy.isSameSandboxPath(candidate.worktree_path, worktreePath)
           ? candidate
           : null;
       }
       const candidatePath = await this.cleanupPolicy.resolveSandboxPath(candidate.worktree_path);
-      return candidatePath && this.cleanupPolicy.isSameSandboxPath(candidatePath, canonicalWorktreePath)
+      return candidatePath && await this.cleanupPolicy.isSameSandboxPath(candidatePath, canonicalWorktreePath)
         ? candidate
         : null;
     }));

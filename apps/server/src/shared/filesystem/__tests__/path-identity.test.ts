@@ -4,7 +4,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  normalizePathForComparison,
   normalizePathForComparisonAsync,
   stripWindowsPathNamespace,
 } from "../path-identity.js";
@@ -33,7 +32,6 @@ vi.mock("node:fs", async (importOriginal) => {
 
 type Form = (path: string) => Promise<string>;
 const forms: ReadonlyArray<readonly [string, Form]> = [
-  ["synchronous", async (path) => normalizePathForComparison(path, "win32")],
   ["awaited", (path) => normalizePathForComparisonAsync(path, "win32")],
 ];
 
@@ -145,11 +143,11 @@ describe.skipIf(process.platform !== "win32")("Windows path identity over real p
     syncFsCalls.names = [];
     syncFsCalls.recording = true;
     try {
-      normalizePathForComparison(longDir, "win32");
+      NodeFS.realpathSync.native(longDir);
       const syncCalls = [...syncFsCalls.names];
       syncFsCalls.names = [];
       await Promise.all(tails.map((path) => normalizePathForComparisonAsync(path, "win32")));
-      // The synchronous form must register on the probe, or an empty list proves nothing.
+      // The probe must register a known call before its empty result can prove anything.
       expect(syncCalls).toContain("realpathSync.native");
       expect(syncFsCalls.names).toEqual([]);
     } finally {
@@ -161,7 +159,6 @@ describe.skipIf(process.platform !== "win32")("Windows path identity over real p
 // CI runs on Linux only, so this is the sole coverage of the awaited form's non-Windows branch.
 describe.skipIf(process.platform === "win32")("path identity on a non-Windows platform", () => {
   const linuxForms: ReadonlyArray<readonly [string, Form]> = [
-    ["synchronous", async (path) => normalizePathForComparison(path, "linux")],
     ["awaited", (path) => normalizePathForComparisonAsync(path, "linux")],
   ];
 
