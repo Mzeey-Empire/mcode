@@ -58,20 +58,44 @@ function countLines(files: Map<string, string[]>): number {
   return count;
 }
 
+/**
+ * Dropped-record count handed to the owner for writing as a marker, and the files that took its
+ * lines. Every marker line carries the whole count, so one of them reaching disk settles it.
+ */
+interface DropReport {
+  count: number;
+  keys: Set<string>;
+}
+
 /** Lines taken from the queue together. */
 interface QueuedBatch {
   files: Map<string, string[]>;
   bytes: number;
+  /** The report outstanding when the batch was taken; its marker lines are in this batch. */
+  report?: DropReport;
 }
 
 /** Callbacks and location for one recording directory. */
 export interface SinkOptions {
   dir: string;
   runId: string;
-  /** Called once when a write fails; the sink accepts no more records afterwards. */
-  onFailure(error: unknown): void;
-  /** Called with the number of records dropped at the memory cap or lost to a failed write. */
+  /**
+   * Called once when a write fails, with the number of records that never reached disk. The sink
+   * accepts no more records afterwards and writes nothing further itself.
+   */
+  onFailure(error: unknown, lostRecords: number): void;
+  /**
+   * Called after a successful flush with the number of records lost since the last report: those
+   * dropped at the memory cap, and the carriedLoss an earlier sink lost to failed writes. The owner
+   * writes the count as a marker through write(); a count it queues no marker for is reported again.
+   */
   onDropped(count: number): void;
+  /**
+   * Records an earlier sink lost to a failed write. They are reported with the first successful
+   * flush, or counted again if that flush fails too. A positive count also means the files may end
+   * in a fragment, so each file's first append starts on a fresh line.
+   */
+  carriedLoss?: number;
 }
 
 /**
@@ -86,25 +110,30 @@ export class Sink {
   private unconfirmed?: QueuedBatch;
   private queuedAndWritingBytes = 0;
   private droppedCount = 0;
+  /** Reported to the owner, but no marker line has reached disk yet. At most one at a time. */
+  private report?: DropReport;
+  /** Collects the files that take the lines the owner writes while a report is being made. */
+  private reportKeys?: Set<string>;
   private readonly fileSizes = new Map<string, number>();
   private readonly queuedSignal = Latch.makeUnsafe();
   private readonly flushSignal = Latch.makeUnsafe();
   private flushGeneration = 0;
   private closed = false;
+  private readonly afterFailure: boolean;
   private failed = false;
   private retentionRunning = false;
   private lastRetentionAt = Date.now();
-  constructor(private readonly options: SinkOptions) {}
+  constructor(private readonly options: SinkOptions) {
+    this.droppedCount = options.carriedLoss ?? 0;
+    this.afterFailure = this.droppedCount > 0;
+  }
 
-  /** Acquire a sink whose background flush stops before its final synchronous write. */
+  /** Acquire a sink whose background flush stops before its final asynchronous drain. */
   static make(options: SinkOptions) {
     return Effect.gen(function* () {
       const sink = yield* Effect.acquireRelease(
         Effect.sync(() => new Sink(options)),
-        (sink) => Effect.sync(() => {
-          sink.closed = true;
-          sink.flushSync();
-        }),
+        (sink) => sink.drain().pipe(Effect.ensuring(Effect.sync(() => { sink.closed = true; }))),
       );
       yield* Effect.forkScoped(sink.flushLoop(), { startImmediately: true });
       return sink;
@@ -126,6 +155,7 @@ export class Sink {
     const lines = this.queued.get(key) ?? [];
     lines.push(line);
     this.queued.set(key, lines);
+    this.reportKeys?.add(key);
     this.queuedBytes += bytes;
     this.queuedAndWritingBytes += bytes;
     this.scheduleFlush();
@@ -190,6 +220,7 @@ export class Sink {
           // flushSync empties the map once it has rewritten the lines, which ends this loop early.
           for (const [key, lines] of batch.files) {
             yield* Effect.tryPromise(() => this.appendLines(key, lines.join("")));
+            this.settleReport(batch, key);
             batch.files.delete(key);
           }
           this.queuedAndWritingBytes -= batch.bytes;
@@ -206,8 +237,33 @@ export class Sink {
     if (this.queuedBytes > 0) this.scheduleFlush();
   }
 
+  private drain(): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      while (!this.failed) {
+        const unconfirmed = this.unconfirmed;
+        const recovering = unconfirmed !== undefined && unconfirmed.files.size > 0;
+        const batch = recovering ? unconfirmed : this.takeBatch();
+        if (batch.files.size === 0) {
+          if (this.reportDrops()) continue;
+          break;
+        }
+        this.unconfirmed = batch;
+        yield* Effect.gen({ self: this }, function* () {
+          for (const [key, lines] of batch.files) {
+            const text = recovering ? afterAnyTornLine(lines) : lines.join("");
+            yield* Effect.tryPromise(() => this.appendLines(key, text));
+            this.settleReport(batch, key);
+            batch.files.delete(key);
+          }
+          this.queuedAndWritingBytes -= batch.bytes;
+          this.reportDrops();
+        }).pipe(Effect.catch((error) => Effect.sync(() => this.markFailed(error.cause, batch.files))));
+      }
+    });
+  }
+
   private takeBatch(): QueuedBatch {
-    const batch = { files: this.queued, bytes: this.queuedBytes };
+    const batch = { files: this.queued, bytes: this.queuedBytes, report: this.report };
     this.queued = new Map();
     this.queuedBytes = 0;
     return batch;
@@ -219,6 +275,7 @@ export class Sink {
     try {
       for (const [key, lines] of unconfirmed.files) {
         this.appendLinesSync(key, afterAnyTornLine(lines));
+        this.settleReport(unconfirmed, key);
         unconfirmed.files.delete(key);
       }
     } catch (error) {
@@ -232,6 +289,7 @@ export class Sink {
     try {
       for (const [key, lines] of batch.files) {
         this.appendLinesSync(key, lines.join(""));
+        this.settleReport(batch, key);
         batch.files.delete(key);
       }
       this.queuedAndWritingBytes -= batch.bytes;
@@ -240,51 +298,74 @@ export class Sink {
     }
   }
 
+  /**
+   * Hands the drop count to the owner to write as a marker. The count stays outstanding until a
+   * marker line is on disk, and stays in droppedCount when the owner queued none (the cap can
+   * refuse them), so a failure between the report and the write cannot lose it.
+   */
   private reportDrops(): boolean {
-    if (this.droppedCount === 0) return false;
+    if (this.droppedCount === 0 || this.report) return false;
     const count = this.droppedCount;
+    const keys = new Set<string>();
     this.droppedCount = 0;
-    this.options.onDropped(count);
+    this.reportKeys = keys;
+    try {
+      this.options.onDropped(count);
+    } finally {
+      this.reportKeys = undefined;
+    }
+    if (keys.size === 0) {
+      this.droppedCount += count;
+      return false;
+    }
+    this.report = { count, keys };
     return true;
   }
 
+  /** A marker line of the batch's report reached disk, so that report's count is recorded. */
+  private settleReport(batch: QueuedBatch, key: string): void {
+    if (batch.report && batch.report === this.report && batch.report.keys.has(key)) {
+      this.report = undefined;
+    }
+  }
+
   /**
-   * A failed write ends recording. Every record not yet on disk, in the failed batch or still
-   * queued, counts as dropped, and the sink makes one last attempt to write that count as a
-   * marker in each file. A file that still accepts writes then shows the loss.
+   * A failed write ends recording. Every record not yet on disk, in the failed batch, still queued
+   * or dropped at the cap, counts as lost and goes to onFailure. A reported drop count whose marker
+   * never landed counts too, on top of the marker lines it was written as. The sink
+   * writes no marker of its own: a file that just refused a write is the wrong place to record
+   * that, and a retry on the serving thread would block it. The owner keeps the count and hands
+   * it to the next sink.
    */
   private markFailed(error: unknown, unwritten: Map<string, string[]>): void {
     if (this.failed) return;
-    this.droppedCount += countLines(unwritten) + countLines(this.queued);
+    const lost =
+      this.droppedCount + (this.report?.count ?? 0) + countLines(unwritten) + countLines(this.queued);
+    this.droppedCount = 0;
+    this.report = undefined;
     unwritten.clear();
     this.takeBatch();
     this.queuedAndWritingBytes = 0;
-    // The recorder answers with markers sent through write(), so this runs before writes close.
-    this.reportDrops();
     this.failed = true;
     this.queuedSignal.closeUnsafe();
-    this.writeLastMarkersSync();
-    this.options.onFailure(error);
-  }
-
-  private writeLastMarkersSync(): void {
-    const batch = this.takeBatch();
-    for (const [key, lines] of batch.files) {
-      try {
-        // The failed append may have stopped mid-line.
-        this.appendLinesSync(key, afterAnyTornLine(lines));
-      } catch {
-        // onFailure reports the disk error; a file that refuses its marker has nothing to add.
-      }
-    }
+    this.options.onFailure(error, lost);
   }
 
   private pathFor(key: string): string {
     return NodePath.join(this.options.dir, key + ".jsonl");
   }
 
+  /**
+   * A sink that follows a failed one has this file's first append after that failure, which may
+   * have stopped mid-line.
+   */
+  private startingOnFreshLine(key: string, text: string): string {
+    return this.afterFailure && !this.fileSizes.has(key) ? afterAnyTornLine([text]) : text;
+  }
+
   private async appendLines(key: string, text: string): Promise<void> {
     const file = this.pathFor(key);
+    text = this.startingOnFreshLine(key, text);
     let size = await this.sizeOf(key, file);
     if (needsRotation(size, text)) {
       await rotateIfPresent(file);
@@ -296,6 +377,7 @@ export class Sink {
 
   private appendLinesSync(key: string, text: string): void {
     const file = this.pathFor(key);
+    text = this.startingOnFreshLine(key, text);
     let size = this.sizeOfSync(key, file);
     if (needsRotation(size, text)) {
       rotateIfPresentSync(file);

@@ -163,8 +163,6 @@ export function startEventLoopLagWatch() {
           totals: { ...totals },
         };
         diag.emit("app.stall", {}, () => observation);
-        // The complete diagnostics no-blocking claim still requires the blocking-call
-        // removal spec's shared sink repair; this queue covers only normal-log warnings.
         enqueueWarning(observation);
       } else serverOperationTimeline.reset();
       lastOnTimeAt = now;
@@ -295,6 +293,7 @@ export function installServerDiagnostics() {
       process.off("unhandledRejection", onRejection);
       process.off("exit", onExit);
       diag.configure({ enabled: false });
+      await diag.drainPendingSinks();
       installed = undefined;
     },
   };

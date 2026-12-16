@@ -297,10 +297,12 @@ describe("diagnostics reader", () => {
         recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "event-" + i }));
       }
       await held.entered;
-      // Stopping flushes synchronously, so the pending batch is rewritten before its append lands.
+      // Stopping hands the pending batch to a background drain that rewrites it beside the held
+      // append. Waiting for that drain keeps its late appends out of the next test's held append.
       recorder.configure({ enabled: false });
       held.release();
       await held.landed;
+      await recorder.drainPendingSinks();
 
       expect(threadEvents("a").map(operationOf)).toEqual(
         Array.from({ length: 500 }, (_, i) => "event-" + i),
