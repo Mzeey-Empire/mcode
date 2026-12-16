@@ -1,6 +1,6 @@
 import { WinstonLoggerLive } from "@mcode/shared";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
-import { makeAcpLifecycleLayer, makeClaudeLifecycleLayer, makeCodexLifecycleLayer } from "@mcode/providers";
+import { makeAcpLifecycleLayer, makeClaudeLifecycleLayer, makeCodexLifecycleLayer, makeCopilotLifecycleLayer, makeOpenCodeLifecycleLayer } from "@mcode/providers";
 import { Layer, type Scope } from "effect";
 import { EnvironmentLive, MemoryPressureLive, UtilityCompletionLive } from "../composition/container.js";
 import { SettingsLive } from "../../features/settings/settings-service.js";
@@ -35,5 +35,7 @@ export function makeServerServices(options: {
     makeCodexLifecycleLayer(),
     makeClaudeLifecycleLayer(),
     makeAcpLifecycleLayer(),
+    makeCopilotLifecycleLayer(),
+    makeOpenCodeLifecycleLayer(),
   );
 }

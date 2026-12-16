@@ -4,7 +4,7 @@
  */
 
 import "reflect-metadata";
-import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort } from "@mcode/providers";
+import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort, CopilotLifecyclePort, OpenCodeLifecyclePort } from "@mcode/providers";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { ServerDiagnosticsEffects } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { Database } from "bun:sqlite";
@@ -193,11 +193,15 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   codexLifecycle?: CodexLifecyclePort;
   claudeLifecycle?: ClaudeLifecyclePort;
   acpLifecycle?: AcpLifecyclePort;
+  copilotLifecycle?: CopilotLifecyclePort;
+  opencodeLifecycle?: OpenCodeLifecyclePort;
   settingsService?: SettingsService;
   resolveEffectServices?: () => Promise<{
     codexLifecycle?: CodexLifecyclePort;
     claudeLifecycle?: ClaudeLifecyclePort;
     acpLifecycle?: AcpLifecyclePort;
+    copilotLifecycle?: CopilotLifecyclePort;
+    opencodeLifecycle?: OpenCodeLifecyclePort;
     settingsService: SettingsService;
     memoryPressureService: MemoryPressureService;
     envService: EnvService;
@@ -282,7 +286,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
 
   registerMcodeSessionAuthority(container, effectServices);
   const providerLifecycles = { ...effectServices, ...options };
-  registerProviderAdapters(container, effectRunner, providerLifecycles.codexLifecycle, providerLifecycles.claudeLifecycle, providerLifecycles.acpLifecycle);
+  registerProviderAdapters(container, effectRunner, providerLifecycles.codexLifecycle, providerLifecycles.claudeLifecycle, providerLifecycles.acpLifecycle, providerLifecycles.copilotLifecycle, providerLifecycles.opencodeLifecycle);
   // GitExecutor — registered before services that depend on it
   container.registerInstance(RealGitExecutor, new RealGitExecutor());
   container.register("GitExecutor", {
