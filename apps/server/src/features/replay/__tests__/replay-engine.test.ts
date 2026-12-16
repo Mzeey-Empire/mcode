@@ -185,6 +185,45 @@ async function harness(onPublication: (clock: Clock) => void = () => {}, endAtMs
 }
 
 describe("server replay engine", () => {
+  it("recovers a populated snapshot at a seek cursor", async () => {
+    const { engine, recover } = await harness();
+    const status = await engine.command("synthetic", { type: "seek", offsetMs: 150 });
+    const response = recover(engine.threadId("synthetic", "parent"));
+    expect(response).toMatchObject({ canonicalRecoveries: [{ epoch: `replay:synthetic:${status.generation}`,
+      acceptedThrough: 0, savedThrough: 0, retained: [], durable: { mode: "snapshot" } }] });
+    const recovery = (response as { canonicalRecoveries: unknown[] }).canonicalRecoveries[0];
+    const parsed = CanonicalAgentProgressFrameSchema().parse(recovery);
+    if (parsed.phase !== "recovery" || parsed.durable.mode !== "snapshot") throw new Error("Expected snapshot recovery");
+    expect(Object.keys(parsed.durable.snapshot.state.turns)).toHaveLength(2);
+    expect(Object.keys(parsed.durable.snapshot.state.items)).toHaveLength(2);
+  });
+
+  it("loads recorded replay providers in the roster without accepting unknown providers", async () => {
+    const { engine, db, roster } = await harness();
+    await engine.command("synthetic", { type: "seek", offsetMs: 150 });
+    const parent = engine.threadId("synthetic", "parent");
+    const child = engine.threadId("synthetic", "left");
+    db.query("UPDATE canonical_agent_threads SET provider_id = 'replay' WHERE id = ?").run(child);
+    expect(roster.loadRoster({ owningParentThreadId: parent }).entries.map((entry) => entry.provider)).toEqual(["replay"]);
+    db.query("UPDATE canonical_agent_threads SET provider_id = 'unknown-provider' WHERE id = ?").run(child);
+    expect(() => roster.loadRoster({ owningParentThreadId: parent })).toThrow();
+  });
+
+  it("does not publish running descendants for a recorded child without a recorded turn", async () => {
+    const recording = fixture();
+    recording.events = recording.events.filter((event) => event.envelope.routing.threadId !== "left")
+      .map((event, order) => ({ ...event, order }));
+    const { runtime } = await replayRuntime(recording, new Clock());
+    const broadcast = vi.spyOn(push, "broadcast");
+    try {
+      await runtime.engine.command("synthetic", { type: "seek", offsetMs: 150 });
+      expect(attentions(broadcast).filter((attention) => attention.threadId === runtime.engine.threadId("synthetic", "parent"))
+        .map((attention) => attention.descendants)).toEqual(["none"]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it("publishes accepted then saved with contiguous independent thread positions", async () => {
     const { engine, clock, frames } = await harness();
     await engine.command("synthetic", { type: "play" });

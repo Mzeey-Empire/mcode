@@ -35,8 +35,9 @@ function publishReplayAttention(db: Database, canonical: CanonicalAgentStore, th
         WHERE s.thread_id = threads.id AND m.sequence = threads.last_turn_sequence LIMIT 1) AS changedFileCount
     FROM threads WHERE id = ? AND deleted_at IS NULL`).get(threadId);
   if (!row) return;
-  // Replay has no provider workload or approvals; only recorded children the roster calls live can hold its parent open.
-  const statuses = canonical.loadLiveSubagentChildren(threadId).map(canonicalChildStatus).filter(isLiveSubagentStatus);
+  // An idle recorded child has no live startup work until its first recorded turn exists.
+  const statuses = canonical.loadLiveSubagentChildren(threadId)
+    .filter((child) => child.latestTurnStatus !== null).map(canonicalChildStatus).filter(isLiveSubagentStatus);
   broadcast("thread.attention", ThreadAttentionSchema().parse({ threadId, waiting: null,
     descendants: foldDescendants(statuses),
     lastTurn: row.outcome === null || row.sequence === null ? null : {

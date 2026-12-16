@@ -6,6 +6,9 @@ import { useThreadStore } from "./threadStore";
 import { getTestThreadStreaming, resetThreadStoreForTests, seedThreadRecord } from "./thread-store-test-utils";
 import { clearRecordCache } from "@/features/conversation/hydration/record-cache";
 import { mockTransport } from "../__tests__/mocks/transport";
+import { createAgentModelState } from "@mcode/contracts/compat/agent-model";
+import { applyCanonicalProgressFrame } from "./canonical-agent-progress";
+import { createCanonicalAgentReplica } from "./canonical-agent-replica";
 
 vi.mock("@/transport", async () => ({ ...(await vi.importActual("@/transport")), getTransport: () => mockTransport }));
 
@@ -29,6 +32,26 @@ function accept(events: AcceptedCanonicalAgentEventEnvelope[]): void {
 }
 
 describe("replay progress uses live turn delivery", () => {
+  it.each([EPOCH, null])("installs a rebuilt replay snapshot with an earlier saved revision after epoch %s", (epoch) => {
+    const state = createAgentModelState();
+    state.turns.turn = { id: "turn", threadId: THREAD, status: "Running", trigger: { kind: "user" },
+      permissionMode: "full", approvalReviewMode: "manual", approvalReviewReason: "fixture", attemptOf: null,
+      providerIdentities: [], startedAt: NOW, providerStartedAt: null, endedAt: null, ending: null, createdAt: NOW, updatedAt: NOW };
+    const current = { ...createCanonicalAgentReplica(),
+      revision: { conversationRevision: 10, rosterRevision: 2 },
+      progress: epoch ? { epoch, acceptedThrough: 10, savedThrough: 10, retained: [] } : null };
+    const frame: CanonicalAgentProgressFrame = { phase: "recovery", threadId: THREAD, epoch: "replay:synthetic:2",
+      replay: { fixtureId: "synthetic", generation: 2 }, acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none",
+      durable: { mode: "snapshot", threadId: THREAD, snapshot: { state, revision: { conversationRevision: 3, rosterRevision: 0 } } } };
+    const update = applyCanonicalProgressFrame(current, frame);
+    expect(update.outcome).toBe("applied");
+    expect(update.replica.state.turns.turn?.status).toBe("Running");
+    expect(update.replica.progress).toEqual({ epoch: frame.epoch, acceptedThrough: 0, savedThrough: 0, retained: [] });
+    if (epoch) expect(applyCanonicalProgressFrame(update.replica, { ...frame, epoch: EPOCH, replay }).outcome).toBe("ignored");
+    expect(applyCanonicalProgressFrame({ ...current, progress: update.replica.progress }, frame).outcome).toBe("ignored");
+    expect(applyCanonicalProgressFrame(current, { ...frame, replay: undefined, epoch: "durable:thread" }).outcome).toBe("ignored");
+  });
+
   beforeEach(() => {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       queueMicrotask(() => callback(0));
