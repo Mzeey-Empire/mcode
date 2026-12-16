@@ -1015,22 +1015,39 @@ root.attachments.removeExpiredDraftImages();
 /** Starts workspace and worktree Git watchers, then repairs stale Git flags. */
 async function initializeWorkspaceWatchers(): Promise<ReturnType<typeof workspaceRepo.listAll>> {
   const allWorkspaces = workspaceRepo.listAll();
-  for (const workspace of allWorkspaces) await initializeWorkspaceWatcher(workspace);
+  // Each watcher waits on its own git process, so running them one by one would delay listen() per checkout.
+  await Promise.all(allWorkspaces.map(initializeWorkspaceWatcher));
   return allWorkspaces;
 }
 
 /** Starts watchers and repairs metadata for one persisted workspace. */
 async function initializeWorkspaceWatcher(workspace: ReturnType<typeof workspaceRepo.listAll>[number]): Promise<void> {
   if (workspace.kind === "no_project") return;
-  await gitWatcherService.watchWorkspace(workspace.id, workspace.path);
-  for (const thread of threadService.list(workspace.id)) {
-    if (thread.mode === "worktree" && thread.worktree_path) {
-      await gitWatcherService.watchThreadWorktree(thread.id, thread.worktree_path);
-    }
-  }
+  const worktreeThreads = threadService.list(workspace.id).flatMap((thread) =>
+    thread.mode === "worktree" && thread.worktree_path ? [{ id: thread.id, worktreePath: thread.worktree_path }] : []);
+  await Promise.all([
+    startWatcherAtStartup(() => gitWatcherService.watchWorkspace(workspace.id, workspace.path), { workspaceId: workspace.id }),
+    ...worktreeThreads.map((thread) =>
+      startWatcherAtStartup(() => gitWatcherService.watchThreadWorktree(thread.id, thread.worktreePath), {
+        workspaceId: workspace.id,
+        threadId: thread.id,
+      })),
+  ]);
   if (!workspace.is_git_repo && NodeFS.existsSync(NodePath.join(workspace.path, ".git"))) {
     await workspaceRepo.setIsGitRepo(workspace.id, true);
     logger.info("Corrected stale is_git_repo=false at startup", { workspaceId: workspace.id, path: workspace.path });
+  }
+}
+
+/**
+ * Starts one Git watcher during startup. One checkout whose HEAD probe fails only loses its own
+ * watcher, as createWorkspace does at runtime, so it cannot keep the server from listening.
+ */
+async function startWatcherAtStartup(start: () => Promise<void>, context: Record<string, string>): Promise<void> {
+  try {
+    await start();
+  } catch (error) {
+    logger.warn("Could not start a Git watcher at startup", { ...context, error: String(error) });
   }
 }
 
