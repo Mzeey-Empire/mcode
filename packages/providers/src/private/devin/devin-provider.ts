@@ -295,7 +295,7 @@ export class DevinProvider implements NativeAgentProvider<ProviderOperationFaile
 
   /** Reports sign-in from the same credential lookup ACP authentication uses. */
   describeStatus() {
-    return Effect.try({
+    return Effect.tryPromise({
       try: () => describeDevinAuth(this.host.environment.snapshot(), this.host.runtime.platform),
       catch: (cause) => this.failure("describeStatus", cause),
     });
@@ -688,7 +688,8 @@ export class DevinProvider implements NativeAgentProvider<ProviderOperationFaile
     routing: DevinCanonicalEventRouting,
     signal: AbortSignal,
   ): Promise<{ stopReason?: string; usage?: Record<string, number> }> {
-    let prompt = buildPromptBlocks(req);
+    let prompt = await buildPromptBlocks(req);
+    if (entry.pendingUserStopAbort) return { stopReason: "cancelled" };
     for (let continues = 0;; continues += 1) {
       signal.throwIfAborted();
       if (entry.activeTurnState) entry.activeTurnState.stopCause = null;
@@ -1123,7 +1124,7 @@ export class DevinProvider implements NativeAgentProvider<ProviderOperationFaile
     runtime: AcpSessionRuntime,
     env: Readonly<Record<string, string | undefined>>,
   ): Promise<void> {
-    const credentials = resolveDevinAcpCredentials(env, this.host.runtime.platform);
+    const credentials = await resolveDevinAcpCredentials(env, this.host.runtime.platform);
     try {
       await this.runOwned(this.probeScope, Effect.tryPromise({ try: () => runtime.state.connection.authenticate({
         methodId: "windsurf-api-key",
@@ -1218,13 +1219,13 @@ export class DevinProvider implements NativeAgentProvider<ProviderOperationFaile
 }
 
 /** Builds ACP prompt content blocks for one turn. */
-function buildPromptBlocks(req: TurnRequest<"devin">): Record<string, unknown>[] {
+async function buildPromptBlocks(req: TurnRequest<"devin">): Promise<Record<string, unknown>[]> {
   const blocks: Record<string, unknown>[] = [{ type: "text", text: req.message }];
   for (const attachment of req.attachments ?? []) {
     if (!attachment.sourcePath) continue;
     if (attachment.mimeType.startsWith("image/")) {
       try {
-        const data = NodeFS.readFileSync(attachment.sourcePath).toString("base64");
+        const data = (await NodeFS.promises.readFile(attachment.sourcePath)).toString("base64");
         blocks.push({ type: "image", data, mimeType: attachment.mimeType });
         continue;
       } catch {

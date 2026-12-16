@@ -499,28 +499,6 @@
           "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         }
       },
-      "packages/providers/src/private/copilot/copilot-helpers.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/devin/devin-credentials.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/devin/devin-provider.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "packages/shared/src/diagnostics/internal/sink.ts": {
         "appendFileSync": {
           "count": 1,

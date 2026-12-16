@@ -243,6 +243,68 @@ describe("DevinProvider", () => {
     });
   });
 
+  it("does not prompt after Stop while an image read is pending", async () => {
+    const root = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "devin-stop-image-"));
+    const image = NodePath.join(root, "image.png");
+    await NodeFS.promises.writeFile(image, Buffer.from([0, 1, 2, 255]));
+    const bytes = await NodeFS.promises.readFile(image);
+    let release!: (value: Buffer) => void;
+    const pending = new Promise<Buffer>((resolve) => { release = resolve; });
+    let reading!: () => void;
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    const read = vi.spyOn(NodeFS.promises, "readFile").mockImplementationOnce(() => {
+      reading();
+      return pending;
+    });
+    const host = createHost();
+    const fake = createFakeRuntime("devin-acp-1", 101);
+    starts.push(mockAcpStart([fake]));
+    const p = createProvider(host);
+    try {
+      const sending = p.sendTurn(turn({ attachments: [
+        { id: "image", name: "image.png", mimeType: "image/png", sizeBytes: 4, sourcePath: image },
+      ] }));
+      await started;
+      const stopping = p.stopSession("mcode-thread-1");
+      release(bytes);
+      await Promise.all([sending, stopping]);
+      expect(fake.runtime.prompt).not.toHaveBeenCalled();
+      expect(submittedRuntimeEvents(host).filter((event) => event.type === "ended"))
+        .toEqual([expect.objectContaining({ outcome: "cancelled" })]);
+    } finally {
+      release(bytes);
+      read.mockRestore();
+      await NodeFS.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("awaits image bytes and preserves attachment order and unreadable-file links", async () => {
+    const root = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "devin-images-"));
+    const image = NodePath.join(root, "image.png");
+    const missing = NodePath.join(root, "missing.png");
+    const document = NodePath.join(root, "notes.txt");
+    await NodeFS.promises.writeFile(image, Buffer.from([0, 1, 2, 255]));
+    const host = createHost();
+    const fake = createFakeRuntime("devin-acp-1", 101);
+    starts.push(mockAcpStart([fake]));
+    createProvider(host);
+    try {
+      await provider!.sendTurn(turn({ attachments: [
+        { id: "image", name: "image.png", mimeType: "image/png", sizeBytes: 4, sourcePath: image },
+        { id: "missing", name: "missing.png", mimeType: "image/png", sizeBytes: 0, sourcePath: missing },
+        { id: "notes", name: "notes.txt", mimeType: "text/plain", sizeBytes: 0, sourcePath: document },
+      ] }));
+      expect(vi.mocked(fake.runtime.prompt).mock.calls[0][0]).toEqual({ prompt: [
+        { type: "text", text: "do the thing" },
+        { type: "image", data: "AAEC/w==", mimeType: "image/png" },
+        { type: "resource_link", uri: `file://${missing}`, name: "missing.png", mimeType: "image/png" },
+        { type: "resource_link", uri: `file://${document}`, name: "notes.txt", mimeType: "text/plain" },
+      ] });
+    } finally {
+      await NodeFS.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("opens a session, prompts, and publishes cursor + terminal events", async () => {
     const host = createHost();
     const fake = createFakeRuntime("devin-acp-1", 101);
