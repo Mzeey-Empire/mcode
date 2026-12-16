@@ -60,6 +60,13 @@ interface ActionState {
   ran: boolean;
 }
 
+/** A create admitted by the caller but still awaiting its move check. */
+interface PendingReservation {
+  readonly scopeId: string;
+  readonly action: boolean;
+  cancelled: boolean;
+}
+
 interface PtySession {
   runSeq: number;
   readonly id: string;
@@ -108,6 +115,8 @@ export class TerminalService {
   private readonly sessions = new Map<string, PtySession>();
   private readonly hostSessions = new Map<string, PtySession>();
   private readonly threadIndex = new Map<string, Set<string>>();
+  /** Creates waiting on their move check; teardown cancels them because they are not in `sessions` yet. */
+  private readonly pendingReservations = new Set<PendingReservation>();
   private lastScrollback: number;
   private lastDataSettings: TerminalDataSettings;
   private readonly unsubscribeSettings: () => void;
@@ -162,7 +171,14 @@ export class TerminalService {
     replacesPtyId?: string,
   ): Promise<PtySession> {
     const cwd = this.resolveWorkingDirectory(scopeId);
-    await assertTerminalOutsideMove(cwd, this.workspaceRepo.unfinishedMoveFolders());
+    const pending: PendingReservation = { scopeId, action: action !== null, cancelled: false };
+    this.pendingReservations.add(pending);
+    try {
+      await assertTerminalOutsideMove(cwd, this.workspaceRepo.unfinishedMoveFolders());
+    } finally {
+      this.pendingReservations.delete(pending);
+    }
+    if (pending.cancelled) throw new ActionTerminalClosedError("Terminal scope was closed");
     if (!NodePath.isAbsolute(cwd) || !NodeFS.existsSync(cwd) || !NodeFS.statSync(cwd).isDirectory()) {
       throw new Error(`Invalid working directory: ${cwd}`);
     }
@@ -456,6 +472,9 @@ export class TerminalService {
 
   /** Closes visible shells, including hidden action terminals only for scope teardown. */
   async killByThread(threadId: string, includeActions = false): Promise<void> {
+    for (const pending of this.pendingReservations) {
+      if (pending.scopeId === threadId && (includeActions || !pending.action)) pending.cancelled = true;
+    }
     const ids = [...(this.threadIndex.get(threadId) ?? [])]
       .filter((id) => includeActions || !this.sessions.get(id)?.action);
     await Promise.all(ids.map((id) => this.kill(id)));
@@ -468,6 +487,7 @@ export class TerminalService {
 
   /** Stops the host after in-flight creations settle; its shutdown follows every command already sent. */
   async shutdown(): Promise<void> {
+    for (const pending of this.pendingReservations) pending.cancelled = true;
     this.unsubscribeSettings();
     this.unsubscribeHost();
     this.unsubscribeTerminalData();
