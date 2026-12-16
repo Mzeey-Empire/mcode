@@ -2,7 +2,7 @@ import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Layer } from "effect";
-import { runWithLayer } from "@mcode/shared/effect/testing";
+import { runWithLayer } from "../../../../shared/src/effect/testing.js";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { isNativeTurnSteerCapable as isTurnSteerCapable, createCodexProvider } from "../../index.js";

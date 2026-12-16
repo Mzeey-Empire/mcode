@@ -65,11 +65,11 @@ describe("installed Claude executable", () => {
     const host = fixtureHost();
     host.runtime = { ...host.runtime, platform: "win32" };
     const provider = new ClaudeProvider(host, { cliPath: shim, idleSessionTtlMs: 600_000 });
-    expect(await provider.describeStatus()).toMatchObject({ cli: {
+    expect(await runClaudeCommand(provider.describeStatus())).toMatchObject({ cli: {
       resolvedPath: native, installed: sdkMetadata.claudeCodeVersion,
     } });
     NodeFS.unlinkSync(native);
-    expect((await provider.describeStatus()).cli.resolvedPath).toBe(script);
+    expect((await runClaudeCommand(provider.describeStatus())).cli.resolvedPath).toBe(script);
   });
   it.each([sdkMetadata.claudeCodeVersion, "999.0.0"])("accepts compatible version %s", async (version) => {
     expect(await checkClaudeVersion(async () => ({ kind: "exited", code: 0, output: `${version} (Claude Code)` }), "claude")).toEqual({ installed: version });

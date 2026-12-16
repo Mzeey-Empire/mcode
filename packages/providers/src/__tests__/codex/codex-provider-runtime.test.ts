@@ -16,7 +16,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof NodeChildProcess>();
   return {
     ...original,
-    spawnSync: () => ({ status: 0, stdout: "codex-cli 0.161.0", stderr: "" }),
     spawn: () => {
       const child = original.spawn(process.execPath, ["-e", `
         const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -81,6 +80,7 @@ it("disposes an active Codex session, settles RPCs and drains accepted receipts 
       return receipt;
     } },
     undefined, { runner, codexLifecycle: lifecycle },
+    async () => ({ stdout: "codex-cli 0.161.0", stderr: "" }),
   );
   provider.observeCanonicalEvents((event) => { events.push(event); });
   const request: TurnRequest<"codex"> = {
