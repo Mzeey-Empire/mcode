@@ -7,6 +7,7 @@ import {
   readCursorUserInstructions,
   rewriteCursorCommandMentionsAsLinks,
 } from "../cursor-prompt.js";
+import { buildCursorAgentGuidanceMarkdown } from "../cursor-agent-guidance.js";
 
 describe("cursor-prompt", () => {
   describe("readCursorUserInstructions", () => {
@@ -30,24 +31,46 @@ describe("cursor-prompt", () => {
       NodeFS.rmSync(fakeHome, { recursive: true, force: true });
     });
 
-    it("returns undefined when ~/.cursor/AGENTS.md is absent", () => {
-      expect(readCursorUserInstructions()).toBeUndefined();
+    it("returns undefined when ~/.cursor/AGENTS.md is absent", async () => {
+      expect(await readCursorUserInstructions()).toBeUndefined();
     });
 
-    it("returns trimmed contents when ~/.cursor/AGENTS.md exists", () => {
+    it("returns trimmed contents when ~/.cursor/AGENTS.md exists", async () => {
       const agentsPath = NodePath.join(fakeHome, ".cursor", "AGENTS.md");
       NodeFS.mkdirSync(NodePath.join(fakeHome, ".cursor"), { recursive: true });
       NodeFS.writeFileSync(agentsPath, "  Stay concise.\n\n", "utf-8");
 
-      expect(readCursorUserInstructions()).toBe("Stay concise.");
+      expect(await readCursorUserInstructions()).toBe("Stay concise.");
     });
 
-    it("returns undefined when file is whitespace-only", () => {
+    it("returns undefined when file is whitespace-only", async () => {
       const agentsPath = NodePath.join(fakeHome, ".cursor", "AGENTS.md");
       NodeFS.mkdirSync(NodePath.join(fakeHome, ".cursor"), { recursive: true });
       NodeFS.writeFileSync(agentsPath, "   \n\t\n", "utf-8");
 
-      expect(readCursorUserInstructions()).toBeUndefined();
+      expect(await readCursorUserInstructions()).toBeUndefined();
+    });
+
+    it("returns undefined for unreadable user guidance", async () => {
+      NodeFS.mkdirSync(NodePath.join(fakeHome, ".cursor", "AGENTS.md"), { recursive: true });
+      expect(await readCursorUserInstructions()).toBeUndefined();
+    });
+
+    it("layers user, repository and project guidance in order", async () => {
+      const workspace = NodePath.join(fakeHome, "workspace");
+      NodeFS.mkdirSync(NodePath.join(fakeHome, ".cursor"));
+      NodeFS.mkdirSync(NodePath.join(workspace, ".cursor"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(fakeHome, ".cursor", "AGENTS.md"), " User rules.\n");
+      NodeFS.writeFileSync(NodePath.join(workspace, "AGENTS.md"), " Repo rules.\n");
+      NodeFS.writeFileSync(NodePath.join(workspace, ".cursor", "AGENTS.md"), " Project rules.\n");
+      expect(await buildCursorAgentGuidanceMarkdown(workspace)).toBe("User rules.\n\n---\n\nRepo rules.\n\n---\n\nProject rules.");
+    });
+
+    it("caps guidance with an exact omitted-character count", async () => {
+      NodeFS.writeFileSync(NodePath.join(fakeHome, "AGENTS.md"), "r".repeat(48_005));
+      expect(await buildCursorAgentGuidanceMarkdown(fakeHome)).toBe(
+        `${"r".repeat(48_000)}\n\n[AGENTS.md excerpt truncated (5 characters dropped)]`,
+      );
     });
   });
 

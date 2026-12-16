@@ -4,18 +4,18 @@
  * repository `AGENTS.md`, and `.cursor/AGENTS.md` under the session working directory.
  */
 
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { SkillInfo } from "@mcode/contracts/skills";
 
 /** Reads a Markdown file when it exists and is non-empty after trim. */
-function readOptionalMarkdownFile(filePath: string): string | undefined {
-  if (!NodeFS.existsSync(filePath)) return undefined;
+async function readOptionalMarkdownFile(filePath: string): Promise<string | undefined> {
   try {
-    const text = NodeFS.readFileSync(filePath, "utf-8").trim();
+    const text = (await NodeFSPromises.readFile(filePath, "utf-8")).trim();
     return text.length > 0 ? text : undefined;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)) throw error;
     return undefined;
   }
 }
@@ -26,11 +26,11 @@ function readOptionalMarkdownFile(filePath: string): string | undefined {
  * @param cwd - Session working directory.
  * @returns Combined Markdown or `undefined` when both files are missing or empty.
  */
-export function mergeCursorWorkspaceAgentMarkdown(cwd: string): string | undefined {
+export async function mergeCursorWorkspaceAgentMarkdown(cwd: string): Promise<string | undefined> {
   const chunks: string[] = [];
-  const repo = readOptionalMarkdownFile(NodePath.join(cwd, "AGENTS.md"));
+  const repo = await readOptionalMarkdownFile(NodePath.join(cwd, "AGENTS.md"));
   if (repo) chunks.push(repo);
-  const project = readOptionalMarkdownFile(NodePath.join(cwd, ".cursor", "AGENTS.md"));
+  const project = await readOptionalMarkdownFile(NodePath.join(cwd, ".cursor", "AGENTS.md"));
   if (project) chunks.push(project);
   if (chunks.length === 0) return undefined;
   return chunks.join("\n\n---\n\n");
@@ -54,11 +54,11 @@ function capAgentMarkdown(markdown: string): string {
  * @param cwd - Session working directory (composer branch or worktree root).
  * @returns Combined Markdown or `undefined` when no files are readable.
  */
-export function buildCursorAgentGuidanceMarkdown(cwd: string): string | undefined {
+export async function buildCursorAgentGuidanceMarkdown(cwd: string): Promise<string | undefined> {
   const chunks: string[] = [];
-  const user = readOptionalMarkdownFile(NodePath.join(NodeOS.homedir(), ".cursor", "AGENTS.md"));
+  const user = await readOptionalMarkdownFile(NodePath.join(NodeOS.homedir(), ".cursor", "AGENTS.md"));
   if (user) chunks.push(user);
-  const workspace = mergeCursorWorkspaceAgentMarkdown(cwd);
+  const workspace = await mergeCursorWorkspaceAgentMarkdown(cwd);
   if (workspace) chunks.push(workspace);
   if (chunks.length === 0) return undefined;
   return capAgentMarkdown(chunks.join("\n\n---\n\n"));

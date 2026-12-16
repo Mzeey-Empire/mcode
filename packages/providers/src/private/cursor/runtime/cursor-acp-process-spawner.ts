@@ -122,7 +122,7 @@ export class CursorAcpProcessSpawner {
             : "",
           writeTextFile: async (filePath, content) => {
             if (!entry) throw new Error("Cursor ACP session is not ready");
-            this.deps.bridge.writeWorkspaceFile(entry.cwd, filePath, content);
+            await this.deps.bridge.writeWorkspaceFile(entry.cwd, filePath, content);
           },
           onExtensionRequest: async () => ({}),
           onExtensionNotification: async () => {},
@@ -133,11 +133,11 @@ export class CursorAcpProcessSpawner {
             : { outcome: { outcome: "cancelled" } },
           sessionUpdate: callbacks.onSessionUpdate,
           readTextFile: async ({ path: filePath }) => ({
-            content: entry ? this.deps.bridge.readWorkspaceFile(entry.cwd, filePath) : "",
+            content: entry ? await this.deps.bridge.readWorkspaceFile(entry.cwd, filePath) : "",
           }),
           writeTextFile: async ({ path: filePath, content }) => {
             if (!entry) throw new Error("Cursor ACP session is not ready");
-            this.deps.bridge.writeWorkspaceFile(entry.cwd, filePath, content);
+            await this.deps.bridge.writeWorkspaceFile(entry.cwd, filePath, content);
             return {};
           },
           extMethod: async (method, params) => entry

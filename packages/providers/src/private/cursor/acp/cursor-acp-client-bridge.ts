@@ -1,5 +1,5 @@
 import { diag } from "@mcode/shared/diagnostics";
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import { approvalReceipt } from "../../../approvals/approval-receipt.js";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -134,9 +134,9 @@ export class CursorAcpClientBridge {
     return {
       requestPermission: async (request) => this.requestPermission(entry, request, emitAcpEvent),
       sessionUpdate: async (params) => this.deliverSessionUpdate(entry, params),
-      readTextFile: async (request) => ({ content: this.readWorkspaceFile(entry.cwd, request.path) }),
+      readTextFile: async (request) => ({ content: await this.readWorkspaceFile(entry.cwd, request.path) }),
       writeTextFile: async (request) => {
-        this.writeWorkspaceFile(entry.cwd, request.path, request.content);
+        await this.writeWorkspaceFile(entry.cwd, request.path, request.content);
         return {};
       },
       extMethod: async (method, params) => this.handleExtMethod(entry, emitAcpEvent, method, params),
@@ -333,28 +333,29 @@ export class CursorAcpClientBridge {
   }
 
   /** Reads a UTF-8 file only when its resolved path stays inside the workspace. */
-  readWorkspaceFile(cwd: string, filePath: string): string {
+  async readWorkspaceFile(cwd: string, filePath: string): Promise<string> {
     const root = NodePath.resolve(cwd);
     const resolved = NodePath.resolve(root, filePath);
     if (resolved !== root && !resolved.startsWith(root + NodePath.sep)) {
       throw new Error("Path outside workspace");
     }
     try {
-      return NodeFS.existsSync(resolved) ? NodeFS.readFileSync(resolved, "utf-8") : "";
-    } catch {
+      return await NodeFSPromises.readFile(resolved, "utf-8");
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error)) throw error;
       return "";
     }
   }
 
   /** Writes a UTF-8 file only when its resolved path stays inside the workspace. */
-  writeWorkspaceFile(cwd: string, filePath: string, content: string): void {
+  async writeWorkspaceFile(cwd: string, filePath: string, content: string): Promise<void> {
     const root = NodePath.resolve(cwd);
     const resolved = NodePath.resolve(root, filePath);
     if (resolved !== root && !resolved.startsWith(root + NodePath.sep)) {
       throw new Error("Path outside workspace root");
     }
-    NodeFS.mkdirSync(NodePath.dirname(resolved), { recursive: true });
-    NodeFS.writeFileSync(resolved, content, "utf-8");
+    await NodeFSPromises.mkdir(NodePath.dirname(resolved), { recursive: true });
+    await NodeFSPromises.writeFile(resolved, content, "utf-8");
   }
 }
 

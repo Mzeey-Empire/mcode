@@ -64,7 +64,7 @@ export interface CursorTurnExecutorOptions {
 type CursorProviderConfig =
   ReturnType<CursorProviderPorts["settings"]["get"]>["provider"]["cursor"];
 type CursorPromptResponse = Awaited<ReturnType<ClientSideConnection["prompt"]>>;
-type CursorPromptBlocks = ReturnType<typeof buildCursorAcpPromptBlocks>;
+type CursorPromptBlocks = Awaited<ReturnType<typeof buildCursorAcpPromptBlocks>>;
 type CursorTurnEventEmitter = (event: AgentEvent) => void;
 
 interface CursorTurnExecutionState {
@@ -270,7 +270,7 @@ export class CursorTurnExecutor {
     }
     const instructionMarkdown = await this.resolvePromptInstructionMarkdown(execution, cursorCfg);
     return {
-      blocks: buildCursorAcpPromptBlocks(
+      blocks: await buildCursorAcpPromptBlocks(
         execution.promptMessage,
         execution.promptAttachments,
         instructionMarkdown,
@@ -283,12 +283,12 @@ export class CursorTurnExecutor {
     };
   }
 
-  private buildContinuePromptAttempt(execution: CursorTurnExecutionState): CursorPromptAttempt {
+  private async buildContinuePromptAttempt(execution: CursorTurnExecutionState): Promise<CursorPromptAttempt> {
     const continuationInstructions = execution.currentEntry.mcodeRuntimeInstructionsSent
       ? undefined
       : execution.currentEntry.mcodeRuntimeInstructions;
     return {
-      blocks: buildCursorAcpPromptBlocks(
+      blocks: await buildCursorAcpPromptBlocks(
         execution.promptMessage,
         execution.promptAttachments,
         continuationInstructions,
@@ -321,7 +321,7 @@ export class CursorTurnExecutor {
     entry: CursorSessionState,
     cursorCfg: CursorProviderConfig,
   ): Promise<string | undefined> {
-    const guidance = buildCursorAgentGuidanceMarkdown(entry.cwd);
+    const guidance = await buildCursorAgentGuidanceMarkdown(entry.cwd);
     const skillsBlock = formatCursorSkillsAndCommandsForPrompt(
       await this.deps.skills.list(entry.cwd, "cursor"),
     );
@@ -330,9 +330,10 @@ export class CursorTurnExecutor {
     );
     const combined = instructionParts.length > 0 ? instructionParts.join("\n\n---\n\n") : undefined;
     if (cursorCfg.alwaysSendFullInstructions) return combined ?? readCursorUserInstructions();
+    const fallback = combined?.trim() ? undefined : await readCursorUserInstructions();
     const { instructionMarkdown, markHeavyCommitted } = resolveCursorStickyInstructionBlob({
       combinedGuidanceAndSkillsMarkdown: combined,
-      readFallbackAgents: readCursorUserInstructions,
+      readFallbackAgents: () => fallback,
       stickyHeavyCommitted: entry.stickyHeavyInstructionsSent,
     });
     if (markHeavyCommitted) entry.stickyHeavyInstructionsSent = true;
