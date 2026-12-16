@@ -276,6 +276,7 @@ describe("recordFatalError", () => {
 
 describe("installed event-loop lag watch", () => {
   let diagnostics: typeof import("../server-diagnostics.js");
+  let recorder: typeof import("@mcode/shared/diagnostics").diag;
   let monotonic: number;
   let clock: ReturnType<typeof vi.spyOn>;
   let originalListeners: Map<string, ReturnType<typeof process.listeners>>;
@@ -290,7 +291,7 @@ describe("installed event-loop lag watch", () => {
     vi.resetModules();
     diagnostics = await import("../server-diagnostics.js");
     // The installed watch and the assertions use the same real process recorder.
-    const { diag: recorder } = await import("@mcode/shared/diagnostics");
+    ({ diag: recorder } = await import("@mcode/shared/diagnostics"));
     recorder.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
     diagnostics.installServerDiagnostics();
     // Vitest must own failures in this process. Real fatal exits are tested in children above.
@@ -323,6 +324,8 @@ describe("installed event-loop lag watch", () => {
   function tick(intervalMs: number): void {
     monotonic += intervalMs;
     clock.mockReturnValue(monotonic);
+    // A timer-started append can outlive flushSync and race the temporary directory cleanup.
+    recorder.flushSync();
     vi.advanceTimersByTime(250);
   }
 
