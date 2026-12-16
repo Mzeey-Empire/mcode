@@ -1,8 +1,9 @@
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NodeTimersPromises from "node:timers/promises";
+import { Effect } from "effect";
 import { z } from "zod";
 import { logger } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
 import { resolveDatabasePath } from "../../../../runtime/persistence/sqlite/database.js";
 
 /**
@@ -44,7 +45,7 @@ export class PlannedRestartStore {
         if (code === "ENOENT") return null;
         if (attempt < 3 && ["EBUSY", "EPERM", "EACCES"].includes(String(code))) {
           // Windows indexers can hold the file briefly.
-          await NodeTimersPromises.setTimeout(50);
+          await runBoundary(Effect.sleep(50));
           continue;
         }
         logger.warn("Planned restart file could not be read", { error: String(error) });

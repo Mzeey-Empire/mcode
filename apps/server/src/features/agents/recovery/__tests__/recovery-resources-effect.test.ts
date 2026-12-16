@@ -99,9 +99,9 @@ describe("recovery resources owned by the agent layer", () => {
       projectUserMessage: () => rows.create(command.threadId, "user", command.content, 2) });
   }
 
-  function recordRestart(count: number): PlannedRestartStore {
+  async function recordRestart(count: number): Promise<PlannedRestartStore> {
     const store = new PlannedRestartStore();
-    store.record({ version: 1, resumes: Array.from({ length: count }, (_, index) => {
+    await store.record({ version: 1, resumes: Array.from({ length: count }, (_, index) => {
       const turn = sink.loadTurn(`interrupted-${index}`);
       if (!turn?.executionId) throw new Error("Interrupted turn missing");
       return { threadId: turn.threadId, turnId: turn.id, executionId: turn.executionId };
@@ -164,7 +164,7 @@ describe("recovery resources owned by the agent layer", () => {
 
   it("cancels a pending restart without sending a late notice or consuming its file twice", async () => {
     await withResources((resources, recovery, scope) => Effect.gen(function* () {
-      const store = recordRestart(1);
+      const store = yield* Effect.promise(() => recordRestart(1));
       const entered = Promise.withResolvers<SendMessageCommand>();
       const blocked = Promise.withResolvers<void>();
       const commands: SendMessageCommand[] = [];
@@ -178,7 +178,7 @@ describe("recovery resources owned by the agent layer", () => {
         await blocked.promise;
       }).then(() => "finished", () => "cancelled");
       const command = yield* Effect.promise(() => entered.promise);
-      expect(store.read()).toBeNull();
+      expect(yield* Effect.promise(() => store.read())).toBeNull();
       restart.beginShutdown();
       yield* Scope.close(scope, Exit.void);
       expect(yield* Effect.promise(() => continuing)).toBe("cancelled");
@@ -195,7 +195,7 @@ describe("recovery resources owned by the agent layer", () => {
 
   it("runs four planned continuations concurrently and starts the rest only after a slot is free", async () => {
     await withResources((resources, recovery) => Effect.gen(function* () {
-      const store = recordRestart(6);
+      const store = yield* Effect.promise(() => recordRestart(6));
       const fourStarted = Promise.withResolvers<void>();
       const restStarted = Promise.withResolvers<void>();
       let active = 0;
@@ -222,7 +222,7 @@ describe("recovery resources owned by the agent layer", () => {
       yield* Effect.promise(() => continuing);
       expect(active).toBe(0);
       expect(starts).toEqual(["recovery-0", "recovery-1", "recovery-2", "recovery-3", "recovery-4", "recovery-5"]);
-      expect(store.read()).toBeNull();
+      expect(yield* Effect.promise(() => store.read())).toBeNull();
     }));
   });
 });
