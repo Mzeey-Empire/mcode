@@ -155,7 +155,9 @@ export class DiagRecorder {
   /** Flush on orderly exit and fatal paths. */
   flushSync(): void {
     // Exit can interrupt the asynchronous drain of a sink replaced by a settings change.
-    for (const sink of [...this.drainingSinks, this.sink]) sink?.flushSync();
+    [...this.drainingSinks, this.sink].forEach((sink: Sink | undefined) => {
+      sink?.flushSync();
+    });
   }
 
   private async complete<C extends SpanName, T>(
