@@ -59,24 +59,6 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/features/agents/recovery/planned-restart/planned-restart-store.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "unlinkSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "writeFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "renameSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/agents/turns/parent-assistant-text-worker-recovery-journal.ts": {
         "mkdirSync": {
           "count": 1,
@@ -117,16 +99,6 @@
         "readFileSync": {
           "count": 1,
           "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/agents/turns/turn-admission-dispatch-coordinator.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
       "apps/server/src/features/agents/turns/turn-file-tracker.ts": {
@@ -489,12 +461,6 @@
       }
     },
     "process": {
-      "apps/server/src/features/agents/recovery/planned-restart/planned-restart-store.ts": {
-        "Atomics.wait": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/projects/worktrees/worktree-directory-remover.ts": {
         "process.kill": {
           "count": 1,

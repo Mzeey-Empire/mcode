@@ -46,7 +46,7 @@ function startedNotice(action: ContinuationAction): string {
 /** Continues work interrupted by an intentional application stop. */
 export class PlannedRestart {
   private readonly store = new PlannedRestartStore();
-  private loaded = false;
+  private loading: Promise<void> | undefined;
   private stopping = false;
   private stoppedAt: string | undefined;
   private readonly pending = new Map<string, ContinuationAction>();
@@ -73,17 +73,20 @@ export class PlannedRestart {
 
   /** Mark the stop before draining: startup decides from the final saved state. */
   async record(): Promise<void> {
-    this.store.record({ version: 1, stoppedAt: this.stoppedAt ?? new Date().toISOString(), ...this.unfinished() });
+    if (this.loading) await this.loading;
+    await this.store.record({ version: 1, stoppedAt: this.stoppedAt ?? new Date().toISOString(), ...this.unfinished() });
   }
 
   /**
    * Rebuild pending work before coordinator recovery, retaining it until dispatch can start. Runs before held
    * background calls are settled, so the rewritten file keeps their wakes if this start exits early.
    */
-  load(held: readonly StoppedBackgroundCall[] = []): void {
-    if (this.loaded) return;
-    this.loaded = true;
-    const saved = this.store.read();
+  load(held: readonly StoppedBackgroundCall[] = []): Promise<void> {
+    return this.loading ??= this.loadRecord(held);
+  }
+
+  private async loadRecord(held: readonly StoppedBackgroundCall[]): Promise<void> {
+    const saved = await this.store.read();
     if (!saved) return;
     const interrupted = saved.stoppedAt === undefined ? [] : this.canonical.listTurnsInterruptedByStop(saved.stoppedAt);
     for (const turn of [...interrupted, ...saved.resumes]) {
@@ -91,7 +94,7 @@ export class PlannedRestart {
     }
     for (const wake of saved.wakes) this.add({ kind: "wake", ...wake });
     for (const call of held) this.addHeldWake(call);
-    this.store.record({ version: 1, ...this.unfinished() });
+    await this.store.record({ version: 1, ...this.unfinished() });
   }
 
   private addHeldWake(call: StoppedBackgroundCall): void {
@@ -173,8 +176,9 @@ export class PlannedRestart {
   /** Await every dispatch, with at most four continuations in flight. */
   continueAtStartup(dispatch: TurnDispatch): Promise<void> {
     return this.resources.run(this.runner, Effect.gen({ self: this }, function* () {
-      this.load();
-      if (!this.store.clear()) {
+      yield* Effect.tryPromise({ try: () => this.load(), catch: (error) => error });
+      const cleared = yield* Effect.tryPromise({ try: () => this.store.clear(), catch: (error) => error });
+      if (!cleared) {
         // The next start would read the file again and repeat whatever fails here, and a continuation is never retried.
         yield* Effect.tryPromise({ try: (signal) => eachInTurn(this.pending.keys(),
           (threadId) => this.releaseWithoutNotice(threadId, signal), signal), catch: (error) => error });

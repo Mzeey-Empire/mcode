@@ -1,4 +1,5 @@
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeEvents from "node:events";
@@ -24,7 +25,7 @@ import { TurnResumeScheduler } from "../../turn-resume-scheduler.js";
 import type { SendMessageCommand } from "../../../turns/turn-admission-dispatch-coordinator.js";
 
 // Native ESM namespaces cannot be spied on; retain real filesystem behavior behind configurable exports.
-vi.mock("node:fs", async (importOriginal) => ({ ...await importOriginal<typeof NodeFS>() }));
+vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof NodeFSPromises>() }));
 
 /** Provider dispatches the tests started. Each outlives its admission and writes to the database a test closes. */
 const dispatches = new Set<Promise<unknown>>();
@@ -171,14 +172,14 @@ describe("planned restart runtime", () => {
   it("writes only for a planned stop and consumes the file once", async () => {
     await open("file");
     const [threadId] = await createThreads(1);
-    expect(store().read()).toBeNull();
+    expect(await store().read()).toBeNull();
     await composition.agentRecovery.plannedRestart.record();
-    const saved = store().read();
+    const saved = await store().read();
     expect(saved?.stoppedAt).toEqual(expect.any(String));
     expect(saved?.wakes).toEqual([]);
-    expect(store().read()).toEqual(saved);
-    store().clear();
-    expect(store().read()).toBeNull();
+    expect(await store().read()).toEqual(saved);
+    await store().clear();
+    expect(await store().read()).toBeNull();
     if (threadId) await stopRunning(threadId);
   }, 30_000);
 
@@ -199,7 +200,7 @@ describe("planned restart runtime", () => {
   it.each(['{', '{"version":2,"turns":[],"wakes":[]}', '{"version":1}'])("ignores invalid input %s", async (raw) => {
     await open("invalid");
     NodeFS.writeFileSync(store().filename, raw);
-    expect(store().read()).toBeNull();
+    expect(await store().read()).toBeNull();
     expect(NodeFS.existsSync(store().filename)).toBe(true);
   });
 
@@ -209,7 +210,7 @@ describe("planned restart runtime", () => {
     const canonical = composition.agents.projections.canonical;
     const service = composition.agentFacade;
     const start = nextStart();
-    start.load();
+    await start.load();
     const first = threads[0]!;
     const old = canonical.loadLatestTurn(first)!;
     await composition.agentRecovery.recovery.resumeTurn({ threadId: first, turnId: old.id }, (command) => sendAttempt(service, command));
@@ -226,7 +227,7 @@ describe("planned restart runtime", () => {
   it("keeps a loaded resume through an exit before continuation", async () => {
     await open("unbound");
     const [threadId] = await restartWith(1);
-    nextStart().load();
+    await nextStart().load();
     await close();
     await boot();
     const asked: string[] = [];
@@ -238,7 +239,7 @@ describe("planned restart runtime", () => {
     await open("directory");
     const warning = vi.spyOn(logger, "warn");
     NodeFS.mkdirSync(store().filename);
-    const read = vi.spyOn(NodeFS, "readFileSync");
+    const read = vi.spyOn(NodeFSPromises, "readFile");
     const asked: string[] = [];
     await nextStart().continueAtStartup(async (command) => { asked.push(command.threadId); });
     expect(asked).toEqual([]);
@@ -246,26 +247,69 @@ describe("planned restart runtime", () => {
     expect(warning.mock.calls.some(([message]) => message.includes("restart"))).toBe(true);
   }, 30_000);
 
+  it("retains the shutdown marker when shutdown overlaps startup loading", async () => {
+    await open("overlapping-stop");
+    const [threadId] = await restartWith(1);
+    const start = nextStart();
+    const loading = start.load();
+    start.beginShutdown();
+    await start.record();
+    await loading;
+
+    const saved = await store().read();
+    expect(saved?.stoppedAt).toEqual(expect.any(String));
+    expect(saved?.resumes.map((turn) => turn.threadId)).toEqual([threadId]);
+  }, 30_000);
+
   it.each(["EBUSY", "EPERM", "EACCES"])("reads a restart record after a transient %s", async (code) => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-store-"));
     const restartStore = new PlannedRestartStore(NodePath.join(directory, "app.sqlite"));
     const record = { version: 1, resumes: [], wakes: [] } as const;
     NodeFS.writeFileSync(restartStore.filename, JSON.stringify(record));
-    const read = vi.spyOn(NodeFS, "readFileSync").mockImplementationOnce(() => {
+    const read = vi.spyOn(NodeFSPromises, "readFile").mockImplementationOnce(() => {
       throw Object.assign(new Error("Locked"), { code });
     });
-    expect(restartStore.read()).toEqual(record);
+    expect(await restartStore.read()).toEqual(record);
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a failed replacement without losing the previous restart record", async () => {
+    directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-store-"));
+    const restartStore = new PlannedRestartStore(NodePath.join(directory, "app.sqlite"));
+    const original = '{"version":1,"resumes":[],"wakes":[{"threadId":"thread","anchorTurnId":"turn"}]}';
+    NodeFS.writeFileSync(restartStore.filename, original);
+    NodeFS.mkdirSync(`${restartStore.filename}.tmp`);
+
+    await expect(restartStore.record({ version: 1, resumes: [], wakes: [] })).rejects.toMatchObject({
+      code: expect.stringMatching(/EISDIR|EACCES|EPERM/),
+    });
+    expect(NodeFS.readFileSync(restartStore.filename, "utf8")).toBe(original);
+  });
+
+  it("orders overlapping replacements, reads and consumption", async () => {
+    directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-store-"));
+    const restartStore = new PlannedRestartStore(NodePath.join(directory, "app.sqlite"));
+    const first = restartStore.record({ version: 1, resumes: [], wakes: [] });
+    const second = restartStore.record({ version: 1, resumes: [], wakes: [{ threadId: "thread", anchorTurnId: "turn" }] });
+    const saved = restartStore.read();
+    const cleared = restartStore.clear();
+    const consumed = restartStore.read();
+
+    await Promise.all([first, second]);
+    expect(await saved).toEqual({ version: 1, resumes: [], wakes: [{ threadId: "thread", anchorTurnId: "turn" }] });
+    expect(await cleared).toBe(true);
+    expect(await consumed).toBeNull();
+    expect(NodeFS.existsSync(restartStore.filename)).toBe(false);
   });
 
   it("gives up after three locked reads with one warning", async () => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-store-"));
     const restartStore = new PlannedRestartStore(NodePath.join(directory, "app.sqlite"));
-    const read = vi.spyOn(NodeFS, "readFileSync").mockImplementation(() => {
+    const read = vi.spyOn(NodeFSPromises, "readFile").mockImplementation(() => {
       throw Object.assign(new Error("Locked"), { code: "EBUSY" });
     });
     const warning = vi.spyOn(logger, "warn");
-    expect(restartStore.read()).toBeNull();
+    expect(await restartStore.read()).toBeNull();
     expect(read).toHaveBeenCalledTimes(3);
     expect(warning).toHaveBeenCalledTimes(1);
   });
@@ -298,7 +342,7 @@ describe("planned restart runtime", () => {
       try {
         // This is the startup admission boundary: a failed load must prevent even overdue resumes from starting.
         await expect((async () => {
-          fixture.composition.agentRecovery.plannedRestart.load();
+          await fixture.composition.agentRecovery.plannedRestart.load();
           await scheduler.start();
         })()).rejects.toThrow(failure);
       } finally {
@@ -458,6 +502,7 @@ describe("planned restart runtime", () => {
     await open("second-stop");
     const [failed, cancelled, waiting] = await restartWith(3);
     const start = nextStart();
+    await start.load();
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const running = start.continueAtStartup(async (command) => {
@@ -498,7 +543,7 @@ describe("planned restart runtime", () => {
     const stop = nextStart();
     stop.beginShutdown();
     await stop.record();
-    nextStart().load();
+    await nextStart().load();
     await createThreads(1);
     await composition.agentFacade.stopAll();
     await close();
@@ -531,7 +576,7 @@ describe("planned restart runtime", () => {
   it("starts nothing when the restart file cannot be removed, so nothing can repeat", async () => {
     await open("locked");
     await restartWith(1);
-    vi.spyOn(PlannedRestartStore.prototype, "clear").mockReturnValue(false);
+    vi.spyOn(PlannedRestartStore.prototype, "clear").mockResolvedValue(false);
     const asked: string[] = [];
     await nextStart().continueAtStartup(async (command) => { asked.push(command.threadId); });
     expect(asked).toEqual([]);
@@ -540,7 +585,7 @@ describe("planned restart runtime", () => {
   it("releases every dropped wake when one stopped-command warning fails to write", async () => {
     const fixture = await openWorkerServiceFixture("claude");
     try {
-      new PlannedRestartStore().record({ version: 1, resumes: [], wakes: [
+      await new PlannedRestartStore().record({ version: 1, resumes: [], wakes: [
         { threadId: "dropped-a", anchorTurnId: "turn-a", commandIds: ["call-a"] },
         { threadId: "dropped-b", anchorTurnId: "turn-b", commandIds: ["call-b"] },
       ] });
@@ -548,8 +593,8 @@ describe("planned restart runtime", () => {
         if (threadId === "dropped-a") throw new Error("Database writer admission is full");
       });
       const start = new PlannedRestart(fixture.canonical, fixture.composition.agentRecovery.recovery, fixture.messages, { noteRestartOrphans });
-      start.load();
-      vi.spyOn(PlannedRestartStore.prototype, "clear").mockReturnValueOnce(false);
+      await start.load();
+      vi.spyOn(PlannedRestartStore.prototype, "clear").mockResolvedValueOnce(false);
 
       await expect(start.continueAtStartup(async () => {})).rejects.toThrow("Could not record background restart warnings");
       expect(noteRestartOrphans.mock.calls.map(([threadId]) => threadId)).toEqual(["dropped-a", "dropped-b"]);
@@ -564,7 +609,7 @@ describe("planned restart runtime", () => {
     const [threadId] = await createThreads(1);
     await complete(threadId!);
     const anchor = composition.agents.projections.canonical.loadLatestTurn(threadId!)!;
-    store().record({ version: 1, stoppedAt: new Date().toISOString(), resumes: [],
+    await store().record({ version: 1, stoppedAt: new Date().toISOString(), resumes: [],
       wakes: [{ threadId: threadId!, anchorTurnId: anchor.id }] });
     const service = composition.agentFacade;
     let hidden = 0;
@@ -660,12 +705,12 @@ describe("planned restart capture of held work", () => {
       await fixture.close({ keepDirectory: true });
       fixture = await openWorkerServiceFixture("claude", { directory, threadId });
       const store = new PlannedRestartStore();
-      const original = store.read();
+      const original = await store.read();
       const failure = new Error("refresh write refused");
       vi.spyOn(PlannedRestartStore.prototype, "record").mockImplementationOnce(() => { throw failure; });
       try {
-        expect(() => fixture.composition.agentRecovery.plannedRestart.load(fixture.canonical.listHeldBackgroundToolCalls())).toThrow(failure);
-        expect(store.read()).toEqual(original);
+        await expect(fixture.composition.agentRecovery.plannedRestart.load(fixture.canonical.listHeldBackgroundToolCalls())).rejects.toThrow(failure);
+        expect(await store.read()).toEqual(original);
       } finally {
         vi.restoreAllMocks();
       }
@@ -675,7 +720,7 @@ describe("planned restart capture of held work", () => {
       const settlement = fixture.composition.turnServices.background;
       settlement.bindAcceptedProgress(fixture.workers.progress!);
       const start = fixture.composition.agentRecovery.plannedRestart;
-      start.load(fixture.canonical.listHeldBackgroundToolCalls());
+      await start.load(fixture.canonical.listHeldBackgroundToolCalls());
       await settlement.settleOrphansAtStartup(restartCommands(fixture), (id) => start.hasPendingWake(id));
       const asked: string[] = [];
       await start.continueAtStartup(async (command) => { asked.push(command.threadId); });
@@ -716,7 +761,7 @@ describe("planned restart capture of held work", () => {
     const threadId = fixture.thread.id;
     const willContinue = ["running", "completed"].includes(status);
     if (willContinue) expect(held).toMatchObject([{ threadId, toolCallId: "review", kind: "command" }]);
-    start.load(held);
+    await start.load(held);
     expect(start.hasPendingWake(threadId)).toBe(status === "completed");
     await settlement.settleOrphansAtStartup(restartCommands(fixture), (id) => start.hasPendingWake(id));
     if (willContinue) {
@@ -740,8 +785,8 @@ describe("planned restart capture of held work", () => {
       await vi.waitFor(() => expect(fixture.workers.owner.current(threadId)).toBeUndefined());
 
       const start = fixture.composition.agentRecovery.plannedRestart;
-      new PlannedRestartStore().record({ version: 1, resumes: [], wakes: [] });
-      start.load(fixture.canonical.listHeldBackgroundToolCalls());
+      await new PlannedRestartStore().record({ version: 1, resumes: [], wakes: [] });
+      await start.load(fixture.canonical.listHeldBackgroundToolCalls());
       expect(start.hasPendingWake(threadId)).toBe(true);
       const settlement = fixture.composition.turnServices.background;
       settlement.bindAcceptedProgress(fixture.workers.progress!);
@@ -752,7 +797,7 @@ describe("planned restart capture of held work", () => {
         await endWork(fixture, "completed");
         await fixture.workers.progress!.waitForTerminalSaves(threadId);
       } else if (reason === "failed clear") {
-        vi.spyOn(PlannedRestartStore.prototype, "clear").mockReturnValueOnce(false);
+        vi.spyOn(PlannedRestartStore.prototype, "clear").mockResolvedValueOnce(false);
       } else {
         start.beginShutdown();
         await start.record();
