@@ -45,7 +45,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof NodeChildProcess>();
   return {
     ...original,
-    spawnSync: () => ({ status: 0, stdout: "codex-cli 0.161.0", stderr: "" }),
     spawn: () => {
       const child = original.spawn(process.execPath, ["-e", `
         const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -152,7 +151,8 @@ it("drains active Codex acceptance before ingress closes and persists it before 
     },
   } as never);
   const nativeProvider = createCodexProvider({
-    host,
+    // CI has no Codex CLI, so the version probe answers here instead of reaching the real process runner.
+    host: { ...host, processes: { ...host.processes, run: async () => ({ stdout: "codex-cli 0.161.0", stderr: "" }) } },
     configuration: { cliPath: "codex", idleSessionTtlMs: 600_000 },
     codex: {
       settings: { get: () => ({ cliPath: "codex" }) },
