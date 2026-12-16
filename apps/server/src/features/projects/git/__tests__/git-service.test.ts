@@ -39,7 +39,7 @@ import { createMockGitExecutor } from "../execution/__tests__/mock-git-executor.
 
 describe("GitComparisonService.readReviewComparison", () => {
   beforeEach(() => {
-    mockExistsSync.mockReturnValue(true);
+    mockPathPresent.mockReturnValue(true);
   });
 
   it("returns one batched status result for changed, renamed, copied, and binary files", async () => {
