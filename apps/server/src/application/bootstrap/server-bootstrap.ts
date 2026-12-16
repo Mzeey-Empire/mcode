@@ -20,6 +20,7 @@ import { PullRequestWakeService } from "../../features/pull-requests/status/pull
 import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
+import { startGitWatchersAtStartup } from "./startup-git-watchers.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
 
 import { createWsServer } from "../transport/ws-server.js";
@@ -1015,40 +1016,19 @@ root.attachments.removeExpiredDraftImages();
 /** Starts workspace and worktree Git watchers, then repairs stale Git flags. */
 async function initializeWorkspaceWatchers(): Promise<ReturnType<typeof workspaceRepo.listAll>> {
   const allWorkspaces = workspaceRepo.listAll();
-  // Each watcher waits on its own git process, so running them one by one would delay listen() per checkout.
-  await Promise.all(allWorkspaces.map(initializeWorkspaceWatcher));
+  await startGitWatchersAtStartup(allWorkspaces, {
+    gitWatcherService,
+    listThreads: (workspaceId) => threadService.list(workspaceId),
+    warn: (message, context) => logger.warn(message, context),
+  });
+  for (const workspace of allWorkspaces) {
+    if (workspace.kind === "no_project") continue;
+    if (!workspace.is_git_repo && NodeFS.existsSync(NodePath.join(workspace.path, ".git"))) {
+      await workspaceRepo.setIsGitRepo(workspace.id, true);
+      logger.info("Corrected stale is_git_repo=false at startup", { workspaceId: workspace.id, path: workspace.path });
+    }
+  }
   return allWorkspaces;
-}
-
-/** Starts watchers and repairs metadata for one persisted workspace. */
-async function initializeWorkspaceWatcher(workspace: ReturnType<typeof workspaceRepo.listAll>[number]): Promise<void> {
-  if (workspace.kind === "no_project") return;
-  const worktreeThreads = threadService.list(workspace.id).flatMap((thread) =>
-    thread.mode === "worktree" && thread.worktree_path ? [{ id: thread.id, worktreePath: thread.worktree_path }] : []);
-  await Promise.all([
-    startWatcherAtStartup(() => gitWatcherService.watchWorkspace(workspace.id, workspace.path), { workspaceId: workspace.id }),
-    ...worktreeThreads.map((thread) =>
-      startWatcherAtStartup(() => gitWatcherService.watchThreadWorktree(thread.id, thread.worktreePath), {
-        workspaceId: workspace.id,
-        threadId: thread.id,
-      })),
-  ]);
-  if (!workspace.is_git_repo && NodeFS.existsSync(NodePath.join(workspace.path, ".git"))) {
-    await workspaceRepo.setIsGitRepo(workspace.id, true);
-    logger.info("Corrected stale is_git_repo=false at startup", { workspaceId: workspace.id, path: workspace.path });
-  }
-}
-
-/**
- * Starts one Git watcher during startup. One checkout whose HEAD probe fails only loses its own
- * watcher, as createWorkspace does at runtime, so it cannot keep the server from listening.
- */
-async function startWatcherAtStartup(start: () => Promise<void>, context: Record<string, string>): Promise<void> {
-  try {
-    await start();
-  } catch (error) {
-    logger.warn("Could not start a Git watcher at startup", { ...context, error: String(error) });
-  }
 }
 
 const allWorkspaces = await initializeWorkspaceWatchers();
