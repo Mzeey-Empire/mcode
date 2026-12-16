@@ -1,3 +1,4 @@
+import * as NodeFSPromises from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewComparisonResultSchema } from "@mcode/contracts/models/review-comparison";
 import { TurnSnapshotSchema } from "@mcode/contracts/models/turn-snapshot";
@@ -69,7 +70,10 @@ describe("snapshot RPC whole-turn evidence", { timeout: 30_000 }, () => {
   it("validates the checkout even when the requested file is unattributed", async () => {
     const row = await fixture.attempt({ id: "one" });
     if (!row) throw new Error("Fixture snapshot missing");
-    fixture.db.prepare("UPDATE turn_snapshots SET worktree_path = ?").run(fixture.directory + "/missing");
+    const deletedCheckout = fixture.directory + "/deleted-checkout";
+    await NodeFSPromises.mkdir(deletedCheckout);
+    await NodeFSPromises.rm(deletedCheckout, { recursive: true });
+    fixture.db.prepare("UPDATE turn_snapshots SET worktree_path = ?").run(deletedCheckout);
     expect(await routeSnapshotRpc("snapshot.getDiff", { snapshotId: row.id, filePath: "unattributed.ts" }, fixture.deps))
       .toMatchObject({ status: "failed", failure: { kind: "worktree-missing" } });
   });
