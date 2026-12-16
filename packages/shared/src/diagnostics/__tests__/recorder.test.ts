@@ -43,11 +43,14 @@ describe("diagnostics recorder", () => {
     recorder = new DiagRecorder();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    vi.useRealTimers();
     recorder.configure({ enabled: false });
     recorder.flushSync();
+    // Turning recording off drains the sink in the background. A drain still resuming when the
+    // next test fakes its timers would schedule onto that fake clock.
+    await recorder.drainPendingSinks();
     syncCalls.active = false;
-    vi.useRealTimers();
     vi.restoreAllMocks();
     NodeFS.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
