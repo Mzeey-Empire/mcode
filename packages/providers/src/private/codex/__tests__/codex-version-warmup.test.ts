@@ -8,7 +8,7 @@ describe("Codex version warmup", () => {
   it("warms the send-path cache from version output on stderr", async () => {
     await warmCodexVersionCache("codex", async () => ({ stdout: "", stderr: "codex-cli 0.118.0" }));
 
-    expect(checkCodexVersion("codex")).toEqual({ ok: true, version: "0.118.0" });
+    expect(await checkCodexVersion("codex", async () => { throw new Error("Cache missed"); })).toEqual({ ok: true, version: "0.118.0" });
     expect(currentCodexVersion()).toBe("0.118.0");
   });
 
@@ -21,7 +21,7 @@ describe("Codex version warmup", () => {
     expect(currentCodexVersion()).toBeNull();
     await warmCodexVersionCache("codex", run);
     await warmCodexVersionCache("codex", run);
-    expect(checkCodexVersion("codex")).toEqual({ ok: true, version: "0.119.0" });
+    expect(await checkCodexVersion("codex", async () => { throw new Error("Cache missed"); })).toEqual({ ok: true, version: "0.119.0" });
   });
 
   it("does not cache output without a version", async () => {

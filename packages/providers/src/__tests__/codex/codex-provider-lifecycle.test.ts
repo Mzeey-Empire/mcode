@@ -1,6 +1,8 @@
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Layer } from "effect";
+import { runWithLayer } from "@mcode/shared/effect/testing";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { isNativeTurnSteerCapable as isTurnSteerCapable, createCodexProvider } from "../../index.js";
@@ -10,13 +12,12 @@ import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runt
 import { CodexProvider, stubEnvService } from "./codex-provider-test-fixture.js";
 import { CodexEventMapper } from "../../private/codex/codex-event-mapper.js";
 import type { ProviderBackgroundToolSettlement, ProviderEventSinkPort } from "../../host-ports.js";
-import { checkCodexVersion, clearVersionCache } from "../../private/codex/codex-version.js";
+import { currentCodexVersion, clearVersionCache } from "../../private/codex/codex-version.js";
 
 const { spawn, cli } = vi.hoisted(() => ({ spawn: vi.fn(), cli: { version: "0.150.0" } }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   spawn,
-  spawnSync: () => ({ status: 0, stdout: `codex-cli ${cli.version}`, stderr: "" }),
 }));
 vi.mock("which", () => ({ default: async () => "/usr/bin/codex" }));
 
@@ -184,6 +185,7 @@ function createProvider(eventSink?: ProviderEventSinkPort) {
       refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: catalogShutdown,
     },
     undefined, undefined, eventSink, async (settlement) => { settlements.push(settlement); },
+    undefined, async () => ({ stdout: `codex-cli ${cli.version}`, stderr: "" }),
   );
   const events: ProviderRuntimeEvent[] = [];
   provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
@@ -1236,10 +1238,12 @@ describe("Codex provider lifecycle through native transport", () => {
     }
   });
 
-  it.each([["0.98.9", false], ["0.99.0", true]])("declares turn-steer for Codex CLI %s: %s", (version, supported) => {
+  it.each([["0.98.9", false], ["0.99.0", true]])("declares turn-steer for Codex CLI %s: %s", async (version, supported) => {
+    const host = mockShutdownHost(() => {});
+    host.processes.run = async () => ({ stdout: `codex-cli ${cli.version}`, stderr: "" });
     const provider = createCodexProvider({
       configuration: { cliPath: "codex", idleSessionTtlMs: 600_000 },
-      host: mockShutdownHost(() => {}),
+      host,
       codex: {
         settings: { get: () => ({ cliPath: "codex" }) },
         attachments: { persistGeneratedImageFromPath: () => { throw new Error("Unexpected image"); } },
@@ -1249,7 +1253,8 @@ describe("Codex provider lifecycle through native transport", () => {
     });
     cli.version = version;
 
-    expect(checkCodexVersion("codex")).toEqual({ ok: true, version });
+    await runWithLayer(provider.supportsNativePlanQuestions(), Layer.empty);
+    expect(currentCodexVersion()).toBe(version);
     expect(isTurnSteerCapable(provider)).toBe(supported);
   });
 

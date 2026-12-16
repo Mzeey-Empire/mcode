@@ -71,6 +71,7 @@ describe("listClaudeModels", () => {
     let finish: ((value: Pick<SDKControlInitializeResponse, "models">) => void) | undefined;
     initialize.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const result = listClaudeModels(resolveOptions);
+    await vi.waitFor(() => expect(initialize).toHaveBeenCalledTimes(1));
     const next = prompt?.[Symbol.asyncIterator]().next();
     finish?.({ models: reported });
     await result;
@@ -204,6 +205,7 @@ describe("listClaudeModels", () => {
 
   it("keys both in-flight and cached discovery by executable path only", async () => {
     const first = listClaudeModels(resolveOptions);
+    await vi.waitFor(() => expect(initialize).toHaveBeenCalledTimes(1));
     initialize.mockResolvedValue({ models: [{ value: "claude-opus-6", displayName: "Opus 6", description: "" }] });
     const second = listClaudeModels(() => ({ pathToClaudeCodeExecutable: "/other/claude" }));
     expect((await first).at(-1)?.id).toBe("claude-sonnet-6");

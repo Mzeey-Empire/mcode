@@ -135,10 +135,10 @@ export function resetModelCache(): void {
 }
 
 /** Discover Claude Code's models, caching success or fallback and sharing one in-flight probe. */
-export async function listClaudeModels(resolveOptions: () => ProbeOptions, createProcess: Parameters<typeof acquireClaudeProcess>[0], runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): Promise<ProviderModelInfo[]> {
+export async function listClaudeModels(resolveOptions: () => ProbeOptions | Promise<ProbeOptions>, createProcess: Parameters<typeof acquireClaudeProcess>[0], runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): Promise<ProviderModelInfo[]> {
   let options: ProbeOptions;
   try {
-    options = resolveOptions();
+    options = await resolveOptions();
   } catch (error) {
     logFailure(error);
     return [...CLAUDE_STATIC_MODELS];
