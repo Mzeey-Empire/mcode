@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openAgentStorageTestDatabase as openMemoryDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../../agents/__tests__/agent-storage-fixture.js";
 import { WorkspaceRepo } from "../../persistence/workspace-repo.js";
 import { FakeGitExecutor } from "../execution/fake-git-executor.js";
@@ -13,6 +14,9 @@ import {
 } from "../pull-request-review-git-service.js";
 import { GitRepositoryService } from "../git-repository-service.js";
 import { DatabaseWriteOutcomeUnknown } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import { WorktreeDirectoryRemover } from "../../worktrees/worktree-directory-remover.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof NodeFSPromises>() }));
 
 const TEST_HOST_RUNTIME = { platform: "win32", architecture: "x64", nodeAbi: "127" } as const;
 
@@ -28,22 +32,60 @@ const source: PullRequestReviewGitSource = {
   headOid,
 };
 
+/** Identity that survives the leaf being deleted and short or long spellings of its parent. */
+function worktreeIdentity(path: string): string {
+  return NodePath.join(NodeFS.realpathSync.native(NodePath.dirname(path)), NodePath.basename(path)).toLowerCase();
+}
+
 class WorktreeCreatingGitExecutor extends FakeGitExecutor {
   readonly createdPaths: string[] = [];
+  /** Checkouts `worktree add` registered that `worktree remove` has not removed, keyed by identity. */
+  readonly registeredPaths = new Map<string, string>();
   failWorktreeAdd = false;
+  onBranchNameCheck: (() => void) | undefined;
+  onWorktreeAdd: ((destination: string) => void) | undefined;
+  /** Upcoming `worktree remove` calls that time out and leave the checkout registered. */
+  timedOutWorktreeRemoves = 0;
 
   override async exec(args: string[], opts?: GitExecOptions): Promise<GitExecResult> {
+    if (args.includes("check-ref-format")) this.onBranchNameCheck?.();
     const worktreeIndex = args.indexOf("worktree");
-    if (worktreeIndex >= 0 && args[worktreeIndex + 1] === "add") {
-      const hasBranch = args[worktreeIndex + 2] === "-b";
-      const destination = args[worktreeIndex + (hasBranch ? 4 : 2)]!;
-      NodeFS.mkdirSync(destination, { recursive: true });
-      this.createdPaths.push(destination);
-      const result = await super.exec(args, opts);
-      if (this.failWorktreeAdd) throw new Error("post-checkout hook failed");
-      return result;
-    }
+    const subcommand = worktreeIndex >= 0 ? args[worktreeIndex + 1] : undefined;
+    if (subcommand === "add") return this.addWorktree(args, worktreeIndex, opts);
+    if (subcommand === "remove") return this.removeWorktree(args, args[worktreeIndex + 2]!, opts);
+    if (subcommand === "list") return this.listWorktrees(args, opts);
     return super.exec(args, opts);
+  }
+
+  private async addWorktree(args: string[], worktreeIndex: number, opts?: GitExecOptions): Promise<GitExecResult> {
+    const hasBranch = args[worktreeIndex + 2] === "-b";
+    const destination = args[worktreeIndex + (hasBranch ? 4 : 2)]!;
+    NodeFS.mkdirSync(destination, { recursive: true });
+    this.createdPaths.push(destination);
+    this.onWorktreeAdd?.(destination);
+    const result = await super.exec(args, opts);
+    // Git registers and populates the checkout before a post-checkout hook can fail.
+    this.registeredPaths.set(worktreeIdentity(destination), destination);
+    NodeFS.writeFileSync(NodePath.join(destination, "README.md"), "checked out");
+    if (this.failWorktreeAdd) throw new Error("post-checkout hook failed");
+    return result;
+  }
+
+  private async removeWorktree(args: string[], path: string, opts?: GitExecOptions): Promise<GitExecResult> {
+    await super.exec(args, opts);
+    if (this.timedOutWorktreeRemoves > 0) {
+      this.timedOutWorktreeRemoves -= 1;
+      throw new Error("git worktree remove timed out");
+    }
+    if (!this.registeredPaths.delete(worktreeIdentity(path))) throw new Error(`fatal: '${path}' is not a working tree`);
+    NodeFS.rmSync(path, { recursive: true, force: true });
+    return { stdout: "", stderr: "" };
+  }
+
+  private async listWorktrees(args: string[], opts?: GitExecOptions): Promise<GitExecResult> {
+    await super.exec(args, opts);
+    const records = [...this.registeredPaths.values()].map((path) => `worktree ${path}\0HEAD ${headOid}\0\0`);
+    return { stdout: records.join(""), stderr: "" };
   }
 }
 
@@ -62,7 +104,12 @@ describe("PullRequestReviewGitService", () => {
     executor = new WorktreeCreatingGitExecutor();
     const workspaceRepo = new WorkspaceRepo(db, agentStorageTestWriter(db));
     gitRepository = new GitRepositoryService(workspaceRepo, executor);
-    service = new PullRequestReviewGitService(executor, gitRepository, TEST_HOST_RUNTIME);
+    service = new PullRequestReviewGitService(
+      executor,
+      gitRepository,
+      TEST_HOST_RUNTIME,
+      new WorktreeDirectoryRemover({ platform: process.platform }),
+    );
     executor.setResponse(
       ["config", "--get-regexp", "^remote\\..*\\.url$"],
       {
@@ -185,6 +232,133 @@ describe("PullRequestReviewGitService", () => {
     expect(NodeFS.existsSync(executor.createdPaths[0]!)).toBe(true);
   });
 
+  it("refuses a destination that appears while the branch is chosen and leaves it untouched", async () => {
+    const worktreeName = `appears-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    const precious = NodePath.join(destination, "precious.txt");
+    executor.onBranchNameCheck = () => {
+      NodeFS.mkdirSync(destination, { recursive: true });
+      NodeFS.writeFileSync(precious, "user work");
+    };
+
+    try {
+      await expect(service.provisionPullRequestReviewWorktree(
+        repoPath, source, { action: "create_new", worktreeName },
+      )).rejects.toMatchObject({ code: "path_collision", message: "The Review worktree destination already exists." });
+
+      expect(NodeFS.readFileSync(precious, "utf8")).toBe("user work");
+      expect(executor.calls.some((call) => call.args.includes("worktree"))).toBe(false);
+    } finally {
+      NodeFS.rmSync(destination, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a destination filled while Git waits to add it and keeps the files it never created", async () => {
+    const worktreeName = `filled-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    const precious = NodePath.join(destination, "precious.txt");
+    executor.onWorktreeAdd = () => {
+      NodeFS.mkdirSync(destination, { recursive: true });
+      NodeFS.writeFileSync(precious, "user work");
+      throw new Error(`fatal: '${destination}' already exists`);
+    };
+
+    await expect(service.provisionPullRequestReviewWorktree(
+      repoPath, source, { action: "create_new", worktreeName },
+    )).rejects.toThrow("already exists");
+
+    expect(NodeFS.readFileSync(precious, "utf8")).toBe("user work");
+    expect(NodeFS.readdirSync(destination)).toEqual(["precious.txt"]);
+  });
+
+  it("removes its own empty destination claim when Git never registered the checkout", async () => {
+    const worktreeName = `unregistered-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    executor.onWorktreeAdd = () => {
+      throw new Error("fatal: invalid reference");
+    };
+
+    await expect(service.provisionPullRequestReviewWorktree(
+      repoPath, source, { action: "create_new", worktreeName },
+    )).rejects.toThrow("invalid reference");
+
+    expect(NodeFS.existsSync(destination)).toBe(false);
+  });
+
+  it("removes a checkout Git registered before the add failed when the first removal times out", async () => {
+    const worktreeName = `registered-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    executor.failWorktreeAdd = true;
+    executor.timedOutWorktreeRemoves = 1;
+
+    await expect(service.provisionPullRequestReviewWorktree(
+      repoPath, source, { action: "create_new", worktreeName },
+    )).rejects.toThrow("post-checkout hook failed");
+
+    expect(NodeFS.existsSync(destination)).toBe(false);
+    expect([...executor.registeredPaths.values()]).toEqual([]);
+  });
+
+  it("finishes ref rollback and keeps the preparation error when the empty claim cannot be removed", async () => {
+    const worktreeName = `held-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    executor.onWorktreeAdd = () => {
+      throw new Error("fatal: invalid reference");
+    };
+    const rmdir = vi.spyOn(NodeFSPromises, "rmdir").mockRejectedValueOnce(
+      Object.assign(new Error("EPERM: operation not permitted, rmdir"), { code: "EPERM" }),
+    );
+
+    try {
+      await expect(service.provisionPullRequestReviewWorktree(
+        repoPath, source, { action: "create_new", worktreeName },
+      )).rejects.toThrow("invalid reference");
+
+      const commands = executor.calls.map((call) => call.args.slice(2));
+      const immutableRef = commands.find((args) => args[0] === "update-ref" && args[2] === headOid && args[3] === "")?.[1];
+      expect(immutableRef).toMatch(/^refs\//);
+      expect(commands).toContainEqual(["update-ref", "-d", immutableRef, headOid]);
+      expect(commands).toContainEqual([
+        "update-ref",
+        "-d",
+        "refs/heads/mcode/pr-42-contributor-feature-review-aaaaaaa",
+        headOid,
+      ]);
+    } finally {
+      rmdir.mockRestore();
+      NodeFS.rmSync(destination, { recursive: true, force: true });
+    }
+  });
+
+  it("runs two preparations on one repository one after the other with the Git timeouts intact", async () => {
+    let enterFirstCommit!: () => void;
+    const firstCommitEntered = new Promise<void>((resolveEntered) => { enterFirstCommit = resolveEntered; });
+    let releaseFirstCommit!: () => void;
+    const firstCommitGate = new Promise<void>((resolveGate) => { releaseFirstCommit = resolveGate; });
+
+    const first = service.provisionPullRequestReviewWorktreeAndCommit(
+      repoPath, source, { action: "create_new", worktreeName: `serial-a-${Date.now()}` },
+      async () => { enterFirstCommit(); await firstCommitGate; return "first"; },
+    );
+    const second = service.provisionPullRequestReviewWorktreeAndCommit(
+      repoPath, source, { action: "create_new", worktreeName: `serial-b-${Date.now()}` },
+      async () => "second",
+    );
+    await firstCommitEntered;
+    const callsWhileFirstHolds = executor.calls.length;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+
+    expect(executor.calls).toHaveLength(callsWhileFirstHolds);
+    releaseFirstCommit();
+    await expect(Promise.all([first, second])).resolves.toMatchObject([
+      { kind: "committed", value: "first" },
+      { kind: "committed", value: "second" },
+    ]);
+    expect(executor.calls.length).toBeGreaterThan(callsWhileFirstHolds);
+    const adds = executor.calls.filter((call) => call.args.includes("worktree") && call.args.includes("add"));
+    expect(adds.map((call) => call.opts?.timeout)).toEqual([60_000, 60_000]);
+  });
+
   it("serializes cleanup work behind a repository provisioning transaction", async () => {
     const events: string[] = [];
     let releaseProvision!: () => void;
@@ -196,11 +370,12 @@ describe("PullRequestReviewGitService", () => {
       await provisionGate;
       events.push("provision-end");
     });
-    await Promise.resolve();
     const cleanup = service.withReviewWorktreeMutationLock(repoPath, async () => {
       events.push("cleanup");
     });
-    await Promise.resolve();
+    // The repository identity resolves asynchronously, so give a mistaken early cleanup time to show itself.
+    await vi.waitFor(() => expect(events).toEqual(["provision-start"]));
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
 
     expect(events).toEqual(["provision-start"]);
     releaseProvision();
@@ -316,7 +491,7 @@ describe("PullRequestReviewGitService", () => {
   });
 
   it("canonicalizes a junction before deciding whether a reused worktree is managed", async () => {
-    const destination = service.getReviewWorktreeDestination(
+    const destination = await service.getReviewWorktreeDestination(
       repoPath,
       `junction-${Date.now()}`,
     );

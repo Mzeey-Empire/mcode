@@ -150,7 +150,7 @@ export class ReviewWorktreeService {
           workspace.workspace.path,
           source.git,
         ));
-        return this.prepareReviewTask(source, workspace, compatible);
+        return yield* workflowStep(() => this.prepareReviewTask(source, workspace, compatible));
       }
       yield* this.advanceReviewStartup(startupId, "worktree");
       yield* this.cancelReviewStartupIfRequested(startupId);
@@ -158,11 +158,11 @@ export class ReviewWorktreeService {
     });
   }
 
-  private prepareReviewTask(
+  private async prepareReviewTask(
     source: ResolvedReviewSource,
     workspace: Exclude<Awaited<ReturnType<ReviewWorktreeService["resolveWorkspace"]>>, { error: PullRequestError }>,
     compatible: Awaited<ReturnType<PullRequestReviewGitService["findCompatiblePullRequestReviewWorktrees"]>>,
-  ): PullRequestCreateReviewTaskResult {
+  ): Promise<PullRequestCreateReviewTaskResult> {
     if (compatible[0]) {
       return { ok: true, status: "existing_worktree", source: source.contract,
         workspace: workspace.candidate, worktree: compatible[0] };
@@ -174,7 +174,7 @@ export class ReviewWorktreeService {
       source: source.contract,
       workspace: workspace.candidate,
       suggestedWorktreeName,
-      destinationPath: this.pullRequestReviews.getReviewWorktreeDestination(
+      destinationPath: await this.pullRequestReviews.getReviewWorktreeDestination(
         workspace.workspace.path,
         suggestedWorktreeName,
       ),
