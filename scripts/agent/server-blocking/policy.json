@@ -835,12 +835,6 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/runtime/process/process-start-worker-client.ts": {
-        "process.kill": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "packages/providers/src/private/codex/codex-version.ts": {
         "spawnSync": {
           "count": 1,

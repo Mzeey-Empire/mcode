@@ -10,6 +10,13 @@ export interface ProcessStartResult {
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
+/** Bounds process-tree stop commands. */
+export const PROCESS_START_STOP_TIMEOUT_MS = 5_000;
+
+/** Bounds the worker's acknowledgement after child retirement. */
+// Allow message delivery and the worker's taskkill failure fallback to finish first.
+export const PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS = PROCESS_START_STOP_TIMEOUT_MS + 1_000;
+
 /** Everything needed to start one process. */
 export interface ProcessStartRequest {
   readonly command: string;
@@ -72,8 +79,8 @@ export const openProcessStart: ProcessStartOpener = (request, observer) => {
   const stop = (graceful = false) => {
     if (ended || stopping) return;
     stopping = true;
-    child.stdin.end();
-    // With shell:true, killing cmd.exe alone would orphan the actual process.
+    // EOF can let a Windows shell exit before taskkill enumerates its descendants,
+    // leaving inherited output pipes open. Keep stdin open until the tree is killed.
     if (hostRuntime.platform === "win32" && child.pid !== undefined) {
       terminateProcessStartTree(child.pid, () => {
         if (!ended) {
@@ -82,9 +89,11 @@ export const openProcessStart: ProcessStartOpener = (request, observer) => {
         }
       });
     } else if (graceful) {
+      child.stdin.end();
       child.kill("SIGTERM");
       killTimer = setTimeout(() => { if (!ended) child.kill("SIGKILL"); }, 3_000);
     } else {
+      child.stdin.end();
       child.kill("SIGKILL");
     }
   };
@@ -179,7 +188,7 @@ function cancelProcessStart(child: NodeChildProcess.ChildProcess, shell: boolean
 
 function terminateProcessStartTree(pid: number, onFailure: () => void): void {
   if (hostRuntime.platform === "win32") {
-    NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 5_000 }, (error) => {
+    NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: PROCESS_START_STOP_TIMEOUT_MS }, (error) => {
       if (error) onFailure();
     });
   } else {

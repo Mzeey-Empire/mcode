@@ -6,8 +6,9 @@
 import "reflect-metadata";
 import type { CodexLifecyclePort } from "@mcode/providers";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
+import { ServerDiagnosticsEffects } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { Database } from "bun:sqlite";
-import { container, Lifecycle } from "tsyringe";
+import { container, instanceCachingFactory, Lifecycle, type DependencyContainer } from "tsyringe";
 import { hostRuntime, type HostRuntime } from "@mcode/shared/node/host-runtime";
 
 import { resolveDatabasePath } from "../../runtime/persistence/sqlite/database.js";
@@ -38,7 +39,8 @@ import { SnapshotRefPins } from "../../features/projects/diffs/snapshots/snapsho
 import { ensureSnapshotStoreId, SNAPSHOT_STORE_ID, type StoreId } from "../../features/projects/diffs/snapshots/snapshot-store-identity.js";
 import { SkillWatcherService } from "../../features/agents/skills/catalog/skill-watcher-service.js";
 import { DelegationTargetResolver } from "../../features/agents/collaboration/delegation-target-resolver.js";
-import { SettingsService } from "../../features/settings/settings-service.js";
+import { SettingsEffects, SettingsService } from "../../features/settings/settings-service.js";
+import { Effect, Layer } from "effect";
 import { CodexCatalogService } from "../../features/providers/catalog/codex-catalog-service.js";
 import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
 import { ScopedPreGrantService } from "../../features/agents/permissions/scoped-pre-grant.js";
@@ -46,11 +48,14 @@ import { CleanupWorker } from "../../features/thread-control/cleanup/cleanup-wor
 import { PtyPidRegistry } from "../../features/terminal/host/pty-pid-registry.js";
 import { JobObject } from "../../runtime/process/containment/job-object.js";
 import { WindowsProcessScopeFactory } from "../../runtime/process/containment/windows-process-scope.js";
+import { ContainmentPolling, sharedContainmentPolling } from "../../runtime/process/containment/containment-polling.js";
 import { ProtectedEnvStore } from "../../runtime/environment/protected-env-store.js";
 import { ShellEnvResolver } from "../../runtime/environment/shell-env-resolver.js";
 import { sharedProcessStartWorkerClient } from "../../runtime/process/process-start-worker-client.js";
 import { EnvService } from "../../runtime/environment/env-service.js";
 import { UtilityCompletionService } from "../../shared/completion/utility-completion-service.js";
+import { ProviderAvailabilityService } from "../../features/providers/availability/provider-availability-service.js";
+import type { IProviderRegistry } from "@mcode/contracts/providers/interfaces";
 import { RecapService } from "../../features/agents/recap/recap-service.js";
 import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { RealGitExecutor } from "../../features/projects/git/execution/index.js";
@@ -93,17 +98,92 @@ import {
   registerThreadRepositories,
 } from "../../features/thread-control/composition/register-thread-repositories.js";
 
+/** Acquires memory after the container has opened its database and writer. */
+export const MemoryPressureLive = Layer.unwrap(Effect.gen(function* () {
+  const settings = yield* SettingsEffects;
+  return MemoryPressureService.layer(container.resolve<Database>("Database"), settings, container.resolve(ApplicationDatabaseWriter));
+}));
+
+/** Acquires the environment facade using the container's existing resolver and protected snapshot. */
+export const EnvironmentLive = Layer.unwrap(Effect.sync(() =>
+  EnvService.layer(container.resolve(ShellEnvResolver), container.resolve(ProtectedEnvStore)),
+));
+
+/** Resolves provider dependencies on first use, after the container has registered its adapters. */
+export const UtilityCompletionLive = Layer.unwrap(Effect.gen(function* () {
+  const settings = yield* SettingsEffects;
+  return UtilityCompletionService.layer(settings, {
+    resolve: (provider) => container.resolve<IProviderRegistry>("IProviderRegistry").resolve(provider),
+  }, {
+    assertUsable: (provider) => container.resolve(ProviderAvailabilityService).assertUsable(provider),
+  });
+}));
+
+function registerUtilityCompletionService(dependencies: DependencyContainer, services?: { utilityCompletionService?: UtilityCompletionService }): void {
+  if (services?.utilityCompletionService) {
+    dependencies.registerInstance(UtilityCompletionService, services.utilityCompletionService);
+  } else {
+    dependencies.register(UtilityCompletionService, { useClass: UtilityCompletionService }, { lifecycle: Lifecycle.Singleton });
+  }
+}
+
+function registerEnvironmentService(dependencies: DependencyContainer, services?: { envService: EnvService }): void {
+  if (services) {
+    dependencies.registerInstance(EnvService, services.envService);
+  } else {
+    dependencies.register(EnvService, { useClass: EnvService }, { lifecycle: Lifecycle.Singleton });
+  }
+}
+
+function registerMemoryPressureService(dependencies: DependencyContainer, services?: { memoryPressureService: MemoryPressureService }): void {
+  if (services) {
+    dependencies.registerInstance(MemoryPressureService, services.memoryPressureService);
+  } else {
+    dependencies.register(MemoryPressureService, {
+      useFactory: instanceCachingFactory((c) => new MemoryPressureService(c.resolve<Database>("Database"), c.resolve(SettingsService), c.resolve(ApplicationDatabaseWriter))),
+    });
+  }
+}
+
+function registerWindowsProcessScopeFactory(dependencies: DependencyContainer, services?: { windowsProcessScopeFactory?: WindowsProcessScopeFactory }): void {
+  if (services?.windowsProcessScopeFactory) {
+    dependencies.registerInstance(WindowsProcessScopeFactory, services.windowsProcessScopeFactory);
+  } else {
+    dependencies.register(WindowsProcessScopeFactory, {
+      useFactory: (c) => new WindowsProcessScopeFactory(c.resolve<HostRuntime>("HostRuntime")),
+    });
+  }
+}
+
+function registerContainmentPolling(dependencies: DependencyContainer, services?: { containmentPolling?: ContainmentPolling }): void {
+  dependencies.registerInstance(ContainmentPolling, services?.containmentPolling ?? sharedContainmentPolling());
+}
+
+function registerServerDiagnostics(dependencies: DependencyContainer, services?: { diagnostics?: typeof ServerDiagnosticsEffects.Service }): void {
+  dependencies.registerInstance(ServerDiagnosticsEffects.key, services?.diagnostics ?? {
+    telemetry: launchTelemetry,
+    recordExit: () => undefined,
+    closeTelemetry: async () => { launchTelemetry.dispose(); },
+  });
+}
+
 /** Initialize server dependencies; the optional worker factory supports fault-injection tests. */
-export async function setupContainer(
-  mcodeDir: string,
-  terminalDataChannel: TerminalDataChannelConfig,
-  options: {
-    createDatabaseWriterWorker?: () => DatabaseWriterWorker;
-    effectRunner?: BoundaryRunner<never>;
+export async function setupContainer(mcodeDir: string, terminalDataChannel: TerminalDataChannelConfig, options: {
+  createDatabaseWriterWorker?: () => DatabaseWriterWorker;
+  effectRunner?: BoundaryRunner<never>;
+  codexLifecycle?: CodexLifecyclePort;
+  settingsService?: SettingsService;
+  resolveEffectServices?: () => Promise<{
     codexLifecycle?: CodexLifecyclePort;
-    settingsService?: SettingsService;
-  } = {},
-): Promise<typeof container> {
+    settingsService: SettingsService;
+    memoryPressureService: MemoryPressureService;
+    envService: EnvService;
+    utilityCompletionService?: UtilityCompletionService;
+    windowsProcessScopeFactory?: WindowsProcessScopeFactory;
+    containmentPolling?: ContainmentPolling;
+    diagnostics?: typeof ServerDiagnosticsEffects.Service;
+  }>;
+} = {}): Promise<typeof container> {
   const effectRunner = options.effectRunner ?? { run: runBoundary, start: startBoundary };
   container.register<HostRuntime>("HostRuntime", { useValue: hostRuntime });
   container.register("McodeDir", { useValue: mcodeDir });
@@ -118,9 +198,6 @@ export async function setupContainer(
   // JobObject — constructed once so all child processes share the same kernel job
   const jobObject = new JobObject(hostRuntime);
   container.registerInstance("JobObject", jobObject);
-  container.register(WindowsProcessScopeFactory, {
-    useFactory: (c) => new WindowsProcessScopeFactory(c.resolve<HostRuntime>("HostRuntime")),
-  });
 
   container.register(
     ProtectedEnvStore,
@@ -131,11 +208,6 @@ export async function setupContainer(
   container.register(
     ShellEnvResolver,
     { useClass: ShellEnvResolver },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    EnvService,
-    { useClass: EnvService },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -161,6 +233,11 @@ export async function setupContainer(
   container.register("Database", { useValue: db });
   container.register(SNAPSHOT_STORE_ID, { useValue: storeId });
   container.registerInstance(ApplicationDatabaseWriter, databaseWriter);
+  const effectServices = await options.resolveEffectServices?.();
+  registerServerDiagnostics(container, effectServices);
+  registerContainmentPolling(container, effectServices);
+  registerWindowsProcessScopeFactory(container, effectServices);
+  registerEnvironmentService(container, effectServices);
   container.registerInstance(CanonicalAgentWriterClient, new CanonicalAgentWriterClient(databaseWriter));
   container.register(PtyHostCleanupLedger, {
     useValue: new PtyHostCleanupLedger(db, databaseWriter),
@@ -175,7 +252,8 @@ export async function setupContainer(
   registerPullRequestRepositories(container);
   registerProviderCatalogRepository(container);
 
-  registerProviderAdapters(container, effectRunner, options.codexLifecycle);
+  const providerLifecycles = { ...effectServices, ...options };
+  registerProviderAdapters(container, effectRunner, providerLifecycles.codexLifecycle);
   // GitExecutor — registered before services that depend on it
   container.registerInstance(RealGitExecutor, new RealGitExecutor());
   container.register("GitExecutor", {
@@ -223,7 +301,8 @@ export async function setupContainer(
     { lifecycle: Lifecycle.Singleton },
   );
   registerHandoffServices(container);
-  registerSettingsService(container, options.settingsService);
+  registerSettingsService(container, effectServices?.settingsService ?? options.settingsService);
+  registerMemoryPressureService(container, effectServices);
   registerTerminalPreferences(container);
   container.register(
     GitWatcherService,
@@ -233,11 +312,6 @@ export async function setupContainer(
   container.register(
     SkillWatcherService,
     { useClass: SkillWatcherService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    MemoryPressureService,
-    { useClass: MemoryPressureService },
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(
@@ -261,11 +335,7 @@ export async function setupContainer(
     { lifecycle: Lifecycle.Singleton },
   );
   registerProjectSupportServices(container);
-  container.register(
-    UtilityCompletionService,
-    { useClass: UtilityCompletionService },
-    { lifecycle: Lifecycle.Singleton },
-  );
+  registerUtilityCompletionService(container, effectServices);
   container.register(
     RecapService,
     { useClass: RecapService },
@@ -358,7 +428,7 @@ export async function setupContainer(
       settings: { get: () => container.resolve(SettingsService).get() },
       processScope: {
         create: () => hostRuntime.platform === "win32"
-          ? new WindowsProcessScopeFactory({ platform: "win32", architecture: hostRuntime.architecture }).create()
+          ? container.resolve(WindowsProcessScopeFactory).create()
           : null,
       },
     },

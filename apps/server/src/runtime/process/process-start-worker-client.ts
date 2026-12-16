@@ -9,7 +9,11 @@
 
 import { serverModuleUrl } from "../environment/server-module-url.js";
 import { logger } from "@mcode/shared";
+import { hostRuntime } from "@mcode/shared/node/host-runtime";
+import { Context, Effect, Layer } from "effect";
+import { killProcessTree } from "./containment/process-kill.js";
 import {
+  PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS,
   restoreProcessStartFailure,
   type ProcessOutputObserver,
   type ProcessStartFailure,
@@ -48,6 +52,9 @@ export type ProcessStartWorkerOutbound =
   | { readonly id: number; readonly ok: true; readonly result: ProcessStartResult }
   | { readonly id: number; readonly ok: false; readonly failure: ProcessStartFailure };
 
+/** Reserved stop/exited exchange: release the worker runtime before terminating it. */
+export const PROCESS_START_WORKER_SHUTDOWN_ID = 0;
+
 interface PendingRun {
   readonly observer: ProcessOutputObserver | undefined;
   readonly resolve: (result: ProcessStartResult) => void;
@@ -79,11 +86,10 @@ function deliverLifecycle(session: OpenSession, reply: ProcessStartWorkerOutboun
   }
 }
 
-function endLostWorkerProcess(pid: number): void {
+async function endLostWorkerProcess(pid: number): Promise<void> {
   try {
-    process.kill(pid, "SIGKILL");
+    await killProcessTree(pid, { platform: hostRuntime.platform });
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
     logger.warn("Failed to end process after process worker loss", { pid, error: String(error) });
   }
 }
@@ -97,8 +103,20 @@ export class ProcessStartWorkerClient {
   private nextId = 1;
   private readonly pending = new Map<number, PendingRun>();
   private readonly sessions = new Map<number, OpenSession>();
+  private closed = false;
+  private closing: Promise<void> | undefined;
+  private resolveClose: (() => void) | undefined;
+  private closeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly createWorker: ProcessStartWorkerFactory = createProcessStartWorker) {}
+
+  /** Owns the shared lazy client in the server runtime, or an isolated client in tests. */
+  static layer(client = sharedProcessStartWorkerClient()): Layer.Layer<ProcessStartWorkerEffects> {
+    return Layer.effect(ProcessStartWorkerEffects)(Effect.acquireRelease(
+      Effect.sync(() => client),
+      (resource) => Effect.promise(() => resource.close()),
+    ));
+  }
 
   /** Runs one process on the worker thread. */
   readonly run: ProcessStartRunner = (request, observer) => {
@@ -107,6 +125,7 @@ export class ProcessStartWorkerClient {
       message: "Process was cancelled", code: null, signal: "SIGTERM", killed: true, stdout: "", stderr: "",
     });
     if (signal?.aborted) return Promise.reject(cancelled());
+    if (this.closed) return Promise.reject(new Error("Process worker exited"));
     const worker = this.worker ?? this.start();
     const id = this.nextId++;
     // The worker's process.env is a copy taken when it started; send the
@@ -135,6 +154,10 @@ export class ProcessStartWorkerClient {
 
   /** Opens an interactive process on the same worker used by buffered runs. */
   readonly open: ProcessStartOpener = (request, observer) => {
+    if (this.closed) {
+      observer.onStartError?.("Process worker exited");
+      return { write: () => {}, stop: () => {}, exited: Promise.resolve() };
+    }
     const worker = this.worker ?? this.start();
     const id = this.nextId++;
     const exited = new Promise<void>((resolve) => { this.sessions.set(id, { observer, resolve, state: { phase: "starting" } }); });
@@ -156,12 +179,49 @@ export class ProcessStartWorkerClient {
     };
   };
 
+  /** Settles callers, stops every child and awaits worker-local resource disposal. */
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closed = true;
+    const worker = this.worker;
+    if (!worker) return this.closing = Promise.resolve();
+    this.closing = new Promise<void>((resolve, reject) => {
+      this.resolveClose = resolve;
+      this.closeTimer = setTimeout(() => {
+        const error = Object.assign(new Error("Process worker shutdown timed out before child retirement"), {
+          code: "PROCESS_START_WORKER_SHUTDOWN_TIMEOUT",
+        });
+        reject(error);
+        this.fail(worker, error);
+      }, PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS);
+    });
+    const error = new Error("Process worker exited");
+    for (const [id, run] of this.pending) {
+      run.cleanup();
+      run.reject(error);
+      worker.postMessage({ kind: "cancel", id } satisfies ProcessStartWorkerInbound);
+    }
+    this.pending.clear();
+    for (const id of this.sessions.keys()) worker.postMessage({ kind: "stop", id } satisfies ProcessStartWorkerInbound);
+    // This follows all starts and cancellations on the same ordered channel.
+    // The worker also drains runs whose callers already cancelled and detached.
+    worker.postMessage({ kind: "stop", id: PROCESS_START_WORKER_SHUTDOWN_ID } satisfies ProcessStartWorkerInbound);
+    return this.closing;
+  }
+
   private start(): Worker {
     const worker = this.createWorker();
     // An idle process worker must not keep a stopping server alive. Bun's Worker
     // has unref; the DOM Worker type the server compiles against omits it.
     if ("unref" in worker && typeof worker.unref === "function") worker.unref();
-    worker.addEventListener("message", (event: MessageEvent<ProcessStartWorkerOutbound>) => this.settle(event.data));
+    worker.addEventListener("message", (event: MessageEvent<ProcessStartWorkerOutbound>) => {
+      if (this.worker !== worker) return;
+      if (event.data.id === PROCESS_START_WORKER_SHUTDOWN_ID && "exited" in event.data) {
+        this.worker = null;
+        clearTimeout(this.closeTimer);
+        this.resolveClose?.();
+      } else this.settle(event.data);
+    });
     worker.addEventListener("error", (event) => this.fail(worker, new Error(`Process worker failed: ${event.message}`)));
     worker.addEventListener("close", () => this.fail(worker, new Error("Process worker exited")));
     this.worker = worker;
@@ -201,6 +261,7 @@ export class ProcessStartWorkerClient {
 
   private fail(worker: Worker, error: Error): void {
     if (this.worker !== worker) return;
+    clearTimeout(this.closeTimer);
     this.worker = null;
     worker.terminate();
     const runs = [...this.pending.values()];
@@ -214,14 +275,21 @@ export class ProcessStartWorkerClient {
     for (const session of this.sessions.values()) {
       if (session.state.phase === "starting") session.observer.onStartError?.(error.message);
       else if (session.state.phase === "running") {
-        endLostWorkerProcess(session.state.pid);
-        session.observer.onExit?.(null, null);
+        void endLostWorkerProcess(session.state.pid).then(() => {
+          session.observer.onExit?.(null, null);
+          session.resolve();
+        });
+        continue;
       }
       session.resolve();
     }
     this.sessions.clear();
+    this.resolveClose?.();
   }
 }
+
+/** The process facade owned by the single server runtime. */
+export class ProcessStartWorkerEffects extends Context.Service<ProcessStartWorkerEffects, ProcessStartWorkerClient>()("@mcode/server/ProcessStartWorker") {}
 
 let sharedClient: ProcessStartWorkerClient | undefined;
 

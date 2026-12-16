@@ -9,13 +9,26 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { WorkspaceRepo } from "../../persistence/workspace-repo.js";
 import { RealGitExecutor } from "../execution/real-git-executor.js";
 import type { GitExecutor } from "../execution/types.js";
 import { GitRepositoryService } from "../git-repository-service.js";
 
 const tempDirs: string[] = [];
+let template: Pick<RepoFixture, "root" | "remote"> | undefined;
+
+beforeAll(async () => {
+  const fixture = createRepo();
+  await fixture.service.fetchOriginTrackingBranch(fixture.root, "main");
+  template = fixture;
+  tempDirs.length = 0;
+});
+
+afterAll(() => {
+  if (!template) return;
+  for (const dir of [template.root, template.remote]) NodeFS.rmSync(dir, { recursive: true, force: true });
+});
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
@@ -46,23 +59,24 @@ interface RepoFixture {
 /** Disposable clone-shaped repo: main committed and pushed to a bare origin. */
 function createRepo(executor: GitExecutor = new RealGitExecutor()): RepoFixture {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-fetch-1730-"));
-  tempDirs.push(root);
-  git(root, "init", "-b", "main");
-  git(root, "config", "commit.gpgSign", "false");
-  git(root, "config", "core.hooksPath", root);
-  git(root, "config", "user.name", "Fetch Regression");
-  git(root, "config", "user.email", "fetch@example.invalid");
-
   const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-fetch-remote-1730-"));
-  tempDirs.push(remote);
-  NodeChildProcess.execFileSync("git", ["init", "--bare", remote], {
-    encoding: "utf8",
-    timeout: 15_000,
-  });
-  git(root, "remote", "add", "origin", remote);
-
-  commitFile(root, "base.txt", "base", "base");
-  git(root, "push", "-u", "origin", "main");
+  tempDirs.push(root, remote);
+  if (template) {
+    // Copy both sides so tests share neither refs, working files nor the bare origin.
+    NodeFS.cpSync(template.root, root, { recursive: true });
+    NodeFS.cpSync(template.remote, remote, { recursive: true });
+    git(root, "remote", "set-url", "origin", remote);
+  } else {
+    git(root, "init", "-b", "main");
+    git(root, "config", "commit.gpgSign", "false");
+    git(root, "config", "core.hooksPath", root);
+    git(root, "config", "user.name", "Fetch Regression");
+    git(root, "config", "user.email", "fetch@example.invalid");
+    NodeChildProcess.execFileSync("git", ["init", "--bare", remote], { encoding: "utf8", timeout: 15_000 });
+    git(root, "remote", "add", "origin", remote);
+    commitFile(root, "base.txt", "base", "base");
+    git(root, "push", "-u", "origin", "main");
+  }
 
   const service = new GitRepositoryService(
     { findById: () => ({ path: root }) } as unknown as WorkspaceRepo,
@@ -71,15 +85,13 @@ function createRepo(executor: GitExecutor = new RealGitExecutor()): RepoFixture 
   return { root, remote, service, request: (number, branch) => ({ remoteUrl: remote, number, branch }) };
 }
 
-/** Push a commit that exists only on origin/<branch>, advancing it past the local tip. */
-function pushRemoteOnlyCommit(fixture: RepoFixture, branch: string, message: string): void {
-  const { root } = fixture;
-  const current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
-  git(root, "checkout", "-b", "remote-side", `origin/${branch}`);
-  commitFile(root, "remote.txt", message, message);
-  git(root, "push", "origin", `remote-side:${branch}`);
-  git(root, "checkout", current);
-  git(root, "branch", "-D", "remote-side");
+/** Create a commit on the bare origin, advancing it past the chosen parent. */
+function pushRemoteOnlyCommit(fixture: RepoFixture, branch: string, message: string, parent = `refs/heads/${branch}`): string {
+  // These proofs depend on commit ancestry, so the remote commit can reuse its parent's tree.
+  const head = git(fixture.remote, "-c", "user.name=Fetch Regression", "-c", "user.email=fetch@example.invalid",
+    "-c", "commit.gpgSign=false", "commit-tree", `${parent}^{tree}`, "-p", parent, "-m", message);
+  git(fixture.remote, "update-ref", `refs/heads/${branch}`, head);
+  return head;
 }
 
 /** Point refs/pull/<n>/head on the bare origin at the given commit. */
@@ -91,16 +103,9 @@ function setPullHead(fixture: RepoFixture, prNumber: number, sha: string): void 
   );
 }
 
-/** Commit on a throwaway branch, push it to origin, and return its commit. The checkout returns to main. */
+/** Create the pull-request branch only on the bare origin and return its commit. */
 function pushPullBranch(fixture: RepoFixture, branch: string, message: string): string {
-  const { root } = fixture;
-  git(root, "checkout", "-b", branch, "main");
-  commitFile(root, `${branch.replaceAll("/", "-")}.txt`, message, message);
-  git(root, "push", "origin", branch);
-  const sha = git(root, "rev-parse", branch);
-  git(root, "checkout", "main");
-  git(root, "branch", "-D", branch);
-  return sha;
+  return pushRemoteOnlyCommit(fixture, branch, message, "refs/heads/main");
 }
 
 describe("GitRepositoryService.fetchPullRequestHeadAt", () => {
@@ -129,8 +134,7 @@ describe("GitRepositoryService.fetchPullRequestHeadAt", () => {
     commitFile(root, "local.txt", "divergent work", "local divergent work");
     const before = git(root, "rev-parse", "feature");
     git(root, "checkout", "main");
-    pushRemoteOnlyCommit(fixture, "feature", "remote divergent work");
-    setPullHead(fixture, 42, git(root, "rev-parse", "origin/feature"));
+    setPullHead(fixture, 42, pushRemoteOnlyCommit(fixture, "feature", "remote divergent work"));
 
     await expect(service.fetchPullRequestHeadAt(root, fixture.request(42, "feature"))).rejects.toThrow("diverged");
 
@@ -145,8 +149,7 @@ describe("GitRepositoryService.fetchPullRequestHeadAt", () => {
     commitFile(root, "feat.txt", "feat", "local pushed commit");
     git(root, "push", "-u", "origin", "feature");
     git(root, "checkout", "main");
-    pushRemoteOnlyCommit(fixture, "feature", "remote ahead commit");
-    const remoteHead = git(root, "rev-parse", "origin/feature");
+    const remoteHead = pushRemoteOnlyCommit(fixture, "feature", "remote ahead commit");
     setPullHead(fixture, 42, remoteHead);
 
     const commit = await service.fetchPullRequestHeadAt(root, fixture.request(42, "feature"));
@@ -186,13 +189,11 @@ describe("GitRepositoryService.fetchPullRequestHeadAt", () => {
   it("does not move a behind branch checked out in a linked worktree", async () => {
     const fixture = createRepo();
     const { root, service } = fixture;
-    git(root, "checkout", "-b", "feature");
-    commitFile(root, "feat.txt", "feat", "feature commit");
-    git(root, "push", "-u", "origin", "feature");
-    git(root, "checkout", "main");
-    pushRemoteOnlyCommit(fixture, "feature", "remote ahead commit");
+    git(root, "branch", "feature", "main");
     const before = git(root, "rev-parse", "feature");
-    setPullHead(fixture, 42, git(root, "rev-parse", "origin/feature"));
+    git(fixture.remote, "update-ref", "refs/heads/feature", before);
+    const remoteHead = pushRemoteOnlyCommit(fixture, "feature", "remote ahead commit");
+    setPullHead(fixture, 42, remoteHead);
     const worktreeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-fetch-wt-1730-"));
     tempDirs.push(worktreeDir);
     git(root, "worktree", "add", NodePath.join(worktreeDir, "wt"), "feature");

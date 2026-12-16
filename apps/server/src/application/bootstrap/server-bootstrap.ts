@@ -5,6 +5,12 @@
 
 import { setupContainer } from "../composition/container.js";
 import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
+import { makeServerServices } from "./server-services.js";
+import { createStartupInterval } from "./startup-interval.js";
+import { UtilityCompletionEffects } from "../../shared/completion/utility-completion-service.js";
+import { EnvironmentEffects } from "../../runtime/environment/env-service.js";
+import { WindowsProcessScopes } from "../../runtime/process/containment/windows-process-scope.js";
+import { ContainmentPollingEffects } from "../../runtime/process/containment/containment-polling.js";
 import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
 import { PullRequestWakeService } from "../../features/pull-requests/status/pull-request-wake-service.js";
 import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";
@@ -19,12 +25,12 @@ import { resolveServerBuildStage } from "../transport/application-rpc.js";
 import { appDisplayName } from "@mcode/contracts/build-stage";
 import { IpcPushServer, generateIpcPath } from "../transport/ipc-push-server.js";
 import { logger, getMcodeDir } from "@mcode/shared";
-import { makeBoundaryRunner } from "@mcode/shared/effect";
-import { Layer, ManagedRuntime } from "effect";
+import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
+import { Effect, Exit, ManagedRuntime, Scope } from "effect";
 import { shutdownProviderResources } from "./provider-shutdown.js";
-import { SettingsEffects, SettingsLive } from "../../features/settings/settings-service.js";
+import { SettingsEffects } from "../../features/settings/settings-service.js";
 import { diag } from "@mcode/shared/diagnostics";
-import { disposeServerDiagnostics, recordServerExitError, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
+import { disposeServerDiagnostics, installServerDiagnostics, recordServerExitError, ServerDiagnosticsEffects, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import * as NodeFS from "node:fs";
@@ -180,10 +186,10 @@ import { TurnRuntimeController } from "../../features/agents/orchestration/turn-
 import { TurnFileEvidenceLedger } from "../../features/agents/execution/turn-file-evidence-ledger.js";
 import { bindTurnFileEvidenceLedger } from "../../features/agents/execution/turn-persisted-publication.js";
 import { SettingsService } from "../../features/settings/settings-service.js";
-import { CodexLifecycle, makeCodexLifecycleLayer, warmCodexProviderVersion } from "@mcode/providers";
+import { CodexLifecycle, warmCodexProviderVersion } from "@mcode/providers";
 import { sharedProcessStartWorkerClient } from "../../runtime/process/process-start-worker-client.js";
 import { SkillWatcherService } from "../../features/agents/skills/catalog/skill-watcher-service.js";
-import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
+import { MemoryPressureEffects, MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
 import { WorkspaceRepo } from "../../features/projects/persistence/workspace-repo.js";
 import { CleanupWorker } from "../../features/thread-control/cleanup/cleanup-worker.js";
 import { ProviderAvailabilityService } from "../../features/providers/availability/provider-availability-service.js";
@@ -228,8 +234,41 @@ function createPlanService(writer: ApplicationDatabaseWriter, runtime: WorkerOwn
   return new PlanService(writer, runtime.progress, files, implement);
 }
 
+/** Keep remote access opt-in: MCODE_HOST overrides the loopback-only default. */
+function resolveListenAddress(env: NodeJS.ProcessEnv) {
+  return {
+    port: parseInt(env.MCODE_PORT ?? "19400", 10),
+    host: env.MCODE_HOST ?? "127.0.0.1",
+  };
+}
+
 /** Start the server runtime and install its shutdown handlers. */
 export async function startServer(): Promise<void> {
+const backpressureInterval = createStartupInterval();
+const providerStatusInterval = createStartupInterval();
+const diagnosticsScope = Scope.makeUnsafe();
+const earlyDiagnostics = installServerDiagnostics();
+let disposeRuntime: (() => Promise<void>) | undefined;
+async function closeDiagnostics(code: number): Promise<void> {
+  await disposeServerDiagnostics();
+  earlyDiagnostics.recordExit(code);
+  await runBoundary(Scope.close(diagnosticsScope, Exit.void));
+  // Startup can fail before the layer adopts the early listeners.
+  launchTelemetry.dispose();
+  await earlyDiagnostics.dispose();
+}
+let startupCleanup: Promise<void> | undefined;
+// runStartupOrExit rethrows when no startup id was given, so the outer catch can reach this a second time.
+function cleanupStartup(error: unknown, code: number): Promise<void> {
+  return startupCleanup ??= (async () => {
+    recordServerExitError(error);
+    backpressureInterval.stop();
+    providerStatusInterval.stop();
+    try { await disposeRuntime?.(); }
+    finally { await closeDiagnostics(code); }
+  })();
+}
+try {
 const startupStartedAt = performance.now();
 /** Records completed startup boundaries without environment values or credentials. */
 function recordStartupCheckpoint(stage: string): void {
@@ -247,7 +286,7 @@ recordStartupCheckpoint("bootstrap entered");
 // console window title.
 process.title = appDisplayName(resolveServerBuildStage()).replace(/^Mcode/, "Mcode Server");
 
-const PREFERRED_PORT = parseInt(process.env.MCODE_PORT ?? "19400", 10);
+const { port: PREFERRED_PORT, host: HOST } = resolveListenAddress(process.env);
 const MAX_PORT_ATTEMPTS = 10;
 /** Background sign-in re-check cadence; the bell also refreshes when opened. */
 const PROVIDER_STATUS_REFRESH_MS = 6 * 60 * 60 * 1000;
@@ -261,13 +300,6 @@ const LOCK_FILE_PATH = NodePath.join(getMcodeDir(), "server.lock");
  * without running shutdown(): the primary diagnostic for #290-class restarts.
  */
 const SHUTDOWN_MARKER_PATH = NodePath.join(getMcodeDir(), ".clean-shutdown");
-
-/**
- * Host address to bind the server to.
- * Defaults to 127.0.0.1 (loopback only) for security. Set MCODE_HOST to
- * "0.0.0.0" or "::" to expose the server on all network interfaces.
- */
-const HOST = process.env.MCODE_HOST ?? "127.0.0.1";
 
 /**
  * Resolve the auth token with precedence:
@@ -371,12 +403,12 @@ const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
-const effectRuntime = ManagedRuntime.make(Layer.mergeAll(SettingsLive, makeCodexLifecycleLayer()));
+const effectRuntime = ManagedRuntime.make(makeServerServices({ diagnosticsScope }));
+disposeRuntime = () => effectRuntime.dispose();
 const effectRunner = makeBoundaryRunner(effectRuntime);
-// Inside runStartupOrExit so a settings layer defect is recorded as a startup failure, like a container failure.
+// Acquire the composed layer inside runStartupOrExit so layer defects are recorded like container failures.
 const { container, codexLifecycle } = await runStartupOrExit(
   async () => {
-    const codexLifecycle = await effectRunner.run(CodexLifecycle);
     const container = await setupContainer(getMcodeDir(), {
       authToken: AUTH_TOKEN,
       singleInstance: SINGLE_INSTANCE,
@@ -386,14 +418,24 @@ const { container, codexLifecycle } = await runStartupOrExit(
       port: resolveTerminalDataPort(process.env),
     }, {
       effectRunner,
-      settingsService: await effectRunner.run(SettingsEffects),
-      codexLifecycle,
+      resolveEffectServices: () => effectRunner.run(Effect.all({
+        codexLifecycle: CodexLifecycle,
+        settingsService: SettingsEffects,
+        memoryPressureService: MemoryPressureEffects,
+        envService: EnvironmentEffects,
+        utilityCompletionService: UtilityCompletionEffects,
+        windowsProcessScopeFactory: WindowsProcessScopes,
+        containmentPolling: ContainmentPollingEffects,
+        diagnostics: ServerDiagnosticsEffects,
+      })),
     });
+    const codexLifecycle = await effectRunner.run(CodexLifecycle);
     return { container, codexLifecycle };
   },
-  startupFailureTarget(getMcodeDir()),
+  { ...startupFailureTarget(getMcodeDir()), onFailure: cleanupStartup },
 );
 // Before anything spawns, so Windows puts each child in the job when it creates it.
+const runtimeDiagnostics = container.resolve<typeof ServerDiagnosticsEffects.Service>(ServerDiagnosticsEffects.key);
 container.resolve<JobObject>("JobObject").containCurrentProcess();
 recordStartupCheckpoint("dependency container initialized");
 
@@ -905,7 +947,7 @@ launchTelemetry.trackLaunchTask("provider availability", providerAvailability.ve
     warmCodexVersionGate();
     void launchTelemetry.trackLaunchTask("provider usage warmup", providerUsageWarmup.warmEnabledProviders(true));
     void launchTelemetry.trackLaunchTask("provider status", providerStatus.refresh());
-    setInterval(() => void providerStatus.refresh(), PROVIDER_STATUS_REFRESH_MS).unref();
+    providerStatusInterval.start(() => void providerStatus.refresh(), PROVIDER_STATUS_REFRESH_MS);
     const modelProviders = startupModelProviderIds(providerAvailability.listAvailability());
     void launchTelemetry.trackLaunchTask("model cache", modelCacheService.refreshProviders(modelProviders)).catch((err: unknown) => {
       logger.warn("Model cache startup refresh failed", {
@@ -1191,7 +1233,7 @@ function listen(port: number): void {
       logger.error(`Failed to bind to port ${failedPort}`, {
         error: String(err),
       });
-      process.exit(1);
+      void cleanupStartup(err, 1).finally(() => process.exit(1));
     },
     onListening: (listeningPort) => {
       setServerDiagnosticsLifecycle("serving");
@@ -1460,6 +1502,7 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => providerCatalogService.close());
 
       // 2. Shutdown provider registry
+      providerStatusInterval.stop();
       await shutdownProviderResources({
         providers: providerRegistry,
         codexLifecycle,
@@ -1541,12 +1584,14 @@ async function shutdown(): Promise<void> {
   });
 
   // 9. Close all WebSocket clients and shut down the WS server
+  backpressureInterval.stop();
   closeWebSocketClients(wss.clients);
 
   // 10. Await WS and HTTP server close so pending handshakes can finish
   shutdownCoordinator.setPhase("close HTTP and WebSocket servers");
   launchTelemetry.endNow();
   await captureCleanupFailure(closeTransport);
+  await captureCleanupFailure(runtimeDiagnostics.closeTelemetry);
 
   // 11. Close database
   shutdownCoordinator.setPhase("close database");
@@ -1583,6 +1628,7 @@ async function shutdown(): Promise<void> {
   await disposeServerDiagnostics();
   shutdownCoordinator.setPhase("complete shutdown");
   logger.info("Shutdown complete");
+  await closeDiagnostics(0);
   process.exit(0);
 }
 
@@ -1625,9 +1671,10 @@ shutdownCoordinator = createShutdownCoordinator({
 
 /** Initiate server shutdown once, regardless of which trigger won the race. */
 function requestShutdown(trigger: ShutdownTrigger): void {
-  shutdownCoordinator.requestShutdown(trigger)?.catch((err) => {
+  shutdownCoordinator.requestShutdown(trigger)?.catch(async (err) => {
     recordServerExitError(err);
     logger.error("Shutdown error", { error: String(err) });
+    await closeDiagnostics(1);
     process.exit(1);
   });
 }
@@ -1640,4 +1687,8 @@ process.once("SIGTERM", () => {
 process.once("SIGINT", () => {
   requestShutdown({ trigger: "signal", signal: "SIGINT" });
 });
+} catch (error) {
+  await cleanupStartup(error, 1);
+  throw error;
+}
 }

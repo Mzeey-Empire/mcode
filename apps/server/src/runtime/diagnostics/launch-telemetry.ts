@@ -149,6 +149,16 @@ export function createLaunchTelemetry(launchId: string | undefined, runtime: Lau
     endNow() {
       if (phase === "closing") closeAt = 0;
     },
+    /** Releases observation timers, completing any response already waiting for its snapshot. */
+    dispose() {
+      if (delivery && launchId && phase === "closing") {
+        closeAt = 0;
+        onTick();
+      } else if (recording()) {
+        expire();
+      }
+      stop();
+    },
   };
 }
 
