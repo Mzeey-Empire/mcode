@@ -37,7 +37,7 @@ import { SettingsEffects } from "../../features/settings/settings-service.js";
 import { McodeSessionAuthorityEffects } from "../../features/mcode-mcp/mcode-session-authority.js";
 import { BrowserAutomationEffects } from "../../features/browser-automation/execution/broker.js";
 import { diag } from "@mcode/shared/diagnostics";
-import { disposeServerDiagnostics, installServerDiagnostics, recordServerExitError, ServerDiagnosticsEffects, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
+import { describeShutdownCause, disposeServerDiagnostics, installServerDiagnostics, recordServerExitError, ServerDiagnosticsEffects, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
 import { setDiagnosticsExitListenerStop } from "../../runtime/diagnostics/exit-record-writer.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
@@ -170,7 +170,7 @@ import {
   EXPLICIT_SHUTDOWN_DEADLINE_MS,
   type ShutdownCoordinator,
 } from "../../runtime/lifecycle/shutdown-coordinator.js";
-import { releaseServer } from "./server-release.js";
+import { releaseServer, ServerShutdownFailed } from "./server-release.js";
 import { SHUTDOWN_PERSISTENCE_START_MS } from "@mcode/shared/node/shutdown-deadlines";
 import { resolveWebAutomationFlag } from "../../runtime/startup/startup-policy.js";
 import { listenWithPortRetry } from "../../runtime/http/http-listener.js";
@@ -1646,7 +1646,13 @@ shutdownCoordinator = createShutdownCoordinator({
 function requestShutdown(trigger: ShutdownTrigger): void {
   shutdownCoordinator.requestShutdown(trigger)?.catch(async (err) => {
     recordServerExitError(err);
-    logger.error("Shutdown error", { error: String(err) });
+    logger.error("Shutdown error", {
+      error: String(err),
+      ...(err instanceof ServerShutdownFailed ? {
+        phase: err.phase,
+        cause: describeShutdownCause(err.cause),
+      } : {}),
+    });
     await closeDiagnostics(1);
     process.exit(1);
   });
