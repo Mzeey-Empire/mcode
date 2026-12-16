@@ -8,7 +8,7 @@ import { expect, it, vi } from "vitest";
 import { makeOpenCodeLifecycleLayer, OpenCodeLifecycle } from "../../../opencode-lifecycle.js";
 import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js";
 import type { OpenCodeHttpClient } from "../opencode-http-client.js";
-import { OpenCodeProvider } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
 import { OpenCodeServerPool } from "../opencode-server-pool.js";
 
 const IDLE = { type: "session.idle", properties: { sessionID: "ses_1" } };
@@ -61,7 +61,7 @@ async function fixture(replyPermission: OpenCodeHttpClient["replyPermission"] = 
     waitForHealth: async () => {}, terminateTree, findFreePort: async () => 4096, now: () => 0, env: () => ({}),
   });
   const acquire = vi.spyOn(pool, "acquire");
-  const provider = new OpenCodeProvider(host, { settings: { get: () => settings }, processScope: { create: () => null } });
+  const provider = createTestOpenCodeProvider(host, { settings: { get: () => settings }, processScope: { create: () => null } });
   provider.configureTestSeams({ pool, http });
   let turning: Promise<void> | undefined;
   return {

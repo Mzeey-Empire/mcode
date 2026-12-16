@@ -1,11 +1,12 @@
 import "reflect-metadata";
+import { runNativeCommand } from "../../../providers/composition/__tests__/native-command.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeStream from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IProviderRegistry, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { createCodexProvider } from "@mcode/providers";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../__tests__/agent-storage-fixture.js";
@@ -106,8 +107,8 @@ async function fixture(interactionMode: "plan" | "build" = "plan") {
   const records = new PlanQuestionAnswersRepo(db, writer);
   const child = new NativeProcess();
   const provider = createProvider(child);
-  registerAgentStorageTestProducer(db, () => Promise.resolve(provider.shutdown()));
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  registerAgentStorageTestProducer(db, () => runNativeCommand(provider.shutdown()));
+  const providers = { resolve: () => provider, resolveAll: () => [provider] };
   const service = new PlanTurnService(threads, providers, new PlanQuestionService(messages, records), plans,
     new AgentTurnCommandPort(new AgentRuntimeCommandPort()));
   const published: AgentEvent[] = [];
@@ -121,7 +122,7 @@ async function fixture(interactionMode: "plan" | "build" = "plan") {
     providerOptions: {},
     ...(interactionMode === "plan" ? { planTurn: { kind: "planning", planFilePath: null } } : {}) };
   const ask = async () => {
-    await provider.sendTurn(request);
+    await runNativeCommand(provider.sendTurn(request));
     await vi.waitFor(() => expect(child.requests.filter(request => request.method === "turn/start")).toHaveLength(1));
     child.stdout.write(JSON.stringify({ id: 90, method: "item/tool/requestUserInput",
     params: { threadId: "native-thread", turnId: "native-turn", itemId: "item", isBlocking: true,
@@ -252,7 +253,7 @@ async function settleAction(f: Awaited<ReturnType<typeof fixture>>, action: "exi
       f.child.emit("exit", 1, null);
       return vi.waitFor(() => expect(f.records.pendingNative(f.thread.id)).toEqual([]));
     case "restart": return f.service.recoverNativeQuestions();
-    case "stop": return f.provider.stopSession(`mcode-${f.thread.id}`);
+    case "stop": return runNativeCommand(f.provider.stopSession(`mcode-${f.thread.id}`));
     case "dismiss": return f.service.dismissQuestions(f.thread.id);
   }
 }

@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -8,7 +10,8 @@ import type { Database } from "bun:sqlite";
 import type { WebSocket } from "ws";
 import { container } from "tsyringe";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IAgentProvider, IProviderRegistry, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 
 import { setupContainer } from "../../../../application/composition/container.js";
@@ -767,10 +770,10 @@ describe("AgentService container composition", () => {
     expect((await service.stopSession(peer.id, { by: "user" })).status).toBe("cancelled");
   });
 
-  function registerFakeCodex(provider: IAgentProvider): void {
-    container.registerInstance<IProviderRegistry>("IProviderRegistry", {
+  function registerFakeCodex(provider: ScriptedProvider): void {
+    container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
       resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined,
-    });
+    }));
     vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
   }
 });
@@ -779,7 +782,7 @@ function fakeCodexProvider(
   sendTurn: (request: TurnRequest) => Promise<void>,
   stopSession: (sessionId: string) => Promise<void> = async () => undefined,
   fenceCanonicalTurnEvents: () => Promise<void> = async () => undefined,
-): IAgentProvider {
+): ScriptedProvider {
   return Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const,
     descriptor: { id: "codex" as const, capabilities: [] },

@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "../../../agents/orchestration/__tests__/native-provider-fixture.js";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest } from "@mcode/contracts/models/approval";
@@ -10,7 +11,7 @@ import { WorktreeRepo } from "../../../projects/persistence/worktree-repo.js";
 import { GitWorktreeService } from "../../../projects/git/git-worktree-service.js";
 import { GitRepositoryService } from "../../../projects/git/git-repository-service.js";
 import { ProjectWorktreeService } from "../../../projects/worktrees/project-worktree-service.js";
-import { ProviderRegistry } from "../../../providers/composition/provider-registry.js";
+import type { ScriptedProviderRegistry } from "../../../agents/orchestration/__tests__/scripted-provider.js";
 import { ModelCacheService } from "../../../providers/models/model-cache-service.js";
 import { SettingsService } from "../../../settings/settings-service.js";
 import { threads, workspaces } from "../../../../runtime/persistence/sqlite/schema.js";
@@ -46,6 +47,16 @@ function createFixture() {
   });
   const models = vi.mockObject(ModelCacheService.prototype);
   models.listModels.mockResolvedValue([{ id: "claude-exact", name: "Claude fixture" }]);
+  const providers = {
+    resolve: vi.fn<ScriptedProviderRegistry["resolve"]>(),
+    resolveAll: vi.fn(() => []),
+    shutdown: vi.fn(async () => {}),
+  };
+  providers.resolve.mockImplementation((id) => ({
+    id, descriptor: { id, capabilities: [] }, subagentReporting: null,
+    supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
+    sendTurn: vi.fn(), stopSession: vi.fn(), shutdown: vi.fn(), listModels: vi.fn(), on: vi.fn(),
+  }));
   const service = new ThreadControlService(
     approvalService,
     new WorkspaceRepo(runtime.reader, runtime.writer),
@@ -56,7 +67,7 @@ function createFixture() {
     vi.mockObject(ProjectWorktreeService.prototype),
     agent,
     vi.mockObject(SettingsService.prototype),
-    vi.mockObject(ProviderRegistry.prototype),
+    nativeProviderFixture(providers),
     models,
     new ThreadControlApprovalRepo(runtime.reader, runtime.writer),
     new ThreadControlAuditRepo(runtime.writer),

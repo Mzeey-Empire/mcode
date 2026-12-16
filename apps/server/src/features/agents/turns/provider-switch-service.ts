@@ -2,10 +2,11 @@ import { inject, injectable } from "tsyringe";
 import { Effect, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
-import { type IAgentProvider, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { type Thread } from "@mcode/contracts/models/thread";
-import { ProviderTurnError, SESSION_RESUME_UNAVAILABLE_CODE } from "@mcode/providers";
+import { ProviderTurnError, SESSION_RESUME_UNAVAILABLE_CODE, type NativeAgentProvider } from "@mcode/providers";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { logger, newHandoffUlid } from "@mcode/shared";
 import { broadcast } from "../../../application/transport/push.js";
 import { HandoffStorage } from "../../handoff/persistence/handoff-storage.js";
@@ -32,6 +33,8 @@ import { ToolCallRecordRepo } from "../tools/persistence/tool-call-record-repo.j
 import { reconcileSwitchOptions, type DroppedOption } from "./provider-switch-options.js";
 import type { RuntimeReleaseCause, SendMessageCommand } from "./turn-admission-dispatch-coordinator.js";
 import { turnConversationWriteOperations } from "./turn-conversation-write-operations.js";
+
+type SwitchProvider = NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }>;
 
 /** Settings a switching send writes to the thread once the target accepts the turn. */
 export type ProviderSwitchSettings = Parameters<ThreadRepo["updateSettings"]>[1] & { readonly model: string };
@@ -95,7 +98,7 @@ export class ProviderSwitchService {
     @inject(MessageRepo) private readonly messages: MessageRepo,
     @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
     @inject(HandoffStorage) private readonly storage: HandoffStorage,
-    @inject("IProviderRegistry") private readonly providers: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly providers: typeof NativeProviderRegistry.Service,
     @inject(TurnRecoveryService) private readonly recovery: Pick<TurnRecoveryService, "retryErroredTurn">,
     @inject(ApplicationDatabaseWriter) private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
     @inject(CanonicalAcceptedProgress, { isOptional: true }) private readonly progress?: CanonicalAcceptedProgress,
@@ -142,7 +145,7 @@ export class ProviderSwitchService {
     const target = this.providers.resolve(ticket.toProvider);
     const row = this.sessions.find(thread.id, ticket.toProvider);
     const resume = this.resumeCandidate(ticket, thread.id, target);
-    const reconciled = await reconcileCommand(ticket.command, ticket.toProvider, target);
+    const reconciled = await this.runner.run(reconcileCommand(ticket.command, ticket.toProvider, target));
     const rows = loadHandoffMessages({ messageRepo: this.messages, toolCallRecordRepo: this.toolCalls, threadId: thread.id });
     const outcome = this.tryPlan(ticket, thread, rows, throughSequence, resume?.lastSeenSequence ?? null);
     const plan = settledPlan({ ticket, outcome, resume, staleSessionId: row?.sessionId ?? null, dropped: reconciled.dropped, throughSequence });
@@ -151,7 +154,7 @@ export class ProviderSwitchService {
     ticket.command = { ...reconciled.command, ...(plan.resumeSessionId ? { resumeRequired: true } : { forceFreshSession: true }) };
   }
 
-  private resumeCandidate(ticket: ProviderSwitchTicket, threadId: string, target: IAgentProvider): ResolvedProviderSession | null {
+  private resumeCandidate(ticket: ProviderSwitchTicket, threadId: string, target: SwitchProvider): ResolvedProviderSession | null {
     if (ticket.command.forceFreshSession === true || !supportsSessionResume(target)) return null;
     return this.sessions.resolve(threadId, ticket.toProvider);
   }
@@ -398,7 +401,7 @@ function settledPlan(input: {
   };
 }
 
-function supportsSessionResume(provider: IAgentProvider): boolean {
+function supportsSessionResume(provider: SwitchProvider): boolean {
   return provider.descriptor.capabilities.some((capability) => (
     capability.name === "session-resume" && capability.support === "supported"
   ));
@@ -414,41 +417,45 @@ function attachmentKinds(command: SendMessageCommand): { kind: "image" | "file" 
   return [...supplied, ...staged];
 }
 
-async function reconcileCommand(command: SendMessageCommand, toProvider: ProviderId, target: IAgentProvider) {
-  const targetModel = await findModel(target, command.model);
-  const { options, dropped } = reconcileSwitchOptions({
-    options: {
-      reasoningLevel: command.reasoningLevel,
-      thinking: command.thinking,
-      fastMode: command.fastMode,
-      devinMode: command.devinMode,
-    },
-    toProvider,
-    targetModel,
+function reconcileCommand(command: SendMessageCommand, toProvider: ProviderId, target: SwitchProvider) {
+  return Effect.gen(function* () {
+    const targetModel = yield* findModel(target, command.model);
+    const { options, dropped } = reconcileSwitchOptions({
+      options: {
+        reasoningLevel: command.reasoningLevel,
+        thinking: command.thinking,
+        fastMode: command.fastMode,
+        devinMode: command.devinMode,
+      },
+      toProvider,
+      targetModel,
+    });
+    return {
+      dropped,
+      command: {
+        ...command,
+        reasoningLevel: options.reasoningLevel,
+        thinking: options.thinking,
+        fastMode: options.fastMode,
+        devinMode: options.devinMode,
+      } satisfies SendMessageCommand,
+    };
   });
-  return {
-    dropped,
-    command: {
-      ...command,
-      reasoningLevel: options.reasoningLevel,
-      thinking: options.thinking,
-      fastMode: options.fastMode,
-      devinMode: options.devinMode,
-    } satisfies SendMessageCommand,
-  };
 }
 
-async function findModel(provider: IAgentProvider, modelId: string | undefined): Promise<ProviderModelInfo | null> {
-  if (!modelId) return null;
-  try {
-    return (await provider.listModels()).find((model) => model.id === modelId) ?? null;
-  } catch (error) {
-    // The catalog only refines which reasoning levels are offered; an unreachable one must not block the send.
-    logger.warn("Model catalog unavailable while reconciling a provider switch", {
-      provider: provider.id, error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
+function findModel(provider: SwitchProvider, modelId: string | undefined): Effect.Effect<ProviderModelInfo | null> {
+  if (!modelId) return Effect.succeed(null);
+  return provider.listModels().pipe(
+    Effect.map((models) => models.find((model) => model.id === modelId) ?? null),
+    Effect.catch((failure) => {
+      const error = failure.cause;
+      // The catalog only refines which reasoning levels are offered; an unreachable one must not block the send.
+      logger.warn("Model catalog unavailable while reconciling a provider switch", {
+        provider: provider.id, error: error instanceof Error ? error.message : String(error),
+      });
+      return Effect.succeed(null);
+    }),
+  );
 }
 
 function emptyHandoff(ticket: ProviderSwitchTicket, threadId: string, throughSequence: number): SwitchHandoffPlan {

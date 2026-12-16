@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "../private/claude/__tests__/helpers/native-completion.js";
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
@@ -103,7 +104,7 @@ it("lifecycle close retires an active fake process, drains its receipt and settl
     message: "hello", model: "claude-sonnet-4-6", permissionMode: "supervised", interactionMode: "build", providerOptions: {},
   } satisfies Parameters<ClaudeProvider["sendTurn"]>[0];
   try {
-    await within(provider.sendTurn(turn), "turn admission");
+    await within(runClaudeCommand(provider.sendTurn(turn)), "turn admission");
     await within(Promise.all([reading.promise, saving.promise]), "active reader and accepted receipt");
     expect(runtimeEvents(delivered).filter((event) => event.type === AgentEventType.TextDelta)).toEqual([]);
     expect(runtimeEvents(batches).filter((event) => event.type === AgentEventType.Ended)).toEqual([]);
@@ -126,7 +127,7 @@ it("lifecycle close retires an active fake process, drains its receipt and settl
     child.emit("exit", null, "SIGTERM");
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(batches).toHaveLength(count);
-    await expect(provider.sendTurn({ ...turn, turnId: "late-turn" })).rejects.toThrow("shutting down");
+    await expect(runClaudeCommand(provider.sendTurn({ ...turn, turnId: "late-turn" }))).rejects.toThrow("shutting down");
     expect(query).toHaveBeenCalledTimes(1);
   } finally {
     held.resolve();

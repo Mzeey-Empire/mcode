@@ -1,6 +1,7 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { describe, expect, it, vi } from "vitest";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "./scripted-provider.js";
 import { logger } from "@mcode/shared";
 import { SubagentRosterService } from "../../collaboration/subagent-roster-service.js";
 
@@ -33,7 +34,7 @@ function makeTarget(overrides: Partial<StopTarget> = {}): StopTarget {
 
 function makeHarness(options: {
   target?: StopTarget | null;
-  provider?: Partial<IAgentProvider> & {
+  provider?: Partial<ScriptedProvider> & {
     descriptor?: { capabilities: Array<{ name: string; support: "supported" | "unsupported" }> };
     interruptChildTurn?: ReturnType<typeof vi.fn>;
     stopSession?: ReturnType<typeof vi.fn>;
@@ -41,7 +42,7 @@ function makeHarness(options: {
 } = {}): {
   service: ServiceHarness;
   target: StopTarget | null;
-  provider: IAgentProvider & {
+  provider: ScriptedProvider & {
     interruptChildTurn: ReturnType<typeof vi.fn>;
     stopSession: ReturnType<typeof vi.fn>;
   };
@@ -56,7 +57,7 @@ function makeHarness(options: {
     interruptChildTurn: vi.fn().mockResolvedValue(undefined),
     stopSession: vi.fn(),
     ...options.provider,
-  } as unknown as IAgentProvider & {
+  } as unknown as ScriptedProvider & {
     interruptChildTurn: ReturnType<typeof vi.fn>;
     stopSession: ReturnType<typeof vi.fn>;
   };
@@ -66,7 +67,8 @@ function makeHarness(options: {
     loadSubagentStopTarget: vi.fn(() => target),
     finishSubagentTurn,
   };
-  service.providers = { resolve: vi.fn(() => provider) };
+  const native = nativeProviderFixture({ resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} });
+  service.providers = { resolve: vi.fn(native.resolve) };
   service.activeStops = new Map();
   return { service, target, provider, finishSubagentTurn };
 }

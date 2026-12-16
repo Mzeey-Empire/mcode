@@ -211,18 +211,18 @@ export function registerAgentServices(container: DependencyContainer, resources:
     useFactory: (c) => c.resolve(PlanQuestionService),
   });
   container.register(PlanTurnService, {
-    useFactory: instanceCachingFactory((c) => new PlanTurnService(c.resolve(ThreadRepo), c.resolve("IProviderRegistry"), c.resolve(PlanQuestionService), c.resolve(PlanRepo), c.resolve(AGENT_TURN_COMMAND_PORT), features, c.resolve("EffectRunner"))),
+    useFactory: instanceCachingFactory((c) => new PlanTurnService(c.resolve(ThreadRepo), c.resolve("@mcode/server/NativeProviderRegistry"), c.resolve(PlanQuestionService), c.resolve(PlanRepo), c.resolve(AGENT_TURN_COMMAND_PORT), features, c.resolve("EffectRunner"))),
   });
   container.register(GoalLifecycleService, {
     useFactory: instanceCachingFactory((c) => new GoalLifecycleService(
-      c.resolve(ThreadRepo), c.resolve("IProviderRegistry"), c.resolve(ApplicationDatabaseWriter),
+      c.resolve(ThreadRepo), c.resolve("@mcode/server/NativeProviderRegistry"), c.resolve(ApplicationDatabaseWriter),
       c.resolve(AgentRuntimeCommandPort), c.resolve(CanonicalAgentBoundary), features,
       c.resolve("EffectRunner"), c.resolve(PersistenceScope),
     )),
   });
   container.register(SubagentRosterService, {
     useFactory: instanceCachingFactory((c) => new SubagentRosterService(
-      c.resolve(SUBAGENT_LIFECYCLE_DURABILITY), c.resolve("IProviderRegistry"), c.resolve(NarrativeStore), c.resolve("Database"),
+      c.resolve(SUBAGENT_LIFECYCLE_DURABILITY), c.resolve("@mcode/server/NativeProviderRegistry"), c.resolve(NarrativeStore), c.resolve("Database"),
       undefined, features, c.resolve("EffectRunner"), c.resolve(PersistenceScope),
     )),
   });
@@ -280,7 +280,7 @@ export function registerAgentServices(container: DependencyContainer, resources:
       new TurnRevertStore(c.resolve("Database")),
       c.resolve(GitWorktreeService),
       c.resolve(AttachmentService),
-      c.resolve("IProviderRegistry"),
+      c.resolve("@mcode/server/NativeProviderRegistry"),
       c.resolve(ProviderAvailabilityService),
       c.resolve(PARENT_TURN_DURABILITY),
       c.resolve(SettingsService),
@@ -344,6 +344,6 @@ export function registerAgentServices(container: DependencyContainer, resources:
   );
   container.register(
     ApprovalService,
-    { useFactory: instanceCachingFactory((c) => new ApprovalService(c.resolve("IProviderRegistry"), features, c.resolve("EffectRunner"))) },
+    { useFactory: instanceCachingFactory((c) => new ApprovalService(c.resolve("@mcode/server/NativeProviderRegistry"), features, c.resolve("EffectRunner"))) },
   );
 }

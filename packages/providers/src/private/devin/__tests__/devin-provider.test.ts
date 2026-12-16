@@ -13,7 +13,7 @@ import type { ProviderHostPorts } from "../../../host-ports.js";
 import { AcpSessionRuntime, SessionRecoveryFailedError } from "../../protocols/acp/acp-session-runtime.js";
 import type { AcpPermissionOutcome, AcpPermissionRequest } from "../../protocols/acp/acp-session-types.js";
 import { ProviderTurnError } from "../../../provider-turn-error.js";
-import { DevinProvider } from "../devin-provider.js";
+import { createTestDevinProvider } from "./test-provider.js";
 
 vi.mock("which", () => ({ default: vi.fn() }));
 const whichMock = vi.mocked(which as unknown as (cmd: string) => Promise<string | null>);
@@ -171,7 +171,7 @@ async function textChunk(
 }
 
 describe("DevinProvider", () => {
-  let provider: DevinProvider | undefined;
+  let provider: ReturnType<typeof createTestDevinProvider> | undefined;
   const starts: MockInstance[] = [];
 
   beforeEach(() => {
@@ -189,8 +189,8 @@ describe("DevinProvider", () => {
     host: ProviderHostPorts,
     cancelSettleTimeoutMs?: number,
     stopDrainReuseTimeoutMs?: number,
-  ): DevinProvider {
-    provider = new DevinProvider(host, {
+  ): ReturnType<typeof createTestDevinProvider> {
+    provider = createTestDevinProvider(host, {
       settings: { get: () => getDefaultSettings() },
     }, 60_000, cancelSettleTimeoutMs, stopDrainReuseTimeoutMs);
     return provider;

@@ -1,7 +1,7 @@
 /**
  * Integration test: verifies ModelCacheRepo and ModelCacheService resolve
  * cleanly through the DI container when the standard registration order
- * (Database -> ModelCacheRepo -> IProviderRegistry -> ModelCacheService) is
+ * (Database -> ModelCacheRepo -> NativeProviderRegistry -> ModelCacheService) is
  * applied. Guards against refactors that would break the wiring done in
  * setupContainer().
  */
@@ -13,6 +13,7 @@ import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../../projec
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ModelCacheRepo } from "../persistence/model-cache-repo.js";
 import { ModelCacheService } from "../model-cache-service.js";
+import { NativeProviderRegistry } from "../../composition/provider-resources.js";
 import type { Database } from "bun:sqlite";
 
 describe("ModelCacheService DI integration", () => {
@@ -32,7 +33,7 @@ describe("ModelCacheService DI integration", () => {
 
     container.register("Database", { useValue: db });
     container.registerSingleton(ModelCacheRepo);
-    container.register("IProviderRegistry", {
+    container.register(NativeProviderRegistry.key, {
       useValue: {
         resolve: () => ({}) as never,
         resolveAll: () => [],

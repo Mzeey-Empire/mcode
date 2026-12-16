@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { testModelCatalog } from "../../__tests__/provider-model-fixture.js";
 import { ProjectActionService } from "../../../projects/environment/project-action-service.js";
 import * as NodeFS from "node:fs";
@@ -11,7 +13,8 @@ import { Database } from "bun:sqlite";
 import { container } from "tsyringe";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
-import { type IAgentProvider, type IProviderRegistry, type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { type ScriptedProvider, type ScriptedProviderRegistry } from "./scripted-provider.js";
 import { type PlanImplement, type PlanVersion } from "@mcode/contracts/models/plan";
 import { logger } from "@mcode/shared";
 import { PlanTurnService } from "../../planning/plan-turn-service.js";
@@ -86,7 +89,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   let files: PlanFileWriter;
   let runtime: PlanImplementRuntime;
   let observer: PlanImplementStartupObserver;
-  let provider: IAgentProvider;
+  let provider: ScriptedProvider;
   let workspaceId: string;
   let threadId: string;
   let ready: PlanVersion;
@@ -130,8 +133,8 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
       setCanonicalTurnDeliveryFailureHandler: () => undefined,
       fenceCanonicalTurnEvents: async () => undefined, retireCanonicalTurnEvents: async () => undefined,
     });
-    const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined };
-    container.registerInstance("IProviderRegistry", providers);
+    const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined };
+    container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture(providers));
     vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
     agent = container.resolve(AgentService);
     container.registerInstance(CiWatcherService, new CiWatcherService(container.resolve(GithubService), () => {}));
@@ -144,7 +147,7 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
     container.resolve(PlanTurnService).bindPlanProjection(workers.progress, files);
     if (workers.progress) container.resolve(PlanQuestionService).bindAcceptedProgress(workers.progress);
     workers.bindPlanPhaseChanged(id => container.resolve(ThreadRepo).publishPlanPhase(id));
-    runtime = { threads: container.resolve(ThreadRepo), providers,
+    runtime = { threads: container.resolve(ThreadRepo), providers: nativeProviderFixture(providers),
       startups: container.resolve(ThreadStartupService), messages: container.resolve(MessageRepo),
       threadService: container.resolve(ThreadService),
       reservations: container.resolve(ThreadControlMutationReservationService),

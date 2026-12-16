@@ -5,7 +5,7 @@ import { ManagedRuntime } from "effect";
 import { expect, it } from "vitest";
 import { makeOpenCodeLifecycleLayer, OpenCodeLifecycle } from "../../../opencode-lifecycle.js";
 import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js";
-import { OpenCodeProvider } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
 import { OpenCodeServerPool } from "../opencode-server-pool.js";
 
 it("runtime disposal shuts down the OpenCode provider's owned server", async () => {
@@ -25,7 +25,7 @@ it("runtime disposal shuts down the OpenCode provider's owned server", async () 
     now: () => 1_000,
     env: () => ({}),
   });
-  const provider = new OpenCodeProvider(host, {
+  const provider = createTestOpenCodeProvider(host, {
     settings: { get: getDefaultSettings },
     processScope: { create: () => null },
   });

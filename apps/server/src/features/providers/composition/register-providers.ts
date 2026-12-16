@@ -5,8 +5,7 @@ import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort, Copilot
 import { Effect } from "effect";
 import { SessionOccupancyEffects, SessionOccupancyLive, SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 
-import { ProviderRegistry } from "./provider-registry.js";
-import { ProviderResources } from "./provider-resources.js";
+import { NativeProviderRegistry, ProviderResources } from "./provider-resources.js";
 import { createProviderHostPorts, PROVIDER_TURN_PORT, type HostTurnSink } from "./provider-host-ports.js";
 import { BrowserAutomationSessionLease } from "../../browser-automation/index.js";
 import { McodeMcpServer, McodeProviderPort, McodeSessionAuthority } from "../../mcode-mcp/index.js";
@@ -25,6 +24,8 @@ import {
 export async function registerProviderAdapters(container: DependencyContainer, effectRunner: BoundaryRunner<never>, services: { sessionOccupancy?: SessionOccupancyRegistry; providerResources?: typeof ProviderResources.Service } = {}, codexLifecycle?: CodexLifecyclePort, claudeLifecycle?: ClaudeLifecyclePort, acpLifecycle?: AcpLifecyclePort, copilotLifecycle?: CopilotLifecyclePort, opencodeLifecycle?: OpenCodeLifecyclePort): Promise<void> {
   const resources = services.providerResources ?? ProviderResources.make();
   container.registerInstance(ProviderResources.key, resources);
+  // #2847 replaces these container aliases with the server layer's services.
+  container.registerInstance(NativeProviderRegistry.key, resources.nativeRegistry);
   const occupancy = services.sessionOccupancy
     ?? await effectRunner.run(Effect.provide(SessionOccupancyEffects, SessionOccupancyLive));
   container.registerInstance(SessionOccupancyRegistry, occupancy);
@@ -37,12 +38,6 @@ export async function registerProviderAdapters(container: DependencyContainer, e
     PROVIDER_EVENT_INGRESS_DIAGNOSTIC_SINK,
     { useValue: logProviderEventIngressDiagnostic },
   );
-  container.register(ProviderRegistry, {
-    useFactory: (c) => resources.registry(c.resolveAll("IAgentProvider")),
-  });
-  container.register("IProviderRegistry", {
-    useFactory: (c) => c.resolve(ProviderRegistry),
-  });
   container.register("ProviderHostPorts", {
     useFactory: (c) => createProviderHostPorts({
       effect: { runner: effectRunner, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle, opencodeLifecycle },

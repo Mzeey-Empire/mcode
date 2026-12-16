@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import { runBoundary } from "@mcode/shared/effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases, registerAgentStorageTestProducer } from "../../__tests__/agent-storage-fixture.js";
 import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
@@ -99,8 +100,7 @@ it("compensates a reserved Implement when its snapshot write fails and replays t
     threads: f.threads, reservations, grants, messages: new MessageRepo(f.db, f.writer),
     commands: new AgentTurnCommandPort(new AgentRuntimeCommandPort()),
     startups: { get: () => null },
-    providers: { resolve: () => { throw new Error("Snapshot must precede provider preparation"); },
-      resolveAll: () => [], shutdown: async () => {} },
+    providers: { resolve: () => { throw new Error("Snapshot must precede provider preparation"); } },
     threadService: { delete: async () => { throw new Error("Source thread must remain"); } },
     git: { resolveHeadCommit: async () => { throw new Error("Source thread needs no worktree"); } },
   };
@@ -121,6 +121,35 @@ it("compensates a reserved Implement when its snapshot write fails and replays t
   await expect(service.implement(f.input)).rejects.toMatchObject({ code: "implement_failed", latestVersion: f.ready });
   expect(reservationsAtWrite).toEqual(priorWrites);
   expect(f.threads.findById(f.thread.id)?.deleted_at).toBeNull();
+});
+
+it.each(["failure", "interruption"] as const)("compensates native plan preparation on %s without holding the source", async outcome => {
+  const f = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const cause = Object.assign(new Error("Native preparation refused"), { code: "EACCES" });
+  const prepare = Effect.sync(() => entered.resolve()).pipe(Effect.andThen(outcome === "failure"
+    ? Effect.fail(new ProviderOperationFailed({ provider: "codex", operation: "prepareImplement", cause }))
+    : Effect.never));
+  const reservations = new ThreadControlMutationReservationService();
+  const grants = new ScopedPreGrantService(hostRuntime);
+  const runtime: PlanImplementRuntime = {
+    threads: f.threads, reservations, grants, messages: new MessageRepo(f.db, f.writer),
+    commands: new AgentTurnCommandPort(new AgentRuntimeCommandPort()), startups: { get: () => null },
+    providers: { resolve: () => ({ prepareImplement: () => prepare }) },
+    threadService: { delete: async () => { throw new Error("Source thread must remain"); } },
+    git: { resolveHeadCommit: async () => { throw new Error("Source thread needs no worktree"); } },
+  };
+  const service = new PlanService(f.writer, undefined, f.files, runtime, f.lifetime.resources, f.lifetime.runner);
+  const response = expect(service.implement(f.input)).rejects.toMatchObject({ code: "implement_failed", latestVersion: f.ready });
+  await entered.promise;
+  if (outcome === "interruption") await f.lifetime.close();
+  await response;
+  expect(reservations.get(f.thread.id)).toBeUndefined();
+  expect(f.plans.getById(f.ready.id)?.status).toBe("ready");
+  expect(f.threads.findById(f.thread.id)?.deleted_at).toBeNull();
+  const failed = await f.writer.execute(planImplementWriteOperations.read, f.input.requestId);
+  expect(failed).toMatchObject({ status: "failed" });
+  if (outcome === "failure") expect(failed).toMatchObject({ failureCode: "EACCES" });
 });
 
 it.each(["version", "comment"] as const)("commits an accepted %s before publishing through server disposal", async kind => {

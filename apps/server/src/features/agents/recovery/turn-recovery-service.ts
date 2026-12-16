@@ -30,7 +30,7 @@ import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/dat
 import { chooseResumePath, continuationPrompt, NativeResumeWatch, type RestartContext, type ResumePathInput } from "./turn-resume.js";
 import type { SendMessageCommand } from "../orchestration/agent-service.js";
 import type { AgentTurnEnding } from "@mcode/contracts/compat/agent-model";
-import type { IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import type { Message } from "@mcode/contracts/models/message";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { TurnResumeParams, TurnResumeResult, TurnRetryParams, TurnRetryResult } from "@mcode/contracts/models/turn-recovery";
@@ -91,7 +91,7 @@ export class TurnRecoveryService {
     private readonly parentAssistantTextCheckpoints: ParentAssistantTextCheckpointService,
     @inject(ThreadStartupRepo) private readonly startupRepo: ThreadStartupRepo,
     @inject(MessageRepo) private readonly messages: MessageRepo,
-    @inject("IProviderRegistry") private readonly providers: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
     @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
     @inject(HandoffStorage) private readonly handoffStorage: HandoffStorage,
     @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),

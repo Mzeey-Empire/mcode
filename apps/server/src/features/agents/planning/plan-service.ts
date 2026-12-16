@@ -3,7 +3,8 @@ import { Cause, Effect, Exit } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { PlanImplementSchema, PlanImplementErrorSchema, type PlanSaveError, type PlanSaveVersion, type PlanVersion, type PlanImplement, type PendingPlanImplement, type PlanImplementError, type PlanImplementReceipt, type PlanCommentError, type PlanComment, type NativePlanFileOutcome } from "@mcode/contracts/models/plan";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
-import { type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import type { ThreadService } from "../../thread-control/lifecycle/thread-service.js";
 import type { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
@@ -42,7 +43,7 @@ function planOperation<A>(run: () => Promise<A>): Effect.Effect<A, PlanOperation
 /** Existing runtime owners used to reserve and dispatch Implement. */
 export interface PlanImplementRuntime {
   threads: Pick<ThreadRepo, "findById" | "publishPlanPhase">;
-  providers: IProviderRegistry;
+  providers: { resolve(id: ProviderId): Pick<ReturnType<typeof NativeProviderRegistry.Service.resolve>, "prepareImplement"> };
   reservations: ThreadControlMutationReservationService;
   commands: Pick<AgentTurnCommandPort, "sendMessage" | "createAndSend">;
   startups: Pick<ThreadStartupService, "get">;
@@ -152,8 +153,11 @@ export class PlanService {
       if (!prepared.ok) return yield* Effect.fail(new PlanServiceError(prepared));
       yield* planOperation(() => this.files.writeSnapshot(input.threadId, prepared.contentMd));
       const provider = runtime.providers.resolve(ProviderIdSchema.parse(thread.provider));
-      const outcome = yield* planOperation<NativePlanFileOutcome>(async () => await provider.prepareImplement?.({ threadId: input.threadId, markdown: prepared.contentMd,
-        nativePlanFile: prepared.nativePlanFile }) ?? { outcome: "skipped", reason: "no-file" });
+      const preparation: Effect.Effect<NativePlanFileOutcome, { readonly cause: unknown }> | undefined = provider.prepareImplement?.({ threadId: input.threadId, markdown: prepared.contentMd,
+        nativePlanFile: prepared.nativePlanFile });
+      // Provider I/O may stall; keep only the accepted writes and compensation protected during disposal.
+      const outcome = yield* (preparation?.pipe(Effect.interruptible, Effect.mapError(failure => new PlanOperationFailure(failure.cause)))
+        ?? Effect.succeed<NativePlanFileOutcome>({ outcome: "skipped", reason: "no-file" }));
       yield* this.write(implementWrites.nativeFile, { requestId: input.requestId, outcome });
       if (input.target !== "thread") return yield* this.admitNewThread(prepared.request, thread, runtime);
       yield* this.admitSourceThread(prepared.request, thread, token, runtime);

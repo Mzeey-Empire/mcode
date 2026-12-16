@@ -9,16 +9,18 @@
  */
 
 import { inject, injectable } from "tsyringe";
+import { Effect, Result } from "effect";
 import { logger } from "@mcode/shared";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
-import type { ProviderId, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { broadcast } from "../../../application/transport/push.js";
 import { ModelCacheRepo } from "./persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../status/model-sightings-repo.js";
 import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { runProviderWrite } from "../composition/provider-write.js";
+import { NativeProviderRegistry } from "../composition/provider-resources.js";
 
 /** How long a cached entry is considered "fresh" (no background refresh). */
 const CACHE_FRESH_MS = 60 * 60 * 1000; // 1 hour
@@ -71,7 +73,7 @@ export class ModelCacheService {
 
   constructor(
     @inject(ModelCacheRepo) private repo: ModelCacheRepo,
-    @inject("IProviderRegistry") private registry: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private registry: Pick<typeof NativeProviderRegistry.Service, "resolve">,
     @inject(ModelSightingsRepo) private readonly sightings: ModelSightingsRepo,
     @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
     @inject(PersistenceScope, { isOptional: true }) private readonly persistence?: PersistenceScope,
@@ -203,7 +205,10 @@ export class ModelCacheService {
   private async doRefresh(providerId: string): Promise<ProviderModelInfo[]> {
     const genAtStart = this.generation.get(providerId) ?? 0;
     const provider = this.registry.resolve(providerId as never);
-    const models = await provider.listModels();
+    const command: Effect.Effect<ProviderModelInfo[], Effect.Error<ReturnType<typeof provider.listModels>>> = provider.listModels();
+    const result = await this.effectRunner.run(Effect.result(command));
+    // Keep the existing Promise boundary's rejection while retaining native failures until this point.
+    const models = Result.getOrThrowWith(result, (failure) => failure.cause);
 
     if ((this.generation.get(providerId) ?? 0) !== genAtStart) {
       return models;

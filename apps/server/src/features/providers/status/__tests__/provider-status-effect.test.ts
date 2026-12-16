@@ -11,6 +11,7 @@ import { createProviderBackgroundTasks } from "../../composition/provider-backgr
 import { ProviderUsageWarmupService } from "../../availability/provider-usage-warmup-service.js";
 import { ProviderRateLimitStore } from "../provider-rate-limit-store.js";
 import { ProviderStatusService } from "../provider-status-service.js";
+import { ProviderOperationFailed } from "@mcode/providers";
 
 const { broadcast } = vi.hoisted(() => ({ broadcast: vi.fn() }));
 vi.mock("../../../../application/transport/push.js", () => ({ broadcast }));
@@ -42,7 +43,9 @@ function fixture(resources: typeof ProviderResources.Service, runner: BoundaryRu
       return () => { changes.delete(listener); };
     },
   };
-  const service = new ProviderStatusService(settingsSource, { resolveAll: () => [{ id: "codex", describeStatus }] },
+  const service = new ProviderStatusService(settingsSource, { resolveAll: () => [{ id: "codex", describeStatus: () => Effect.tryPromise({
+    try: describeStatus, catch: (cause) => new ProviderOperationFailed({ cause, provider: "codex", operation: "describeStatus" }),
+  }) }] },
     new ProviderRateLimitStore(Date.now, resources, runner), {
       listOpen: () => [], acknowledge: async () => {},
       onChange: (listener) => { sightings.add(listener); return () => { sightings.delete(listener); }; },
@@ -54,6 +57,26 @@ function fixture(resources: typeof ProviderResources.Service, runner: BoundaryRu
 }
 
 describe("provider status and background lifetime", () => {
+  it("releases an acquired usage resource when its provider lifetime interrupts the command", async () => {
+    await withProviders((resources, runner, scope) => Effect.gen(function* () {
+      let acquired = 0;
+      let released = 0;
+      const settings = SettingsSchema().parse({});
+      settings.provider.enabled.codex = true;
+      const usage = new ProviderUsageWarmupService({ get: () => settings }, { resolveAll: () => [{
+        id: "codex", getUsage: () => Effect.scoped(Effect.gen(function* () {
+          yield* Effect.acquireRelease(Effect.sync(() => { acquired++; }), () => Effect.sync(() => { released++; }));
+          return yield* Effect.never;
+        })),
+      }] }, resources, runner);
+      const pending = usage.warmEnabledProviders().then(() => "completed", () => "interrupted");
+      yield* TestClock.adjust(0);
+      expect([acquired, released]).toEqual([1, 0]);
+      yield* Scope.close(scope, Exit.void);
+      expect(yield* Effect.promise(() => pending)).toBe("interrupted");
+      expect([acquired, released]).toEqual([1, 1]);
+    }));
+  });
   it("maps a hung status check to unknown at exactly thirty seconds", async () => {
     await withProviders((resources, runner) => Effect.gen(function* () {
       const check = vi.fn<() => Promise<ProviderStatusFacts>>(() => new Promise(() => {}));
@@ -77,7 +100,7 @@ describe("provider status and background lifetime", () => {
       const check = vi.fn(() => new Promise<ProviderStatusFacts>((resolve) => { answer = resolve; }));
       const f = fixture(resources, runner, check);
       const warmUsageCache = vi.fn(() => new Promise<void>((resolve) => { usageAnswer = resolve; }));
-      const usage = new ProviderUsageWarmupService(f.settingsSource, { resolveAll: () => [{ id: "codex", getUsage: async () => undefined, warmUsageCache }] }, resources, runner);
+      const usage = new ProviderUsageWarmupService(f.settingsSource, { resolveAll: () => [{ id: "codex", getUsage: () => Effect.succeed({ providerId: "codex", quotaCategories: [] }), warmUsageCache: () => Effect.promise(warmUsageCache) }] }, resources, runner);
       const pending = f.service.refresh().then(() => "completed", () => "interrupted");
       const warmup = usage.warmEnabledProviders().then(() => "completed", () => "interrupted");
       yield* TestClock.adjust(0);

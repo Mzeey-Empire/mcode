@@ -9,7 +9,8 @@ import { logger } from "@mcode/shared";
 import { isBackgroundRestartNotice } from "@mcode/shared/planned-restart";
 import { TurnAdmissionError } from "@mcode/shared/turn-admission";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { IAgentProvider, IProviderRegistry, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../../orchestration/__tests__/scripted-provider.js";
 import { setupContainer } from "../../../../../application/composition/container.js";
 import { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { WorkerOwnedTurnRuntime } from "../../../execution/worker-owned-turn-runtime.js";
@@ -23,11 +24,13 @@ import { TurnRecoveryService } from "../../turn-recovery-service.js";
 import { sendRecoveryAttempt } from "../../../transport/turn-message-dispatch.js";
 import { testModelCatalog } from "../../../__tests__/provider-model-fixture.js";
 import { ProviderAvailabilityService } from "../../../../providers/availability/provider-availability-service.js";
+import { NativeProviderRegistry } from "../../../../providers/composition/provider-resources.js";
 import { WorkspaceRepo } from "../../../../projects/persistence/workspace-repo.js";
 import { SnapshotRefPins } from "../../../../projects/diffs/snapshots/snapshot-ref-pins.js";
 import { ThreadRepo } from "../../../../thread-control/persistence/thread-repo.js";
 import type { TurnStopCause } from "@mcode/contracts/compat/agent-model";
 import { openWorkerServiceFixture } from "../../../orchestration/__tests__/worker-turn-fixture.js";
+import { nativeProviderFixture } from "../../../orchestration/__tests__/native-provider-fixture.js";
 import { PlannedRestart } from "../index.js";
 import { PlannedRestartStore } from "../planned-restart-store.js";
 import { TurnResumeScheduler } from "../../turn-resume-scheduler.js";
@@ -74,7 +77,7 @@ describe("planned restart runtime", () => {
       hostname: "127.0.0.1", port: 0,
     });
     opened = true;
-    const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+    const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
       id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
       supportsCompletion: false, maxInputCharactersPerTurn: 16000,
       sendTurn: async (request: TurnRequest) => { dispatched.add(request.threadId); },
@@ -82,9 +85,9 @@ describe("planned restart runtime", () => {
       listModels: testModelCatalog.listModels, setCanonicalTurnDeliveryFailureHandler: () => undefined,
       fenceCanonicalTurnEvents: async () => undefined, retireCanonicalTurnEvents: async () => undefined,
     });
-    container.registerInstance<IProviderRegistry>("IProviderRegistry", {
+    container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
       resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined,
-    });
+    }));
     vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
     await container.resolve(WorkerOwnedTurnRuntime).whenReady();
     const publication = container.resolve(AgentEventPublicationRegistry);

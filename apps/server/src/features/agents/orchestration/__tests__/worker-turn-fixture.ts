@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
+import type { AgentResources } from "../../composition/agent-resources.js";
 import { observeWorkerPublications } from "./worker-publication-observer.js";
 import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary.js";
 import { PlanQuestionService } from "../../planning/plan-question-service.js";
@@ -17,7 +19,8 @@ import { AgentEventPublicationRuntimePort } from "../agent-runtime-internal-port
 import { AgentEventPublicationService } from "../agent-event-publication-service.js";
 import { broadcast } from "../../../../application/transport/push.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId, TurnRequest, TurnSteerInput, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProviderRegistry } from "./scripted-provider.js";
 import type { ProviderHostPorts } from "@mcode/providers";
 import { setupContainer } from "../../../../application/composition/container.js";
 import { ApplicationDatabaseWriter, type DatabaseWriterWorker } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -25,6 +28,7 @@ import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtim
 import { AgentService } from "../agent-service.js";
 import { AgentEventPublicationRegistry } from "../agent-event-publication-registry.js";
 import { ProviderAvailabilityService } from "../../../providers/availability/provider-availability-service.js";
+import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
 import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
 import { SnapshotService } from "../../../projects/diffs/snapshots/snapshot-service.js";
 import { TurnFileEvidenceLedger } from "../../execution/turn-file-evidence-ledger.js";
@@ -57,7 +61,7 @@ async function openFixtureThread(threads: ThreadRepo, directory: string, provide
 
 /** Open the real worker composition with a scripted provider and optional writer faults. */
 export async function openWorkerServiceFixture(providerId: ProviderId = "codex", restart?: WorkerFixtureRestart,
-  createDatabaseWriterWorker?: () => DatabaseWriterWorker) {
+  createDatabaseWriterWorker?: () => DatabaseWriterWorker, agentResources?: typeof AgentResources.Service) {
   container.reset();
   const directory = restart?.directory ?? NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worker-turn-"));
   const previousDatabasePath = process.env.MCODE_DB_PATH;
@@ -68,7 +72,7 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
   await setupContainer(directory, {
     authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
     hostname: "127.0.0.1", port: 0,
-  }, { createDatabaseWriterWorker });
+  }, { createDatabaseWriterWorker, agentResources });
   const writer = container.resolve(ApplicationDatabaseWriter);
   const workers = container.resolve(WorkerOwnedTurnRuntime);
   await workers.whenReady();
@@ -85,10 +89,14 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
   const published: AgentEvent[] = [];
   const provider = Object.assign(new NodeEvents.EventEmitter(), {
     id: providerId,
-    descriptor: { id: providerId, capabilities: [{ name: "child-cancellation" as const, support: "supported" as const }] },
+    descriptor: { id: providerId, capabilities: [
+      { name: "child-cancellation" as const, support: "supported" as const },
+      { name: "turn-steer" as const, support: "supported" as const },
+    ] },
     supportsCompletion: false,
     maxInputCharactersPerTurn: 100_000,
     sendTurn: vi.fn(async (turn: TurnRequest) => { sent.push(turn); }),
+    steerTurn: vi.fn(async (_input: TurnSteerInput): Promise<TurnSteerOutcome> => ({ outcome: "accepted" })),
     stopSession: vi.fn(async (_sessionId: string): Promise<void> => undefined),
     interruptChildTurn: vi.fn(async (_sessionId: string, _threadId: string, _turnId: string): Promise<void> => undefined),
     shutdown: () => undefined,
@@ -105,10 +113,16 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
       await drain();
     },
   });
-  const providerRegistry: IProviderRegistry = {
+  const providerRegistry: ScriptedProviderRegistry = {
     resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined,
   };
-  container.registerInstance("IProviderRegistry", providerRegistry);
+  // Native discovery and dispatch must see the scripted provider rather than the real adapter from setupContainer.
+  const nativeProviders = nativeProviderFixture(providerRegistry);
+  const nativeProvider = nativeProviders.resolve(providerId);
+  container.registerInstance(NativeProviderRegistry.key, {
+    resolve: () => nativeProvider,
+    resolveAll: () => [nativeProvider],
+  });
   vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
   // Server bootstrap binds this outside the container, after the provider registry exists; turns record their files and native diff through it.
   const fileEvidence = new TurnFileEvidenceLedger(container.resolve<Database>("Database"), writer, container.resolve(SnapshotService));
@@ -240,7 +254,7 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
   }
   return {
     diffs: container.resolve(TurnDiffService), directory, writer, db, workers, service, thread,
-    workspace, provider, providerRegistry, sent, host, threads, messages, tools, thoughts, hooks,
+    workspace, provider, nativeProvider, providerRegistry, sent, host, threads, messages, tools, thoughts, hooks,
     canonical: container.resolve(CanonicalAgentBoundary), canonicalEvents, published, emit, deliver, requestStop, drain, stop, assistant, close,
     holdDeliveries, deliveredCount: () => delivered,
   };

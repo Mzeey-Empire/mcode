@@ -6,7 +6,8 @@ import * as NodeEvents from "node:events";
 import type { Database } from "bun:sqlite";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IAgentProvider, IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "./scripted-provider.js";
 import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../../projects/testing/owned-test-database.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
@@ -44,7 +45,7 @@ describe("AgentService clears sdk_session_id on session invalidation", () => {
   let toolCallRecordRepo: ToolCallRecordRepo;
   let turnSnapshotRepo: TurnSnapshotRepo;
   let svc: AgentService;
-  let providerStub: NodeEvents.EventEmitter & IAgentProvider;
+  let providerStub: NodeEvents.EventEmitter & ScriptedProvider;
   let providerEventIngress: ProviderEventIngress;
 
   beforeEach(async () => {
@@ -69,9 +70,9 @@ describe("AgentService clears sdk_session_id on session invalidation", () => {
       shutdown: vi.fn(),
     }));
 
-    const registryStub: IProviderRegistry = {
-      resolve: () => providerStub as unknown as IAgentProvider,
-      resolveAll: () => [providerStub as unknown as IAgentProvider],
+    const registryStub: ScriptedProviderRegistry = {
+      resolve: () => providerStub as unknown as ScriptedProvider,
+      resolveAll: () => [providerStub as unknown as ScriptedProvider],
       shutdown: async () => {},
     };
 

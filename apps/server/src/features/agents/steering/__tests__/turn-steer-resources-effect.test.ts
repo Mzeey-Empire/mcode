@@ -63,7 +63,9 @@ describe("steering work owned by the agent layer", () => {
       const resources = yield* Effect.provide(AgentResources, context);
       const runtime: TurnSteerRuntime = {
         runningTurn: () => ({ turnExecutionId: params.turnExecutionId, workspaceId: "steer-workspace", providerId: "codex",
-          holdsDelegationLease: false, steer: () => { sent++; return outcome(); } }),
+          holdsDelegationLease: false, steer: () => Effect.tryPromise({
+            try: () => { sent++; return outcome(); }, catch: (cause) => cause,
+          }) }),
         recordDelivered: async (message) => {
           saveStarted.resolve();
           await saveGate;

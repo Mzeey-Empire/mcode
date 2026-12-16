@@ -4,6 +4,7 @@ import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { expect, it, vi } from "vitest";
 import type { ApprovalOutcome, ApprovalRequestBody, ApprovalRequestEnvelope, ApprovalRespondResult, ApprovalResponse } from "@mcode/contracts/models/approval";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { ProviderOperationFailed, type NativeProviderEvents } from "@mcode/providers";
 import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
 import { ApprovalService, type ApprovalPublication } from "../approval-service.js";
 
@@ -68,13 +69,25 @@ function openApprovals() {
     const published: Parameters<ApprovalPublication["publishApprovalResolved"]>[0][] = [];
     const requests: Parameters<ApprovalPublication["publishApprovalRequest"]>[0][] = [];
     const stopped: string[] = [];
-    const service = new ApprovalService({ resolveAll: () => [provider] }, resources, { run: runBoundary, start: startBoundary });
+    const native = {
+      id: provider.id,
+      on: <Event extends keyof NativeProviderEvents>(event: Event, handler: (payload: NativeProviderEvents[Event]) => void) => {
+        provider.on(event, handler);
+        return () => { provider.off(event, handler); };
+      },
+      listPendingApprovals: provider.listPendingApprovals.bind(provider),
+      resolveApproval: (requestId: string, response: ApprovalResponse) => Effect.tryPromise({
+        try: () => provider.resolveApproval(requestId, response),
+        catch: (cause) => new ProviderOperationFailed({ provider: provider.id, operation: "resolveApproval", cause }),
+      }),
+    };
+    const service = new ApprovalService({ resolveAll: () => [native] }, resources, { run: runBoundary, start: startBoundary });
     service.start({
       publishApprovalRequest: (request) => { requests.push(request); },
       publishApprovalResolved: (result) => { published.push(result); },
       stopSession: async (threadId) => { stopped.push(threadId); provider.cancel(); },
     });
-    return { scope, provider, service, published, requests, stopped };
+    return { scope, provider, native, service, published, requests, stopped };
   });
 }
 
@@ -163,8 +176,9 @@ it.each([false, true])("retains an in-flight acknowledgement through disposal wi
 
 it("maps a rejected native delivery to today's failed response", async () => {
   await runBoundary(Effect.scoped(Effect.gen(function* () {
-    const { provider, service, published } = yield* openApprovals();
-    vi.spyOn(provider, "resolveApproval").mockRejectedValueOnce(new Error("native transport disconnected"));
+    const { native, service, published } = yield* openApprovals();
+    const cause = new Error("native transport disconnected");
+    vi.spyOn(native, "resolveApproval").mockReturnValueOnce(Effect.fail(new ProviderOperationFailed({ provider: "cursor", operation: "resolveApproval", cause })));
     expect(yield* Effect.promise(() => service.respondToApproval("approval", { choiceId: "allow" })))
       .toEqual({ status: "failed", message: "The answer did not reach the provider" });
     expect(published).toEqual([]);

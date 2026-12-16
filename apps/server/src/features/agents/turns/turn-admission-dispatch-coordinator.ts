@@ -8,7 +8,9 @@ import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { previewAnnotationPageSnapshotName, toPreviewAnnotationBundleV2, isDiffAnnotationPayload, isFileAnnotationPayload } from "@mcode/contracts/models/browser-preview";
 import { type AttachmentMeta, type StoredAttachment } from "@mcode/contracts/models/attachment";
 import { type DevinMode, type InteractionMode, type PermissionMode } from "@mcode/contracts/models/enums";
-import { type IAgentProvider, type IProviderRegistry, type ProviderId, type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId, type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { type MessageMention } from "@mcode/contracts/models/mention";
 import { type ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { type SendMessageInput } from "@mcode/contracts/ws/methods";
@@ -211,7 +213,7 @@ export interface PreparedTurnDispatch {
   readonly kind: "dispatch";
   readonly lease: TurnRuntimeLease;
   readonly parentStartInput: DataOnlyParentTurnStartInput;
-  readonly provider: IAgentProvider;
+  readonly provider: NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }>;
   readonly providerId: ProviderId;
   readonly request: TurnRequest;
   readonly cwd: string;
@@ -237,7 +239,7 @@ interface PreparedCommand {
   readonly thread: ReturnType<ThreadRepo["findById"]> extends infer T ? Exclude<T, null> : never;
   readonly workspace: ReturnType<WorkspaceRepo["findById"]> extends infer T ? Exclude<T, null> : never;
   readonly providerId: ProviderId;
-  readonly provider: IAgentProvider;
+  readonly provider: PreparedTurnDispatch["provider"];
   readonly mentions: readonly MessageMention[];
   readonly commentMentions: readonly MessageMention[];
   readonly commandEffect: CommandEffectReceipt | null;
@@ -271,7 +273,7 @@ export class TurnAdmissionDispatchCoordinator {
     private readonly reverts: TurnRevertStore,
     private readonly worktrees: GitWorktreeService,
     private readonly attachments: AttachmentService,
-    private readonly providers: IProviderRegistry,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
     private readonly availability: ProviderAvailabilityService,
     private readonly parentTurns: ParentTurnDurability,
     private readonly settings: Pick<SettingsService, "get">,
@@ -612,13 +614,13 @@ export class TurnAdmissionDispatchCoordinator {
       yield* Effect.tryPromise({ try: () => this.preparePlanFile(prepared.command, prepared.providerId), catch: (error) => error });
       prepared.plan = this.plans.classify(prepared.command);
       const cwd = this.resolveWorkingDirectory(prepared);
-      const review = yield* Effect.tryPromise({ try: () => this.approvalReviews.resolve({
+      const review = yield* this.approvalReviews.resolve({
         requestedMode: prepared.command.approvalReviewMode,
         permissionMode: this.effectivePermissionMode(prepared.command.permissionMode, prepared.thread.permission_mode ?? "supervised"),
         interactionMode: this.effectiveInteractionMode(prepared),
         model: prepared.command.model ?? "claude-sonnet-4-6",
         provider: prepared.provider,
-      }), catch: (error) => error });
+      });
       runtime.activate(lease);
       const attachmentData = yield* Effect.tryPromise({ try: () => this.persistAttachments(prepared), catch: (error) => error });
       return yield* this.commitWithAttachments(prepared, lease, attachmentData, cwd, review, runtime).pipe(Effect.onError(() => Effect.promise(async () => {
@@ -958,7 +960,7 @@ export class TurnAdmissionDispatchCoordinator {
     };
   }
 
-  private async routeCommand(command: SendMessageCommand, provider: IAgentProvider): Promise<{ kind: "handled" } | { kind: "ready"; content: string; commandEffect: CommandEffectReceipt | null }> {
+  private async routeCommand(command: SendMessageCommand, provider: PreparedTurnDispatch["provider"]): Promise<{ kind: "handled" } | { kind: "ready"; content: string; commandEffect: CommandEffectReceipt | null }> {
     const outcome = await this.goals.routeCommand(
       { threadId: command.threadId, content: command.content, provider },
       command.goalObjective,

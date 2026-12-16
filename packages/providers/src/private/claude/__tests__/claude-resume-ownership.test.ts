@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
@@ -48,10 +49,10 @@ async function fixture() {
     close: async () => { await shutdown(); await runner.run(Scope.close(owner, Exit.void)); } };
   const provider = new ClaudeProvider(fixtureHost({ effect: { runner, claudeLifecycle: lifecycle } }),
     { cliPath: process.execPath, idleSessionTtlMs: 600_000 }, { skills: { list: async () => [] } });
-  cleanups.push(async () => { await provider.shutdown(); await lifecycle.close(); });
-  await provider.sendTurn({ turnId: "turn", turnExecutionId: "execution", sessionId: "mcode-thread", threadId: "thread",
+  cleanups.push(async () => { await runClaudeCommand(provider.shutdown()); await lifecycle.close(); });
+  await runClaudeCommand(provider.sendTurn({ turnId: "turn", turnExecutionId: "execution", sessionId: "mcode-thread", threadId: "thread",
     workspaceId: "workspace", cwd: process.cwd(), message: "hello", model: "claude-sonnet-4-6",
-    permissionMode: "supervised", interactionMode: "build", providerOptions: {} });
+    permissionMode: "supervised", interactionMode: "build", providerOptions: {} }));
   await ready.promise;
   const runtime: { get: (id: string) => { queryResource?: { scope: Scope.Closeable } } | undefined } = Reflect.get(provider, "runtime");
   const session = runtime.get("mcode-thread");
@@ -81,7 +82,7 @@ describe("Claude resume ownership", () => {
     else f.provider.emit(`${event}:mcode-thread`);
     expect(await pending.retry).toBe(event === "_resumeFailed");
     expect(listeners(f.provider, "mcode-thread")).toEqual([0, 0, 0]);
-    await f.provider.shutdown();
+    await runClaudeCommand(f.provider.shutdown());
     await f.advance();
     expect(f.sleeps()).toEqual([]);
   });
@@ -96,7 +97,7 @@ describe("Claude resume ownership", () => {
     if (timing === "before") await f.close();
     expect(await pending.retry).toBe(false);
     expect(listeners(f.provider, "acquiring")).toEqual([0, 0, 0]);
-    await f.provider.shutdown();
+    await runClaudeCommand(f.provider.shutdown());
     await f.advance();
     expect(f.sleeps()).toEqual([]);
   });

@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "./scripted-provider.js";
 import { container } from "tsyringe";
 import { expect, it, vi } from "vitest";
 import { ThreadControlService } from "../../../thread-control/authority/thread-control-service.js";
@@ -13,7 +13,7 @@ it("runs a thread_send follow-up at the target thread's stored reasoning level",
     const coordinator = await fixture.threads.create(fixture.workspace.id, "Coordinator", "direct", "main", true, "codex");
     await fixture.threads.updateSettings(fixture.thread.id, { reasoning_level: "low", model: "gpt-5.5" });
     // thread_send requires the target model to appear in the provider's model list.
-    const provider: Pick<IAgentProvider, "listModels"> = fixture.provider;
+    const provider: Pick<ScriptedProvider, "listModels"> = fixture.provider;
     vi.spyOn(provider, "listModels").mockResolvedValue([{ id: "gpt-5.5", name: "GPT-5.5", provider: "codex" }]);
     const control = container.resolve(ThreadControlService);
     const result = await control.threadSend(
@@ -41,7 +41,7 @@ it("runs an approved thread_send at the stored reasoning level when model discov
     });
     const coordinator = await fixture.threads.create(fixture.workspace.id, "Coordinator", "direct", "main", true, "codex");
     await fixture.threads.updateSettings(fixture.thread.id, { reasoning_level: "low", model: "gpt-5.5" });
-    const provider: Pick<IAgentProvider, "listModels"> = fixture.provider;
+    const provider: Pick<ScriptedProvider, "listModels"> = fixture.provider;
     const listModels = vi.spyOn(provider, "listModels").mockResolvedValue([
       { id: "gpt-5.5", name: "GPT-5.5", provider: "codex" },
     ]);
@@ -73,7 +73,7 @@ it("skips a stored reasoning level the thread_send target model does not support
   try {
     const coordinator = await fixture.threads.create(fixture.workspace.id, "Coordinator", "direct", "main", true, "codex");
     await fixture.threads.updateSettings(fixture.thread.id, { reasoning_level: "max", model: "gpt-5.5" });
-    const provider: Pick<IAgentProvider, "listModels"> = fixture.provider;
+    const provider: Pick<ScriptedProvider, "listModels"> = fixture.provider;
     vi.spyOn(provider, "listModels").mockResolvedValue([{
       id: "gpt-5.5", name: "GPT-5.5", provider: "codex", supportedReasoningEfforts: ["low", "medium", "high"],
     }]);

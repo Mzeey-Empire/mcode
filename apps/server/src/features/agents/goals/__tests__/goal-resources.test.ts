@@ -1,8 +1,9 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import type { GoalState } from "@mcode/contracts/models/goal";
-import type { IGoalCapable, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedGoalProvider, ScriptedProviderRegistry } from "../../orchestration/__tests__/scripted-provider.js";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases, registerAgentStorageTestProducer } from "../../__tests__/agent-storage-fixture.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
@@ -53,12 +54,12 @@ async function fixture() {
     setGoal: vi.fn(() => goal), getGoal: vi.fn(() => goal), clearGoal: vi.fn<() => boolean | Promise<boolean>>(() => true),
     hasNativeGoalCommand: () => true, setNativeGoalMirror: () => goal, clearNativeGoalMirror: () => true,
     runNativeGoalCommand: vi.fn<() => Promise<{ kind: "empty" }>>(async () => ({ kind: "empty" })),
-  } satisfies IGoalCapable & { hasNativeGoalCommand(): boolean; setNativeGoalMirror(): GoalState;
+  } satisfies ScriptedGoalProvider & { hasNativeGoalCommand(): boolean; setNativeGoalMirror(): GoalState;
     clearNativeGoalMirror(): boolean; runNativeGoalCommand(): Promise<{ kind: "empty" }> };
-  const registry: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const registry: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
   const runtime = new AgentRuntimeCommandPort();
   runtime.bind({ runtimeSnapshots: () => [], createAndSend: async () => { throw new Error("Unexpected turn"); }, sendMessage: async () => {} });
-  const service = new GoalLifecycleService(threads, registry, writer, runtime, canonical, resources, runner, persistence);
+  const service = new GoalLifecycleService(threads, nativeProviderFixture(registry), writer, runtime, canonical, resources, runner, persistence);
   const close = () => runBoundary(Scope.close(scope, Exit.void));
   registerAgentStorageTestProducer(db, async () => {
     await close();
@@ -134,11 +135,26 @@ it("maps a typed goal write failure back to the original Promise cause", async (
   const cause = new Error("Goal write refused");
   vi.spyOn(f.writer, "execute").mockRejectedValue(cause);
   const command = new GoalCommand({ writer: f.writer, persistence: f.persistence }, () => {});
-  const context = { threadId: f.thread.id, content: `/goal ${"x".repeat(4001)}`, provider: f.provider };
+  const context = { threadId: f.thread.id, content: `/goal ${"x".repeat(4001)}`, provider: nativeProviderFixture({ resolve: () => f.provider, resolveAll: () => [f.provider], shutdown: async () => {} }).resolve("claude") };
   const failure = await runBoundary(command.handleEffect(context).pipe(Effect.match({ onSuccess: () => null, onFailure: error => error })));
   expect(failure).toBeInstanceOf(GoalOperationError);
   expect(failure?.cause).toBe(cause);
-  await expect(f.service.routeCommand(context)).rejects.toBe(cause);
+  await expect(f.service.routeCommand({ ...context, provider: f.provider })).rejects.toBe(cause);
   expect(f.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM messages").get()).toEqual({ count: 0 });
   expect(f.published).toEqual([]);
+});
+
+it("releases a failed native goal refresh so the next completion can finish the goal", async () => {
+  const f = await fixture();
+  f.provider.runNativeGoalCommand.mockRejectedValueOnce(new Error("Native goal lookup refused"));
+  const { logger } = await import("@mcode/shared");
+  const failed = Promise.withResolvers<void>();
+  vi.spyOn(logger, "warn").mockImplementation(() => { failed.resolve(); });
+  f.service.refreshAfterTurn(f.thread.id);
+  await failed.promise;
+  expect(f.published).toEqual([]);
+  f.service.refreshAfterTurn(f.thread.id);
+  await f.publication;
+  expect(f.published.map(event => event.type)).toEqual(["goalUpdated", "goalCleared"]);
+  expect(f.published[0].goal).toMatchObject({ status: "complete", controls: { canClear: false } });
 });

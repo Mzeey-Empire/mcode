@@ -7,6 +7,7 @@
 import type { WebSocket } from "ws";
 import type { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
 import type { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
+import type { NativeProviderRegistry } from "../../features/providers/composition/provider-resources.js";
 import * as NodeHTTP from "node:http";
 import type { z } from "zod";
 import { Data, Effect } from "effect";
@@ -15,7 +16,6 @@ import { runBoundary } from "@mcode/shared/effect";
 import { TERMINAL_V1_METHODS, TERMINAL_RPC_MAX_BYTES } from "@mcode/contracts/ws/terminal";
 import { WS_METHODS, type WsMethodName } from "@mcode/contracts/ws/methods";
 import { WebSocketRequestSchema, type WebSocketRequest, type WebSocketResponse } from "@mcode/contracts/ws/protocol";
-import { type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
 import { workspaceEnvironmentValidationIssues } from "@mcode/contracts/models/workspace-environment";
 import type { GitPushFailure } from "@mcode/contracts/models/git-push";
 import { logger } from "@mcode/shared";
@@ -355,7 +355,9 @@ export interface RouterDeps {
   /** Repository for structured plan records. */
   planService: Pick<PlanService, "saveVersion" | "snapshot" | "implement" | "createComment" | "updateComment" | "setCommentStatus" | "deleteComment">;
   /** Registry of AI provider adapters for model discovery. */
-  providerRegistry: IProviderRegistry;
+  providerRegistry: typeof NativeProviderRegistry.Service;
+  /** Effect-native provider commands served by provider transport routes. */
+  nativeProviderRegistry: import("../../features/providers/transport/providers-rpc.js").ProviderRouterDeps["nativeProviderRegistry"];
   /** Tracks per-provider enabled flag and CLI verification state. */
   providerAvailability: ProviderAvailabilityService;
   /** Per-provider sign-in and rate-limit state behind the sidebar bell. */

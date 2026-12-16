@@ -3,7 +3,7 @@ import { renameSession } from "@anthropic-ai/claude-agent-sdk";
 import { SUBAGENT_REPORTING } from "@mcode/contracts/providers/interfaces";
 /**
  * Claude Agent SDK provider adapter.
- * Implements IAgentProvider using the v1 query() API with a prompt queue pattern.
+ * Uses the v1 query() API with a prompt queue and native completion commands.
  * Migrated from apps/desktop/src/main/sidecar/client.ts.
  */
 
@@ -22,6 +22,7 @@ import { z } from "zod";
 import * as NodePath from "node:path";
 import { resolveClaudeExecutable, checkClaudeVersion } from "./claude-executable.js";
 import { ClaudeOwnedProcess, ClaudeQueryFailed, acquireClaudeProcess, acquireClaudeQuery } from "./claude-process.js";
+import { ProviderOperationFailed } from "../../provider-errors.js";
 import { Cause, Data, Effect, Exit, Fiber, Result, Scope } from "effect";
 import type { BoundaryRunner } from "@mcode/shared/effect";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
@@ -38,7 +39,8 @@ import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { PLAN_MAX_CONTENT_CHARS } from "@mcode/contracts/models/plan";
 import { isVirtualBrowserContextAttachment } from "@mcode/contracts/models/attachment";
 import { providerRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
-import type { IAgentProvider, IGoalCapable, ISessionEvictable, TurnRequest, CompletionOptions, TurnSteerInput, TurnSteerOutcome, NativePlanFileRef } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest, CompletionOptions, TurnSteerInput, TurnSteerOutcome, NativePlanFileRef } from "@mcode/contracts/providers/interfaces";
+import type { NativeCompletionCapable, NativeProviderEvents } from "../../native-provider.js";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { OrchestrationMode } from "@mcode/contracts/models/enums";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -120,7 +122,11 @@ interface ClaudeGoalEntry {
 type ClaudeNativeGoalSupport = "unknown" | "supported" | "unsupported";
 
 /** A failed live SDK control request, retaining its public error cause. */
-export class ClaudeControlFailed extends Data.TaggedError("ClaudeControlFailed")<{ readonly cause: unknown }> {}
+export class ClaudeControlFailed extends Data.TaggedError("ClaudeControlFailed")<{
+  readonly cause: unknown;
+  readonly provider?: "claude";
+  readonly operation?: string;
+}> {}
 
 /**
  * Per-session state owned by the {@link SessionRuntime}. Holds the live SDK
@@ -612,15 +618,39 @@ function isUnpromptedResultWithoutReply(message: Record<string, unknown>): boole
     && "kind" in origin && origin.kind !== "human";
 }
 
-/** Claude Agent SDK adapter implementing IAgentProvider with prompt queue pattern. */
+/** Claude SDK adapter with native dispatch, lifecycle, completion, steering, goals and approvals. */
 export class ClaudeProvider
-  extends NodeEvents.EventEmitter
   implements
-    IAgentProvider,
-    IGoalCapable,
-    ISessionEvictable,
+    Pick<NativeCompletionCapable<ClaudeQueryFailed>, "complete" | "on">,
     ProtocolAdapter<ClaudeSessionState>
 {
+  private readonly notifications = new NodeEvents.EventEmitter();
+
+  /** Register synchronously; each handle removes exactly its own callback. */
+  on<Event extends keyof NativeProviderEvents>(event: Event, handler: (payload: NativeProviderEvents[Event]) => void): () => void {
+    const callback = (payload: NativeProviderEvents[Event]) => handler(payload);
+    this.notifications.on(event, callback);
+    return () => { this.notifications.off(event, callback); };
+  }
+
+  /** Deliver callbacks synchronously, including private SDK coordination events. */
+  emit(event: string, ...args: unknown[]): boolean { return this.notifications.emit(event, ...args); }
+
+  /** Register a single SDK coordination acknowledgement. */
+  once(event: string, handler: Parameters<NodeEvents.EventEmitter["once"]>[1]): this {
+    this.notifications.once(event, handler);
+    return this;
+  }
+
+  /** Remove an SDK coordination acknowledgement by its callback. */
+  removeListener(event: string, handler: Parameters<NodeEvents.EventEmitter["removeListener"]>[1]): this {
+    this.notifications.removeListener(event, handler);
+    return this;
+  }
+
+  /** Inspect live coordination listeners without starting provider work. */
+  listenerCount(event: string): number { return this.notifications.listenerCount(event); }
+
   readonly id = "claude" as const;
   readonly subagentReporting = SUBAGENT_REPORTING.claude;
   readonly descriptor = Object.freeze({ id: "claude" as const, capabilities: [
@@ -672,7 +702,11 @@ export class ClaudeProvider
   private readonly streamTasks = new Set<Promise<void>>();
   /** The loop state of each live SDK query, so a steer can check the turn the stream is on. */
   private readonly streamStates = new WeakMap<Query, ClaudeStreamLoopState>();
-  private shutdownTask: Promise<void> | undefined;
+  private shuttingDown = false;
+  private readonly shutdownProgram = Effect.runSync(Effect.cached(Effect.suspend(() => {
+    this.shuttingDown = true;
+    return this.performShutdown();
+  }).pipe(Effect.uninterruptible)));
   private canonicalTurnDeliveryFailureHandler:
     | ((routing: ClaudeCanonicalEventRouting, error: Error) => void | Promise<void>)
     | undefined;
@@ -748,7 +782,6 @@ export class ClaudeProvider
     private readonly configuration: ProviderFactoryConfiguration,
     private readonly claudePorts: ClaudeProviderPorts,
   ) {
-    super();
     const ownIo = <A>(program: Effect.Effect<A>) => Effect.withFiber((fiber) => {
       Fiber.runIn(fiber, this.callbackScope);
       return program;
@@ -775,7 +808,9 @@ export class ClaudeProvider
       envService: { getEnv: () => ({ ...host.environment.snapshot() }) },
       idleTtlMs: configuration.idleSessionTtlMs,
     });
-    host.effect.claudeLifecycle?.own(() => this.shutdown());
+    host.effect.claudeLifecycle?.own(() => this.effectRunner.run(Effect.result(this.shutdown())).then((result) => {
+      if (Result.isFailure(result)) throw result.failure.cause;
+    }));
   }
 
   /** Reports canonical sink failure to the owner of the exact active turn. */
@@ -786,61 +821,74 @@ export class ClaudeProvider
   }
 
   /** Start or continue a session by sending a message via the SDK. */
-  async sendTurn(req: TurnRequest<"claude">): Promise<void> {
-    if (this.shutdownTask) throw new Error("Claude provider is shutting down");
-    const routing = this.rememberCanonicalRouting(req);
-    // Seed the resume id so doSendMessage's sdkSessionIds lookup resolves it.
-    // `resumeFrom` defined ⇒ resume that SDK session; undefined ⇒ fresh.
-    if (req.resumeFrom !== undefined) {
-      this.sdkSessionIds.set(req.sessionId, req.resumeFrom);
-    }
-    const browserScope: BrowserAutomationSessionLeaseScope = {
-      providerId: this.id,
-      providerSessionId: req.resumeFrom ?? req.sessionId,
-      mcodeSessionId: req.sessionId,
-      threadId: req.threadId,
-      workspaceId: req.workspaceId,
-      permissionCapability: providerBrowserPermissionCapability(
-        req.permissionMode,
-        req.interactionMode,
-      ),
-    };
-    const previousBrowserAccess = this.pendingBrowserAccess.get(req.sessionId);
-    if (previousBrowserAccess?.stage) {
-      this.host.browser.release(
-        previousBrowserAccess.stage.leaseId,
-      );
-    }
-    this.pendingBrowserAccess.set(req.sessionId, {
-      scope: browserScope,
-      stage: this.host.browser.stage(browserScope),
-    });
-    const params = {
-      sessionId: req.sessionId,
-      message: req.message,
-      cwd: req.cwd,
-      model: req.model,
-      resume: req.resumeFrom !== undefined,
-      resumeRequired: req.resumeRequired === true,
-      permissionMode: req.permissionMode,
-      planTurn: req.planTurn,
-      attachments: req.attachments,
-      reasoningLevel: req.reasoningLevel,
-      orchestrationMode: req.orchestrationMode ?? "standard",
-      thinking: req.providerOptions.thinking,
-      fastMode: req.providerOptions.fastMode,
-    };
-    try {
-      await this.doSendMessage(params, routing);
-    } catch (e: unknown) {
-      logger.error("sendTurn error", {
-        sessionId: req.sessionId,
-        error: String(e),
+  sendTurn(req: TurnRequest<"claude">): Effect.Effect<void, ClaudeQueryFailed> {
+    const program = Effect.gen({ self: this }, function* () {
+      const routing = this.rememberCanonicalRouting(req);
+      // Seed the resume id so doSendMessage's sdkSessionIds lookup resolves it.
+      // `resumeFrom` defined ⇒ resume that SDK session; undefined ⇒ fresh.
+      if (req.resumeFrom !== undefined) {
+        this.sdkSessionIds.set(req.sessionId, req.resumeFrom);
+      }
+      const browserScope: BrowserAutomationSessionLeaseScope = {
+        providerId: this.id,
+        providerSessionId: req.resumeFrom ?? req.sessionId,
+        mcodeSessionId: req.sessionId,
+        threadId: req.threadId,
+        workspaceId: req.workspaceId,
+        permissionCapability: providerBrowserPermissionCapability(
+          req.permissionMode,
+          req.interactionMode,
+        ),
+      };
+      const previousBrowserAccess = this.pendingBrowserAccess.get(req.sessionId);
+      if (previousBrowserAccess?.stage) {
+        this.host.browser.release(
+          previousBrowserAccess.stage.leaseId,
+        );
+      }
+      this.pendingBrowserAccess.set(req.sessionId, {
+        scope: browserScope,
+        stage: this.host.browser.stage(browserScope),
       });
-      throw e;
-    } finally {
-      this.releasePendingBrowserAccess(req.sessionId);
-    }
+      const params = {
+        sessionId: req.sessionId,
+        message: req.message,
+        cwd: req.cwd,
+        model: req.model,
+        resume: req.resumeFrom !== undefined,
+        resumeRequired: req.resumeRequired === true,
+        permissionMode: req.permissionMode,
+        planTurn: req.planTurn,
+        attachments: req.attachments,
+        reasoningLevel: req.reasoningLevel,
+        orchestrationMode: req.orchestrationMode ?? "standard",
+        thinking: req.providerOptions.thinking,
+        fastMode: req.providerOptions.fastMode,
+      };
+      yield* this.doSendMessage(params, routing).pipe(Effect.tapError((e) => Effect.sync(() => {
+        logger.error("sendTurn error", {
+          sessionId: req.sessionId,
+          error: String(e),
+        });
+      })));
+    });
+    const owned = program.pipe(
+      Effect.onInterrupt(() => Effect.gen({ self: this }, function* () {
+        // Stop also waits for an in-flight acquisition, so no query can outlive release.
+        yield* Effect.promise(() => this.runtime.stop(req.sessionId));
+        yield* Effect.promise(() => this.host.mcode.close(req.sessionId));
+        this.pendingSpawnTurns.delete(req.sessionId);
+      })),
+      Effect.ensuring(Effect.sync(() => this.releasePendingBrowserAccess(req.sessionId))),
+    );
+    return Effect.suspend(() => {
+      if (this.shuttingDown) return Effect.fail(new ClaudeQueryFailed({ cause: new Error("Claude provider is shutting down"), operation: "sendTurn" }));
+      return Effect.acquireUseRelease(
+        Effect.forkIn(owned, this.callbackScope, { startImmediately: true }),
+        (fiber) => Fiber.join(fiber),
+        (fiber) => Fiber.interrupt(fiber).pipe(Effect.map(() => undefined)),
+      );
+    });
   }
 
   private releasePendingBrowserAccess(sessionId: string): void {
@@ -855,14 +903,14 @@ export class ClaudeProvider
    * Spawns an ephemeral SDK subprocess (not persisted to disk) with tools
    * disabled and maxTurns: 1, collects the response text, then tears down.
    */
-  async complete(
+  complete(
     prompt: string,
     model: string,
     cwd: string,
     options: CompletionOptions = {},
-  ): Promise<string> {
-    const executable = this.resolveClaudeExecutable();
-    const result = await this.effectRunner.run(Effect.scoped(Effect.gen({ self: this }, function* () {
+  ): Effect.Effect<string, ClaudeQueryFailed> {
+    const program = Effect.scoped(Effect.gen({ self: this }, function* () {
+      const executable = yield* Effect.try({ try: () => this.resolveClaudeExecutable(), catch: (cause) => new ClaudeQueryFailed({ cause }) });
       const ownedProcess = yield* acquireClaudeProcess(() => this.createOwnedClaudeProcess("completion"));
       const queue = createPromptQueue();
       const ephemeralId = `complete-${crypto.randomUUID()}`;
@@ -895,9 +943,13 @@ export class ClaudeProvider
       queue.close();
 
       return yield* collectCompletionText(q);
-    })).pipe(Effect.result));
-    if (Result.isFailure(result)) throw result.failure.cause;
-    return result.success;
+    }));
+    // The lifecycle owns only this command, never the caller's subsequent work.
+    return Effect.acquireUseRelease(
+      Effect.forkIn(program, this.callbackScope, { startImmediately: true }),
+      (fiber) => Fiber.join(fiber),
+      (fiber) => Fiber.interrupt(fiber).pipe(Effect.map(() => undefined)),
+    ).pipe(Effect.mapError((error) => new ClaudeQueryFailed({ cause: error.cause, operation: "complete" })));
   }
 
   private createCanUseTool(threadId: string, spawnRouting?: ClaudeCanonicalEventRouting): CanUseTool {
@@ -1002,8 +1054,9 @@ export class ClaudeProvider
   }
 
   /** Reconcile a native file from the root its captured ref names, so the proof outlives this process. */
-  async prepareImplement(input: { threadId: string; markdown: string; nativePlanFile: NativePlanFileRef | null }): Promise<NativePlanFileOutcome> {
-    return await syncClaudePlanFile(input);
+  prepareImplement(input: { threadId: string; markdown: string; nativePlanFile: NativePlanFileRef | null }): Effect.Effect<NativePlanFileOutcome, ProviderOperationFailed> {
+    return Effect.tryPromise({ try: () => syncClaudePlanFile(input),
+      catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "prepareImplement" }) });
   }
 
   private consumeScopedReadGrant(
@@ -1238,30 +1291,34 @@ export class ClaudeProvider
     return { params, routing, prompt, threadId, cwd, model };
   }
 
-  private async tryReuseClaudeSession(
+  private tryReuseClaudeSession(
     context: ClaudeTurnContext,
     existing: ClaudeSessionState | undefined,
     browser: ClaudeBrowserReuseState,
-  ): Promise<ClaudeReuseOutcome> {
-    if (!existing) return "spawn";
-    if (!this.isReusableClaudeSession(existing, context, browser)) {
-      this.logClaudeSessionRecreation(context, existing);
-      await this.stopClaudeSessionForRecreation(
-        context.params.sessionId,
-        context.threadId,
-        existing,
-      );
-      return "spawn";
-    }
-    this.releasePendingBrowserStage(context.params.sessionId);
-    this.runtime.recordUsage(context.params.sessionId);
-    if (!(await this.reconfigureReusableClaudeSession(context, existing)))
-      return "retry_fresh";
-    existing.planTurn = context.params.planTurn;
-    existing.planCaptured = false;
-    await this.pushClaudeMessage(existing, context);
-    this.probeContextWindow(existing);
-    return "handled";
+  ): Effect.Effect<ClaudeReuseOutcome, ClaudeQueryFailed> {
+    return Effect.gen({ self: this }, function* () {
+      if (!existing) return "spawn";
+      if (!this.isReusableClaudeSession(existing, context, browser)) {
+        this.logClaudeSessionRecreation(context, existing);
+        yield* Effect.tryPromise({ try: () => this.stopClaudeSessionForRecreation(
+          context.params.sessionId,
+          context.threadId,
+          existing,
+        ), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+        return "spawn";
+      }
+      this.releasePendingBrowserStage(context.params.sessionId);
+      this.runtime.recordUsage(context.params.sessionId);
+      if (!(yield* Effect.tryPromise({ try: () => this.reconfigureReusableClaudeSession(context, existing),
+        catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) }).pipe(Effect.uninterruptible)))
+        return "retry_fresh";
+      existing.planTurn = context.params.planTurn;
+      existing.planCaptured = false;
+      yield* Effect.tryPromise({ try: () => this.pushClaudeMessage(existing, context),
+        catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) }).pipe(Effect.uninterruptible);
+      this.probeContextWindow(existing);
+      return "handled";
+    });
   }
 
   private isReusableClaudeSession(
@@ -1591,51 +1648,51 @@ export class ClaudeProvider
     });
   }
 
-  private async spawnClaudeTurn(
+  private spawnClaudeTurn(
     context: ClaudeTurnContext,
     baseOptions: ClaudeBaseOptions,
     resumeId: string,
-  ): Promise<void> {
-    const first = await this.runClaudeSpawn(
-      context,
-      baseOptions,
-      resumeId,
-      context.params.resume,
-    );
-    if (first === "retry")
-      await this.runClaudeSpawn(context, baseOptions, resumeId, false);
+  ): Effect.Effect<void, ClaudeQueryFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const first = yield* this.runClaudeSpawn(
+        context,
+        baseOptions,
+        resumeId,
+        context.params.resume,
+      );
+      if (first === "retry")
+        yield* this.runClaudeSpawn(context, baseOptions, resumeId, false);
+    });
   }
 
-  private async runClaudeSpawn(
+  private runClaudeSpawn(
     context: ClaudeTurnContext,
     baseOptions: ClaudeBaseOptions,
     resumeId: string,
     resume: boolean,
-  ): Promise<ClaudeSpawnOutcome> {
-    this.stageClaudeTurn(context, baseOptions, resumeId, resume);
-    const resumeWaiter = this.waitForClaudeResume(
-      context.params.sessionId,
-      resume,
-    );
-    try {
-      const session = await this.runtime.acquire({
+  ): Effect.Effect<ClaudeSpawnOutcome, ClaudeQueryFailed> {
+    return Effect.acquireUseRelease(Effect.sync(() => {
+      this.stageClaudeTurn(context, baseOptions, resumeId, resume);
+      return this.waitForClaudeResume(context.params.sessionId, resume);
+    }), (resumeWaiter) => Effect.gen({ self: this }, function* () {
+      const session = yield* Effect.tryPromise({ try: (signal) => this.runtime.acquire({
         sessionId: context.params.sessionId,
         threadId: context.threadId,
         cwd: context.cwd,
         permissionMode: context.params.permissionMode,
         resumeFrom: resume ? resumeId : undefined,
-      });
+        signal,
+      }), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) }).pipe(
+        Effect.tapError(() => Effect.sync(() => { this.pendingSpawnTurns.delete(context.params.sessionId); })),
+      );
       resumeWaiter.own(session);
-    } catch (error) {
-      resumeWaiter.dispose();
-      this.pendingSpawnTurns.delete(context.params.sessionId);
-      throw error;
-    }
     this.runtime.recordUsage(context.params.sessionId);
-    if (await this.stopPendingClaudeSpawn(context, resumeWaiter)) {
+    if (yield* Effect.tryPromise({ try: () => this.stopPendingClaudeSpawn(context, resumeWaiter),
+      catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) }).pipe(Effect.uninterruptible)) {
       return "stopped";
     }
-    return await this.finishClaudeSpawn(context, resumeWaiter);
+    return yield* this.finishClaudeSpawn(context, resumeWaiter);
+    }), (resumeWaiter) => Effect.sync(resumeWaiter.dispose));
   }
 
   private waitForClaudeResume(
@@ -1691,33 +1748,36 @@ export class ClaudeProvider
     return true;
   }
 
-  private async finishClaudeSpawn(
+  private finishClaudeSpawn(
     context: ClaudeTurnContext,
     resumeWaiter: ClaudeResumeWaiter,
-  ): Promise<ClaudeSpawnOutcome> {
-    if (!resumeWaiter.retry) return "ok";
-    let retry: boolean;
-    try {
-      retry = await resumeWaiter.retry;
-    } finally {
-      resumeWaiter.dispose();
-    }
-    if (!retry) return "ok";
-    this.sdkSessionIds.delete(context.params.sessionId);
-    await this.runtime.stop(context.params.sessionId);
-    if (context.params.resumeRequired) {
-      await this.failUnavailableClaudeResume(context);
-      return "stopped";
-    }
-    logger.info("Resume failed, falling back to fresh query()", {
-      sessionId: context.params.sessionId,
+  ): Effect.Effect<ClaudeSpawnOutcome, ClaudeQueryFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const retryWait = resumeWaiter.retry;
+      if (!retryWait) return "ok";
+      let retry: boolean;
+      try {
+        retry = yield* Effect.tryPromise({ try: () => retryWait, catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+      } finally {
+        resumeWaiter.dispose();
+      }
+      if (!retry) return "ok";
+      this.sdkSessionIds.delete(context.params.sessionId);
+      yield* Effect.tryPromise({ try: () => this.runtime.stop(context.params.sessionId), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+      if (context.params.resumeRequired) {
+        yield* Effect.tryPromise({ try: () => this.failUnavailableClaudeResume(context), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+        return "stopped";
+      }
+      logger.info("Resume failed, falling back to fresh query()", {
+        sessionId: context.params.sessionId,
+      });
+      this.publishTurnEvent(context.routing, context.params.sessionId, {
+        type: AgentEventType.System,
+        threadId: context.threadId,
+        subtype: "session_restarted",
+      } satisfies AgentEvent);
+      return "retry";
     });
-    this.publishTurnEvent(context.routing, context.params.sessionId, {
-      type: AgentEventType.System,
-      threadId: context.threadId,
-      subtype: "session_restarted",
-    } satisfies AgentEvent);
-    return "retry";
   }
 
   /** Ends a resume-required turn whose saved conversation is gone, leaving recovery to the server. */
@@ -1740,68 +1800,70 @@ export class ClaudeProvider
     await this.waitForCanonicalExecution(context.routing);
   }
 
-  private async doSendMessage(
+  private doSendMessage(
     params: ClaudeSendMessageParams,
     routing: ClaudeCanonicalEventRouting,
-  ): Promise<void> {
-    // Fail a send to a missing Claude Code before any session state changes.
-    this.resolveClaudeExecutable();
-    const {
-      sessionId,
-      message,
-      cwd,
-      model,
-      attachments,
-    } = params;
+  ): Effect.Effect<void, ClaudeQueryFailed> {
+    return Effect.gen({ self: this }, function* () {
+      // Fail a send to a missing Claude Code before any session state changes.
+      yield* Effect.try({ try: () => this.resolveClaudeExecutable(), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+      const {
+        sessionId,
+        message,
+        cwd,
+        model,
+        attachments,
+      } = params;
 
-    const existing = this.runtime.get(sessionId);
-    const { scope: browserScope, leaseExpired: browserLeaseExpired } =
-      this.prepareClaudeBrowserReuseState(sessionId, existing);
-    const sdkPermissionMode = this.claudePermissionMode(params);
-    const uuid = sessionId.startsWith("mcode-")
-      ? sessionId.slice(6)
-      : sessionId;
-    const tid = uuid;
-    const resolvedCwd = cwd || process.cwd();
-    const resolvedModel = model || "claude-sonnet-4-6";
+      const existing = this.runtime.get(sessionId);
+      const { scope: browserScope, leaseExpired: browserLeaseExpired } =
+        this.prepareClaudeBrowserReuseState(sessionId, existing);
+      const sdkPermissionMode = this.claudePermissionMode(params);
+      const uuid = sessionId.startsWith("mcode-")
+        ? sessionId.slice(6)
+        : sessionId;
+      const tid = uuid;
+      const resolvedCwd = cwd || process.cwd();
+      const resolvedModel = model || "claude-sonnet-4-6";
 
-    const prompt = await this.createClaudePrompt(
-      message,
-      attachments,
-      sessionId,
-      resolvedCwd,
-    );
+      const prompt = yield* Effect.tryPromise({ try: () => this.createClaudePrompt(
+        message,
+        attachments,
+        sessionId,
+        resolvedCwd,
+      ), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
 
-    const context = this.createClaudeTurnContext(
-      params,
-      routing,
-      prompt,
-      tid,
-      resolvedCwd,
-      resolvedModel,
-    );
-    const reuseOutcome = await this.tryReuseClaudeSession(context, existing, {
-      scope: browserScope,
-      leaseExpired: browserLeaseExpired,
+      const context = this.createClaudeTurnContext(
+        params,
+        routing,
+        prompt,
+        tid,
+        resolvedCwd,
+        resolvedModel,
+      );
+      const reuseOutcome = yield* this.tryReuseClaudeSession(context, existing, {
+        scope: browserScope,
+        leaseExpired: browserLeaseExpired,
+      });
+      if (reuseOutcome === "handled") return;
+      if (reuseOutcome === "retry_fresh")
+        return yield* this.doSendMessage({ ...params, resume: true }, routing);
+
+      // Retrying an old close after attach would revoke the replacement MCP credential.
+      if (!existing) yield* Effect.tryPromise({ try: () => this.runtime.stop(sessionId), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+      const resumeId = this.sdkSessionIds.get(sessionId) ?? uuid;
+      const baseOptions = yield* Effect.tryPromise({ try: () => this.createClaudeBaseOptions(
+        context,
+        sdkPermissionMode,
+      ), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) }).pipe(Effect.uninterruptible);
+      if (this.pendingStops.delete(sessionId)) {
+        yield* Effect.tryPromise({ try: () => this.host.mcode.close(sessionId), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+        this.publishTurnEvent(routing, sessionId, { type: AgentEventType.Ended, threadId: tid, turnExecutionId: routing.executionId });
+        yield* Effect.tryPromise({ try: () => this.waitForCanonicalExecution(routing), catch: (cause) => new ClaudeQueryFailed({ cause, operation: "sendTurn" }) });
+        return;
+      }
+      yield* this.spawnClaudeTurn(context, baseOptions, resumeId);
     });
-    if (reuseOutcome === "handled") return;
-    if (reuseOutcome === "retry_fresh")
-      return await this.doSendMessage({ ...params, resume: true }, routing);
-
-    // Retrying an old close after attach would revoke the replacement MCP credential.
-    if (!existing) await this.runtime.stop(sessionId);
-    const resumeId = this.sdkSessionIds.get(sessionId) ?? uuid;
-    const baseOptions = await this.createClaudeBaseOptions(
-      context,
-      sdkPermissionMode,
-    );
-    if (this.pendingStops.delete(sessionId)) {
-      await this.host.mcode.close(sessionId);
-      this.publishTurnEvent(routing, sessionId, { type: AgentEventType.Ended, threadId: tid, turnExecutionId: routing.executionId });
-      await this.waitForCanonicalExecution(routing);
-      return;
-    }
-    await this.spawnClaudeTurn(context, baseOptions, resumeId);
   }
 
   private takePendingClaudeSpawn(sessionId: string): PendingSpawnTurn {
@@ -2703,7 +2765,8 @@ export class ClaudeProvider
   }
 
   /** Mirror a title to the known native Claude session, loaded or not. */
-  async setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void> {
+  setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Effect.Effect<void> {
+    return Effect.promise(async () => {
     const { sessionId } = target;
     // renameSession edits the session file on disk, so an evicted or never-resumed runtime does not block it.
     const sdkSessionId = this.sdkSessionIds.get(sessionId) ?? target.nativeSessionId;
@@ -2719,6 +2782,7 @@ export class ClaudeProvider
       // that is rejected. Keep it and apply it when the turn ends.
       if (live) this.pendingSessionTitles.set(sessionId, { title, dir, sdkSessionId });
     }
+    });
   }
 
   /** Retries a title the SDK rejected earlier; failure is logged, never thrown. */
@@ -2929,90 +2993,98 @@ export class ClaudeProvider
   }
 
   /** Dispatch a native `/goal` command into an idle Claude session and wait for its proven command result. */
-  async runNativeGoalCommand(
+  runNativeGoalCommand(
     sessionId: string,
     command: "/goal" | "/goal off",
     timeoutMs = 20_000,
-  ): Promise<NonNullable<
+  ): Effect.Effect<NonNullable<
     ReturnType<typeof parseClaudeGoalCommandResult>
-  > | null> {
-    const entry = this.runtime.get(sessionId);
-    if (
-      !entry ||
-      this.nativeGoalSupportBySession.get(sessionId) !== "supported" ||
-      this.isBusy(entry)
-    ) {
-      return null;
-    }
+  > | null, ProviderOperationFailed> {
+    return Effect.suspend(() => {
+      const entry = this.runtime.get(sessionId);
+      if (
+        !entry ||
+        this.nativeGoalSupportBySession.get(sessionId) !== "supported" ||
+        this.isBusy(entry)
+      ) {
+        return Effect.succeed(null);
+      }
 
-    const eventName = `_nativeGoalCommandResult:${sessionId}`;
-    const current = this.runtime.get(sessionId);
-    if (!current || current !== entry || this.isBusy(current)) {
-      return null;
-    }
-    const wait = this.startClaudeWait(Effect.callback<NonNullable<
-      ReturnType<typeof parseClaudeGoalCommandResult>
-    > | null>((resume) => {
-      const onResult = (
-        result: NonNullable<ReturnType<typeof parseClaudeGoalCommandResult>>,
-      ) => resume(Effect.succeed(result));
-      this.once(eventName, onResult);
-      return Effect.sync(() => { this.removeListener(eventName, onResult); });
-    }).pipe(Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.succeed(null) })), () => null, entry);
-    try {
-      entry.pushMessage(toUserMessage(command, sessionId));
-      return await wait.promise;
-    } finally {
-      wait.dispose();
-    }
+      const eventName = `_nativeGoalCommandResult:${sessionId}`;
+      const current = this.runtime.get(sessionId);
+      if (!current || current !== entry || this.isBusy(current)) {
+        return Effect.succeed(null);
+      }
+      return Effect.acquireUseRelease(Effect.sync(() => this.startClaudeWait(Effect.callback<NonNullable<
+        ReturnType<typeof parseClaudeGoalCommandResult>
+      > | null>((resume) => {
+        const onResult = (
+          result: NonNullable<ReturnType<typeof parseClaudeGoalCommandResult>>,
+        ) => resume(Effect.succeed(result));
+        this.once(eventName, onResult);
+        return Effect.sync(() => { this.removeListener(eventName, onResult); });
+      }).pipe(Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.succeed(null) })), () => null, entry)),
+        (wait) => Effect.gen({ self: this }, function* () {
+          yield* Effect.try({ try: () => entry.pushMessage(toUserMessage(command, sessionId)),
+            catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "runNativeGoalCommand" }) });
+          return yield* Effect.tryPromise({ try: () => wait.promise,
+            catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "runNativeGoalCommand" }) });
+        }), (wait) => Effect.sync(wait.dispose));
+    });
   }
 
   /**
    * Install a Claude-wrapper goal. Claude can enforce a stop gate, but native
    * `/goal` sessions keep their own mirror and bypass this Stop hook state.
    */
-  setGoal(sessionId: string, condition: string): GoalState {
-    const now = Date.now();
-    const existing = this.goalsBySession.get(sessionId);
-    const entry: ClaudeGoalEntry = {
-      objective: condition,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
-    this.goalsBySession.set(sessionId, entry);
-    return this.toGoalState(sessionId, entry);
+  setGoal(sessionId: string, condition: string): Effect.Effect<GoalState> {
+    return Effect.sync(() => {
+      const now = Date.now();
+      const existing = this.goalsBySession.get(sessionId);
+      const entry: ClaudeGoalEntry = {
+        objective: condition,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      this.goalsBySession.set(sessionId, entry);
+      return this.toGoalState(sessionId, entry);
+    });
   }
 
   /** Remove an active Claude-wrapper goal. */
-  clearGoal(sessionId: string): boolean {
-    return this.goalsBySession.delete(sessionId);
+  clearGoal(sessionId: string): Effect.Effect<boolean> {
+    return Effect.sync(() => this.goalsBySession.delete(sessionId));
   }
 
   /** Return the active Claude-wrapper goal state for a session, or undefined. */
-  getGoal(sessionId: string): GoalState | undefined {
-    const entry =
-      this.nativeGoalsBySession.get(sessionId) ??
-      this.goalsBySession.get(sessionId);
-    return entry ? this.toGoalState(sessionId, entry) : undefined;
+  getGoal(sessionId: string): Effect.Effect<GoalState | undefined> {
+    return Effect.sync(() => {
+      const entry =
+        this.nativeGoalsBySession.get(sessionId) ??
+        this.goalsBySession.get(sessionId);
+      return entry ? this.toGoalState(sessionId, entry) : undefined;
+    });
   }
 
   /** Return non-authoritative Claude-wrapper goal lookup metadata. */
-  getGoalLookup(sessionId: string): GoalLookupResult {
-    const nativeGoal = this.nativeGoalsBySession.get(sessionId);
-    if (nativeGoal) {
+  getGoalLookup(sessionId: string): Effect.Effect<GoalLookupResult> {
+    return Effect.sync(() => {
+      const nativeGoal = this.nativeGoalsBySession.get(sessionId);
+      if (nativeGoal) {
+        return {
+          goal: this.toGoalState(sessionId, nativeGoal),
+          authoritative: false,
+          source: "claude-cache",
+        };
+      }
+      const goal = this.goalsBySession.get(sessionId);
       return {
-        goal: this.toGoalState(sessionId, nativeGoal),
+        goal: goal ? this.toGoalState(sessionId, goal) : null,
         authoritative: false,
-        source: "claude-cache",
+        source: "claude-wrapper",
+        ...(goal ? {} : { reason: "missing" }),
       };
-    }
-    const goal = this.goalsBySession.get(sessionId);
-    return {
-      goal: goal ? this.toGoalState(sessionId, goal) : null,
-      authoritative: false,
-      source: "claude-wrapper",
-      ...(goal ? {} : { reason: "missing" }),
-    };
+    });
   }
 
   /** Convert internal Claude goal metadata into the provider-neutral state. */
@@ -3043,93 +3115,100 @@ export class ClaudeProvider
    * Accepted means Claude named the message in a frame it streamed, so the model is answering it.
    * A read message the turn ends without answering is unknown: it may have reached the model.
    */
-  async steerTurn(input: TurnSteerInput): Promise<TurnSteerOutcome> {
-    const session = this.runtime.get(input.sessionId);
-    const stream = session ? this.streamStates.get(session.query) : undefined;
-    const threadId = input.sessionId.replace(/^mcode-/, "");
-    const finish = (outcome: TurnSteerOutcome): TurnSteerOutcome => {
-      diag.emit("claude.turn", { th: threadId }, () => ({
-        step: "steer-outcome", steer: input.steerId, outcome: outcome.outcome,
-      }));
-      return outcome;
-    };
-    if (!session || !stream) return finish(CLAUDE_STEER_TURN_GONE);
-    const refusal = claudeSteerRefusal(stream, input.turnExecutionId);
-    if (refusal) return finish(refusal);
-    const steerId = input.steerId;
-    if (!isSdkMessageUuid(steerId)) return finish({ outcome: "rejected", reason: "provider", detail: "Steer id is not a UUID." });
-    let answer: ReturnType<typeof this.startClaudeWait<boolean>> | undefined;
-    let queued: QueuedRead;
-    try {
-      const content = await this.buildPromptText(input.message, session.cwd, session);
+  steerTurn(input: TurnSteerInput): Effect.Effect<TurnSteerOutcome, ProviderOperationFailed> {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      const session = this.runtime.get(input.sessionId);
+      const stream = session ? this.streamStates.get(session.query) : undefined;
+      const threadId = input.sessionId.replace(/^mcode-/, "");
+      const finish = (outcome: TurnSteerOutcome): TurnSteerOutcome => {
+        diag.emit("claude.turn", { th: threadId }, () => ({
+          step: "steer-outcome", steer: input.steerId, outcome: outcome.outcome,
+        }));
+        return outcome;
+      };
+      if (!session || !stream) return finish(CLAUDE_STEER_TURN_GONE);
+      const refusal = claudeSteerRefusal(stream, input.turnExecutionId);
+      if (refusal) return finish(refusal);
+      const steerId = input.steerId;
+      if (!isSdkMessageUuid(steerId)) return finish({ outcome: "rejected", reason: "provider", detail: "Steer id is not a UUID." });
+      const content = yield* Effect.tryPromise({ try: () => this.buildPromptText(input.message, session.cwd, session),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "steerTurn" }) }).pipe(Effect.result);
+      if (Result.isFailure(content)) return finish({ outcome: "rejected", reason: "provider", detail: sideChannelErrorMessage(content.failure.cause) });
       const refusalAfterSkillLookup = this.runtime.get(input.sessionId) === session
         ? claudeSteerRefusal(stream, input.turnExecutionId)
         : CLAUDE_STEER_TURN_GONE;
       if (refusalAfterSkillLookup) return finish(refusalAfterSkillLookup);
-      answer = this.startClaudeWait(Effect.callback<boolean>((resume) => {
+      const answer = yield* Effect.acquireRelease(Effect.sync(() => this.startClaudeWait(Effect.callback<boolean>((resume) => {
         stream.steersAwaitingTurn.set(steerId, (value) => resume(Effect.succeed(value)));
         return Effect.sync(() => { stream.steersAwaitingTurn.delete(steerId); });
-      }), () => false, session);
-      queued = session.pushAndAwaitRead({ ...toUserMessage(content, input.sessionId), priority: "now", uuid: steerId });
+      }), () => false, session)), (wait) => Effect.sync(wait.dispose));
+      const enqueue = yield* Effect.try({ try: () => session.pushAndAwaitRead({ ...toUserMessage(content.success, input.sessionId), priority: "now", uuid: steerId }),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "steerTurn" }) }).pipe(Effect.result);
+      if (Result.isFailure(enqueue)) return finish({ outcome: "rejected", reason: "provider", detail: sideChannelErrorMessage(enqueue.failure.cause) });
+      const queued = enqueue.success;
       diag.emit("claude.turn", { th: stream.threadId }, () => ({
         step: "steer-queued", steer: steerId, openTools: [...session.pendingToolUses],
       }));
-    } catch (error) {
-      answer?.dispose();
-      stream.steersAwaitingTurn.delete(steerId);
-      return finish({ outcome: "rejected", reason: "provider", detail: sideChannelErrorMessage(error) });
-    }
-    try {
-      return finish(await this.startClaudeWait(awaitSteerAnswer(queued, answer.promise), () => {
+      const wait = yield* Effect.acquireRelease(Effect.sync(() => this.startClaudeWait(awaitSteerAnswer(queued, answer.promise), () => {
         queued.withdraw();
         return CLAUDE_STEER_UNCONFIRMED;
-      }, session).promise);
-    } finally {
-      answer.dispose();
-    }
+      }, session)), (wait) => Effect.sync(() => { wait.dispose(); queued.withdraw(); }));
+      return finish(yield* Effect.tryPromise({ try: () => wait.promise,
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "steerTurn" }) }));
+    }));
   }
 
   /** A pooled query can stop its own task even after the launching turn ends. */
-  async stopBackgroundTask(sessionId: string, taskId: string): Promise<"stopped" | "not-running"> {
-    const state = this.runtime.get(sessionId);
-    if (!state || !this.streamStates.get(state.query)?.mapper.hasHeldBackgroundTask(taskId)) return "not-running";
-    await this.runClaudeControl(state, () => state.query.stopTask(taskId));
-    return "stopped";
+  stopBackgroundTask(sessionId: string, taskId: string): Effect.Effect<"stopped" | "not-running", ClaudeControlFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.runtime.get(sessionId);
+      if (!state || !this.streamStates.get(state.query)?.mapper.hasHeldBackgroundTask(taskId)) return "not-running";
+      const program = Effect.tryPromise({ try: () => state.query.stopTask(taskId),
+        catch: (cause) => new ClaudeControlFailed({ cause, provider: this.id, operation: "stopBackgroundTask" }) });
+      if (state.queryResource) {
+        yield* Effect.acquireUseRelease(
+          Effect.forkIn(program, state.queryResource.scope, { startImmediately: true }),
+          Fiber.join, Fiber.interrupt);
+      } else yield* program;
+      return "stopped";
+    });
   }
 
   /** Abort a running session, or record a pending stop if the session hasn't been created yet. */
-  async stopSession(sessionId: string): Promise<void> {
-    // Normalize to the raw UUID that canUseTool stores as threadId.
-    const tid = sessionId.startsWith("mcode-") ? sessionId.slice(6) : sessionId;
-    const entry = this.runtime.get(sessionId);
-    diag.emit("claude.turn", { th: tid }, () => ({
-      step: "stop-requested", hadSession: entry !== undefined, openTools: entry ? [...entry.pendingToolUses] : [],
-    }));
-    // Reject all pending permission requests for this session and notify frontend.
-    for (const [requestId, entry] of this.pendingPermissions) {
-      if (entry.threadId === tid) {
-        this.pendingPermissions.delete(requestId);
-        entry.resolve("cancelled");
-        this.publishApprovalDecision(requestId, entry, { status: "cancelled", reason: entry.unanswerable ? "unanswerable" : "session_stopped" });
+  stopSession(sessionId: string): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      // Normalize to the raw UUID that canUseTool stores as threadId.
+      const tid = sessionId.startsWith("mcode-") ? sessionId.slice(6) : sessionId;
+      const entry = this.runtime.get(sessionId);
+      diag.emit("claude.turn", { th: tid }, () => ({
+        step: "stop-requested", hadSession: entry !== undefined, openTools: entry ? [...entry.pendingToolUses] : [],
+      }));
+      // Reject all pending permission requests for this session and notify frontend.
+      for (const [requestId, entry] of this.pendingPermissions) {
+        if (entry.threadId === tid) {
+          this.pendingPermissions.delete(requestId);
+          entry.resolve("cancelled");
+          this.publishApprovalDecision(requestId, entry, { status: "cancelled", reason: entry.unanswerable ? "unanswerable" : "session_stopped" });
+        }
       }
-    }
-    this.goalsBySession.delete(sessionId);
-    this.nativeGoalsBySession.delete(sessionId);
-    this.pendingSessionTitles.delete(sessionId);
-    if (entry) {
-      await this.runtime.stop(sessionId);
-    } else if (this.pendingBrowserAccess.has(sessionId) || this.pendingSpawnTurns.has(sessionId)) {
-      // Session not yet created (sendMessage still in flight). Record the
-      // stop so doSendMessage tears the session down immediately after
-      // creation, preventing the agent from ever starting.
-      this.pendingStops.add(sessionId);
-      await this.runtime.stop(sessionId);
-      // Auto-expire after 10s in case the send never arrives (network
-      // error, client disconnect, etc.) so the set doesn't leak.
-      this.startClaudeWait(Effect.sleep(10_000).pipe(Effect.ensuring(Effect.sync(() => {
-        this.pendingStops.delete(sessionId);
-      }))), () => undefined);
-    }
+      this.goalsBySession.delete(sessionId);
+      this.nativeGoalsBySession.delete(sessionId);
+      this.pendingSessionTitles.delete(sessionId);
+      if (entry) {
+        yield* Effect.tryPromise({ try: () => this.runtime.stop(sessionId), catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "stopSession" }) });
+      } else if (this.pendingBrowserAccess.has(sessionId) || this.pendingSpawnTurns.has(sessionId)) {
+        // Session not yet created (sendMessage still in flight). Record the
+        // stop so doSendMessage tears the session down immediately after
+        // creation, preventing the agent from ever starting.
+        this.pendingStops.add(sessionId);
+        yield* Effect.tryPromise({ try: () => this.runtime.stop(sessionId), catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "stopSession" }) });
+        // Auto-expire after 10s in case the send never arrives (network
+        // error, client disconnect, etc.) so the set doesn't leak.
+        this.startClaudeWait(Effect.sleep(10_000).pipe(Effect.ensuring(Effect.sync(() => {
+          this.pendingStops.delete(sessionId);
+        }))), () => undefined);
+      }
+    });
   }
 
   /**
@@ -3138,81 +3217,98 @@ export class ClaudeProvider
    * deliberately leaves goals and pending permissions intact, since the caller
    * retries the same turn on a new session.
    */
-  async discardSession(sessionId: string): Promise<void> {
-    const state = this.runtime.get(sessionId);
-    if (!state) return;
-    this.pendingSessionTitles.delete(sessionId);
-    state.suppressEnded = true;
-    this.suppressEndedQueries.add(state.query);
-    await this.runtime.stop(sessionId);
+  discardSession(sessionId: string): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.runtime.get(sessionId);
+      if (!state) return;
+      this.pendingSessionTitles.delete(sessionId);
+      state.suppressEnded = true;
+      this.suppressEndedQueries.add(state.query);
+      yield* Effect.tryPromise({ try: () => this.runtime.stop(sessionId), catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "discardSession" }) });
+    });
   }
 
   /**
    * Stop the session, retrying any failed retirement, and wait until the stop
    * settles or the timeout elapses. Log stop failures without rejecting.
    */
-  async waitForSessionExit(sessionId: string, timeoutMs = 5000): Promise<void> {
-    await this.startClaudeWait(Effect.tryPromise({ try: () => this.runtime.stop(sessionId),
+  waitForSessionExit(sessionId: string, timeoutMs = 5000): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.acquireUseRelease(Effect.sync(() => this.startClaudeWait(Effect.tryPromise({ try: () => this.runtime.stop(sessionId),
       catch: (cause) => new ClaudeControlFailed({ cause }) }).pipe(Effect.catch((error) => Effect.sync(() => {
         logger.warn("Claude waitForSessionExit stop failed", {
           sessionId,
           error: String(error.cause),
         });
-      })), Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.void })), () => undefined).promise;
+      })), Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.void })), () => undefined)),
+      (wait) => Effect.tryPromise({ try: () => wait.promise,
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "waitForSessionExit" }) }),
+      (wait) => Effect.sync(wait.dispose));
   }
 
   /** Reports sign-in from Anthropic credential variables or `claude auth status`. */
-  async describeStatus() {
-    const env = this.host.environment.snapshot();
-    const run = createCliStatusRunner({ runProcess: this.host.processes.run, platform: this.requireHostRuntime().platform, env,
-      runner: this.effectRunner, scope: this.callbackScope });
-    const cliPath = this.configuration.cliPath;
-    let executable: string;
-    try {
-      executable = this.resolveClaudeExecutable();
-    } catch (error) {
-      return { auth: { state: "unknown" as const }, cli: {
-        installed: null, managedBy: "user" as const, resolvedPath: null,
-        npmPackage: "@anthropic-ai/claude-code",
-        problem: error instanceof Error ? error.message : "Claude Code is not installed.",
-      } };
-    }
-    const version = await checkClaudeVersion(run, executable);
-    return {
-      ...await describeClaudeAuth(run, cliPath, env),
-      cli: { ...version, managedBy: "user" as const, resolvedPath: executable, npmPackage: "@anthropic-ai/claude-code" },
-    };
+  describeStatus() {
+    return Effect.gen({ self: this }, function* () {
+      const env = yield* Effect.try({ try: () => this.host.environment.snapshot(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "describeStatus" }) });
+      const run = createCliStatusRunner({ runProcess: this.host.processes.run, platform: this.requireHostRuntime().platform, env,
+        runner: this.effectRunner, scope: this.callbackScope });
+      const cliPath = this.configuration.cliPath;
+      let executable: string;
+      try {
+        executable = this.resolveClaudeExecutable();
+      } catch (error) {
+        return { auth: { state: "unknown" as const }, cli: {
+          installed: null, managedBy: "user" as const, resolvedPath: null,
+          npmPackage: "@anthropic-ai/claude-code",
+          problem: error instanceof Error ? error.message : "Claude Code is not installed.",
+        } };
+      }
+      const version = yield* Effect.tryPromise({ try: () => checkClaudeVersion(run, executable),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "describeStatus" }) });
+      const auth = yield* Effect.tryPromise({ try: () => describeClaudeAuth(run, cliPath, env),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "describeStatus" }) });
+      return {
+        ...auth,
+        cli: { ...version, managedBy: "user" as const, resolvedPath: executable, npmPackage: "@anthropic-ai/claude-code" },
+      };
+    });
   }
 
   /** Returns Claude plan utilization plus accumulated session stats. */
-  async getUsage(): Promise<ProviderUsageInfo> {
-    let categories: QuotaCategory[] | null = null;
-    const billingMode = await this.resolveBillingMode();
-    try {
-      categories = await this.usageSource.fetch();
-    } catch (error) {
-      logger.warn("Failed to fetch Claude usage categories", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    const hasThreadMetrics =
-      this.lastSessionCostUsd !== undefined ||
-      this.lastServiceTier !== undefined ||
-      this.lastNumTurns !== undefined ||
-      this.lastDurationMs !== undefined;
-    // A plan account always has capped quota, so a failed fetch must not read as "no capped quota".
-    if (categories === null && (billingMode === "plan" || !hasThreadMetrics)) {
-      throw new Error("Claude usage source unavailable");
-    }
-    return {
-      providerId: "claude",
-      quotaCategories: categories ?? [],
-      billingMode,
-      sessionCostUsd: this.lastSessionCostUsd,
-      serviceTier: this.lastServiceTier,
-      numTurns: this.lastNumTurns,
-      durationMs: this.lastDurationMs,
-    };
+  getUsage(): Effect.Effect<ProviderUsageInfo, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      let categories: QuotaCategory[] | null = null;
+      const billingMode = yield* Effect.tryPromise({ try: () => this.resolveBillingMode(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "getUsage" }) });
+      const fetched = yield* Effect.tryPromise({ try: () => this.usageSource.fetch(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "getUsage" }) }).pipe(Effect.result);
+      if (Result.isSuccess(fetched)) {
+        categories = fetched.success;
+      } else {
+        const error = fetched.failure.cause;
+        logger.warn("Failed to fetch Claude usage categories", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const hasThreadMetrics =
+        this.lastSessionCostUsd !== undefined ||
+        this.lastServiceTier !== undefined ||
+        this.lastNumTurns !== undefined ||
+        this.lastDurationMs !== undefined;
+      // A plan account always has capped quota, so a failed fetch must not read as "no capped quota".
+      if (categories === null && (billingMode === "plan" || !hasThreadMetrics)) {
+        return yield* Effect.fail(new ProviderOperationFailed({ cause: new Error("Claude usage source unavailable"), provider: this.id, operation: "getUsage" }));
+      }
+      return {
+        providerId: "claude",
+        quotaCategories: categories ?? [],
+        billingMode,
+        sessionCostUsd: this.lastSessionCostUsd,
+        serviceTier: this.lastServiceTier,
+        numTurns: this.lastNumTurns,
+        durationMs: this.lastDurationMs,
+      };
+    });
   }
 
   /** Resolves Claude's provider-owned billing mode without exposing credentials. */
@@ -3223,26 +3319,32 @@ export class ClaudeProvider
   }
 
   /** Discover models supported by the same Claude Code executable used for sessions. */
-  async listModels(): Promise<ProviderModelInfo[]> {
-    return listClaudeModels(() => ({
+  listModels(): Effect.Effect<ProviderModelInfo[], ProviderOperationFailed> {
+    return Effect.tryPromise({ try: () => listClaudeModels(() => ({
       pathToClaudeCodeExecutable: this.resolveClaudeExecutable(),
       env: { ...this.host.environment.snapshot() },
-    }), () => this.createOwnedClaudeProcess("model discovery"), this.effectRunner);
+    }), () => this.createOwnedClaudeProcess("model discovery"), this.effectRunner),
+    catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "listModels" }) });
   }
 
   /** Settle the live SDK callback before reporting a delivered answer. */
-  async resolveApproval(requestId: string, response: ApprovalResponse): Promise<ApprovalRespondResult> {
-    const entry = this.pendingPermissions.get(requestId);
-    if (!entry) return { status: "not_pending" };
-    if ("autoDeny" in response) entry.unanswerable = true;
-    if (entry.signal?.aborted) return { status: "failed", message: "The permission callback is closed" };
-    const choice = approvalChoice(entry.body, response);
-    if (!choice && !("autoDeny" in response)) return { status: "failed", message: "The approval choice is unavailable" };
-    entry.resolve(this.nativeApprovalDecision(choice, response));
-    this.pendingPermissions.delete(requestId);
-    await Promise.resolve();
-    this.publishApprovalDecision(requestId, entry, approvalOutcome(choice, response));
-    return { status: "resolved" };
+  resolveApproval(requestId: string, response: ApprovalResponse): Effect.Effect<ApprovalRespondResult, ProviderOperationFailed> {
+    // Once the SDK receives a decision, cancellation must not skip its receipt.
+    return Effect.gen({ self: this }, function* () {
+      const entry = this.pendingPermissions.get(requestId);
+      if (!entry) return { status: "not_pending" } satisfies ApprovalRespondResult;
+      if ("autoDeny" in response) entry.unanswerable = true;
+      if (entry.signal?.aborted) return { status: "failed", message: "The permission callback is closed" } satisfies ApprovalRespondResult;
+      const choice = approvalChoice(entry.body, response);
+      if (!choice && !("autoDeny" in response)) return { status: "failed", message: "The approval choice is unavailable" } satisfies ApprovalRespondResult;
+      yield* Effect.try({ try: () => entry.resolve(this.nativeApprovalDecision(choice, response)),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }) });
+      this.pendingPermissions.delete(requestId);
+      yield* Effect.promise(() => Promise.resolve());
+      yield* Effect.try({ try: () => this.publishApprovalDecision(requestId, entry, approvalOutcome(choice, response)),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }) });
+      return { status: "resolved" } satisfies ApprovalRespondResult;
+    }).pipe(Effect.uninterruptible);
   }
 
   private nativeApprovalDecision(choice: ApprovalChoice | undefined, response: ApprovalResponse): ClaudeApprovalDecision {
@@ -3260,34 +3362,36 @@ export class ClaudeProvider
   }
 
   /** Tear down all sessions and release resources. */
-  shutdown(): Promise<void> {
-    this.shutdownTask ??= this.performShutdown();
-    return this.shutdownTask;
+  shutdown(): Effect.Effect<void, ProviderOperationFailed> {
+    return this.shutdownProgram;
   }
 
-  private async performShutdown(): Promise<void> {
-    // Drain all pending permission requests so their promises settle. Do this
-    // before the runtime stops sessions so any in-flight canUseTool awaits
-    // unblock and the SDK iterators can wind down cleanly.
-    for (const [requestId, entry] of this.pendingPermissions) {
-      this.pendingPermissions.delete(requestId);
-      entry.resolve("cancelled");
-      this.publishApprovalDecision(requestId, entry, { status: "cancelled", reason: entry.unanswerable ? "unanswerable" : "session_stopped" });
-    }
-    const results = await Promise.allSettled([this.runtime.shutdown()]);
-    results.push(...await Promise.allSettled([this.effectRunner.run(Scope.close(this.callbackScope, Exit.void))]));
-    results.push(...await Promise.allSettled(this.streamTasks));
-    results.push(...await Promise.allSettled([this.canonicalEventPublisher.stopAdmissionAndDrain()]));
-    this.pendingSpawnTurns.clear();
-    this.pendingStops.clear();
-    this.pendingBrowserAccess.clear();
-    this.sdkSessionIds.clear();
-    this.goalsBySession.clear();
-    const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-    if (failures.length > 0) throw new AggregateError(failures, "Claude provider shutdown failed");
-    this.nativeGoalsBySession.clear();
-    this.nativeGoalSupportBySession.clear();
-    logger.info("ClaudeProvider shutdown complete");
+  private performShutdown(): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      // Drain all pending permission requests so their promises settle. Do this
+      // before the runtime stops sessions so any in-flight canUseTool awaits
+      // unblock and the SDK iterators can wind down cleanly.
+      for (const [requestId, entry] of this.pendingPermissions) {
+        this.pendingPermissions.delete(requestId);
+        entry.resolve("cancelled");
+        this.publishApprovalDecision(requestId, entry, { status: "cancelled", reason: entry.unanswerable ? "unanswerable" : "session_stopped" });
+      }
+      const results = yield* Effect.promise(() => Promise.allSettled([this.runtime.shutdown()]));
+      const callbacks = yield* Effect.exit(Scope.close(this.callbackScope, Exit.void));
+      if (Exit.isFailure(callbacks)) results.push({ status: "rejected", reason: Cause.squash(callbacks.cause) });
+      results.push(...yield* Effect.promise(() => Promise.allSettled(this.streamTasks)));
+      results.push(...yield* Effect.promise(() => Promise.allSettled([this.canonicalEventPublisher.stopAdmissionAndDrain()])));
+      this.pendingSpawnTurns.clear();
+      this.pendingStops.clear();
+      this.pendingBrowserAccess.clear();
+      this.sdkSessionIds.clear();
+      this.goalsBySession.clear();
+      const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length > 0) return yield* Effect.fail(new ProviderOperationFailed({ cause: new AggregateError(failures, "Claude provider shutdown failed"), provider: this.id, operation: "shutdown" }));
+      this.nativeGoalsBySession.clear();
+      this.nativeGoalSupportBySession.clear();
+      logger.info("ClaudeProvider shutdown complete");
+    });
   }
 }
 

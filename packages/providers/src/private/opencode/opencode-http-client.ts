@@ -2,18 +2,27 @@ import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { Data, Effect, type Scope } from "effect";
 
-class OpenCodeHttpFailed extends Data.TaggedError("OpenCodeHttpFailed")<{
+/** A native HTTP failure with its original cause and provider operation. */
+export class OpenCodeHttpFailed extends Data.TaggedError("OpenCodeHttpFailed")<{
+  readonly operation: string;
   readonly status: number | undefined;
   readonly cause: unknown;
-}> {}
+}> {
+  readonly provider = "opencode";
+}
+
+/** Native HTTP operations whose scoped requests are interruptible by their caller. */
+export type NativeOpenCodeHttpClient = {
+  [Operation in keyof OpenCodeHttpClient]: (...input: Parameters<OpenCodeHttpClient[Operation]>) => Effect.Effect<Awaited<ReturnType<OpenCodeHttpClient[Operation]>>, OpenCodeHttpFailed>;
+};
 
 function httpOperation<A>(operation: () => Promise<A>, status?: number): Effect.Effect<A, OpenCodeHttpFailed> {
-  return Effect.tryPromise({ try: operation, catch: (cause) => new OpenCodeHttpFailed({ status, cause }) });
+  return Effect.tryPromise({ try: operation, catch: (cause) => new OpenCodeHttpFailed({ operation: "request", status, cause }) });
 }
 
 function requestDeadline(signal?: AbortSignal, timeout?: { ms: number; message: string }): Effect.Effect<never, OpenCodeHttpFailed> {
   return Effect.callback((resume) => {
-    const fail = (cause: unknown) => resume(Effect.fail(new OpenCodeHttpFailed({ status: undefined, cause })));
+    const fail = (cause: unknown) => resume(Effect.fail(new OpenCodeHttpFailed({ operation: "request", status: undefined, cause })));
     const abort = () => fail(signal?.reason ?? new DOMException("aborted", "AbortError"));
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
@@ -51,7 +60,7 @@ function responseJson(res: Response): Effect.Effect<unknown, OpenCodeHttpFailed>
       text += decoder.decode(value, { stream: true });
     }
     text += decoder.decode();
-    return yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new OpenCodeHttpFailed({ status: res.status, cause }) });
+    return yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new OpenCodeHttpFailed({ operation: "request", status: res.status, cause }) });
   }));
 }
 
@@ -318,19 +327,20 @@ function drainSseStream(
   });
 }
 
-/** Binds finite requests and SSE reader lifetimes to the provider's owning runner. */
-export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary }): OpenCodeHttpClient {
-  async function request<A>(
+/** Builds native requests without starting a runner or owning another runtime. */
+export function makeNativeOpenCodeHttpClient(): NativeOpenCodeHttpClient {
+  function request<A>(
+    operation: string,
     url: string,
     init: RequestInit,
     consume: (response: Response) => Effect.Effect<A, OpenCodeHttpFailed, Scope.Scope>,
     signal?: AbortSignal,
     timeout?: { ms: number; message: string },
-  ): Promise<A> {
-    const operation = Effect.scoped(Effect.gen(function* () {
+  ): Effect.Effect<A, OpenCodeHttpFailed> {
+    return Effect.scoped(Effect.gen(function* () {
       const controller = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()),
         (controller) => Effect.sync(() => controller.abort()));
-      if (signal?.aborted) return yield* Effect.fail(new OpenCodeHttpFailed({ status: undefined, cause: signal.reason }));
+      if (signal?.aborted) return yield* Effect.fail(new OpenCodeHttpFailed({ operation, status: undefined, cause: signal.reason }));
       const response = Effect.scoped(Effect.gen(function* () {
         const res = yield* Effect.acquireRelease(httpOperation(() => fetch(url, { ...init, signal: controller.signal })),
           (res) => Effect.promise(async () => {
@@ -339,18 +349,12 @@ export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"
         return yield* consume(res);
       }));
       return yield* Effect.raceFirst(response, requestDeadline(signal, timeout));
-    }));
-    const result = await runner.run(operation.pipe(Effect.match({
-      onSuccess: (value) => ({ ok: true, value } as const),
-      onFailure: ({ cause }) => ({ ok: false, cause } as const),
-    })));
-    if (!result.ok) throw result.cause;
-    return result.value;
+    })).pipe(Effect.mapError((failure) => new OpenCodeHttpFailed({ operation, status: failure.status, cause: failure.cause })));
   }
 
   return {
-    async createSession(endpoint, title) {
-      return request(endpointUrl(endpoint, "/session"), {
+    createSession(endpoint, title) {
+      return request("createSession", endpointUrl(endpoint, "/session"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(title ? { title } : {}),
@@ -364,8 +368,8 @@ export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"
       }));
     },
 
-    async promptAsync(endpoint, sessionId, body) {
-      return request(endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/prompt_async`), {
+    promptAsync(endpoint, sessionId, body) {
+      return request("promptAsync", endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/prompt_async`), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -374,18 +378,19 @@ export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"
       }, res.status));
     },
 
-    async abortSession(endpoint, sessionId) {
-      return request(endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/abort`), { method: "POST" },
+    abortSession(endpoint, sessionId) {
+      return request("abortSession", endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/abort`), { method: "POST" },
         (res) => httpOperation(async () => {
           if (!res.ok && res.status !== 404) throw new Error(`OpenCode abort failed with HTTP ${res.status}`);
         }, res.status));
     },
 
-    async replyPermission(endpoint, sessionId, permissionId, response, version, options) {
+    replyPermission(endpoint, sessionId, permissionId, response, version, options) {
       const path = version === "v2"
         ? `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(permissionId)}/reply`
         : `/session/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`;
       return request(
+        "replyPermission",
         endpointUrl(endpoint, path),
         {
           method: "POST",
@@ -396,34 +401,34 @@ export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"
       );
     },
 
-    async replyQuestion(endpoint, sessionId, requestId, answers, version, options) {
+    replyQuestion(endpoint, sessionId, requestId, answers, version, options) {
       const path = version === "v2"
         ? `/api/session/${encodeURIComponent(sessionId)}/question/${encodeURIComponent(requestId)}/reply`
         : `/question/${encodeURIComponent(requestId)}/reply`;
-      return request(endpointUrl(endpoint, path), {
+      return request("replyQuestion", endpointUrl(endpoint, path), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ answers }),
       }, (res) => consumeReplyNotFound(res, "QuestionNotFoundError", "reply question"), options?.signal);
     },
 
-    async rejectQuestion(endpoint, sessionId, requestId, version, options) {
+    rejectQuestion(endpoint, sessionId, requestId, version, options) {
       const path = version === "v2"
         ? `/api/session/${encodeURIComponent(sessionId)}/question/${encodeURIComponent(requestId)}/reject`
         : `/question/${encodeURIComponent(requestId)}/reject`;
-      return request(endpointUrl(endpoint, path), { method: "POST" },
+      return request("rejectQuestion", endpointUrl(endpoint, path), { method: "POST" },
         (res) => consumeReplyNotFound(res, "QuestionNotFoundError", "reject question"), options?.signal);
     },
 
-    async getSessionStatus(endpoint, options) {
-      return request(endpointUrl(endpoint, "/session/status"), {}, (res) => Effect.gen(function* () {
+    getSessionStatus(endpoint, options) {
+      return request("getSessionStatus", endpointUrl(endpoint, "/session/status"), {}, (res) => Effect.gen(function* () {
         yield* httpOperation(async () => checkStatus(res, "read session status"), res.status);
         return boundedSessionStatuses(yield* responseJson(res));
       }), options?.signal, { ms: boundedStatusTimeout(options?.timeoutMs), message: "OpenCode session status timed out" });
     },
 
-    async listModels(endpoint) {
-      return request(endpointUrl(endpoint, "/config/providers"), {}, (res) => Effect.gen(function* () {
+    listModels(endpoint) {
+      return request("listModels", endpointUrl(endpoint, "/config/providers"), {}, (res) => Effect.gen(function* () {
         yield* httpOperation(async () => checkStatus(res, "list providers"), res.status);
         const data = (yield* responseJson(res)) as {
           providers?: Array<{ id: string; name: string; models?: Record<string, { id?: string; name?: string; limit?: { context?: number } }> }>;
@@ -444,8 +449,8 @@ export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"
       }));
     },
 
-    async subscribeEvents(endpoint, signal, onEnvelope, waitForCapacity) {
-      return request(endpointUrl(endpoint, "/event"), {
+    subscribeEvents(endpoint, signal, onEnvelope, waitForCapacity) {
+      return request("subscribeEvents", endpointUrl(endpoint, "/event"), {
         headers: { accept: "text/event-stream" },
       }, (res) => Effect.gen(function* () {
         yield* httpOperation(async () => checkStatus(res, "subscribe events"), res.status);
@@ -454,11 +459,11 @@ export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"
       }), signal);
     },
 
-    async listSessionMessages(endpoint, sessionId, options) {
+    listSessionMessages(endpoint, sessionId, options) {
       const limit = clampHistoryLimit(options?.limit);
       const timeoutMs = options?.timeoutMs ?? OPENCODE_HISTORY_TIMEOUT_MS;
       const url = endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/message`, { limit: String(limit) });
-      return request(url, {}, (res) => Effect.gen(function* () {
+      return request("listSessionMessages", url, {}, (res) => Effect.gen(function* () {
         yield* httpOperation(async () => {
           if (res.status === 404) throw new Error(`OpenCode session history failed with HTTP 404 for ${sessionId}`);
           if (!res.ok) throw new Error(`OpenCode session history failed with HTTP ${res.status}`);
@@ -470,6 +475,31 @@ export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"
         }, res.status);
       }), options?.signal, { ms: timeoutMs, message: "OpenCode session history timed out" });
     },
+  };
+}
+
+/** Temporary Promise boundary for the adapter until its native command cutover. */
+export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary }): OpenCodeHttpClient {
+  const native = makeNativeOpenCodeHttpClient();
+  const run = async <A>(operation: Effect.Effect<A, OpenCodeHttpFailed>): Promise<A> => {
+    const result = await runner.run(operation.pipe(Effect.match({
+      onSuccess: (value) => ({ ok: true, value } as const),
+      onFailure: ({ cause }) => ({ ok: false, cause } as const),
+    })));
+    if (!result.ok) throw result.cause;
+    return result.value;
+  };
+  return {
+    createSession: (...input) => run(native.createSession(...input)),
+    promptAsync: (...input) => run(native.promptAsync(...input)),
+    abortSession: (...input) => run(native.abortSession(...input)),
+    replyPermission: (...input) => run(native.replyPermission(...input)),
+    replyQuestion: (...input) => run(native.replyQuestion(...input)),
+    rejectQuestion: (...input) => run(native.rejectQuestion(...input)),
+    getSessionStatus: (...input) => run(native.getSessionStatus(...input)),
+    listModels: (...input) => run(native.listModels(...input)),
+    subscribeEvents: (...input) => run(native.subscribeEvents(...input)),
+    listSessionMessages: (...input) => run(native.listSessionMessages(...input)),
   };
 }
 

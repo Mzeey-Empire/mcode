@@ -4,7 +4,8 @@ import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { DevinMode, InteractionMode, OrchestrationMode, PermissionMode } from "@mcode/contracts/models/enums";
-import type { IAgentProvider, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
 import type { Message } from "@mcode/contracts/models/message";
 import type { Thread } from "@mcode/contracts/models/thread";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
@@ -15,6 +16,7 @@ import { targetInputCharacterCap, loadHandoffMessages, planSwitchHandoff } from 
 import { ToolCallRecordRepo } from "../../agents/tools/persistence/tool-call-record-repo.js";
 import { GitWorktreeService } from "../git/git-worktree-service.js";
 import type { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 
 /** Inputs that establish a child thread and its provider-only handoff. */
 export interface CreateBranchedThreadInput {
@@ -79,8 +81,8 @@ export class ThreadBranchingService {
     @inject(HandoffStorage) private readonly handoffs: HandoffStorage,
     @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
     @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
-    @inject("IProviderRegistry") private readonly providers: {
-      resolve(id: ProviderId): Pick<IAgentProvider, "id" | "maxInputCharactersPerTurn">;
+    @inject(NativeProviderRegistry.key) private readonly providers: {
+      resolve(id: ProviderId): Pick<NativeAgentProvider, "id" | "maxInputCharactersPerTurn">;
     },
   ) {}
 

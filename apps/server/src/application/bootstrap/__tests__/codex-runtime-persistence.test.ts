@@ -7,7 +7,7 @@ import { ProviderRuntimeEventSchema } from "@mcode/contracts/events/provider-run
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { CanonicalAgentProgressFrameSchema, type CanonicalAgentProgressFrame } from "@mcode/contracts/models/canonical-agent-progress";
 import { CodexLifecycle, createCodexProvider, makeCodexLifecycleLayer } from "@mcode/providers";
-import { makeBoundaryRunner } from "@mcode/shared/effect";
+import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
 import { ManagedRuntime } from "effect";
 import { expect, it, vi } from "vitest";
 import { CanonicalAgentWriterClient } from "../../../features/agents/canonical/canonical-agent-writer-client.js";
@@ -17,6 +17,7 @@ import type { CanonicalWriterRequest, CanonicalWriterResponse } from "../../../f
 import { WorkerOwnedTurnRuntime } from "../../../features/agents/execution/worker-owned-turn-runtime.js";
 import { AgentEventPublicationRegistry } from "../../../features/agents/orchestration/agent-event-publication-registry.js";
 import { ProviderEventIngress, type ProviderEventIngressEvent } from "../../../features/providers/composition/provider-event-ingress.js";
+import { runNativeCommand } from "../../../features/providers/composition/__tests__/native-command.js";
 import {
   createProviderHostPorts,
   type WorkerOwnedProviderEventBatch,
@@ -151,7 +152,7 @@ it("drains active Codex acceptance before ingress closes and persists it before 
       },
     },
   } as never);
-  const provider = createCodexProvider({
+  const nativeProvider = createCodexProvider({
     host,
     configuration: { cliPath: "codex", idleSessionTtlMs: 600_000 },
     codex: {
@@ -161,6 +162,7 @@ it("drains active Codex acceptance before ingress closes and persists it before 
         refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: async () => {} },
     },
   });
+  const provider = nativeProvider;
   ingress.start({ resolveAll: () => [provider] }, {
     handleProjectedCommitted: (event) => { delivered.push(event); },
     handleProviderFileMutation: () => {}, handleProviderTurnDiff: () => {},
@@ -202,7 +204,7 @@ it("drains active Codex acceptance before ingress closes and persists it before 
       };
     });
     await turns.providerEvents.bind(execution, 1);
-    await provider.sendTurn(request);
+    await runNativeCommand(provider.sendTurn(request));
     await vi.waitFor(() => expect(text()).toEqual(["accepted output"]));
     await vi.waitFor(() => expect(writesHeld).toBe(1));
     const [child] = native.children;
@@ -212,7 +214,7 @@ it("drains active Codex acceptance before ingress closes and persists it before 
     const shutdown = runShutdownPhases({
       stopServices: async () => {
         await shutdownProviderResources({
-          providers: provider, codexLifecycle,
+          providers: nativeProvider, runner: { run: runBoundary }, codexLifecycle,
           ingress: { stopAdmissionAndDrain: async () => {
             expect(text()).toEqual(["accepted output", "during teardown"]);
             expect(receipts.map((receipt) => ({ batchId: receipt.batchId, attempt: receipt.deliveryAttempt, outcome: receipt.commit.outcome })))
@@ -266,7 +268,7 @@ it("drains active Codex acceptance before ingress closes and persists it before 
     child.stdout.emit("data", Buffer.from(JSON.stringify({ method: "item/agentMessage/delta", params: {
       threadId: "native-thread", turnId: "native-turn", itemId: "answer", delta: "after fence",
     } }) + "\n"));
-    await provider.waitForCanonicalTurnEvents(routing);
+    await runNativeCommand(provider.waitForCanonicalTurnEvents(routing));
     expect(native.frames).toEqual(beforeFence);
     expect(delivered).toEqual(deliveredBeforeFence);
     expect(batches).toEqual(batchesBeforeFence);
@@ -277,7 +279,7 @@ it("drains active Codex acceptance before ingress closes and persists it before 
   } finally {
     releaseCommit();
     await shutdownWork;
-    await Promise.allSettled([runtime.dispose(), provider.shutdown()]);
+    await Promise.allSettled([runtime.dispose(), runNativeCommand(provider.shutdown())]);
     await ingress.stopAdmissionAndDrain();
     await turns.close();
     await writer.close();

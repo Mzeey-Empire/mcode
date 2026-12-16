@@ -3,7 +3,8 @@ import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { PlanCapture, IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { PlanCapture, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { InteractionMode, PermissionMode } from "@mcode/contracts/models/enums";
 import type { NativePlanQuestionBatch, PlanQuestionSettlement } from "@mcode/contracts/models/plan-questions";
@@ -25,6 +26,9 @@ import type { SendMessageCommand } from "../turns/turn-admission-dispatch-coordi
 /** Admission decision shared by the provider request and worker capture setup. */
 export type PlanTurnClassification = NonNullable<TurnRequest["planTurn"]> | { kind: "implement" | "none" };
 
+type NativePlanProvider = Pick<ReturnType<typeof NativeProviderRegistry.Service["resolve"]>,
+  "bindPlanQuestions" | "supportsNativePlanQuestions" | "respondToPlanQuestions">;
+
 /** Owns plan-question turns and durable plan capture materialization. */
 @injectable()
 export class PlanTurnService {
@@ -35,7 +39,7 @@ export class PlanTurnService {
 
   constructor(
     @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject("IProviderRegistry") private readonly providerRegistry: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly providerRegistry: { resolve(id: ProviderId): NativePlanProvider; resolveAll(): NativePlanProvider[] },
     @inject(PlanQuestionService) private readonly questions: PlanQuestionService,
     @inject(PlanRepo) private readonly planRepo: PlanRepo,
     @inject(AGENT_TURN_COMMAND_PORT) private readonly commands: AgentTurnCommandPort,
@@ -66,7 +70,8 @@ export class PlanTurnService {
   /** Freeze the adapter decision before classification and prompt construction. */
   prepareNativeQuestions(threadId: string, providerId: ProviderId): Promise<void> {
     return this.run(Effect.gen({ self: this }, function* () {
-      const enabled = yield* Effect.promise(async () => this.providerRegistry.resolve(providerId).supportsNativePlanQuestions?.());
+      this.nativeQuestionThreads.delete(threadId);
+      const enabled = yield* (this.providerRegistry.resolve(providerId).supportsNativePlanQuestions?.() ?? Effect.succeed(false));
       if (enabled) this.nativeQuestionThreads.add(threadId);
       else this.nativeQuestionThreads.delete(threadId);
     }));
@@ -221,7 +226,9 @@ ${userMessage}`;
       const native = this.questions.pendingNative(threadId)[0];
       if (native) {
         const provider = this.providerRegistry.resolve(ProviderIdSchema.parse(thread.provider));
-        if (!(yield* Effect.promise(async () => provider.respondToPlanQuestions?.(threadId, native.requestId, answers)))) {
+        const response: Effect.Effect<boolean, { readonly cause: unknown }> = provider.respondToPlanQuestions?.(threadId, native.requestId, answers) ?? Effect.succeed(false);
+        // The provider owns failure settlement; a rejected competing answer must keep the current batch.
+        if (!(yield* response)) {
           yield* this.settleNativeQuestionsEffect(native, "expired");
           throw new Error("Questions expired");
         }
@@ -248,13 +255,14 @@ ${userMessage}`;
     return this.run(this.dismissQuestionsEffect(threadId));
   }
 
-  private dismissQuestionsEffect(threadId: string): Effect.Effect<void> {
+  private dismissQuestionsEffect(threadId: string): Effect.Effect<void, { readonly cause: unknown }> {
     return Effect.gen({ self: this }, function* () {
       const native = this.questions.pendingNative(threadId)[0];
       if (native) {
         const thread = this.threadRepo.findById(threadId);
         const provider = this.providerRegistry.resolve(ProviderIdSchema.parse(thread?.provider));
-        if (!(yield* Effect.promise(async () => provider.respondToPlanQuestions?.(threadId, native.requestId, "dismiss")))) {
+        const response: Effect.Effect<boolean, { readonly cause: unknown }> = provider.respondToPlanQuestions?.(threadId, native.requestId, "dismiss") ?? Effect.succeed(false);
+        if (!(yield* response)) {
           yield* this.settleNativeQuestionsEffect(native, "expired");
         }
         return;
@@ -266,9 +274,9 @@ ${userMessage}`;
     });
   }
 
-  private run(task: Effect.Effect<void>): Promise<void> {
+  private run(task: Effect.Effect<void, { readonly cause: unknown }>): Promise<void> {
     if (this.resources.closed) return Promise.resolve();
-    return this.resources.run(this.runner, task);
+    return this.resources.run(this.runner, task.pipe(Effect.mapError(failure => failure.cause)));
   }
 
   private runAcknowledged(task: Effect.Effect<void>): Promise<void> {

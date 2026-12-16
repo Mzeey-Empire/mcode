@@ -194,7 +194,11 @@ describe("AgentService cleanup through production worker composition", { timeout
     const dispatchHeld = holdDeferred();
     vi.spyOn(reservations, "runIfOwned").mockImplementation((threadId, token, kind, run) => kind !== "activeTurn"
       ? runIfOwned(threadId, token, kind, run)
-      : (bound.resolve(), dispatchHeld.promise.then(() => runIfOwned(threadId, token, kind, run))));
+      : (bound.resolve(), Effect.gen(function* () {
+        yield* Effect.promise(() => dispatchHeld.promise);
+        const program = runIfOwned(threadId, token, kind, run);
+        if (Effect.isEffect(program)) yield* program;
+      })));
     const first = fixture.service.sendMessage({ threadId: fixture.thread.id, content: "Do the work", provider: "codex", model: "gpt-5", permissionMode: "default" });
     await bound.promise;
     capture.mockImplementationOnce(() => new Promise(() => {}));
@@ -225,7 +229,11 @@ describe("AgentService cleanup through production worker composition", { timeout
     const dispatchHeld = holdDeferred();
     vi.spyOn(reservations, "runIfOwned").mockImplementation((threadId, token, kind, run) => kind !== "activeTurn"
       ? runIfOwned(threadId, token, kind, run)
-      : (bound.resolve(), dispatchHeld.promise.then(() => runIfOwned(threadId, token, kind, run))));
+      : (bound.resolve(), Effect.gen(function* () {
+        yield* Effect.promise(() => dispatchHeld.promise);
+        const program = runIfOwned(threadId, token, kind, run);
+        if (Effect.isEffect(program)) yield* program;
+      })));
     const first = fixture.service.sendMessage({ threadId: fixture.thread.id, content: "Do the work", provider: "codex", model: "gpt-5", permissionMode: "default" });
     await bound.promise;
     vi.spyOn(fixture.workers.owner, "release").mockRejectedValueOnce(new Error("worker slot release failed"));

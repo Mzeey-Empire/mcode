@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { appendDailyLogSync, recordFatalError } from "../server-diagnostics.js";
 import { readRecordings } from "../reader/recordings.js";
-import { Exit, ManagedRuntime, Scope } from "effect";
+import { Context, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -53,7 +53,8 @@ function stallWarnings(): Array<Record<string, unknown>> {
 }
 
 it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
-  const dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-stall-lifecycle-"));
+  NodeFS.mkdirSync(".dev", { recursive: true });
+  const dataDir = NodeFS.mkdtempSync(NodePath.resolve(".dev/mcode-stall-lifecycle-"));
   try {
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
       import { existsSync, readFileSync } from "node:fs";
@@ -127,8 +128,10 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
     expect(result.error, result.stderr).toBeUndefined();
     const fatalPath = NodePath.join(dataDir, "server-fatal.log");
     const fatal = NodeFS.existsSync(fatalPath) ? NodeFS.readFileSync(fatalPath, "utf8") : "";
-    expect(result.status, result.stdout + result.stderr + fatal).toBe(0);
-    const observations = readRecordings(dataDir, { kind: "threads", threadIds: [] })
+    const recordings = readRecordings(dataDir, { kind: "threads", threadIds: [] });
+    const exits = recordings.filter((row) => row.ch === "app.exit");
+    expect(result.status, result.stdout + result.stderr + fatal + JSON.stringify(exits)).toBe(0);
+    const observations = recordings
       .filter((row) => row.ch === "app.stall").map((row) => row.d);
     expect(observations).toMatchObject([
       { phase: "serving", intervalMs: 2251, lateMs: 2001,
@@ -490,8 +493,20 @@ describe("installed event-loop lag watch", () => {
     await import("reflect-metadata");
     const { EventEmitter } = await import("node:events");
     const { ProviderEventIngress } = await import("../../../features/providers/composition/provider-event-ingress.js");
+    const { ProviderResources } = await import("../../../features/providers/composition/provider-resources.js");
     const { AgentEventPublicationService } = await import("../../../features/agents/orchestration/agent-event-publication-service.js");
     const provider = new EventEmitter();
+    const providerScope = Scope.makeUnsafe();
+    const providerContext = await runBoundary(Layer.build(ProviderResources.layer()).pipe(Scope.provide(providerScope)));
+    const resources = Context.get(providerContext, ProviderResources);
+    const nativeProvider = {
+      id: "claude",
+      on(event: string, handler: (...args: unknown[]) => void) {
+        provider.on(event, handler);
+        return () => { provider.off(event, handler); };
+      },
+    } as unknown as ReturnType<typeof resources.nativeRegistry.resolve>;
+    resources.registerNative(nativeProvider);
     const publication = new AgentEventPublicationService({
       runtime: { getCurrentFileEffectTurnId: () => undefined, shouldSuppressTurnEnded: () => false,
         shouldSuppressTurnComplete: () => false },
@@ -499,8 +514,8 @@ describe("installed event-loop lag watch", () => {
       pullRequests: { schedule() {} },
       publishThreadStatus: () => { clock.mockReturnValue(750); },
     });
-    const ingress = new ProviderEventIngress(() => undefined);
-    ingress.start({ resolveAll: () => [provider as unknown as import("@mcode/contracts/providers/interfaces").IAgentProvider] }, {
+    const ingress = new ProviderEventIngress(() => undefined, resources);
+    ingress.start({ resolveAll: () => [nativeProvider] }, {
       handleProjectedCommitted: () => undefined,
       handleProviderTurnDiff: () => undefined,
       handleProviderFileMutation: () => { clock.mockReturnValue(750); },
@@ -521,6 +536,7 @@ describe("installed event-loop lag watch", () => {
       } }]);
     } finally {
       ingress.shutdown();
+      await runBoundary(Scope.close(providerScope, Exit.void));
       await publication.drain();
       if (originalTrace === undefined) delete process.env.MCODE_SERVER_WORK_TRACE;
       else process.env.MCODE_SERVER_WORK_TRACE = originalTrace;

@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import sdkMetadata from "../../../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
 import { resolveClaudeExecutable, checkClaudeVersion } from "../claude-executable.js";
 import { ClaudeProvider } from "../claude-provider.js";
+import { completeClaude, runClaudeCommand } from "./helpers/native-completion.js";
 import { fixtureHost } from "./helpers/provider-fixture.js";
 
 const roots: string[] = [];
@@ -61,13 +62,13 @@ describe("installed Claude executable", () => {
   });
   it("reports missing installation and fails completion before starting an SDK query", async () => {
     const provider = new ClaudeProvider(fixtureHost(), { cliPath: NodePath.join(fixture(), "missing.exe"), idleSessionTtlMs: 600_000 });
-    expect(await provider.describeStatus()).toMatchObject({ cli: { managedBy: "user", installed: null, problem: expect.stringContaining("Claude Code is not installed") } });
-    await expect(provider.complete("hello", "model", process.cwd())).rejects.toThrow(/Claude Code is not installed/);
-    await expect(provider.sendTurn({
+    expect(await runClaudeCommand(provider.describeStatus())).toMatchObject({ cli: { managedBy: "user", installed: null, problem: expect.stringContaining("Claude Code is not installed") } });
+    await expect(completeClaude(provider, "hello", "model", process.cwd())).rejects.toThrow(/Claude Code is not installed/);
+    await expect(runClaudeCommand(provider.sendTurn({
       turnId: "turn-missing", turnExecutionId: "11111111-1111-4111-8111-111111111111",
       sessionId: "session-missing", threadId: "thread-missing", workspaceId: "workspace", message: "hello", cwd: process.cwd(),
       model: "model", permissionMode: "supervised", approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
-    })).rejects.toThrow(/Claude Code is not installed/);
+    }))).rejects.toThrow(/Claude Code is not installed/);
   });
   it("reads a changed configured path and retries a failed version probe", async () => {
     let version = "";
@@ -75,11 +76,11 @@ describe("installed Claude executable", () => {
     const host = fixtureHost();
     host.processes.run = async ({ args }) => ({ stdout: args?.[0] === "--version" ? `${version} (Claude Code)` : "{}", stderr: "" });
     const provider = new ClaudeProvider(host, { get cliPath() { return cliPath; }, idleSessionTtlMs: 600_000 });
-    expect((await provider.describeStatus()).cli.resolvedPath).toBeNull();
+    expect((await runClaudeCommand(provider.describeStatus())).cli.resolvedPath).toBeNull();
     cliPath = process.execPath;
-    expect(await provider.describeStatus()).toMatchObject({ cli: { installed: null, warning: expect.stringContaining("Could not check"), resolvedPath: process.execPath } });
+    expect(await runClaudeCommand(provider.describeStatus())).toMatchObject({ cli: { installed: null, warning: expect.stringContaining("Could not check"), resolvedPath: process.execPath } });
     version = sdkMetadata.claudeCodeVersion;
-    const facts = await provider.describeStatus();
+    const facts = await runClaudeCommand(provider.describeStatus());
     expect(facts.cli.installed).toBe(sdkMetadata.claudeCodeVersion);
     expect(facts.cli.problem).toBeUndefined();
     expect(facts.cli.warning).toBeUndefined();

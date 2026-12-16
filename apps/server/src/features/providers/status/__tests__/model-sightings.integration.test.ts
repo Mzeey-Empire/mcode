@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { Effect } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { container, type DependencyContainer } from "tsyringe";
 import { drizzle } from "drizzle-orm/bun-sqlite";
@@ -13,6 +15,7 @@ import { SettingsService } from "../../../settings/settings-service.js";
 import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../../projects/testing/owned-test-database.js";
 import { registerProviderRepositories } from "../../composition/register-provider-repositories.js";
 import { registerProviderRuntimeServices } from "../../composition/register-provider-services.js";
+import { NativeProviderRegistry } from "../../composition/provider-resources.js";
 import { ModelCacheRepo } from "../../models/persistence/model-cache-repo.js";
 import { ModelCacheService } from "../../models/model-cache-service.js";
 import { ModelSightingsRepo } from "../model-sightings-repo.js";
@@ -53,13 +56,16 @@ describe("model sightings with SQLite and the application writer", () => {
     scope.register("Database", { useValue: owned.db });
     scope.register(ApplicationDatabaseWriter, { useValue: owned.writer });
     scope.register(SettingsService, { useValue: { get: () => settings, on: () => () => undefined } });
-    scope.register("IProviderRegistry", { useValue: {
+    scope.register(NativeProviderRegistry.key, { useValue: {
+      resolveAll: () => sources,
       resolve: (id: ProviderId) => {
         const source = sources.find((provider) => provider.id === id);
         if (!source) throw new Error(`Unknown provider ${id}`);
-        return source;
+        return { ...source, listModels: () => Effect.tryPromise({
+          try: () => source.listModels(),
+          catch: (cause) => new ProviderOperationFailed({ cause, provider: id, operation: "listModels" }),
+        }) };
       },
-      resolveAll: () => sources,
     } });
     registerProviderRepositories(scope);
     registerProviderRuntimeServices(scope);

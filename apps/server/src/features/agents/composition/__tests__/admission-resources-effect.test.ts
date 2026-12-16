@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,7 +11,7 @@ import { container } from "tsyringe";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import { setupContainer } from "../../../../application/composition/container.js";
 import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
 import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
@@ -57,15 +59,15 @@ async function fixture(resources: typeof AgentResources.Service) {
   await container.resolve(WorkerOwnedTurnRuntime).whenReady();
   container.registerInstance(HandoffStorage, HandoffStorage.forTesting({ mcodeDirFn: () => root }));
   const sends: string[] = [];
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
     supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
     sendTurn: async () => { sends.push("sent"); }, stopSession: async () => {},
     shutdown: () => {}, listModels: async () => [],
   });
-  container.registerInstance<IProviderRegistry>("IProviderRegistry", {
+  container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
     resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
-  });
+  }));
   const workspace = await container.resolve(WorkspaceRepo).create("Admission", root);
   const thread = await container.resolve(ThreadRepo).create(workspace.id, "Admission", "direct", "main", true, "codex");
   return { thread, sends, attachments: container.resolve(AttachmentService), controller: container.resolve(TurnRuntimeController) };

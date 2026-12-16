@@ -2,7 +2,9 @@ import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
-import { isTurnSteerCapable, type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { isNativeTurnSteerCapable as isTurnSteerCapable, createCodexProvider } from "../../index.js";
+import { mockShutdownHost } from "../../private/__tests__/helpers/mock-shutdown-host.js";
 import { type NativePlanQuestionBatch } from "@mcode/contracts/models/plan-questions";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import { CodexProvider, stubEnvService } from "./codex-provider-test-fixture.js";
@@ -1235,7 +1237,16 @@ describe("Codex provider lifecycle through native transport", () => {
   });
 
   it.each([["0.98.9", false], ["0.99.0", true]])("declares turn-steer for Codex CLI %s: %s", (version, supported) => {
-    const { provider } = createProvider();
+    const provider = createCodexProvider({
+      configuration: { cliPath: "codex", idleSessionTtlMs: 600_000 },
+      host: mockShutdownHost(() => {}),
+      codex: {
+        settings: { get: () => ({ cliPath: "codex" }) },
+        attachments: { persistGeneratedImageFromPath: () => { throw new Error("Unexpected image"); } },
+        catalog: { listModels: async () => [], currentSkills: () => [], currentPrompts: () => [],
+          refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: async () => {} },
+      },
+    });
     cli.version = version;
 
     expect(checkCodexVersion("codex")).toEqual({ ok: true, version });

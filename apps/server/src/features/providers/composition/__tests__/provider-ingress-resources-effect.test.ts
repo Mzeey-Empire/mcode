@@ -7,7 +7,8 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vitest";
 import { createClaudeProvider, type ProviderHostPorts } from "@mcode/providers";
-import type { IAgentProvider, ProviderFileMutationStart, ProviderTurnDiffUpdate } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
+import type { ProviderFileMutationStart, ProviderTurnDiffUpdate } from "@mcode/contracts/providers/interfaces";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { setupContainer } from "../../../../application/composition/container.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -16,8 +17,8 @@ import { SettingsService } from "../../../settings/settings-service.js";
 import type { ProjectedCommittedProviderEvent } from "../../../agents/execution/execution-worker-handler.js";
 import { ConfigService } from "../../configuration/config-service.js";
 import { ProviderEventIngress, type ProviderEventIngressEvent } from "../provider-event-ingress.js";
-import { ProviderRegistry } from "../provider-registry.js";
-import { ProviderResources } from "../provider-resources.js";
+import { NativeProviderRegistry, ProviderResources } from "../provider-resources.js";
+import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
 
 const withProviders = (test: (resources: typeof ProviderResources.Service, runner: BoundaryRunner<never>, scope: Scope.Closeable) => Effect.Effect<void>) =>
   runBoundary(Effect.scoped(Effect.gen(function* () {
@@ -57,14 +58,19 @@ function inertProvider() {
     turns: { open: unavailable, settleBackgroundTool: unavailable },
     effect: { runner: { run: runBoundary, start: startBoundary } },
   };
-  return createClaudeProvider({ configuration: { cliPath: "claude", idleSessionTtlMs: 600_000 }, host, claude: { skills: { list: async () => [] } } });
+  const provider = createClaudeProvider({ configuration: { cliPath: "claude", idleSessionTtlMs: 600_000 }, host, claude: { skills: { list: async () => [] } } });
+  if (!("emit" in provider) || typeof provider.emit !== "function" || !("listenerCount" in provider) || typeof provider.listenerCount !== "function") {
+    throw new Error("The Claude adapter must expose its real event source to ingress ownership tests");
+  }
+  return provider;
 }
 
-function ingress(resources: typeof ProviderResources.Service, runner: BoundaryRunner<never>, providers: IAgentProvider[] = []) {
+function ingress(resources: typeof ProviderResources.Service, runner: BoundaryRunner<never>, providers: Array<ReturnType<typeof resources.nativeRegistry.resolve>> = []) {
   const received: ProviderEventIngressEvent[] = [];
   const mutations: ProviderFileMutationStart[] = [];
   const diffs: ProviderTurnDiffUpdate[] = [];
   const service = new ProviderEventIngress(() => {}, resources, runner);
+  for (const provider of providers) resources.registerNative(provider);
   service.start({ resolveAll: () => providers }, {
     handleProjectedCommitted: (event) => received.push(event),
     handleProviderFileMutation: (event) => mutations.push(event),
@@ -74,17 +80,81 @@ function ingress(resources: typeof ProviderResources.Service, runner: BoundaryRu
 }
 
 describe("provider ingress lifetime", () => {
-  it("releases turn diffs and fences the facade's non-removable mutation subscription", async () => {
+  it.each(["file-mutation", "turn-diff"])("retains %s callback work and preserves its failure", async (kind) => {
+    let now = 250;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    serverOperationTimeline.reset();
+    try {
+      await withProviders((resources, runner) => Effect.sync(() => {
+        let turnDiff: (event: ProviderTurnDiffUpdate) => void = () => {};
+        const provider = Object.assign(inertProvider(), {
+          onTurnDiff: (handler: typeof turnDiff) => { turnDiff = handler; return () => {}; },
+        });
+        resources.registerNative(provider);
+        const failure = new Error("callback failed");
+        const pause = () => { now = 750; throw failure; };
+        const service = new ProviderEventIngress(() => {}, resources, runner);
+        service.start({ resolveAll: () => [provider] }, {
+          handleProjectedCommitted: () => {},
+          handleProviderFileMutation: pause,
+          handleProviderTurnDiff: pause,
+        });
+        const deliver = () => {
+          if (kind === "file-mutation") provider.emit("file_mutation_start", {
+            threadId: "10000000-0000-4000-8000-000000000001", turnExecutionId: "20000000-0000-4000-8000-000000000001", toolCallId: "tool-a", toolName: "Write", toolInput: {},
+          });
+          else turnDiff({ turnId: "native-turn", turnExecutionId: "20000000-0000-4000-8000-000000000001", deliveryAttempt: 1, revision: 1, state: "invalidated" });
+        };
+        expect(deliver).toThrow(failure);
+        expect(serverOperationTimeline.consume(250, 750)).toEqual({
+          status: "observed", candidates: [{ operation: "provider-callback", threadId: kind === "file-mutation" ? "10000000-0000-4000-8000-000000000001" : null,
+            executionId: "20000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
+          overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
+        });
+        service.shutdown();
+        expect(deliver).not.toThrow();
+        expect(serverOperationTimeline.consume(250, 750).candidates).toEqual([]);
+      }));
+    } finally {
+      serverOperationTimeline.reset();
+      clock.mockRestore();
+    }
+  });
+
+  it("removes only the subscription owned by the closing scope", async () => {
+    await withProviders((resources, _runner, owner) => Effect.gen(function* () {
+      const provider = inertProvider();
+      if (!("emit" in provider) || typeof provider.emit !== "function") throw new Error("The Claude adapter must expose its real event source to this ownership test");
+      resources.registerNative(provider);
+      const registry = yield* NativeProviderRegistry.pipe(Effect.provide(NativeProviderRegistry.layer()), Effect.provideService(ProviderResources, resources));
+      const first = yield* Scope.fork(owner);
+      const second = yield* Scope.fork(owner);
+      const firstEvents: ProviderFileMutationStart[] = [];
+      const secondEvents: ProviderFileMutationStart[] = [];
+      yield* registry.subscribe("claude", "file_mutation_start", (event) => firstEvents.push(event)).pipe(Scope.provide(first));
+      yield* registry.subscribe("claude", "file_mutation_start", (event) => secondEvents.push(event)).pipe(Scope.provide(second));
+      const event: ProviderFileMutationStart = { threadId: "thread-1", toolCallId: "tool-1", toolName: "Edit", toolInput: {} };
+      provider.emit("file_mutation_start", event);
+      yield* Scope.close(first, Exit.void);
+      provider.emit("file_mutation_start", event);
+      expect(firstEvents).toEqual([event]);
+      expect(secondEvents).toEqual([event, event]);
+      yield* Scope.close(second, Exit.void);
+      provider.emit("file_mutation_start", event);
+      expect(firstEvents).toEqual([event]);
+      expect(secondEvents).toEqual([event, event]);
+    }));
+  });
+
+  it("releases turn diffs and mutation subscriptions", async () => {
     await withProviders((resources, runner, scope) => Effect.gen(function* () {
-      let mutation: (event: ProviderFileMutationStart) => void = () => {};
       let diff: (event: ProviderTurnDiffUpdate) => void = () => {};
       const unsubscribe = vi.fn();
-      const provider = {
-        ...inertProvider(),
-        on: (_event: "file_mutation_start", handler: typeof mutation) => { mutation = handler; },
+      const provider = Object.assign(inertProvider(), {
         onTurnDiff: (handler: typeof diff) => { diff = handler; return unsubscribe; },
-      };
-      const { service, mutations, diffs } = ingress(resources, runner, [provider]);
+      });
+      const mutation = (event: ProviderFileMutationStart) => provider.emit("file_mutation_start", event);
+      const { mutations, diffs } = ingress(resources, runner, [provider]);
       const mutationEvent: ProviderFileMutationStart = { threadId: "thread-1", toolCallId: "tool-1", toolName: "Edit", toolInput: {} };
       const diffEvent: ProviderTurnDiffUpdate = { turnId: "turn-1", turnExecutionId: "execution-1", deliveryAttempt: 1, revision: 1, state: "invalidated" };
       mutation(mutationEvent);
@@ -97,6 +167,26 @@ describe("provider ingress lifetime", () => {
       diff(diffEvent);
       expect(mutations).toEqual([mutationEvent]);
       expect(diffs).toEqual([diffEvent]);
+    }));
+  });
+
+  it("detaches ingress mutation callbacks while preserving another provider listener", async () => {
+    await withProviders((resources, runner, scope) => Effect.gen(function* () {
+      const provider = inertProvider();
+      const independent: ProviderFileMutationStart[] = [];
+      const removeIndependent = provider.on("file_mutation_start", (event) => independent.push(event));
+      const { mutations } = ingress(resources, runner, [provider]);
+      const event: ProviderFileMutationStart = { threadId: "thread-1", toolCallId: "tool-1", toolName: "Edit", toolInput: {} };
+      expect(provider.listenerCount("file_mutation_start")).toBe(2);
+      provider.emit("file_mutation_start", event);
+      expect(mutations).toEqual([event]);
+      yield* Scope.close(scope, Exit.void);
+      expect(provider.listenerCount("file_mutation_start")).toBe(1);
+      provider.emit("file_mutation_start", event);
+      expect(mutations).toEqual([event]);
+      expect(independent).toEqual([event, event]);
+      removeIndependent();
+      expect(provider.listenerCount("file_mutation_start")).toBe(0);
     }));
   });
 
@@ -162,18 +252,23 @@ describe("provider ingress lifetime", () => {
           authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
           hostname: "127.0.0.1", port: 0,
         }, { providerResources: resources, effectRunner: runner });
-        const registry = container.resolve(ProviderRegistry);
-        expect(registry).toBe(resources.registry());
-        expect(container.resolve("IProviderRegistry")).toBe(registry);
+        const registry = container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key);
+        expect(registry).toBe(resources.nativeRegistry);
+        expect(container.resolve(NativeProviderRegistry.key)).toBe(registry);
         expect(container.resolve(ConfigService)).toBe(resources.configuration);
-        const providers = container.resolveAll<IAgentProvider>("IAgentProvider");
+        const providers = container.resolveAll<NativeAgentProvider>("NativeAgentProvider");
+        const nativeRegistry = await runner.run(NativeProviderRegistry.pipe(Effect.provide(NativeProviderRegistry.layer()), Effect.provideService(ProviderResources, resources)));
+        expect(container.resolve(NativeProviderRegistry.key)).toBe(nativeRegistry);
+        const nativeProviders = container.resolveAll<ReturnType<typeof nativeRegistry.resolve>>("NativeAgentProvider");
+        expect(nativeProviders.map((provider) => provider.id)).toEqual(["claude", "codex", "copilot", "cursor", "devin", "opencode"]);
+        for (const provider of nativeProviders) expect(nativeRegistry.resolve(provider.id)).toBe(provider);
         expect(providers.map((provider) => provider.id)).toEqual(["claude", "codex", "copilot", "cursor", "devin", "opencode"]);
         for (const provider of providers) expect(registry.resolve(provider.id)).toBe(provider);
         for (const [token, id] of [["ClaudeProvider", "claude"], ["CodexProvider", "codex"], ["CursorProvider", "cursor"], ["DevinProvider", "devin"]]) {
           expect(container.resolve(token)).toBe(providers.find((provider) => provider.id === id));
         }
       } finally {
-        await container.resolve(ProviderRegistry).shutdown();
+        await runner.run(resources.nativeRegistry.shutdown());
         await container.resolve(ProviderEventIngress).stopAdmissionAndDrain();
         await container.resolve(WorkerOwnedTurnRuntime).close();
         container.resolve(SettingsService).dispose();

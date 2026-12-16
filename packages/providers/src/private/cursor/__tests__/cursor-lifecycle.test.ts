@@ -12,7 +12,7 @@ import { z } from "zod";
 import { AcpLifecycle, makeAcpLifecycleLayer } from "../../../acp-lifecycle.js";
 import type { ProviderEventBatch, ProviderHostPorts } from "../../../host-ports.js";
 import { AcpSessionRuntime } from "../../protocols/acp/acp-session-runtime.js";
-import { CursorProvider } from "../cursor-provider.js";
+import { createTestCursorProvider } from "./test-provider.js";
 
 const requestSchema = z.object({ id: z.union([z.string(), z.number()]).optional(), method: z.string().optional() });
 
@@ -108,7 +108,7 @@ async function setup(retry: boolean) {
       return { child, connection: new ClientSideConnection(() => client, ndJsonStream(NodeStream.Writable.toWeb(input), NodeStream.Readable.toWeb(output))) };
     },
   }));
-  const provider = new CursorProvider(host, { settings: { get: () => settings }, skills: { list: async () => [] } }, 60_000);
+  const provider = createTestCursorProvider(host, { settings: { get: () => settings }, skills: { list: async () => [] } }, 60_000);
   return { runtime, lifecycle, runner, clock, provider, batches, committed, held, received, prompted, terminateTree,
     promptCount: () => promptCount, lateUpdate: () => lateUpdate(),
     close: async () => {

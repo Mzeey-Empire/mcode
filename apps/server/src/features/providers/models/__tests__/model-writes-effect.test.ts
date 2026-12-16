@@ -10,6 +10,8 @@ import { ModelCacheService } from "../model-cache-service.js";
 import { ModelCacheRepo } from "../persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../../status/model-sightings-repo.js";
 import { runProviderWrite } from "../../composition/provider-write.js";
+import { NativeProviderRegistry } from "../../composition/provider-resources.js";
+import { ProviderOperationFailed } from "@mcode/providers";
 
 const { broadcast } = vi.hoisted(() => ({ broadcast: vi.fn() }));
 vi.mock("../../../../application/transport/push.js", () => ({ broadcast }));
@@ -26,26 +28,67 @@ describe("model write persistence ownership", () => {
   let sightings: ModelSightingsRepo;
   let service: ModelCacheService;
   let discover: () => Promise<typeof models>;
+  let nativeDiscover: () => Effect.Effect<typeof models, ProviderOperationFailed>;
+  let boundaryResults: unknown[];
 
   beforeEach(() => {
     owned = createOwnedTestDatabase();
     persistence = new PersistenceScope();
     serverScope = Scope.makeUnsafe();
+    boundaryResults = [];
     runner = {
-      run: (task) => runBoundary(Effect.flatMap(Effect.forkIn(task, serverScope, { startImmediately: true }), Fiber.join)),
+      run: async (task) => {
+        const result = await runBoundary(Effect.flatMap(Effect.forkIn(task, serverScope, { startImmediately: true }), Fiber.join));
+        boundaryResults.push(result);
+        return result;
+      },
       start: (task) => startBoundary(Effect.forkIn(task, serverScope, { startImmediately: true })),
     };
     repo = new ModelCacheRepo(owned.db, owned.writer);
     sightings = new ModelSightingsRepo(owned.db, owned.writer);
     discover = async () => models;
+    nativeDiscover = () => Effect.tryPromise({
+      try: () => discover(), catch: (cause) => new ProviderOperationFailed({ cause, provider: "claude", operation: "listModels" }),
+    });
     const dependencies = container.createChildContainer();
     dependencies.registerInstance(ModelCacheRepo, repo);
     dependencies.registerInstance(ModelSightingsRepo, sightings);
     dependencies.registerInstance(PersistenceScope, persistence);
     dependencies.registerInstance("EffectRunner", runner);
-    dependencies.registerInstance("IProviderRegistry", { resolve: () => ({ id: "claude", listModels: () => discover() }) });
+    dependencies.registerInstance(NativeProviderRegistry.key, { resolve: () => ({ id: "claude", listModels: () => nativeDiscover() }) });
     service = dependencies.resolve(ModelCacheService);
     broadcast.mockClear();
+  });
+
+  it("retains the tagged model failure until the Promise boundary rejects with its original cause", async () => {
+    const cause = new Error("Model discovery unavailable");
+    const failure = new ProviderOperationFailed({ cause, provider: "claude", operation: "listModels" });
+    nativeDiscover = () => Effect.fail(failure);
+
+    await expect(service.refreshProvider("claude")).rejects.toBe(cause);
+
+    expect(boundaryResults).toEqual([Result.fail(failure)]);
+    expect(service.getCached("claude")).toBeUndefined();
+    expect(repo.getAll()).toEqual([]);
+  });
+
+  it("releases a model discovery lease when the server interrupts an in-flight command", async () => {
+    const entered = Deferred.makeUnsafe<void>();
+    const releases: string[] = [];
+    nativeDiscover = () => Effect.scoped(Effect.gen(function* () {
+      yield* Effect.acquireRelease(Effect.succeed("model lease"), (lease) => Effect.sync(() => { releases.push(lease); }));
+      yield* Deferred.done(entered, Effect.void);
+      return yield* Effect.never;
+    }));
+    const pending = service.refreshProvider("claude");
+    const interrupted = expect(pending).rejects.toThrow();
+    await runBoundary(Deferred.await(entered));
+    await runBoundary(Scope.close(serverScope, Exit.void));
+    await interrupted;
+
+    expect(releases).toEqual(["model lease"]);
+    expect(service.getCached("claude")).toBeUndefined();
+    expect(repo.getAll()).toEqual([]);
   });
 
   afterEach(async () => {

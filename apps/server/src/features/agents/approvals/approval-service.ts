@@ -1,5 +1,6 @@
 import { ApprovalRequestBodySchema, ApprovalRequestSchema, ApprovalResponseSchema, type ApprovalOutcome, type ApprovalRequest, type ApprovalRequestEnvelope, type ApprovalRespondResult, type ApprovalResponse } from "@mcode/contracts/models/approval";
-import { type IAgentProvider, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
 import { type TurnStopCause } from "@mcode/contracts/compat/agent-model";
 import { logger } from "@mcode/shared";
 import { diag } from "@mcode/shared/diagnostics";
@@ -7,11 +8,12 @@ import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/e
 import { Data, Effect } from "effect";
 import { inject, injectable } from "tsyringe";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 
 class ApprovalDeliveryFailure extends Data.TaggedError("ApprovalDeliveryFailure")<{ readonly cause: unknown }> {}
 
-type ApprovalProvider = Pick<IAgentProvider, "id" | "on" | "resolveApproval" | "listPendingApprovals">;
-type ApprovalOwner = Pick<IAgentProvider, "resolveApproval" | "listPendingApprovals"> & { id: ProviderId | null };
+type ApprovalProvider = Pick<NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }>, "id" | "on" | "resolveApproval" | "listPendingApprovals">;
+type ApprovalOwner = Pick<ApprovalProvider, "resolveApproval" | "listPendingApprovals"> & { id: ProviderId | null };
 type Resolution = { requestId: string; threadId: string; outcome: ApprovalOutcome };
 type ThreadApprovalSource = {
   listPendingApprovals(threadId?: string): ApprovalRequest[];
@@ -34,7 +36,7 @@ export class ApprovalService {
   private readonly automatic = new Set<string>();
 
   constructor(
-    @inject("IProviderRegistry") private readonly providers: { resolveAll(): ApprovalProvider[] },
+    @inject(NativeProviderRegistry.key) private readonly providers: { resolveAll(): ApprovalProvider[] },
     private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
@@ -46,13 +48,24 @@ export class ApprovalService {
     this.publication = publication;
     this.threadControl = threadControl;
     for (const provider of this.providers.resolveAll()) {
-      provider.on("approval_request", (envelope) => this.publish(envelope, provider));
-      provider.on("approval_resolved", (payload) => this.resolved(payload));
+      this.resources.own(this.runner, provider.on("approval_request", (envelope) => this.publishNative(envelope, provider)), (remove) => remove());
+      this.resources.own(this.runner, provider.on("approval_resolved", (payload) => this.resolved(payload)), (remove) => remove());
     }
   }
 
   /** Publish only bodies accepted by the same validator used for listing. */
-  publish(envelope: ApprovalRequestEnvelope, owner: ApprovalOwner): void {
+  publish(envelope: ApprovalRequestEnvelope, owner: { id: ProviderId | null; resolveApproval?: ThreadApprovalSource["respondToApproval"] }): void {
+    const resolve = owner.resolveApproval;
+    this.publishNative(envelope, {
+      id: owner.id,
+      resolveApproval: resolve ? (id, response) => Effect.tryPromise({
+        try: () => resolve(id, response),
+        catch: (cause) => new ApprovalDeliveryFailure({ cause }),
+      }) : undefined,
+    });
+  }
+
+  private publishNative(envelope: ApprovalRequestEnvelope, owner: ApprovalOwner): void {
     if (this.resources.closed) return;
     diag.begin("approval", envelope.requestId, { th: envelope.threadId }, () => ({ provider: owner.id }));
     const request = this.toApprovalRequest(envelope, owner);
@@ -85,7 +98,7 @@ export class ApprovalService {
     const threadItems = (this.threadControl?.listPendingApprovals(threadId) ?? []).flatMap((request) => {
       const { requestId, threadId: ownerThreadId, providerId, ...body } = request;
       const validated = this.toApprovalRequest({ requestId, threadId: ownerThreadId, body }, {
-        id: providerId, resolveApproval: (id, response) => this.threadControl?.respondToApproval(id, response) ?? Promise.resolve({ status: "not_pending" }),
+        id: providerId, resolveApproval: (id, response) => this.respondToThreadApproval(id, response),
       });
       return validated ? [validated] : [];
     });
@@ -154,8 +167,13 @@ export class ApprovalService {
   }
 
   private deliver(requestId: string, owner: ApprovalOwner, response: ApprovalResponse): Effect.Effect<ApprovalRespondResult, ApprovalDeliveryFailure> {
+    const delivery = owner.resolveApproval?.(requestId, response) ?? Effect.succeed<ApprovalRespondResult>({ status: "not_pending" });
+    return delivery.pipe(Effect.mapError((error) => new ApprovalDeliveryFailure({ cause: error.cause })));
+  }
+
+  private respondToThreadApproval(requestId: string, response: ApprovalResponse): Effect.Effect<ApprovalRespondResult, ApprovalDeliveryFailure> {
     return Effect.tryPromise({
-      try: async () => await owner.resolveApproval?.(requestId, response) ?? { status: "not_pending" },
+      try: async () => await this.threadControl?.respondToApproval(requestId, response) ?? { status: "not_pending" },
       catch: (cause) => new ApprovalDeliveryFailure({ cause }),
     });
   }
@@ -206,7 +224,7 @@ export class ApprovalService {
       for (const request of this.threadControl?.listPendingApprovals() ?? []) {
         yield* this.failClosed({ requestId: request.requestId, threadId: request.threadId, body: request }, {
           id: request.providerId,
-          resolveApproval: (id, response) => this.threadControl?.respondToApproval(id, response) ?? Promise.resolve({ status: "not_pending" }),
+          resolveApproval: (id, response) => this.respondToThreadApproval(id, response),
         }, "unreadable");
       }
     });

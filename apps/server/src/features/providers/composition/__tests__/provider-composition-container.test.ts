@@ -12,7 +12,12 @@ import { setupContainer } from "../../../../application/composition/container.js
 import { WorkerOwnedTurnRuntime } from "../../../agents/execution/worker-owned-turn-runtime.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { openDatabase } from "../../../../runtime/persistence/sqlite/database.js";
-import { ProviderRegistry } from "../provider-registry.js";
+import { NativeProviderRegistry } from "../provider-resources.js";
+import { runBoundary } from "@mcode/shared/effect";
+import { Effect } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
+import { shutdownProviderResources } from "../../../../application/bootstrap/provider-shutdown.js";
+import { runNativeCommand } from "./native-command.js";
 import { SettingsService } from "../../../settings/settings-service.js";
 import { ProviderEventIngress, type ProviderEventIngressEvent } from "../provider-event-ingress.js";
 
@@ -94,7 +99,7 @@ describe("provider composition container", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await container.resolve(ProviderRegistry).shutdown();
+    await runNativeCommand(container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key).shutdown());
     await container.resolve(ProviderEventIngress).stopAdmissionAndDrain();
     await container.resolve(WorkerOwnedTurnRuntime).close();
     container.resolve(SettingsService).dispose();
@@ -113,7 +118,7 @@ describe("provider composition container", () => {
   it("constructs providers before ingress starts and accepts worker-owned canonical progress", async () => {
     const host = container.resolve<ProviderHostPorts>("ProviderHostPorts");
     const ingress = container.resolve(ProviderEventIngress);
-    const registry = container.resolve(ProviderRegistry);
+    const registry = container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key);
     const providers = registry.resolveAll();
     const received: ProviderEventIngressEvent[] = [];
 
@@ -154,14 +159,19 @@ describe("provider composition container", () => {
   });
 
   it("waits for provider cleanup even when another provider shutdown fails", async () => {
-    const registry = container.resolve(ProviderRegistry);
+    const registry = container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key);
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const failure = new Error("Provider cleanup failed");
-    vi.spyOn(registry.resolve("codex"), "shutdown").mockReturnValue(pending);
-    vi.spyOn(registry.resolve("claude"), "shutdown").mockImplementation(() => { throw failure; });
+    vi.spyOn(registry.resolve("codex"), "shutdown").mockReturnValue(Effect.promise(() => pending));
+    vi.spyOn(registry.resolve("claude"), "shutdown").mockImplementation(() => Effect.fail(new ProviderOperationFailed({ provider: "claude", operation: "shutdown", cause: failure })));
     let settled = false;
-    const shutdown = registry.shutdown().finally(() => { settled = true; });
+    const shutdown = shutdownProviderResources({
+      providers: registry, runner: { run: runBoundary },
+      codexLifecycle: { close: async () => {} },
+      ingress: { stopAdmissionAndDrain: async () => {} },
+      setPhase: () => {}, captureCleanupFailure: (cleanup) => cleanup(),
+    }).finally(() => { settled = true; });
     const rejected = expect(shutdown).rejects.toMatchObject({ errors: [failure] });
     try {
       await new Promise<void>((resolve) => setImmediate(resolve));

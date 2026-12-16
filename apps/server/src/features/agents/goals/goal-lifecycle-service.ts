@@ -3,17 +3,18 @@ import { Cause, Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
 import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
-import { goalOperation, type GoalOperationError } from "./goal-effects.js";
+import { goalOperation, goalProviderOperation, type GoalOperationError } from "./goal-effects.js";
 import { AgentEventType, type AgentEvent } from "@mcode/contracts/events/agent-event";
-import { isGoalCapable, type IGoalCapable, type IAgentProvider, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import { isNativeGoalCapable, type NativeGoalCapable, type NativeClaudeProviderBoundary } from "@mcode/providers";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { isGoalOpen, type GoalLookupResult, type GoalState } from "@mcode/contracts/models/goal";
 import { logger } from "@mcode/shared";
 import { CanonicalAgentBoundary } from "../canonical/canonical-agent-boundary.js";
 import { publishSynthesizedAgentEvents } from "../canonical/synthesized-agent-event-publication.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
-import { GoalCommand } from "../commands/goal-command.js";
+import { GoalCommand, type GoalCommandContext } from "../commands/goal-command.js";
 import type {
-  CommandContext,
   CommandOutcome,
   GoalCommandEffectIntent,
 } from "../commands/command-router.js";
@@ -22,16 +23,10 @@ import { isRunningRuntime } from "../orchestration/agent-service-helpers.js";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 
 type AgentMessage = Extract<AgentEvent, { type: "message" }>;
+type GoalProvider = NativeGoalCapable<{ readonly _tag: string; readonly cause: unknown }>;
 
-type NativeGoalProvider = {
-  hasNativeGoalCommand(sessionId: string): boolean;
-  setNativeGoalMirror(sessionId: string, objective: string): GoalState;
-  clearNativeGoalMirror(sessionId: string): boolean;
-  runNativeGoalCommand(
-    sessionId: string,
-    command: "/goal" | "/goal off",
-  ): Promise<{ kind: "active"; objective: string } | { kind: "cleared"; objective: string } | { kind: "empty" } | { kind: "unavailable" } | null>;
-};
+type NativeGoalProvider = Pick<NativeClaudeProviderBoundary,
+  "hasNativeGoalCommand" | "setNativeGoalMirror" | "clearNativeGoalMirror" | "runNativeGoalCommand">;
 
 const GOAL_ACHIEVED_RECEIPT_RE = /^Goal achieved in \d+s\.$/;
 const DIRECT_RESPONSE_GOAL_RE = /^\s*(?:say|reply|respond|answer)(?:\s+with)?\s+(.+?)\s*$/i;
@@ -47,7 +42,7 @@ type GoalEffectState = "prepared" | "reserved" | "dispatched";
 
 interface GoalEffect {
   readonly threadId: string;
-  readonly provider: IGoalCapable;
+  readonly provider: GoalProvider;
   readonly native: NativeGoalProvider | null;
   readonly objective: string;
   readonly delivery: GoalCommandEffectIntent["delivery"];
@@ -64,7 +59,7 @@ export class GoalLifecycleService {
 
   constructor(
     @inject(ThreadRepo) private readonly threads: ThreadRepo,
-    @inject("IProviderRegistry") private readonly providers: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
     @inject(ApplicationDatabaseWriter) writer: ApplicationDatabaseWriter,
     @inject(AgentRuntimeCommandPort) private readonly runtime: AgentRuntimeCommandPort,
     @inject(CanonicalAgentBoundary) private readonly canonical: Pick<CanonicalAgentBoundary, "recordSynthesizedPublications">,
@@ -77,12 +72,13 @@ export class GoalLifecycleService {
   }
 
   /** Route a goal command before the owning execution facade dispatches a provider turn. */
-  async routeCommand(context: CommandContext, objective?: string): Promise<CommandOutcome | { readonly kind: "rewrite"; readonly content: string; readonly commandEffect: GoalCommandEffectReceipt }> {
+  async routeCommand(context: Omit<GoalCommandContext, "provider"> & { readonly provider: { readonly id: ProviderId } }, objective?: string): Promise<CommandOutcome | { readonly kind: "rewrite"; readonly content: string; readonly commandEffect: GoalCommandEffectReceipt }> {
     return this.run(Effect.gen({ self: this }, function* () {
+      const nativeContext = { ...context, provider: this.providers.resolve(context.provider.id) };
       const outcome = yield* objective === undefined
-        ? this.command.handleEffect(context)
-        : goalOperation(() => this.command.prepareSet(context, objective));
-      return this.registerEffect(context, outcome);
+        ? this.command.handleEffect(nativeContext)
+        : goalOperation(() => this.command.prepareSet(nativeContext, objective));
+      return this.registerEffect(nativeContext, outcome);
     }));
   }
 
@@ -104,7 +100,7 @@ export class GoalLifecycleService {
       this.broadcastGoalUpdated(effect.threadId, goal);
     } else {
       await this.run(Effect.gen({ self: this }, function* () {
-        const goal = yield* goalOperation(() => effect.provider.setGoal(sessionId, effect.objective));
+        const goal = yield* goalProviderOperation(effect.provider.setGoal(sessionId, effect.objective));
         this.broadcastGoalUpdated(effect.threadId, goal);
       }));
     }
@@ -120,7 +116,7 @@ export class GoalLifecycleService {
       effect.native?.clearNativeGoalMirror(sessionId);
     } else {
       await this.run(Effect.gen({ self: this }, function* () {
-        yield* goalOperation(() => effect.provider.clearGoal(sessionId));
+        yield* goalProviderOperation(effect.provider.clearGoal(sessionId));
         this.broadcastGoalCleared(effect.threadId, "rollback");
       }));
       return;
@@ -148,13 +144,13 @@ export class GoalLifecycleService {
     return this.run(Effect.gen({ self: this }, function* () {
       const thread = this.requireThread(threadId);
       const providerId = (thread.provider ?? "claude") as ProviderId;
-      const provider = this.providers.resolve(providerId);
-      if (!isGoalCapable(provider)) return this.unsupported();
+      const provider: GoalCommandContext["provider"] = this.providers.resolve(providerId);
+      if (!isNativeGoalCapable(provider)) return this.unsupported();
       const getGoalLookup = provider.getGoalLookup;
       const result = getGoalLookup
-        ? yield* goalOperation(() => getGoalLookup.call(provider, this.sessionId(threadId)))
+        ? yield* goalProviderOperation(getGoalLookup.call(provider, this.sessionId(threadId)))
         : {
-            goal: yield* goalOperation(() => provider.getGoal(this.sessionId(threadId))),
+            goal: yield* goalProviderOperation(provider.getGoal(this.sessionId(threadId))),
             authoritative: false,
             source: providerId === "codex" ? "codex-cache" as const : "claude-wrapper" as const,
             reason: "missing" as const,
@@ -168,8 +164,8 @@ export class GoalLifecycleService {
     return this.run(Effect.gen({ self: this }, function* () {
       const thread = this.requireThread(threadId);
       const providerId = (thread.provider ?? "claude") as ProviderId;
-      const provider = this.providers.resolve(providerId);
-      if (!isGoalCapable(provider)) return this.unsupported();
+      const provider: GoalCommandContext["provider"] = this.providers.resolve(providerId);
+      if (!isNativeGoalCapable(provider)) return this.unsupported();
       const native = this.nativeProvider(provider);
       const sessionId = this.sessionId(threadId);
       if (native?.hasNativeGoalCommand(sessionId)) return yield* this.clearNative(threadId, provider, native);
@@ -180,8 +176,8 @@ export class GoalLifecycleService {
   /** Observe one assistant message for a direct-response goal completion. */
   onAssistantMessage(providerId: ProviderId, event: AgentMessage): void {
     if (this.resources.closed) return;
-    const provider = this.providers.resolve(providerId);
-    if (!isGoalCapable(provider) || GOAL_ACHIEVED_RECEIPT_RE.test(event.content.trim())) return;
+    const provider: GoalCommandContext["provider"] = this.providers.resolve(providerId);
+    if (!isNativeGoalCapable(provider) || GOAL_ACHIEVED_RECEIPT_RE.test(event.content.trim())) return;
     this.resources.startBackground(this.runner, this.completeDirectResponse(provider, event).pipe(
       Effect.catch(failure => Effect.die(failure.cause)),
       Effect.catchCause(cause => {
@@ -203,10 +199,10 @@ export class GoalLifecycleService {
     if (this.nativeRefreshes.has(threadId) || this.isActive(threadId)) return;
     const thread = this.threads.findById(threadId);
     if (!thread || thread.provider !== "claude") return;
-    const provider = this.providers.resolve("claude");
+    const provider: GoalCommandContext["provider"] = this.providers.resolve("claude");
     const native = this.nativeProvider(provider);
     const sessionId = this.sessionId(threadId);
-    if (!native?.hasNativeGoalCommand(sessionId) || !isGoalCapable(provider)) return;
+    if (!native?.hasNativeGoalCommand(sessionId) || !isNativeGoalCapable(provider)) return;
     this.nativeRefreshes.add(threadId);
     this.resources.startBackground(this.runner, this.refreshNativeGoal(provider, native, threadId, sessionId).pipe(
       Effect.ensuring(Effect.sync(() => this.nativeRefreshes.delete(threadId))),
@@ -216,7 +212,7 @@ export class GoalLifecycleService {
 
   private clearNative(
     threadId: string,
-    provider: IGoalCapable,
+    provider: GoalProvider,
     native: NativeGoalProvider,
   ): Effect.Effect<GoalLookupResult, GoalOperationError> {
     return Effect.gen({ self: this }, function* () {
@@ -226,7 +222,7 @@ export class GoalLifecycleService {
       if (current && this.isActive(threadId)) {
         return { goal: current, authoritative: false, source: "claude-cache", reason: "busy" };
       }
-      const result = yield* goalOperation(() => native.runNativeGoalCommand(sessionId, "/goal off"));
+      const result = yield* goalProviderOperation(native.runNativeGoalCommand(sessionId, "/goal off"));
       const nativeResult = this.nativeClearResult(result, current);
       if (nativeResult) return nativeResult;
       const after = yield* this.lookup(provider, sessionId, "claude-cache");
@@ -235,7 +231,7 @@ export class GoalLifecycleService {
   }
 
   private nativeClearResult(
-    result: Awaited<ReturnType<NativeGoalProvider["runNativeGoalCommand"]>>,
+    result: Effect.Success<ReturnType<NativeGoalProvider["runNativeGoalCommand"]>>,
     current: GoalState | null,
   ): GoalLookupResult | undefined {
     if (result?.kind === "cleared" || result?.kind === "empty") {
@@ -254,17 +250,17 @@ export class GoalLifecycleService {
 
   private clearProvider(
     providerId: ProviderId,
-    provider: IGoalCapable,
+    provider: GoalProvider,
     sessionId: string,
   ): Effect.Effect<GoalLookupResult, GoalOperationError> {
     return Effect.gen({ self: this }, function* () {
       const source = providerId === "codex" ? "codex-native" as const : "claude-wrapper" as const;
-      if (yield* goalOperation(() => provider.clearGoal(sessionId))) {
+      if (yield* goalProviderOperation(provider.clearGoal(sessionId))) {
         const getGoalLookup = provider.getGoalLookup;
         if (providerId !== "codex" || !getGoalLookup) {
           return { goal: null, authoritative: true, source };
         }
-        const lookup = yield* goalOperation(() => getGoalLookup.call(provider, sessionId));
+        const lookup = yield* goalProviderOperation(getGoalLookup.call(provider, sessionId));
         if (lookup.source === "codex-native" && lookup.authoritative) {
           return { goal: null, authoritative: true, source };
         }
@@ -275,11 +271,11 @@ export class GoalLifecycleService {
     });
   }
 
-  private completeDirectResponse(provider: IGoalCapable, event: AgentMessage): Effect.Effect<void, GoalOperationError> {
+  private completeDirectResponse(provider: GoalProvider, event: AgentMessage): Effect.Effect<void, GoalOperationError> {
     return Effect.gen({ self: this }, function* () {
-      const goal = yield* goalOperation(() => provider.getGoal(this.sessionId(event.threadId)));
+      const goal = yield* goalProviderOperation(provider.getGoal(this.sessionId(event.threadId)));
       if (!isGoalOpen(goal) || !this.matchesDirectResponse(goal, event.content)) return;
-      if (!(yield* goalOperation(() => provider.clearGoal(this.sessionId(event.threadId))))) {
+      if (!(yield* goalProviderOperation(provider.clearGoal(this.sessionId(event.threadId))))) {
         logger.warn("Direct-response goal matched but provider did not clear it", {
           threadId: event.threadId,
           providerId: goal.providerId,
@@ -303,15 +299,15 @@ export class GoalLifecycleService {
   }
 
   private refreshNativeGoal(
-    provider: IGoalCapable,
+    provider: GoalProvider,
     native: NativeGoalProvider,
     threadId: string,
     sessionId: string,
   ): Effect.Effect<void, GoalOperationError> {
     return Effect.gen({ self: this }, function* () {
-      const before = yield* goalOperation(() => provider.getGoal(sessionId));
+      const before = yield* goalProviderOperation(provider.getGoal(sessionId));
       if (!isGoalOpen(before) || this.isActive(threadId)) return;
-      const result = yield* goalOperation(() => native.runNativeGoalCommand(sessionId, "/goal"));
+      const result = yield* goalProviderOperation(native.runNativeGoalCommand(sessionId, "/goal"));
       if (result?.kind !== "empty") return;
       const now = Date.now();
       publishSynthesizedAgentEvents(this.canonical, threadId, [{
@@ -329,15 +325,15 @@ export class GoalLifecycleService {
   }
 
   private lookup(
-    provider: IGoalCapable,
+    provider: GoalProvider,
     sessionId: string,
     source: "claude-cache" | "codex-cache" | "claude-wrapper",
   ): Effect.Effect<GoalLookupResult, GoalOperationError> {
     return Effect.gen(function* () {
       const getGoalLookup = provider.getGoalLookup;
       return getGoalLookup
-        ? yield* goalOperation(() => getGoalLookup.call(provider, sessionId))
-        : { goal: (yield* goalOperation(() => provider.getGoal(sessionId))) ?? null, authoritative: false, source, reason: "missing" };
+        ? yield* goalProviderOperation(getGoalLookup.call(provider, sessionId))
+        : { goal: (yield* goalProviderOperation(provider.getGoal(sessionId))) ?? null, authoritative: false, source, reason: "missing" };
     });
   }
 
@@ -347,7 +343,7 @@ export class GoalLifecycleService {
     return this.resources ? this.resources.run(this.runner, program) : runBoundary(program);
   }
 
-  private nativeProvider(provider: IAgentProvider): NativeGoalProvider | null {
+  private nativeProvider(provider: GoalCommandContext["provider"]): NativeGoalProvider | null {
     const candidate = provider as Partial<NativeGoalProvider>;
     return typeof candidate.hasNativeGoalCommand === "function"
       && typeof candidate.setNativeGoalMirror === "function"
@@ -362,13 +358,13 @@ export class GoalLifecycleService {
   }
 
   private registerEffect(
-    context: CommandContext,
+    context: GoalCommandContext,
     outcome: CommandOutcome,
   ): CommandOutcome | { readonly kind: "rewrite"; readonly content: string; readonly commandEffect: GoalCommandEffectReceipt } {
     if (outcome.kind !== "rewrite" || !outcome.effect) return outcome;
     if (this.effects.size >= MAX_PENDING_EFFECTS) throw new Error("Too many pending goal command effects");
     const provider = context.provider;
-    if (!isGoalCapable(provider)) throw new Error("The selected provider does not support goals.");
+    if (!isNativeGoalCapable(provider)) throw new Error("The selected provider does not support goals.");
     const id = `goal-effect-${++this.nextEffectId}`;
     this.effects.set(id, {
       threadId: context.threadId,

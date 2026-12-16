@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import * as NodeFSPromises from "node:fs/promises";
 
@@ -6,7 +7,7 @@ import { CanonicalAgentProgressFrameSchema } from "@mcode/contracts/models/canon
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { container } from "tsyringe";
 import type { Thread } from "@mcode/contracts/models/thread";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "./scripted-provider.js";
 import type { GoalState, GoalLookupResult } from "@mcode/contracts/models/goal";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
@@ -96,7 +97,7 @@ async function buildService(database: OwnedTestDatabase) {
     supportsCompletion: true,
 
     maxInputCharactersPerTurn: 16_000,
-    sendTurn: vi.fn<IAgentProvider["sendTurn"]>(
+    sendTurn: vi.fn<ScriptedProvider["sendTurn"]>(
       () => Promise.resolve(),
     ),
     setGoal: vi.fn<(sid: string, condition: string) => GoalState>((_, condition) => makeGoal(condition)),
@@ -118,7 +119,7 @@ async function buildService(database: OwnedTestDatabase) {
   // A provider lacking the goal capability (no setGoal/clearGoal/getGoal).
   // `/goal` must pass through to this provider as plain text.
   const nonGoalStub = wrapProviderEmitterForRuntimeEvents(Object.assign(new NodeEvents.EventEmitter(), {
-    id: "gemini" as const,
+    id: "cursor" as const,
     supportsCompletion: true,
 
     maxInputCharactersPerTurn: 16_000,
@@ -130,7 +131,7 @@ async function buildService(database: OwnedTestDatabase) {
     resolve: vi.fn((id: string) => (id === "claude" ? providerStub : nonGoalStub)),
     resolveAll: vi.fn(() => [providerStub]),
     shutdown: vi.fn(),
-  } as unknown as IProviderRegistry;
+  } as unknown as ScriptedProviderRegistry;
 
   const threadService = { create: vi.fn() } as unknown as ThreadService;
 
@@ -200,7 +201,7 @@ async function buildService(database: OwnedTestDatabase) {
   createdServices.push(svc);
   const goals = new GoalLifecycleService(
     threadRepo,
-    providerRegistry,
+    nativeProviderFixture(providerRegistry),
     writer,
     svc.runtimeAccess() as never,
     canonicalStub,
@@ -568,7 +569,7 @@ describe("AgentService.sendMessage — /goal command", () => {
       permissionMode: "default",
       model: "claude-sonnet-4-6",
       attachments: [],
-      provider: "gemini",
+      provider: "cursor",
     });
 
     // No goal install on the capable provider, and the non-capable provider

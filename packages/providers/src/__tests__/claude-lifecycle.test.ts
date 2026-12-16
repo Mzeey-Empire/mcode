@@ -8,6 +8,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { ClaudeLifecycle, makeClaudeLifecycleLayer } from "../claude-lifecycle.js";
 import { createClaudeProvider } from "../index.js";
+import { completeClaude, runClaudeCommand } from "../private/claude/__tests__/helpers/native-completion.js";
 import { ClaudeOwnedProcess } from "../private/claude/claude-process.js";
 import { listClaudeModels, resetModelCache } from "../private/claude/list-models.js";
 import { fixtureHost } from "../private/claude/__tests__/helpers/provider-fixture.js";
@@ -71,8 +72,8 @@ it.each(["session", "completion"] as const)("runtime disposal retires a real liv
   });
   const provider = createClaudeProvider({ host, configuration: { cliPath: process.execPath, idleSessionTtlMs: 600_000 }, claude: { skills: { list: async () => [] } } });
   const pending = kind === "completion"
-    ? provider.complete("hello", "claude-sonnet-4-6", process.cwd())
-    : provider.sendTurn({ turnId: "turn", turnExecutionId: "11111111-1111-4111-8111-111111111111", sessionId: "mcode-thread", threadId: "thread", workspaceId: "fixture", cwd: process.cwd(), message: "hello", model: "claude-sonnet-4-6", permissionMode: "supervised", interactionMode: "build", providerOptions: {} });
+    ? completeClaude(provider, "hello", "claude-sonnet-4-6", process.cwd())
+    : runClaudeCommand(provider.sendTurn({ turnId: "turn", turnExecutionId: "11111111-1111-4111-8111-111111111111", sessionId: "mcode-thread", threadId: "thread", workspaceId: "fixture", cwd: process.cwd(), message: "hello", model: "claude-sonnet-4-6", permissionMode: "supervised", interactionMode: "build", providerOptions: {} }));
   const settled = Promise.allSettled([pending]);
   try {
     await started.promise;
@@ -89,7 +90,7 @@ it.each(["session", "completion"] as const)("runtime disposal retires a real liv
     expectGone(pid);
   } finally {
     await runtime.dispose();
-    await provider.shutdown();
+    await runClaudeCommand(provider.shutdown());
     for (const child of children) child.kill();
   }
 });

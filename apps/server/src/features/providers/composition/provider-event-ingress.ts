@@ -2,7 +2,7 @@ import { logger } from "@mcode/shared";
 import * as NodePerfHooks from "node:perf_hooks";
 import { AgentEventType, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import { isChildRoutedRuntimeEvent, type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
-import { isTurnDiffSource, type IProviderRegistry, type ProviderFileMutationStart, type ProviderTurnDiffUpdate, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { type ProviderFileMutationStart, type ProviderTurnDiffUpdate, type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
@@ -165,20 +165,20 @@ export class ProviderEventIngress {
   ) {}
 
   /** Subscribe once after providers and the downstream event consumer exist. */
-  start(providerRegistry: Pick<IProviderRegistry, "resolveAll">, consumer: ProviderEventIngressConsumer): void {
+  start(providerRegistry: { resolveAll(): readonly { readonly id: ProviderId }[] }, consumer: ProviderEventIngressConsumer): void {
     if (this.started) return;
     this.started = true;
     this.consumer = consumer;
-    for (const provider of providerRegistry.resolveAll()) {
+    for (const { id } of providerRegistry.resolveAll()) {
       this.resources.subscribe(this.runner, () => {
+        const provider = this.resources.nativeRegistry.resolve(id);
         let active = true;
-        // The facade's void-returning on API has no removal handle; fence its retained callback.
-        provider.on("file_mutation_start", (event) => {
+        const removeMutation = provider.on("file_mutation_start", (event) => {
           if (!active || this.admissionClosed) return;
           serverOperationTimeline.measure("provider-callback", event.threadId, event.turnExecutionId,
             () => consumer.handleProviderFileMutation(event));
         });
-        const unsubscribe = isTurnDiffSource(provider)
+        const unsubscribe = "onTurnDiff" in provider && typeof provider.onTurnDiff === "function"
           ? provider.onTurnDiff((event) => {
             if (!active || this.admissionClosed) return;
             // Native turn IDs are not Thread IDs; only the execution is bound here.
@@ -186,7 +186,7 @@ export class ProviderEventIngress {
               () => consumer.handleProviderTurnDiff(event));
           })
           : undefined;
-        return () => { active = false; unsubscribe?.(); };
+        return () => { active = false; removeMutation(); unsubscribe?.(); };
       });
     }
     if (this.pendingEventCount > 0) this.scheduleDrain();

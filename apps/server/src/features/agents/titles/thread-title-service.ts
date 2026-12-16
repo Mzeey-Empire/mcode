@@ -1,6 +1,9 @@
 import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
-import { isThreadTitleCapable, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Result } from "effect";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { UtilityCompletionService } from "../../../shared/completion/utility-completion-service.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
@@ -28,8 +31,9 @@ export class ThreadTitleService {
   constructor(
     @inject(ThreadRepo) private readonly threads: Pick<ThreadRepo, "findById" | "replaceTitleIfUnchanged">,
     @inject(UtilityCompletionService) private readonly completion: Pick<UtilityCompletionService, "complete">,
-    @inject("IProviderRegistry") private readonly providers: Pick<IProviderRegistry, "resolve">,
+    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
     @inject(WorkspaceRepo) private readonly workspaces: Pick<WorkspaceRepo, "findById">,
+    @inject("EffectRunner") private readonly effectRunner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
   ) {}
 
   /** Generate a title without delaying creation or overwriting a user rename. */
@@ -75,10 +79,12 @@ export class ThreadTitleService {
       const thread = this.threads.findById(threadId);
       if (!thread) return;
       const provider = this.providers.resolve((thread.provider ?? "claude") as ProviderId);
-      if (!isThreadTitleCapable(provider)) return;
+      if (!provider.setSessionTitle) return;
       // The row persists the native id and directory, so a provider can rename a session whose runtime is not loaded.
       const cwd = thread.worktree_path || this.workspaces.findById(thread.workspace_id)?.path || process.cwd();
-      await provider.setSessionTitle({ sessionId: `mcode-${threadId}`, nativeSessionId: thread.sdk_session_id, cwd }, thread.title);
+      const update: Effect.Effect<void, unknown> = provider.setSessionTitle({ sessionId: `mcode-${threadId}`, nativeSessionId: thread.sdk_session_id, cwd }, thread.title);
+      const outcome = await this.effectRunner.run(Effect.result(update));
+      if (Result.isFailure(outcome)) throw outcome.failure;
     } catch (error) {
       logger.warn("Provider session title update failed", { threadId, error: String(error) });
     }

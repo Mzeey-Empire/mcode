@@ -206,12 +206,13 @@ export class TurnSteerService {
   }
 
   private deliver(steer: NewSteer, options: TurnSteerOptions) {
-    return Effect.gen({ self: this }, function* () {
+    // Once submitted, a steer must acknowledge and hand its accepted save to persistence before disposal.
+    return Effect.uninterruptibleMask((restore) => Effect.gen({ self: this }, function* () {
       const { params, payload, inputsHash, turn } = steer;
       const messageId = params.messageId;
       // Before the row, so a mention whose file cannot be read leaves nothing held.
-      const message = yield* Effect.tryPromise({ try: () => this.providerMessage(turn, params),
-        catch: (cause) => cause instanceof TurnSteerMentionError ? cause : new TurnSteerMentionError(cause) });
+      const message = yield* restore(Effect.tryPromise({ try: () => this.providerMessage(turn, params),
+        catch: (cause) => cause instanceof TurnSteerMentionError ? cause : new TurnSteerMentionError(cause) }));
       yield* this.repo.insertPendingEffect({ messageId, threadId: params.threadId, turnExecutionId: params.turnExecutionId,
         inputsHash, payload });
       const outcome = yield* Effect.result(this.callAdapter(turn, params, message));
@@ -234,10 +235,10 @@ export class TurnSteerService {
         this.runtime.recordDelivered({ threadId: params.threadId, turnExecutionId: params.turnExecutionId,
           messageId, content: payload.content, ...(payload.mentions ? { mentions: payload.mentions } : {}),
           ...(payload.systemNotice ? { systemNotice: payload.systemNotice } : {}) }))));
-      const saved = yield* Effect.result(Effect.raceFirst(
+      const saved = yield* restore(Effect.result(Effect.raceFirst(
         Effect.flatMap(Effect.promise(() => save), (result) => Result.isFailure(result) ? Effect.fail(result.failure) : Effect.void),
         this.resources.sleep(TURN_STEER_SAVE_TIMEOUT_MS).pipe(Effect.andThen(Effect.fail(new TurnSteerSaveTimeout()))),
-      ));
+      )));
       if (Result.isFailure(saved)) {
         // The provider holds the message, so it is delivered even though the transcript may not have it
         // yet. Held as uncertain, it would offer Send again and the agent could get it twice.
@@ -248,16 +249,16 @@ export class TurnSteerService {
         }
       }
       return { status: "delivered", messageId } satisfies TurnSteerResult;
-    });
+    }));
   }
 
   private callAdapter(turn: NewSteer["turn"], params: TurnSteerParams, message: TurnSteerMessage) {
-    return Effect.tryPromise({ try: () => turn.steer(message), catch: (cause) => {
+    return turn.steer(message).pipe(Effect.mapError((cause) => {
       // A throw after the request may have gone out cannot prove the provider refused it.
       logger.warn("Steer adapter call failed", { threadId: params.threadId, messageId: params.messageId,
         errorType: cause instanceof Error ? cause.name : "unknown" });
       return new TurnSteerFailure({ code: "delivery_unknown", detail: cause instanceof Error ? cause.message : String(cause), cause });
-    } }).pipe(Effect.flatMap((outcome) => {
+    }), Effect.flatMap((outcome) => {
       if (outcome.outcome === "accepted") return Effect.void;
       return Effect.fail(new TurnSteerFailure({ code: outcome.outcome === "unknown" ? "delivery_unknown"
         : outcome.reason === "turn_not_running" ? "turn_not_running" : "steer_rejected", detail: outcome.detail, cause: outcome }));

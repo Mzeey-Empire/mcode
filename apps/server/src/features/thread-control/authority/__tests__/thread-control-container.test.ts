@@ -12,10 +12,12 @@ import { ThreadControlService } from "../thread-control-service.js";
 import { ThreadService } from "../../lifecycle/thread-service.js";
 import { SettingsService } from "../../../settings/settings-service.js";
 import { DelegationTargetResolver } from "../../../agents/collaboration/delegation-target-resolver.js";
+import { NativeProviderRegistry, ProviderResources } from "../../../providers/composition/provider-resources.js";
 
 describe("thread-control DI", () => {
   it("resolves explicit repository and Git dependencies", () => {
     const child = container.createChildContainer();
+    child.registerInstance(NativeProviderRegistry.key, ProviderResources.make().nativeRegistry);
     child.registerInstance(WorkspaceRepo, {} as WorkspaceRepo);
     child.registerInstance(WorktreeRepo, {} as WorktreeRepo);
     child.registerInstance(ThreadRepo, {} as ThreadRepo);
@@ -33,6 +35,7 @@ describe("thread-control DI", () => {
 
   it("does not construct the delegation resolver while resolving thread control", () => {
     const child = container.createChildContainer();
+    child.registerInstance(NativeProviderRegistry.key, ProviderResources.make().nativeRegistry);
     child.registerInstance(WorkspaceRepo, {} as WorkspaceRepo);
     child.registerInstance(WorktreeRepo, {} as WorktreeRepo);
     child.registerInstance(ThreadRepo, {} as ThreadRepo);

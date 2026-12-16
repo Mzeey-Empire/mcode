@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { makeOpenCodeLifecycleLayer, OpenCodeLifecycle, type OpenCodeLifecyclePort } from "../../../opencode-lifecycle.js";
 import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js";
 import type { OpenCodeHttpClient } from "../opencode-http-client.js";
-import { OpenCodeProvider } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
 import { OpenCodeServerPool, type OpenCodePoolDeps } from "../opencode-server-pool.js";
 
 const key = { binaryPath: "opencode", cwd: "/w/a", hostname: "127.0.0.1" };
@@ -121,7 +121,7 @@ it("an attached server survives lifecycle close without acquiring or terminating
         if (signal.aborted) resolve();
       }),
     };
-    const provider = new OpenCodeProvider(host, { settings: { get: () => settings }, processScope: { create: () => null } });
+    const provider = createTestOpenCodeProvider(host, { settings: { get: () => settings }, processScope: { create: () => null } });
     provider.configureTestSeams({ pool: f.pool, http, probeCli: async () => ({ binaryPath: "opencode", version: "test" }) });
     const request: TurnRequest<"opencode"> = {
       turnId: "attached-turn", turnExecutionId: "22222222-2222-4222-8222-222222222222",

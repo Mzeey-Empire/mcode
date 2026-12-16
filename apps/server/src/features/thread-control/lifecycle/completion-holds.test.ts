@@ -1,11 +1,13 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "../../agents/orchestration/__tests__/native-provider-fixture.js";
+import { Effect } from "effect";
 import * as NodeEvents from "node:events";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../agents/orchestration/__tests__/scripted-provider.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { testModelCatalog } from "../../agents/__tests__/provider-model-fixture.js";
 import { broadcast } from "../../../application/transport/push.js";
@@ -87,24 +89,32 @@ describe("server-held thread completion", () => {
 
   function admissionFixture() {
     const messages = new MessageRepo(storage.reader, storage.writer);
-    const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+    const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
       id: "codex", descriptor: { id: "codex", capabilities: [] }, supportsCompletion: false,
       subagentReporting: null,
       maxInputCharactersPerTurn: 100_000,
       sendTurn: async () => {}, stopSession: () => {}, shutdown: () => {}, listModels: testModelCatalog.listModels,
-    } satisfies Omit<IAgentProvider, keyof NodeEvents.EventEmitter>);
-    const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+    } satisfies Omit<ScriptedProvider, keyof NodeEvents.EventEmitter>);
+    const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+    const nativeProvider = {
+      id: "codex" as const, descriptor: provider.descriptor, subagentReporting: provider.subagentReporting,
+      supportsCompletion: false, maxInputCharactersPerTurn: provider.maxInputCharactersPerTurn,
+      sendTurn: () => Effect.void, stopSession: () => Effect.void, shutdown: () => Effect.void,
+      discardSession: () => Effect.void, on: () => () => {},
+      listModels: () => Effect.promise(() => provider.listModels()),
+    };
+    const nativeProviders = { resolveAll: () => [nativeProvider] };
     const client = new CanonicalAgentWriterClient(storage.writer);
     const canonical = new CanonicalAgentBoundary(storage.reader, storage.writer, client, () => {});
     const commands = new AgentRuntimeCommandPort();
-    const plans = new PlanTurnService(threads, providers,
+    const plans = new PlanTurnService(threads, nativeProviderFixture(providers),
       new PlanQuestionService(messages, new PlanQuestionAnswersRepo(storage.reader, storage.writer)),
       new PlanRepo(storage.reader, storage.writer), new AgentTurnCommandPort(commands));
     const coordinator = new TurnAdmissionDispatchCoordinator(
       threads, workspaces, messages, new TurnRevertStore(storage.reader),
-      new GitWorktreeService(workspaces, new FakeGitExecutor(), hostRuntime), new AttachmentService(), providers,
-      new ProviderAvailabilityService(settings, providers), canonical, settings, plans,
-      new GoalLifecycleService(threads, providers, storage.writer, commands, canonical),
+      new GitWorktreeService(workspaces, new FakeGitExecutor(), hostRuntime), new AttachmentService(), nativeProviderFixture(providers),
+      new ProviderAvailabilityService(settings, nativeProviders), canonical, settings, plans,
+      new GoalLifecycleService(threads, nativeProviderFixture(providers), storage.writer, commands, canonical),
       undefined, undefined, hostRuntime.platform, testModelCatalog,
       createTestParentStartOwner(storage.database), undefined, undefined, holds,
     );

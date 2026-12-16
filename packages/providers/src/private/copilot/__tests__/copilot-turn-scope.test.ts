@@ -6,7 +6,8 @@ import type { PermissionRequest, PermissionRequestResult, SessionEvent } from "@
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { ProviderRuntimeEventSchema } from "@mcode/contracts/events/provider-runtime-event";
 import { CopilotLifecycle, makeCopilotLifecycleLayer } from "../../../copilot-lifecycle.js";
-import { createCopilotProvider, type ProviderHostPorts } from "../../../index.js";
+import { type ProviderHostPorts } from "../../../index.js";
+import { createTestCopilotProvider as createCopilotProvider } from "./test-provider.js";
 
 const sdk = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), forceStop: vi.fn(), getState: vi.fn(), create: vi.fn(), models: vi.fn() }));
 vi.mock("@github/copilot-sdk", () => ({

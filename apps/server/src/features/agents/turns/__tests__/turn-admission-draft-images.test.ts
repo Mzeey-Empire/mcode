@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { TurnRevertStore } from "../persistence/turn-revert-store.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -6,7 +7,8 @@ import * as NodeOS from "node:os";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IAgentProvider, IProviderRegistry, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../orchestration/__tests__/scripted-provider.js";
 import type { StagedDraftImage } from "@mcode/contracts/models/next-message-draft";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { resolveThreadPlanFile } from "@mcode/shared";
@@ -60,25 +62,25 @@ async function fixture(providerId: ProviderId = "codex", beforeCommit: () => Pro
   const attachments = new AttachmentService();
   const workspace = await workspaces.create("Draft fixture", directory, false);
   const thread = await threads.create(workspace.id, "Draft images", "direct", "main", false, providerId);
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: providerId, descriptor: { id: providerId, capabilities: [] }, supportsCompletion: false,
      maxInputCharactersPerTurn: 100_000,
 
     sendTurn: async () => {}, stopSession: () => {}, shutdown: () => {}, listModels: testModelCatalog.listModels,
   });
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
   const git = new FakeGitExecutor();
   const worktrees = new GitWorktreeService(workspaces, git, hostRuntime);
   const canonical = new CanonicalAgentBoundary(db, writer, new CanonicalAgentWriterClient(writer), () => {});
   const commands = new AgentRuntimeCommandPort();
-  const plans = new PlanTurnService(threads, providers, new PlanQuestionService(messages, new PlanQuestionAnswersRepo(db, writer)), new PlanRepo(db, writer), new AgentTurnCommandPort(commands));
+  const plans = new PlanTurnService(threads, nativeProviderFixture(providers), new PlanQuestionService(messages, new PlanQuestionAnswersRepo(db, writer)), new PlanRepo(db, writer), new AgentTurnCommandPort(commands));
   const parentOwner = createTestParentStartOwner(db);
   const owner: TurnParentStartOwner = { start: async (input) => {
     await beforeCommit();
     await parentOwner.start(input);
   } };
   const admission = new TurnAdmissionDispatchCoordinator(
-    threads, workspaces, messages, new TurnRevertStore(db), worktrees, attachments, providers,
+    threads, workspaces, messages, new TurnRevertStore(db), worktrees, attachments, nativeProviderFixture(providers),
     new ProviderAvailabilityService(settings, providers), canonical, settings, plans,
     new GoalLifecycleService(threads, providers, writer, commands, canonical), undefined,
     new FileService(workspaces, threads, worktrees, git, hostRuntime), hostRuntime.platform, testModelCatalog, owner,

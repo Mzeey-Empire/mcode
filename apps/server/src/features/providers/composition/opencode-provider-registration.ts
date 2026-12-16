@@ -1,11 +1,14 @@
 import { createOpenCodeProvider, type OpenCodeProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import type { ProviderResources } from "./provider-resources.js";
 
-/** Registers the exact usable OpenCode factory instance as the server Provider. */
+/** Register the single native OpenCode adapter under its server tokens. */
 export function registerOpenCodeProvider(
-  registry: { registerInstance(token: "IAgentProvider", provider: OpenCodeProviderBoundary): unknown },
+  registry: { registerInstance(token: "NativeAgentProvider", provider: OpenCodeProviderBoundary): unknown },
   input: ProviderFactoryInput,
+  resources?: Pick<typeof ProviderResources.Service, "registerNative">,
 ): OpenCodeProviderBoundary {
   const provider = createOpenCodeProvider(input);
-  registry.registerInstance("IAgentProvider", provider);
+  resources?.registerNative(provider);
+  registry.registerInstance("NativeAgentProvider", provider);
   return provider;
 }
