@@ -129,7 +129,7 @@ export class GitWatcherService {
       threadId,
       this.handoffCheckoutService.backfillDetachedHeadSha(threadId),
       () => this.threadWatchers.get(threadId) === entry,
-    )), entry.scope, { startImmediately: true }).pipe(Effect.flatMap(Fiber.join)));
+    )), entry.scope, { startImmediately: true }).pipe(Effect.flatMap(Fiber.await), Effect.asVoid));
   }
 
   private async watchHead(

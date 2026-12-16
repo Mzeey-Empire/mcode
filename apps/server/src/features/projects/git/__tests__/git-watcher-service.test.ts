@@ -137,6 +137,28 @@ describe("GitWatcherService", () => {
     expect(completedBeforeRelease).toBe(false);
   });
 
+  it.each(["unwatch", "dispose"] as const)("resolves watcher setup when %s interrupts a pending backfill", async (stop) => {
+    const started = Promise.withResolvers<void>();
+    const backfill = Promise.withResolvers<null>();
+    vi.mocked(handoffCheckoutService.backfillDetachedHeadSha).mockImplementationOnce(() => {
+      started.resolve();
+      return backfill.promise;
+    });
+    const watching = service.watchThreadWorktree("thread-1", "/repo-wt");
+    const resolved = expect(watching).resolves.toBeUndefined();
+    try {
+      await started.promise;
+      if (stop === "dispose") {
+        service.dispose();
+      } else {
+        service.unwatchThreadWorktree("thread-1");
+      }
+      await resolved;
+    } finally {
+      backfill.resolve(null);
+    }
+  });
+
   it("waits for the HEAD probe before starting the watcher", async () => {
     let release!: () => void;
     accessMock.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
