@@ -81,7 +81,7 @@ type ProviderRpcHandlerMap = {
 };
 
 const providerRpcHandlers: ProviderRpcHandlerMap = {
-  "config.discover": (deps, params) => deps.configService.discover(params.workspacePath),
+  "config.discover": async (deps, params) => await deps.configService.discover(params.workspacePath),
   "provider.catalog": (deps, params) => routeProviderCatalog(deps, params),
   "provider.listModels": (deps, params) => {
     deps.providerAvailability.assertEnabled(params.providerId);
