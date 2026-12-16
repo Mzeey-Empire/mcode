@@ -61,6 +61,20 @@ function attachmentRequest(token = "test-token") {
   });
 }
 
+async function drainOutcome(): Promise<"drained" | "hung"> {
+  return Promise.race([
+    server.stopAdmissionAndDrain().then(() => "drained" as const),
+    new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 2_000)),
+  ]);
+}
+
+async function writeStoredAttachment(content: string | Buffer): Promise<string> {
+  const target = NodePath.join(directory, "attachments", threadId, `${attachmentId}.png`);
+  await NodeFSPromises.mkdir(NodePath.dirname(target), { recursive: true });
+  await NodeFSPromises.writeFile(target, content);
+  return target;
+}
+
 describe("attachment HTTP and concurrent storage", () => {
   it("keeps missing-file, authentication and MIME responses at the HTTP boundary", async () => {
     const missing = await attachmentRequest();
@@ -74,6 +88,49 @@ describe("attachment HTTP and concurrent storage", () => {
     expect([found.status, found.headers.get("content-type"), await found.text()]).toEqual([200, "image/png", "complete image"]);
     expect(found.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     expect(found.headers.get("content-security-policy")).toBe("default-src 'none'");
+  });
+
+  it("lets shutdown drain finish when the client disconnects during the existence check", async () => {
+    const target = await writeStoredAttachment("complete image");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const access = NodeFSPromises.access;
+    vi.spyOn(NodeFSPromises, "access").mockImplementation(async (path, mode) => {
+      if (path === target) {
+        entered.resolve();
+        await release.promise;
+      }
+      await access(path, mode);
+    });
+    const serverSideClose = Promise.withResolvers<void>();
+    server.httpServer.once("connection", (socket) => socket.once("close", () => serverSideClose.resolve()));
+    const request = NodeHTTP.get(`${origin(server.httpServer)}/attachments/${threadId}/${attachmentId}.png`, {
+      headers: { Authorization: "Bearer test-token" },
+    });
+    request.on("error", () => {});
+    await entered.promise;
+    request.destroy();
+    await serverSideClose.promise;
+    release.resolve();
+
+    expect(await drainOutcome()).toBe("drained");
+  });
+
+  it("does not hold shutdown drain for a client that stops reading a large attachment", async () => {
+    await writeStoredAttachment(Buffer.alloc(48 * 1024 * 1024, 1));
+    const response = await new Promise<NodeHTTP.IncomingMessage>((resolve, reject) => {
+      NodeHTTP.get(`${origin(server.httpServer)}/attachments/${threadId}/${attachmentId}.png`, {
+        headers: { Authorization: "Bearer test-token" },
+      }, resolve).on("error", reject);
+    });
+    response.pause();
+    try {
+      expect(response.statusCode).toBe(200);
+      expect(await drainOutcome()).toBe("drained");
+      expect(response.complete).toBe(false);
+    } finally {
+      response.destroy();
+    }
   });
 
   it("publishes complete bytes while another Thread's RPC and scoped push finish behind an external copy barrier", async () => {

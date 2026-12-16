@@ -519,9 +519,7 @@ function handleAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Se
   }
   const attachment = parseAttachmentRequest(req, res);
   if (!attachment) return true;
-  if (!admission.run(async () => { await serveAttachment(attachment.threadId, attachment.filename, res); })) {
-    res.writeHead(503).end("Server is shutting down");
-  }
+  admitHttpRequest(res, admission, () => serveAttachment(attachment.threadId, attachment.filename, res));
   return true;
 }
 
@@ -542,7 +540,12 @@ function parseAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Ser
   return { threadId: threadId!, filename: filename! };
 }
 
-/** Streams one validated attachment file to the HTTP response. */
+/**
+ * Starts streaming one validated attachment file to the HTTP response.
+ *
+ * Only the existence check is awaited. The download itself is driven by stream events, so a
+ * slow or stalled client never holds the admitted request, and with it shutdown drain.
+ */
 async function serveAttachment(threadId: string, filename: string, res: NodeHTTP.ServerResponse): Promise<void> {
   const filePath = NodePath.join(getMcodeDir(), "attachments", threadId, filename);
   try {
@@ -552,22 +555,22 @@ async function serveAttachment(threadId: string, filename: string, res: NodeHTTP
       handleAttachmentStreamError(res);
       return;
     }
-    res.writeHead(404);
-    res.end("Not found");
+    sendHttpFailure(res, 404, "Not found");
     return;
   }
+  // A client that left during the check has already emitted its close event, so no listener
+  // registered now would ever fire.
+  if (res.destroyed) return;
   const ext = filename.split(".").pop() ?? "";
-  await new Promise<void>((resolve) => {
-    const stream = NodeFS.createReadStream(filePath);
-    stream.on("error", () => { handleAttachmentStreamError(res); resolve(); });
-    res.on("close", () => { stream.destroy(); resolve(); });
-    res.writeHead(200, {
-      "Content-Type": ATTACHMENT_EXT_MIME[ext] ?? "application/octet-stream",
-      "Cache-Control": "public, max-age=31536000, immutable",
-      "Content-Security-Policy": "default-src 'none'",
-    });
-    stream.pipe(res);
+  const stream = NodeFS.createReadStream(filePath);
+  stream.on("error", () => handleAttachmentStreamError(res));
+  res.once("close", () => stream.destroy());
+  res.writeHead(200, {
+    "Content-Type": ATTACHMENT_EXT_MIME[ext] ?? "application/octet-stream",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "Content-Security-Policy": "default-src 'none'",
   });
+  stream.pipe(res);
 }
 
 /** Sends the attachment read failure response unless streaming already began. */

@@ -114,6 +114,28 @@ describe("durable draft images", () => {
     expect(NodeFS.readFileSync(fresh.sourcePath)).toEqual(Buffer.from([137, 80, 78, 71]));
   });
 
+  it("keeps published copies when a temporary source cannot be removed after publication", async () => {
+    const temp = NodePath.join(directory, "temp", "attachments");
+    NodeFS.mkdirSync(temp, { recursive: true });
+    const firstBytes = Buffer.from("first image");
+    const secondBytes = Buffer.from("second image");
+    const first = { ...source("first.png"), id: "first", sourcePath: NodePath.join(temp, "first.png") };
+    const second = { ...source("second.png"), id: "second", sourcePath: NodePath.join(temp, "second.png") };
+    NodeFS.writeFileSync(first.sourcePath, firstBytes);
+    NodeFS.writeFileSync(second.sourcePath, secondBytes);
+    const unlink = NodeFSPromises.unlink;
+    vi.spyOn(NodeFSPromises, "unlink").mockImplementation(async (path) => {
+      if (path === second.sourcePath) throw Object.assign(new Error("File is in use"), { code: "EBUSY" });
+      await unlink(path);
+    });
+
+    const result = await service.persist(threadId, [first, second]);
+
+    expect(result.persisted.map((attachment) => NodeFS.readFileSync(attachment.sourcePath))).toEqual([firstBytes, secondBytes]);
+    expect(NodeFS.existsSync(first.sourcePath)).toBe(false);
+    expect(NodeFS.readFileSync(second.sourcePath)).toEqual(secondBytes);
+  });
+
   it("rejects unleased and foreign drafts without consuming their files or metadata", async () => {
     const staged = await service.stageDraft(threadId, source());
     await expect(service.persistDraftImages(threadId, [staged.stagingId])).rejects.toThrow("must be leased");
