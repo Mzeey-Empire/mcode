@@ -165,7 +165,7 @@ describe("ParentAssistantTextCheckpointService", () => {
     }
   });
 
-  it("drains a recovery journal and seals its retained prefix on overflow", async () => {
+  it("retains a recovery journal while sealing its checkpoint prefix on overflow", async () => {
     const journalDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-parent-text-overflow-"));
     const journalService = new ParentAssistantTextCheckpointService(
       db,
@@ -183,7 +183,10 @@ describe("ParentAssistantTextCheckpointService", () => {
       expect(journalService.restore(EXECUTION_ID)).toBe("full");
 
       journalService.recoveryJournal.drain(EXECUTION_ID, (record) => recovered.push(record));
-      expect(recovered).toEqual([]);
+      expect(recovered).toEqual([{
+        executionId: EXECUTION_ID, threadId: THREAD_ID, turnId: TURN_ID,
+        firstSequence: 2, lastSequence: 2, text: "tail", byteLength: 4,
+      }]);
     } finally {
       NodeFS.rmSync(journalDirectory, { recursive: true, force: true });
     }
@@ -215,7 +218,9 @@ describe("ParentAssistantTextCheckpointService", () => {
       expect(journalService.importRecoveryJournals()).toEqual([EXECUTION_ID]);
 
       expect(journalService.restore(EXECUTION_ID)).toBe("journaled");
-      expect(NodeFS.readdirSync(journalDirectory).sort()).toEqual(["not-an-execution.journal", "notes.txt"]);
+      expect(NodeFS.readdirSync(journalDirectory).sort()).toEqual([
+        EXECUTION_ID + ".journal", "not-an-execution.journal", "notes.txt",
+      ]);
     } finally {
       NodeFS.rmSync(journalDirectory, { recursive: true, force: true });
     }
