@@ -1,5 +1,7 @@
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
+import { Data, Effect, Exit, Fiber, Result, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import {
   PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE,
   PULL_REQUEST_ATTACHMENT_CHUNK_BYTES,
@@ -30,6 +32,7 @@ export interface PullRequestStagedFile {
 }
 
 interface StagingSession {
+  scope: Scope.Closeable;
   directory: string;
   filePath: string;
   name: string;
@@ -50,7 +53,12 @@ export interface PullRequestAttachmentStagingOptions {
   /** Reads the owner's plan tier; a failed read must resolve to "free" so the lower limit applies. */
   planFor: (owner: string, signal: AbortSignal) => Promise<PullRequestAttachmentPlan>;
   now?: () => number;
+  runner?: BoundaryRunner<never>;
 }
+
+class AttachmentStagingFailure extends Data.TaggedError("AttachmentStagingFailure")<{
+  readonly cause: unknown;
+}> {}
 
 /**
  * Receives comment attachments in frames, validates each against its kind and size limit, and holds them in a
@@ -64,9 +72,21 @@ export class PullRequestAttachmentStaging {
   private readonly reservations = new Set<string>();
   private readonly expired = new Map<string, { directory: string; cleanup: Promise<void> | null }>();
   private readonly frames = new Map<string, Promise<void>>();
+  private readonly scope = Scope.makeUnsafe();
+  private readonly runner: BoundaryRunner<never>;
+  private disposed = false;
 
   constructor(private readonly options: PullRequestAttachmentStagingOptions) {
     this.now = options.now ?? Date.now;
+    this.runner = options.runner ?? { run: runBoundary, start: startBoundary };
+  }
+
+  /** Close this process's handles and staging sessions, preserving other processes' folders. */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    // The owning runtime stops admitting runner work before it releases this staging area.
+    await runBoundary(Scope.close(this.scope, Exit.void));
+    await this.sweepExpired();
   }
 
   /** Accept one frame. The staged file is returned with the last frame; earlier frames return null. */
@@ -75,6 +95,7 @@ export class PullRequestAttachmentStaging {
     bytes: Buffer,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<PullRequestStageAttachmentResult> {
+    if (this.disposed) return refused("This attachment upload is no longer open. Add the file again.");
     const previous = this.frames.get(request.uploadId) ?? Promise.resolve();
     const result = previous.then(() => this.acceptFrame(request, bytes, signal));
     const pending = result.then(() => undefined, () => undefined);
@@ -85,11 +106,13 @@ export class PullRequestAttachmentStaging {
 
   private async acceptFrame(request: PullRequestStageAttachmentRequest, bytes: Buffer, signal: AbortSignal): Promise<PullRequestStageAttachmentResult> {
     try {
+      if (this.disposed) return refused("This attachment upload is no longer open. Add the file again.");
       const session = request.index === 0
         ? await this.begin(request, signal)
         : this.sessions.get(request.uploadId);
       if (typeof session === "string") return refused(session);
       if (!session) return refused("This attachment upload is no longer open. Add the file again.");
+      if (this.disposed) return refused("This attachment upload is no longer open. Add the file again.");
       const problem = await this.append(request, session, bytes);
       if (problem) {
         await this.release([request.uploadId]);
@@ -118,9 +141,8 @@ export class PullRequestAttachmentStaging {
   async release(ids: readonly string[]): Promise<void> {
     await Promise.all(ids.map(async (id) => {
       const session = this.sessions.get(id);
-      this.sessions.delete(id);
       // Cleanup must not turn a posted comment into an error; the TTL sweep and next-start purge retry it.
-      if (session) await NodeFSPromises.rm(session.directory, { recursive: true, force: true }).catch(() => undefined);
+      if (session) await this.runner.run(Scope.close(session.scope, Exit.void));
     }));
   }
 
@@ -152,6 +174,7 @@ export class PullRequestAttachmentStaging {
       const extension = request.fileName.slice(request.fileName.lastIndexOf(".") + 1).toLowerCase();
       const name = safeFileName(request.fileName, extension);
       const session: StagingSession = {
+        scope: Scope.forkUnsafe(this.scope),
         directory,
         filePath: NodePath.join(directory, name),
         name,
@@ -164,8 +187,23 @@ export class PullRequestAttachmentStaging {
         complete: false,
         createdAt: this.now(),
       };
-      await NodeFSPromises.mkdir(directory, { recursive: true });
-      this.sessions.set(request.uploadId, session);
+      const acquired = await this.runner.run(Effect.result(Effect.acquireRelease(
+        Effect.tryPromise({
+          try: async () => {
+            if (this.disposed) throw new Error("Attachment staging is closed.");
+            await NodeFSPromises.mkdir(directory, { recursive: true });
+            this.sessions.set(request.uploadId, session);
+            return session;
+          },
+          catch: (cause) => new AttachmentStagingFailure({ cause }),
+        }),
+        (owned) => Effect.promise(async () => {
+          if (this.sessions.get(request.uploadId) !== owned) return;
+          this.sessions.delete(request.uploadId);
+          await NodeFSPromises.rm(owned.directory, { recursive: true, force: true }).catch(() => undefined);
+        }),
+      ).pipe(Scope.provide(session.scope))));
+      if (Result.isFailure(acquired)) throw acquired.failure.cause;
       return session;
     } finally {
       this.reservations.delete(request.uploadId);
@@ -187,7 +225,21 @@ export class PullRequestAttachmentStaging {
   }
 
   private async finish(id: string, session: StagingSession): Promise<PullRequestStageAttachmentResult> {
-    const head = await readHead(session.filePath);
+    const read = Effect.scoped(Effect.gen(function* () {
+      const handle = yield* Effect.acquireRelease(
+        Effect.tryPromise({ try: () => NodeFSPromises.open(session.filePath, "r"), catch: (cause) => new AttachmentStagingFailure({ cause }) }),
+        (owned) => Effect.promise(() => owned.close()),
+      );
+      const buffer = Buffer.alloc(SIGNATURE_BYTES);
+      const { bytesRead } = yield* Effect.tryPromise({
+        try: () => handle.read(buffer, 0, SIGNATURE_BYTES, 0),
+        catch: (cause) => new AttachmentStagingFailure({ cause }),
+      });
+      return buffer.subarray(0, bytesRead);
+    }));
+    const result = await this.runner.run(Effect.forkIn(Effect.result(read), session.scope, { startImmediately: true }).pipe(Effect.flatMap(Fiber.join)));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    const head = result.success;
     if (!matchesSignature(session.extension, head)) {
       await this.release([id]);
       return refused(`${session.name} is not a valid .${session.extension} file.`);
@@ -222,6 +274,7 @@ export class PullRequestAttachmentStaging {
     for (const [id, session] of this.sessions) {
       if (this.now() - session.createdAt <= STAGED_TTL_MS) continue;
       this.sessions.delete(id);
+      this.runner.start(Scope.close(session.scope, Exit.void));
       this.expired.set(id, { directory: session.directory, cleanup: null });
     }
   }
@@ -260,17 +313,6 @@ export function safeFileName(fileName: string, extension: string): string {
   // A Windows device name stays a device with any extension, so `CON.png` would open the console, not a file.
   const safeStem = WINDOWS_DEVICE_NAME.test(cleaned) ? `_${cleaned}` : cleaned;
   return `${safeStem}.${extension}`;
-}
-
-async function readHead(filePath: string): Promise<Buffer> {
-  const handle = await NodeFSPromises.open(filePath, "r");
-  try {
-    const buffer = Buffer.alloc(SIGNATURE_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, SIGNATURE_BYTES, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
 }
 
 const startsWith = (head: Buffer, bytes: readonly number[], offset = 0): boolean =>

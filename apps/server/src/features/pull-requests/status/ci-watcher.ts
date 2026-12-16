@@ -1,4 +1,6 @@
 import { logger } from "@mcode/shared";
+import { Effect, Exit, Fiber, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { GithubService, PullRequestWatchSnapshot } from "../github/github-service.js";
 import type { ChecksStatus, LinkChecks } from "@mcode/contracts/github";
 import type { Thread } from "@mcode/contracts/models/thread";
@@ -44,9 +46,11 @@ function watchKey(threadId: string, prNumber: number): string {
 export class CiWatcherService {
   private active = new Map<string, WatchEntry>();
   private passive = new Map<string, WatchEntry>();
-  private activeTimer: ReturnType<typeof setInterval> | null = null;
-  private passiveTimer: ReturnType<typeof setInterval> | null = null;
-  private readonly bumpTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>();
+  private readonly scope = Scope.makeUnsafe();
+  private disposed = false;
+  private activeTimer: Scope.Closeable | null = null;
+  private passiveTimer: Scope.Closeable | null = null;
+  private readonly bumpTimers = new Map<string, Set<Scope.Closeable>>();
   private activeTicking = false;
   private passiveTicking = false;
   private durablePolling = false;
@@ -56,8 +60,9 @@ export class CiWatcherService {
     private readonly githubService: Pick<GithubService, "getPullRequestWatchSnapshots" | "cancelForRepoPath" | "cancelAllInFlight">,
     private readonly broadcast: BroadcastFn,
     private readonly onPullRequestStateChange?: PullRequestStateChangeFn,
-    private readonly pollDurableWatches?: (entries: readonly WatchEntry[]) => Promise<void>,
+    private readonly pollDurableWatches?: (entries: readonly WatchEntry[], signal: AbortSignal) => Promise<void>,
     private readonly onChanged?: (changes: WatchChange[]) => void,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /**
@@ -65,6 +70,7 @@ export class CiWatcherService {
    * a link's checks are read by the PR in its stored repository, not by the thread's branch.
    */
   watch(threadId: string, prNumber: number, repoPath: string, link: WatchedLink, opts: { skipInitialFetch?: boolean } = {}): void {
+    if (this.disposed) return;
     const previous = this.getEntry(threadId, prNumber);
     if (previous?.repoPath === repoPath && previous.linkVersion === link.linkVersion && previous.repository === link.repository) return;
     if (previous) this.unwatch(threadId, prNumber);
@@ -171,16 +177,20 @@ export class CiWatcherService {
   scheduleBumpAfterPush(threadId: string): void {
     if (!this.isWatching(threadId)) return;
     this.clearBumpTimers(threadId);
-    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const timers = new Set<Scope.Closeable>();
     this.bumpTimers.set(threadId, timers);
     for (const delay of POST_PUSH_BUMP_DELAYS_MS) {
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        if (timers.size === 0) this.bumpTimers.delete(threadId);
-        void this.bump(threadId);
-      }, delay);
-      timer.unref?.();
-      timers.add(timer);
+      const timerScope = this.ownTimer(() => {
+        const timer = setTimeout(() => {
+          timers.delete(timerScope);
+          if (timers.size === 0) this.bumpTimers.delete(threadId);
+          this.effectRunner.start(Scope.close(timerScope, Exit.void));
+          void this.bump(threadId);
+        }, delay);
+        timer.unref?.();
+        return timer;
+      }, clearTimeout);
+      timers.add(timerScope);
     }
   }
 
@@ -225,11 +235,13 @@ export class CiWatcherService {
 
   /** Cancel timers and in-flight work on server shutdown. */
   async dispose(): Promise<void> {
+    this.disposed = true;
     for (const threadId of this.bumpTimers.keys()) this.clearBumpTimers(threadId);
     this.stopActiveTimer();
     this.stopPassiveTimer();
     this.active.clear();
     this.passive.clear();
+    await this.effectRunner.run(Scope.close(this.scope, Exit.void));
     await this.githubService.cancelAllInFlight();
   }
 
@@ -239,37 +251,45 @@ export class CiWatcherService {
 
   private startActiveTimer(): void {
     if (this.activeTimer) return;
-    this.activeTimer = setInterval(async () => {
+    this.activeTimer = this.ownTimer(() => setInterval(async () => {
       if (this.activeTicking) return;
       this.activeTicking = true;
       try { await launchTelemetry.trackLaunchTask("CI active poll", this.poll([...this.active.values()])); } finally { this.activeTicking = false; }
-    }, ACTIVE_INTERVAL_MS);
+    }, ACTIVE_INTERVAL_MS), clearInterval);
   }
 
   private stopActiveTimer(): void {
-    if (this.activeTimer) clearInterval(this.activeTimer);
+    if (this.activeTimer) this.effectRunner.start(Scope.close(this.activeTimer, Exit.void));
     this.activeTimer = null;
   }
 
   private startPassiveTimer(): void {
     if (this.passiveTimer) return;
-    this.passiveTimer = setInterval(async () => {
+    this.passiveTimer = this.ownTimer(() => setInterval(async () => {
       if (this.passiveTicking) return;
       this.passiveTicking = true;
       try { await launchTelemetry.trackLaunchTask("CI passive poll", this.poll([...this.passive.values()])); } finally { this.passiveTicking = false; }
-    }, PASSIVE_INTERVAL_MS);
+    }, PASSIVE_INTERVAL_MS), clearInterval);
   }
 
   private stopPassiveTimer(): void {
-    if (this.passiveTimer) clearInterval(this.passiveTimer);
+    if (this.passiveTimer) this.effectRunner.start(Scope.close(this.passiveTimer, Exit.void));
     this.passiveTimer = null;
   }
 
   private clearBumpTimers(threadId: string): void {
     const timers = this.bumpTimers.get(threadId);
     if (!timers) return;
-    for (const timer of timers) clearTimeout(timer);
+    for (const timer of timers) this.effectRunner.start(Scope.close(timer, Exit.void));
     this.bumpTimers.delete(threadId);
+  }
+
+  private ownTimer<T>(acquire: () => T, release: (timer: T) => void): Scope.Closeable {
+    const timerScope = Scope.forkUnsafe(this.scope);
+    // Existing watcher tests advance Node's fake clock; Effect owns every timer's release.
+    this.effectRunner.start(Effect.acquireRelease(Effect.sync(acquire),
+      (timer) => Effect.sync(() => release(timer))).pipe(Scope.provide(timerScope)));
+    return timerScope;
   }
 
   private hasChanged(cached: ChecksStatus | null, next: ChecksStatus): boolean {
@@ -282,9 +302,15 @@ export class CiWatcherService {
       });
   }
 
-  private async poll(entries: WatchEntry[]): Promise<void> {
+  private poll(entries: WatchEntry[]): Promise<void> {
+    if (this.disposed || entries.length === 0) return Promise.resolve();
+    return this.effectRunner.run(Effect.forkIn(
+      Effect.promise((signal) => this.pollBatch(entries, signal)), this.scope, { startImmediately: true },
+    ).pipe(Effect.flatMap(Fiber.await), Effect.asVoid));
+  }
+
+  private async pollBatch(entries: WatchEntry[], signal: AbortSignal): Promise<void> {
     try {
-      if (entries.length === 0) return;
       this.startDurablePoll([...this.active.values(), ...this.passive.values()]);
       const snapshots = await this.githubService.getPullRequestWatchSnapshots(entries.map((entry) => ({
         threadId: entry.threadId, prNumber: entry.prNumber, repoPath: entry.repoPath, repository: entry.repository,
@@ -292,13 +318,14 @@ export class CiWatcherService {
       const requested = new Map(entries.map((entry) => [watchKey(entry.threadId, entry.prNumber), entry]));
       const changes: WatchChange[] = [];
       for (const snapshot of snapshots) {
+        if (signal.aborted) return;
         const entry = requested.get(watchKey(snapshot.threadId, snapshot.prNumber));
-        if (entry?.linkVersion != null && this.getEntry(entry.threadId, entry.prNumber) === entry) {
-          const change = await this.applyWatchSnapshot(entry, entry.linkVersion, snapshot);
+        if (entry && this.getEntry(entry.threadId, entry.prNumber) === entry) {
+          const change = await this.applyWatchSnapshot(entry, snapshot, signal);
           if (change) changes.push(change);
         }
       }
-      if (changes.length > 0) this.onChanged?.(changes);
+      if (!signal.aborted && changes.length > 0) this.onChanged?.(changes);
     } catch (error) {
       logger.debug("CiWatcher batch tick failed", { error: String(error) });
     }
@@ -308,9 +335,11 @@ export class CiWatcherService {
     if (!this.pollDurableWatches || this.durablePolling || Date.now() - this.durablePolledAt < 60_000) return;
     this.durablePolling = true;
     this.durablePolledAt = Date.now();
-    void Promise.resolve().then(() => this.pollDurableWatches?.(entries)).catch((error: unknown) => {
-      logger.debug("Durable PR watch batch failed", { error: String(error) });
-    }).finally(() => { this.durablePolling = false; });
+    this.effectRunner.start(Effect.forkIn(Effect.promise(async (signal) => {
+      try { await this.pollDurableWatches?.(entries, signal); }
+      catch (error) { logger.debug("Durable PR watch batch failed", { error: String(error) }); }
+      finally { this.durablePolling = false; }
+    }), this.scope, { startImmediately: true }));
   }
 
   private snapshotChanges(entry: WatchEntry, snapshot: PullRequestWatchSnapshot): WatchChange | undefined {
@@ -321,13 +350,15 @@ export class CiWatcherService {
     return { repository: entry.repository, number: entry.prNumber, changed };
   }
 
-  private async applyWatchSnapshot(entry: WatchEntry, linkVersion: string, snapshot: PullRequestWatchSnapshot): Promise<WatchChange | undefined> {
+  private async applyWatchSnapshot(entry: WatchEntry, snapshot: PullRequestWatchSnapshot, signal: AbortSignal): Promise<WatchChange | undefined> {
+    const linkVersion = entry.linkVersion;
+    if (linkVersion === null) return;
     const change = this.snapshotChanges(entry, snapshot);
     const current = await this.onPullRequestStateChange?.({
       threadId: entry.threadId, prNumber: entry.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url, linkVersion,
     });
     // A false answer means the link was unlinked or relinked while this read was in flight; its checks belong to no link now.
-    if (current === false) return;
+    if (signal.aborted || current === false) return;
     const terminal = snapshot.state === "closed" || snapshot.state === "merged";
     if (this.getEntry(entry.threadId, entry.prNumber) !== entry && !terminal) return;
     entry.snapshot = { state: snapshot.state, title: snapshot.title };

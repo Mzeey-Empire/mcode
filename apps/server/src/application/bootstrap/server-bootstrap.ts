@@ -6,6 +6,7 @@
 import { setupContainer } from "../composition/container.js";
 import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { makeServerServices } from "./server-services.js";
+import { GithubRemote, GithubRemoteLive } from "../../features/pull-requests/composition/register-pull-requests.js";
 import { ActionPortMonitors } from "../../features/projects/environment/action-port-monitor.js";
 import { PtyHostSupervisors } from "../../features/terminal/host/pty-host-supervisor.js";
 import { createStartupInterval } from "./startup-interval.js";
@@ -412,6 +413,7 @@ const browserAutomationTelemetry = new BrowserAutomationTelemetry({
 });
 const effectRuntime = ManagedRuntime.make(Layer.mergeAll(
   makeServerServices({ diagnosticsScope }),
+  GithubRemoteLive,
   McodeSessionAuthority.layer,
   DesktopHtmlPreviewRenderer.layer(sendToClient),
   BrowserAutomationBroker.layer({ telemetry: browserAutomationTelemetry }),
@@ -448,6 +450,7 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
         diagnostics: ServerDiagnosticsEffects,
         mcodeSessionAuthority: McodeSessionAuthorityEffects,
         htmlPreviewRenderer: HtmlPreviewEffects,
+        githubRemote: GithubRemote,
       })),
     });
     const { codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle, opencodeLifecycle } = await effectRunner.run(Effect.all({
@@ -808,7 +811,8 @@ const ciWatcherService = new CiWatcherService(githubService, (channel, data) => 
   portPush.send(channel, data);
 }, ({ threadId, prNumber, state, title, url, linkVersion }) =>
   pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion),
-  (entries) => pullRequestWatchService.poll(entries), (changes) => pullRequestChanges.publishSweep(changes));
+  (entries, signal) => pullRequestWatchService.poll(entries, signal), (changes) => pullRequestChanges.publishSweep(changes),
+  container.resolve("EffectRunner"));
 const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadId, pullRequests) => {
   broadcast("thread.pullRequests", { threadId, pullRequests });
   portPush.send("thread.pullRequests", { threadId, pullRequests });
@@ -820,7 +824,7 @@ const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadI
     return;
   }
   ciWatcherService.setWatchSet(threadId, numbers, workspace.path, thread.pull_requests);
-});
+}, container.resolve("EffectRunner"));
 container.registerInstance(PullRequestLinkFunnel, pullRequestLinkFunnel);
 const pullRequestWatchService = new PullRequestWatchService(container.resolve("Database"), databaseWriter,
   container.resolve(GithubPullRequestClient), pullRequestLinkFunnel, (changes) => pullRequestChanges.publishSweep(changes));
@@ -1577,6 +1581,7 @@ async function shutdown(): Promise<void> {
       // 9b. Dispose CI check watcher timers and in-flight GitHub CLI children
       shutdownCoordinator.setPhase("shutdown CI watcher");
       await captureCleanupFailure(() => ciWatcherService.dispose());
+      await captureCleanupFailure(() => pullRequestLinkFunnel.dispose());
 
       // Snapshot pins and turn status labels wait on git and the database without a bound. They stay in this
       // phase so the phase timer, not their duration, decides when accepted saves start; a label left unwritten
