@@ -532,7 +532,7 @@ describe("Coordinator task notices", { timeout: 30_000 }, () => {
     await f.canonicalStore.finishParentTurnBatched({ threadId: task.threadId, turnId: task.taskId, executionId: turn.executionId,
       providerId: "codex", providerIdentities: [], outcome: "interrupted", ending: { cause: "app_closed" },
       projectTurn: () => ({ message: null, narrative: [] }) });
-    f.plannedRestart.load();
+    await f.plannedRestart.load();
     return task;
   }
 
@@ -568,7 +568,7 @@ describe("Coordinator task notices", { timeout: 30_000 }, () => {
     if (!coordinatorTurn?.executionId) throw new Error("Expected Coordinator turn");
     await f.restartStore.record({ version: 1, stoppedAt: new Date().toISOString(), resumes: [], wakes: [] });
     await finish(f, f.coordinator.id, coordinatorTurnId, "interrupted");
-    f.plannedRestart.load();
+    await f.plannedRestart.load();
     const order: string[] = [];
     f.restartRecovery.resumeTurn.mockImplementation(async () => {
       order.push(`resume after ${w.state.sends} wake sends`);
@@ -602,7 +602,7 @@ describe("Coordinator task notices", { timeout: 30_000 }, () => {
     await f.plannedRestart.continueAtStartup(async () => undefined);
 
     expect(f.restartRecovery.resumeTurn).not.toHaveBeenCalled();
-    expect(f.restartStore.read()).toBeNull();
+    expect(await f.restartStore.read()).toBeNull();
     expect(requireTask(await f.service.status(f.source, { taskId: task.taskId })).state).toEqual({ status: "finished", outcome: "interrupted" });
   });
 

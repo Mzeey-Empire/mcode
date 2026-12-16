@@ -1375,7 +1375,7 @@ async function bootstrapServer(): Promise<void> {
     });
     await recoverTurnsAtStartup();
     // List this stop's work before recovery can admit new turns, and save wakes before settlement erases held calls.
-    plannedRestart.load(canonicalSink.listHeldBackgroundToolCalls());
+    await plannedRestart.load(canonicalSink.listHeldBackgroundToolCalls());
     launchTelemetry.mark("turn reconciliation");
     await fileEvidenceLedger.resolveAbandoned(undefined, "restarted");
     launchTelemetry.mark("abandoned evidence resolved");

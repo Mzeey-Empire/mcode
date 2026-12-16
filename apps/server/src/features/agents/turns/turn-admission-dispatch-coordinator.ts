@@ -1,4 +1,4 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { Cause, Effect } from "effect";
@@ -613,7 +613,7 @@ export class TurnAdmissionDispatchCoordinator {
         ? yield* Effect.tryPromise({ try: () => this.planProviderSwitch(relocated), catch: (error) => error }) : relocated;
       yield* Effect.tryPromise({ try: () => this.preparePlanFile(prepared.command, prepared.providerId), catch: (error) => error });
       prepared.plan = this.plans.classify(prepared.command);
-      const cwd = this.resolveWorkingDirectory(prepared);
+      const cwd = yield* Effect.tryPromise({ try: () => this.resolveWorkingDirectory(prepared), catch: (error) => error });
       const review = yield* this.approvalReviews.resolve({
         requestedMode: prepared.command.approvalReviewMode,
         permissionMode: this.effectivePermissionMode(prepared.command.permissionMode, prepared.thread.permission_mode ?? "supervised"),
@@ -990,9 +990,17 @@ export class TurnAdmissionDispatchCoordinator {
     if (attachments) await this.attachments.removeStoredAttachments(threadId, [...attachments]);
   }
 
-  private resolveWorkingDirectory(prepared: PreparedCommand): string {
+  private async resolveWorkingDirectory(prepared: PreparedCommand): Promise<string> {
     const cwd = this.worktrees.resolveWorkingDir(prepared.workspace.path, prepared.thread.mode, prepared.thread.worktree_path);
-    if (!NodePath.isAbsolute(cwd) || !NodeFS.existsSync(cwd) || !NodeFS.statSync(cwd).isDirectory()) {
+    let isDirectory = false;
+    if (NodePath.isAbsolute(cwd)) {
+      try {
+        isDirectory = (await NodeFSPromises.stat(cwd)).isDirectory();
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && ["ENOENT", "ENOTDIR"].includes(String(error.code)))) throw error;
+      }
+    }
+    if (!isDirectory) {
       throw new Error(`cwd is not a valid absolute directory: ${cwd}`);
     }
     return cwd;

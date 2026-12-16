@@ -1,5 +1,6 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import { z } from "zod";
 import { logger } from "@mcode/shared";
 import { resolveDatabasePath } from "../../../../runtime/persistence/sqlite/database.js";
@@ -21,24 +22,29 @@ export type PlannedRestartRecord = z.infer<typeof restartSchema>;
 /** Atomic, consume-once storage beside the application database. */
 export class PlannedRestartStore {
   readonly filename: string;
+  private pending: Promise<unknown> = Promise.resolve();
 
   constructor(databasePath = resolveDatabasePath()) {
     this.filename = NodePath.join(NodePath.dirname(databasePath), "planned-restart.json");
   }
 
   /** Read without consuming: startup may exit before it can dispatch continuations. */
-  read(): PlannedRestartRecord | null {
+  read(): Promise<PlannedRestartRecord | null> {
+    return this.inOrder(() => this.readRecord());
+  }
+
+  private async readRecord(): Promise<PlannedRestartRecord | null> {
     let raw: string;
     for (let attempt = 1; ; attempt += 1) {
       try {
-        raw = NodeFS.readFileSync(this.filename, "utf8");
+        raw = await NodeFSPromises.readFile(this.filename, "utf8");
         break;
       } catch (error) {
         const code = error instanceof Error && "code" in error ? error.code : undefined;
         if (code === "ENOENT") return null;
         if (attempt < 3 && ["EBUSY", "EPERM", "EACCES"].includes(String(code))) {
-          // Windows indexers can hold the file briefly; startup has not begun listening yet.
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          // Windows indexers can hold the file briefly.
+          await NodeTimersPromises.setTimeout(50);
           continue;
         }
         logger.warn("Planned restart file could not be read", { error: String(error) });
@@ -54,9 +60,13 @@ export class PlannedRestartStore {
   }
 
   /** Consume before dispatch so refused continuations are never retried. False when the file is still there. */
-  clear(): boolean {
+  clear(): Promise<boolean> {
+    return this.inOrder(() => this.clearRecord());
+  }
+
+  private async clearRecord(): Promise<boolean> {
     try {
-      NodeFS.unlinkSync(this.filename);
+      await NodeFSPromises.unlink(this.filename);
       return true;
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return true;
@@ -66,9 +76,19 @@ export class PlannedRestartStore {
   }
 
   /** Replace the record only once its complete contents are on disk. */
-  record(record: PlannedRestartRecord): void {
+  record(record: PlannedRestartRecord): Promise<void> {
+    const contents = JSON.stringify(record);
     const temporary = `${this.filename}.tmp`;
-    NodeFS.writeFileSync(temporary, JSON.stringify(record));
-    NodeFS.renameSync(temporary, this.filename);
+    return this.inOrder(async () => {
+      await NodeFSPromises.writeFile(temporary, contents);
+      await NodeFSPromises.rename(temporary, this.filename);
+    });
+  }
+
+  private inOrder<T>(operation: () => Promise<T>): Promise<T> {
+    // A failed operation still rejects its caller, without blocking the next queued operation.
+    const result = this.pending.then(operation, operation);
+    this.pending = result;
+    return result;
   }
 }
