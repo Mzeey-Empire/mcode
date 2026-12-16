@@ -355,7 +355,7 @@ export class ThreadRepo {
   }
 
   /** Check whether checkout cleanup would affect a different thread. */
-  hasOtherThreadAtWorktree(threadId: string, worktreePath: string): boolean {
+  hasOtherThreadAtWorktree(threadId: string, worktreePath: string): Promise<boolean> {
     return this.reader.hasOtherThreadAtWorktree(threadId, worktreePath);
   }
 

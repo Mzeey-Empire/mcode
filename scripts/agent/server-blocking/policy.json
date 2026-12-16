@@ -255,12 +255,6 @@
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
         }
       },
-      "apps/server/src/features/projects/worktrees/sandbox-worktree-cleanup-policy.ts": {
-        "lstatSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/providers/adapters/copilot/copilot-cli-resolver.ts": {
         "existsSync": {
           "count": 1,
@@ -515,12 +509,6 @@
         "existsSync": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/shared/filesystem/path-identity.ts": {
-        "realpathSync.native": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
       "packages/providers/src/bounded-tool-output.ts": {
