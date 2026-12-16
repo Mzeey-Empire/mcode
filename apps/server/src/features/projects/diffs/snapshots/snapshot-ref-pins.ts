@@ -23,7 +23,7 @@ import type { ThreadAttentionService } from "../../../thread-control/attention/t
 import type { GitExecutor } from "../../git/execution/index.js";
 import { RealGitExecutor } from "../../git/execution/real-git-executor.js";
 import { RepositoryGitMutationLock } from "../../git/repository-git-mutation-lock.js";
-import { normalizePathForComparison } from "../../../../shared/filesystem/path-identity.js";
+import { normalizePathForComparisonAsync } from "../../../../shared/filesystem/path-identity.js";
 import { SnapshotService } from "./snapshot-service.js";
 import { PIN_COMMIT_ENV, type StoreId } from "./snapshot-store-identity.js";
 import { diffPromise, runDiffEffect } from "../diff-effects.js";
@@ -389,7 +389,7 @@ export class SnapshotRefPins {
       let commonDirectory: string | undefined;
       await this.guard("resolve repository", { workspaceId: workspace.id }, async () => {
         const stdout = await this.exec(workspace.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-        commonDirectory = normalizePathForComparison(stdout.trim(), this.hostRuntime.platform);
+        commonDirectory = await normalizePathForComparisonAsync(stdout.trim(), this.hostRuntime.platform);
       });
       if (!commonDirectory) continue;
       const repository = byCommonDirectory.get(commonDirectory) ?? { cwd: workspace.path, workspaceIds: new Set<string>() };
