@@ -7,7 +7,7 @@ interface ServerQuitDependencies {
   logError(message: string, error: unknown): void;
 }
 
-/** Keep Electron's synchronous quit gate open until dev shutdown and bounded disposal finish. */
+/** Defer Electron's synchronous quit gate until preparation and bounded disposal finish. */
 export function createServerQuitHandler(dependencies: ServerQuitDependencies) {
   let quitInitiated = false;
   let quitReady = false;
@@ -17,18 +17,28 @@ export function createServerQuitHandler(dependencies: ServerQuitDependencies) {
     event.preventDefault();
     if (quitInitiated) return;
     quitInitiated = true;
-    const stopServer = dependencies.isDev() ? dependencies.stopDevServer() : Promise.resolve();
-    void stopServer
-      .catch((error: unknown) => dependencies.logError("Failed to stop dev server on quit", error))
-      // A stuck finalizer must not block Electron's final quit.
-      .then(() => Promise.race([
-        dependencies.disposeRuntime(),
-        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
-      ]))
-      .catch((error: unknown) => dependencies.logError("Failed to dispose main runtime on quit", error))
-      .finally(() => {
+    void (async () => {
+      try {
+        if (dependencies.isDev()) await dependencies.stopDevServer();
+      } catch (error) {
+        quitInitiated = false;
+        dependencies.logError("Failed to stop dev server on quit", error);
+        return;
+      }
+      // This native watchdog must outlive the runtime whose finalizers it bounds.
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          dependencies.disposeRuntime(),
+          new Promise<void>((resolve) => { watchdog = setTimeout(resolve, 2_000); }),
+        ]);
+      } catch (error) {
+        dependencies.logError("Failed to dispose main runtime on quit", error);
+      } finally {
+        if (watchdog !== undefined) clearTimeout(watchdog);
         quitReady = true;
         dependencies.quit();
-      });
+      }
+    })();
   };
 }

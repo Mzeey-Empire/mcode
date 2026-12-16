@@ -15,6 +15,8 @@ type LaunchRecordDependencies = {
   now(): number;
   setTimeout: typeof setTimeout;
   clearTimeout: typeof clearTimeout;
+  /** Production schedules in the launch-record scope; legacy callers can inject Node timers. */
+  scheduleDeadline?: (finish: () => void) => () => void;
   /** Fetches the server's window. With `usableAt` the server holds the response until the window closes. */
   fetch(usableAt?: number): Promise<Response>;
   write(record: LaunchRecord): void;
@@ -37,11 +39,11 @@ export function createLaunchRecord(deps: LaunchRecordDependencies) {
     serverTelemetryError: null,
     writtenBecause: "quit",
   };
-  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  let cancelDeadline: (() => void) | undefined;
   function write(reason: LaunchRecord["writtenBecause"]) {
     if (phase === "written") return;
     phase = "written";
-    deps.clearTimeout(giveUp);
+    cancelDeadline?.();
     record.writtenBecause = reason;
     deps.write(structuredClone(record));
   }
@@ -63,7 +65,7 @@ export function createLaunchRecord(deps: LaunchRecordDependencies) {
   async function finish(reason: "window-ended" | "usable-timeout") {
     if (phase !== "collecting") return;
     phase = "fetching";
-    deps.clearTimeout(giveUp);
+    cancelDeadline?.();
     if (record.serverMode === "spawned") {
       await readServerTelemetry(reason === "window-ended" ? record.renderer.usable : undefined);
     }
@@ -92,13 +94,22 @@ export function createLaunchRecord(deps: LaunchRecordDependencies) {
       if (phase !== "collecting" || record.main.serverHealthy !== undefined) return;
       record.main.serverHealthy = deps.now();
       record.serverMode = serverMode;
-      giveUp = deps.setTimeout(() => void finish("usable-timeout"), LAUNCH_USABLE_LIMIT_MS);
+      const onDeadline = () => void finish("usable-timeout");
+      if (deps.scheduleDeadline) cancelDeadline = deps.scheduleDeadline(onDeadline);
+      else {
+        const timer = deps.setTimeout(onDeadline, LAUNCH_USABLE_LIMIT_MS);
+        cancelDeadline = () => deps.clearTimeout(timer);
+      }
     },
     failed() {
       write("startup-failed");
     },
     quit() {
       write("quit");
+    },
+    dispose() {
+      phase = "written";
+      cancelDeadline?.();
     },
   };
 }

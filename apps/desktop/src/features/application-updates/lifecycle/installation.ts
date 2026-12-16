@@ -1,6 +1,9 @@
 import type { UpdaterClient, ApplicationLifecycle, UpdateTimer } from "./updater.js";
 import type { UpdaterSettingsReader } from "../configuration/settings.js";
 import type { UpdateStatus, UpdateStatusState } from "../state/update-status.js";
+import { Effect, Exit, Fiber, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { UpdateOperationFailed } from "./updater.js";
 
 /** Event shape needed to defer Electron's pending-install quit. */
 export interface BeforeQuitEvent {
@@ -58,6 +61,8 @@ export interface InstallationLifecycle {
 /** Build the updater installation lifecycle with explicit process dependencies. */
 export function createInstallationLifecycle(
   dependencies: InstallationDependencies,
+  lifetime?: Scope.Closeable,
+  runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
 ): InstallationLifecycle {
   const { updater, application, timer, settings, status, getActiveAgentCount } = dependencies;
   let beforeInstallHook: BeforeInstallHook | null = null;
@@ -72,9 +77,30 @@ export function createInstallationLifecycle(
   let unsubscribeStatus: (() => void) | null = null;
   let downloadedUpdate: Extract<UpdateStatus, { state: "downloaded" }> | null = null;
   let installInFlight: Promise<InstallUpdateResult> | null = null;
+  let pendingQuit: Promise<void> | null = null;
+  let scope: Scope.Closeable | undefined;
+  let cancelIdle: (() => void) | undefined;
+
+  const runOperation = <A>(operation: () => Promise<A>): Promise<A> => {
+    if (!lifetime) return operation();
+    const effect = Effect.tryPromise({
+      try: operation,
+      catch: (cause) => new UpdateOperationFailed({ operation: "install", cause }),
+    }).pipe(Effect.match({
+      onSuccess: (value) => ({ ok: true as const, value }),
+      onFailure: (failure) => ({ ok: false as const, failure }),
+    }));
+    const owned = scope ? effect.pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join)) : effect;
+    return runner.run(owned).then((result) => {
+      if (result.ok) return result.value;
+      throw result.failure.cause;
+    });
+  };
 
   const disarmIdleInstall = (): void => {
-    if (idleInterval !== null) timer.clearInterval(idleInterval);
+    cancelIdle?.();
+    cancelIdle = undefined;
+    if (!lifetime && idleInterval !== null) timer.clearInterval(idleInterval);
     idleInterval = null;
     idleStreak = 0;
     idleGeneration += 1;
@@ -102,7 +128,7 @@ export function createInstallationLifecycle(
     const pollGeneration = idleGeneration;
     let count: number;
     try {
-      count = await getActiveAgentCount();
+      count = await runOperation(getActiveAgentCount);
     } catch {
       // An unreadable count is not evidence that it is safe to restart.
       if (pollGeneration === idleGeneration) idleStreak = 0;
@@ -129,7 +155,16 @@ export function createInstallationLifecycle(
     if (!active || !application.isPackaged || idleInterval !== null) return;
     const update = installableUpdate();
     if (!update) return;
-    idleInterval = timer.setInterval(() => { void pollForIdle(); }, 5_000);
+    if (scope) {
+      idleInterval = true;
+      runner.start(Effect.forever(Effect.sleep(5_000).pipe(
+        Effect.andThen(() => Effect.sync(() => { void pollForIdle(); })),
+      )).pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.map((fiber) => {
+        cancelIdle = () => fiber.interruptUnsafe();
+      })));
+    } else {
+      idleInterval = timer.setInterval(() => { void pollForIdle(); }, 5_000);
+    }
     status.publish({ ...update, installWhenIdle: true });
   };
 
@@ -142,7 +177,7 @@ export function createInstallationLifecycle(
 
   const readRunningAgents = async (): Promise<number | null> => {
     try {
-      return await getActiveAgentCount();
+      return await runOperation(getActiveAgentCount);
     } catch {
       return null;
     }
@@ -181,7 +216,7 @@ export function createInstallationLifecycle(
   ): Promise<"ran" | "stale" | InstallRefused> => {
     if (!beforeInstallHook) return "ran";
     try {
-      await beforeInstallHook();
+      await runOperation(beforeInstallHook);
       return "ran";
     } catch (error) {
       if (!operationIsCurrent(operationGeneration)) return "stale";
@@ -197,9 +232,10 @@ export function createInstallationLifecycle(
   };
 
   const finishInstallerQuit = (operationGeneration: number): InstallUpdateResult | null => {
+    // Disposal follows will-quit, but the before-quit observation is already valid.
+    if (installerQuitObserved) return STARTED;
     if (!operationIsCurrent(operationGeneration)) return null;
     isCompletingStoppedServerQuit = false;
-    if (installerQuitObserved) return STARTED;
     return publishBlockedInstall("Update installer did not begin application shutdown");
   };
 
@@ -214,8 +250,9 @@ export function createInstallationLifecycle(
     installerQuitObserved = false;
     isCompletingStoppedServerQuit = true;
     try {
-      await awaitQuitAndInstall();
+      await runOperation(awaitQuitAndInstall);
     } catch (error) {
+      if (installerQuitObserved) return STARTED;
       if (operationGeneration !== generation) return abandonInterruptedInstall();
       isCompletingStoppedServerQuit = false;
       const message = error instanceof Error ? error.message : String(error);
@@ -242,8 +279,17 @@ export function createInstallationLifecycle(
   /** Handle Electron's pending-install quit path with deferred server teardown. */
   const onBeforeQuitForPendingInstall = (rawEvent: unknown): void => {
     const event = rawEvent as BeforeQuitEvent;
+    if (pendingQuit) {
+      event.preventDefault();
+      return;
+    }
     if (isCompletingStoppedServerQuit) {
       installerQuitObserved = true;
+      if (!active) application.removeListener("before-quit", onBeforeQuitForPendingInstall);
+      return;
+    }
+    if (!active) {
+      application.removeListener("before-quit", onBeforeQuitForPendingInstall);
       return;
     }
     if (!shouldDeferInstallOnQuit()) return;
@@ -251,8 +297,7 @@ export function createInstallationLifecycle(
     cancelInstallWhenIdle();
     event.preventDefault();
     installerQuitObserved = false;
-    isCompletingStoppedServerQuit = true;
-    void completePendingInstall(generation);
+    pendingQuit = completePendingInstall(generation).finally(() => { pendingQuit = null; });
   };
 
   const shouldDeferInstallOnQuit = (): boolean =>
@@ -261,6 +306,8 @@ export function createInstallationLifecycle(
   const completePendingInstall = async (operationGeneration: number): Promise<void> => {
     if ((await runBeforeInstallHook(operationGeneration, "server stop failed before silent install on quit")) !== "ran") return;
     if (!operationIsCurrent(operationGeneration)) return;
+    pendingQuit = null;
+    isCompletingStoppedServerQuit = true;
     try {
       application.quit();
     } catch (error) {
@@ -295,12 +342,26 @@ export function createInstallationLifecycle(
     register: () => {
       if (active) return;
       active = true;
+      scope = lifetime ? Scope.forkUnsafe(lifetime) : undefined;
+      const owner = scope;
+      if (scope) Effect.runSync(Scope.addFinalizer(scope, Effect.sync(() => {
+        if (scope !== owner) return;
+        // Native quit observation outlives managed work until the final quit event.
+        active = false;
+        generation += 1;
+        disarmIdleInstall();
+        unsubscribeStatus?.();
+        unsubscribeStatus = null;
+      })));
       observeStatus(status.get());
       unsubscribeStatus = status.subscribe(observeStatus);
       application.on("before-quit", onBeforeQuitForPendingInstall);
     },
     cleanup: () => {
       cancelInstallWhenIdle();
+      const owner = scope;
+      scope = undefined;
+      if (owner && owner.state._tag !== "Closed") runner.start(Scope.close(owner, Exit.void));
       unsubscribeStatus?.();
       unsubscribeStatus = null;
       downloadedUpdate = null;

@@ -6,13 +6,15 @@ import { openExternalUrl } from "./external-url.js";
 export function installMainWindowNavigationPolicy(
   window: BrowserWindow,
   openUrl: (url: string) => void = openExternalUrl,
+  own?: (release: () => void) => void,
 ): void {
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  const contents = window.webContents;
+  contents.setWindowOpenHandler(({ url }) => {
     openUrl(url);
     return { action: "deny" };
   });
 
-  window.webContents.on("will-navigate", (event, url) => {
+  const navigate = (event: Electron.Event, url: string) => {
     const currentUrl = window.webContents.getURL();
     try {
       const current = new URL(currentUrl);
@@ -23,5 +25,10 @@ export function installMainWindowNavigationPolicy(
     }
     event.preventDefault();
     openUrl(url);
+  };
+  contents.on("will-navigate", navigate);
+  own?.(() => {
+    contents.removeListener("will-navigate", navigate);
+    if (!contents.isDestroyed()) contents.setWindowOpenHandler(() => ({ action: "deny" }));
   });
 }
