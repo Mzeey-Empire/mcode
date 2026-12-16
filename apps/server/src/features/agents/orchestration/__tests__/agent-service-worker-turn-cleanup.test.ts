@@ -444,7 +444,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     if (!message?.attachments || message.previewAnnotations?.schemaVersion !== 2) throw new Error("Missing v2 retry message");
     expect(message.attachments.map(({ name, sizeBytes }) => ({ name, sizeBytes }))).toEqual([{ name: "Notes on Google.png", sizeBytes: 4 }]);
     expect(message.previewAnnotations.pages[0]?.snapshot.id).toBe(message.attachments[0]!.id);
-    const persisted = storage.prepareRetryAttachments(fixture.thread.id, message.attachments);
+    const persisted = await storage.prepareRetryAttachments(fixture.thread.id, message.attachments);
     expect(await NodeFSPromises.readFile(persisted[0]!.sourcePath)).toEqual(bytes);
     expect(fixture.provider.sendTurn).toHaveBeenLastCalledWith(expect.objectContaining({
       attachments: [expect.objectContaining({ name: "Notes on Google.png", sizeBytes: 4 })], message: expect.not.stringMatching(/"sourcePath"|"name"/),

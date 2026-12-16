@@ -22,6 +22,7 @@ import { extractToken, buildAuthCookie, matchesAuthToken, validateInstanceAttach
 import { handleWorkspaceImageRequest } from "../../features/projects/files/transport/workspace-image-route.js";
 import { handleLaunchTelemetryRequest } from "./launch-telemetry-route.js";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared";
 import type { BrowserAutomationHostConnectionAuthorization } from "../../features/browser-automation/index.js";
@@ -184,7 +185,7 @@ export function createWsServer(deps: WsServerDeps): {
       if (handleHealthRequest(req, res, deps)) return;
       if (handleShutdownRequest(req, res, deps)) return;
       if (handleLaunchTelemetryRequest(req, res, deps.authToken)) return;
-      if (handleAttachmentRequest(req, res, deps)) return;
+      if (handleAttachmentRequest(req, res, deps, admission)) return;
       if (handleWorkspaceImageRequest(req, res, deps)) return;
 
       res.writeHead(404);
@@ -509,7 +510,7 @@ function handleShutdownRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Serv
 }
 
 /** Serves an authenticated attachment request after path validation. */
-function handleAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse, deps: WsServerDeps): boolean {
+function handleAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse, deps: WsServerDeps, admission: RequestAdmission): boolean {
   if (req.method !== "GET" || !req.url?.startsWith("/attachments/")) return false;
   if (!matchesAuthToken(extractToken(req), deps.authToken)) {
     res.writeHead(401);
@@ -518,7 +519,7 @@ function handleAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Se
   }
   const attachment = parseAttachmentRequest(req, res);
   if (!attachment) return true;
-  serveAttachment(attachment.threadId, attachment.filename, res);
+  admitHttpRequest(res, admission, () => serveAttachment(attachment.threadId, attachment.filename, res));
   return true;
 }
 
@@ -539,17 +540,31 @@ function parseAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Ser
   return { threadId: threadId!, filename: filename! };
 }
 
-/** Streams one validated attachment file to the HTTP response. */
-function serveAttachment(threadId: string, filename: string, res: NodeHTTP.ServerResponse): void {
+/**
+ * Starts streaming one validated attachment file to the HTTP response.
+ *
+ * Only the existence check is awaited. The download itself is driven by stream events, so a
+ * slow or stalled client never holds the admitted request, and with it shutdown drain.
+ */
+async function serveAttachment(threadId: string, filename: string, res: NodeHTTP.ServerResponse): Promise<void> {
   const filePath = NodePath.join(getMcodeDir(), "attachments", threadId, filename);
-  if (!NodeFS.existsSync(filePath)) {
-    res.writeHead(404);
-    res.end("Not found");
+  try {
+    await NodeFSPromises.access(filePath);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      handleAttachmentStreamError(res);
+      return;
+    }
+    sendHttpFailure(res, 404, "Not found");
     return;
   }
+  // A client that left during the check has already emitted its close event, so no listener
+  // registered now would ever fire.
+  if (res.destroyed) return;
   const ext = filename.split(".").pop() ?? "";
   const stream = NodeFS.createReadStream(filePath);
   stream.on("error", () => handleAttachmentStreamError(res));
+  res.once("close", () => stream.destroy());
   res.writeHead(200, {
     "Content-Type": ATTACHMENT_EXT_MIME[ext] ?? "application/octet-stream",
     "Cache-Control": "public, max-age=31536000, immutable",

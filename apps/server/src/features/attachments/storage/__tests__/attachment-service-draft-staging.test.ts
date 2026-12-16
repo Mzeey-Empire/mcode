@@ -93,6 +93,63 @@ describe("durable draft images", () => {
     expect(NodeFS.existsSync(destination)).toBe(false);
   });
 
+  it("retains prior content and removes only request-owned files when a later copy fails", async () => {
+    const prior = { ...source("prior.png"), id: "prior" };
+    const first = await service.persist(threadId, [prior]);
+    NodeFS.writeFileSync(prior.sourcePath, "replacement");
+    const fresh = { ...source("fresh.png"), id: "fresh" };
+    const broken = { ...source("broken.png"), id: "broken" };
+    const copyFile = NodeFS.promises.copyFile;
+    vi.mocked(NodeFSPromises.copyFile).mockImplementation(async (from, to, mode) => {
+      if (from === broken.sourcePath) {
+        await NodeFSPromises.writeFile(to, "partial");
+        throw Object.assign(new Error("Copy device failed"), { code: "EIO" });
+      }
+      await copyFile(from, to, mode);
+    });
+
+    await expect(service.persist(threadId, [prior, fresh, broken])).rejects.toMatchObject({ code: "EIO" });
+    expect(NodeFS.readFileSync(first.persisted[0]!.sourcePath)).toEqual(Buffer.from([137, 80, 78, 71]));
+    expect(NodeFS.readdirSync(NodePath.join(directory, "attachments", threadId))).toEqual(["prior.png"]);
+    expect(NodeFS.readFileSync(fresh.sourcePath)).toEqual(Buffer.from([137, 80, 78, 71]));
+  });
+
+  it("keeps published copies when a temporary source cannot be removed after publication", async () => {
+    const temp = NodePath.join(directory, "temp", "attachments");
+    NodeFS.mkdirSync(temp, { recursive: true });
+    const firstBytes = Buffer.from("first image");
+    const secondBytes = Buffer.from("second image");
+    const first = { ...source("first.png"), id: "first", sourcePath: NodePath.join(temp, "first.png") };
+    const second = { ...source("second.png"), id: "second", sourcePath: NodePath.join(temp, "second.png") };
+    NodeFS.writeFileSync(first.sourcePath, firstBytes);
+    NodeFS.writeFileSync(second.sourcePath, secondBytes);
+    const unlink = NodeFSPromises.unlink;
+    vi.spyOn(NodeFSPromises, "unlink").mockImplementation(async (path) => {
+      if (path === second.sourcePath) throw Object.assign(new Error("File is in use"), { code: "EBUSY" });
+      await unlink(path);
+    });
+
+    const result = await service.persist(threadId, [first, second]);
+
+    expect(result.persisted.map((attachment) => NodeFS.readFileSync(attachment.sourcePath))).toEqual([firstBytes, secondBytes]);
+    expect(NodeFS.existsSync(first.sourcePath)).toBe(false);
+    expect(NodeFS.readFileSync(second.sourcePath)).toEqual(secondBytes);
+  });
+
+  it("rejects unleased and foreign drafts without consuming their files or metadata", async () => {
+    const staged = await service.stageDraft(threadId, source());
+    await expect(service.persistDraftImages(threadId, [staged.stagingId])).rejects.toThrow("must be leased");
+    const release = service.leaseDraftImages("other-thread", [staged.stagingId]);
+    try {
+      await expect(service.persistDraftImages("other-thread", [staged.stagingId])).rejects.toMatchObject({ stagingId: staged.stagingId });
+      expect(NodeFS.readFileSync(stagedPath(staged.stagingId))).toEqual(Buffer.from([137, 80, 78, 71]));
+      expect(JSON.parse(NodeFS.readFileSync(stagedPath(staged.stagingId).replace(/\.png$/, ".json"), "utf8")))
+        .toEqual({ stagingId: staged.stagingId, name: "capture.png", mimeType: "image/png", sizeBytes: 4 });
+    } finally {
+      release();
+    }
+  });
+
   it("survives source deletion and service restart; send and reference discard keep the staged file", async () => {
     const attachment = source();
     const staged = await service.stageDraft(threadId, attachment);

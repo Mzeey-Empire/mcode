@@ -57,7 +57,7 @@ export interface RecoverableTurn {
 function reusedUserMessage(
   message: Message,
   stored: NonNullable<Message["attachments"]>,
-  persisted: ReturnType<AttachmentService["prepareRetryAttachments"]>,
+  persisted: Awaited<ReturnType<AttachmentService["prepareRetryAttachments"]>>,
 ): Pick<SendMessageCommand, "persistedUserMessage" | "attachments"> {
   return {
     attachments: [],
@@ -180,7 +180,7 @@ export class TurnRecoveryService {
     }
     const turnId = NodeCrypto.randomUUID();
     await this.dispatchAttempt(turnId, {
-      ...this.retryCommand(target, options.reuseUserMessage),
+      ...await this.retryCommand(target, options.reuseUserMessage),
       model: input.model ?? this.optionalValue(target.thread.model),
     }, dispatch);
     return { turnId };
@@ -212,7 +212,7 @@ export class TurnRecoveryService {
     dispatch: TurnDispatch,
   ): Promise<TurnResumeResult> {
     const attempt = this.limitedBeforeOutput(interrupted)
-      ? this.retryCommand(interrupted, true)
+      ? await this.retryCommand(interrupted, true)
       : this.continuationCommand(interrupted, interrupted.executionId, prompt);
     const command = {
       ...attempt,
@@ -315,8 +315,11 @@ export class TurnRecoveryService {
         Effect.sync(() => new NativeResumeWatch(turnId)),
         (watch) => Effect.sync(() => watch.close()),
       );
+      const command = resendPrompt
+        ? yield* Effect.tryPromise({ try: () => this.retryCommand(target), catch: (error) => error })
+        : this.continuationCommand(target, retry ? target.executionId : undefined, prompt);
       yield* Effect.tryPromise({ try: () => this.dispatchAttempt(turnId, {
-        ...(resendPrompt ? this.retryCommand(target) : this.continuationCommand(target, retry ? target.executionId : undefined, prompt)),
+        ...command,
         resumeRequired: true,
         onRuntimeReleased: releaseRuntime,
       }, dispatch), catch: (error) => error });
@@ -489,10 +492,10 @@ export class TurnRecoveryService {
     }
   }
 
-  private retryCommand(target: RecoverableTurn, reuse = false): SendMessageCommand {
+  private async retryCommand(target: RecoverableTurn, reuse = false): Promise<SendMessageCommand> {
     const { thread, message, executionId } = target;
     const stored = message.attachments ?? [];
-    const attachments = this.attachmentService.prepareRetryAttachments(thread.id, stored, { keepIds: reuse });
+    const attachments = await this.attachmentService.prepareRetryAttachments(thread.id, stored, { keepIds: reuse });
     return {
       ...threadContinuationSettings(thread),
       content: message.content,
@@ -506,7 +509,7 @@ export class TurnRecoveryService {
     };
   }
 
-  private retryAnnotations(message: Message, attachments: ReturnType<AttachmentService["prepareRetryAttachments"]>) {
+  private retryAnnotations(message: Message, attachments: Awaited<ReturnType<AttachmentService["prepareRetryAttachments"]>>) {
     if (!message.previewAnnotations) return undefined;
     const bundle = toPreviewAnnotationBundleV2(message.previewAnnotations);
     const replacements = new Map(message.attachments?.map((attachment, index) => [attachment.id, attachments[index]]));

@@ -307,7 +307,12 @@ describe("draft image admission", () => {
     gate.resolve();
     await rejection;
     expect(f.copies()).toEqual([]);
-    for (const image of [submitted, cleanCapture]) expect(NodeFS.readFileSync(f.stagedPath(image))).toEqual(Buffer.from([137, 80, 78, 71]));
+    for (const [image, name] of [[submitted, "capture.png"], [cleanCapture, "clean.png"]] as const) {
+      expect(NodeFS.readFileSync(f.stagedPath(image))).toEqual(Buffer.from([137, 80, 78, 71]));
+      const metadata = NodePath.join(NodePath.dirname(f.stagedPath(image)), `${image.stagingId}.json`);
+      expect(JSON.parse(NodeFS.readFileSync(metadata, "utf8")))
+        .toEqual({ stagingId: image.stagingId, name, mimeType: "image/png", sizeBytes: 4 });
+    }
     fail = false;
     const result = await f.send([submitted.stagingId]);
     expect(result.kind).toBe("dispatch");
