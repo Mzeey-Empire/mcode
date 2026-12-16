@@ -22,6 +22,7 @@ const DRIVES_CACHE_TTL_MS = 5_000;
 
 let cachedDrives: { name: string; isDir: boolean }[] | null = null;
 let cachedDrivesAt = 0;
+let pendingDrives: Promise<{ name: string; isDir: boolean }[]> | null = null;
 
 type BrowseTarget = {
   path: string;
@@ -39,25 +40,35 @@ function browsePromise<A>(operation: () => Promise<A>) {
 }
 
 /**
- * Probe `A:\` through `Z:\` synchronously and return the ones that exist.
+ * Probe `A:\` through `Z:\` and return the ones that exist.
  * Result is cached for {@link DRIVES_CACHE_TTL_MS} so rapid keystrokes don't
- * fan out into 26 stat calls per character.
+ * fan out into 26 stat calls per character. Requests that arrive while a probe
+ * pass is running share it, because awaiting the probes opens a window in which
+ * the cache is still empty.
  */
-function listWindowsDrives(): { name: string; isDir: boolean }[] {
-  const now = Date.now();
-  if (cachedDrives && now - cachedDrivesAt < DRIVES_CACHE_TTL_MS) {
-    return cachedDrives;
+function listWindowsDrives(): Promise<{ name: string; isDir: boolean }[]> {
+  if (cachedDrives && Date.now() - cachedDrivesAt < DRIVES_CACHE_TTL_MS) {
+    return Promise.resolve(cachedDrives);
   }
+  pendingDrives ??= probeWindowsDrives().finally(() => {
+    pendingDrives = null;
+  });
+  return pendingDrives;
+}
+
+async function probeWindowsDrives(): Promise<{ name: string; isDir: boolean }[]> {
+  const startedAt = Date.now();
   const drives: { name: string; isDir: boolean }[] = [];
   for (let code = "A".charCodeAt(0); code <= "Z".charCodeAt(0); code++) {
     const letter = String.fromCharCode(code);
     const root = `${letter}:\\`;
-    if (NodeFS.existsSync(root)) {
+    const exists = await new Promise<boolean>((resolve) => NodeFS.exists(root, resolve));
+    if (exists) {
       drives.push({ name: root, isDir: true });
     }
   }
   cachedDrives = drives;
-  cachedDrivesAt = now;
+  cachedDrivesAt = startedAt;
   return drives;
 }
 
@@ -118,11 +129,11 @@ function isWindowsDrivePicker(input: string): boolean {
   return input === "/" && NodeOS.platform() === "win32";
 }
 
-function windowsDrivePickerResponse(): FilesystemBrowseResult {
+async function windowsDrivePickerResponse(): Promise<FilesystemBrowseResult> {
   return {
     path: "/",
     parent: null,
-    entries: listWindowsDrives(),
+    entries: await listWindowsDrives(),
     requestedPath: "missing",
     isTooBroad: true,
   };
