@@ -16,11 +16,11 @@ vi.mock("fs", () => ({
 
 vi.mock("fs/promises", () => ({
   rmdir: mockRmdir,
-  // Presence is the awaited form of existsSync; a missing path rejects with ENOENT as the real call does.
   access: async (path: string) => {
     if (!mockPathPresent(path)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
   },
   realpath: async (path: string) => path,
+  lstat: async () => ({ isSymbolicLink: () => false, isDirectory: () => true }),
 }));
 
 vi.mock("@mcode/shared", () => ({

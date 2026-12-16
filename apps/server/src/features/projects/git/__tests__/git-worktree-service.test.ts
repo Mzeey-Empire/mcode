@@ -12,7 +12,6 @@ import { NonCanonicalManagedWorktreePathError } from "../worktree-safety-service
 
 const TEST_HOST_RUNTIME = { platform: "win32", architecture: "x64", nodeAbi: "127" } as const;
 
-/** A Git double that lets a test change the filesystem while the service awaits a matching command. */
 class InterferingGitExecutor extends FakeGitExecutor {
   constructor(private readonly interfere: (args: string[]) => void) {
     super();
@@ -128,6 +127,69 @@ describe("GitWorktreeService", () => {
     } finally {
       cleanup();
       NodeFS.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a user removal whose path is swapped for a link while Git removes it", async ({ skip }) => {
+    const { repository, base, cleanup } = managedTestRepository();
+    const checkout = NodePath.join(base, "user-swapped");
+    const outside = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worktree-outside-"));
+    NodeFS.writeFileSync(NodePath.join(outside, "outside.txt"), "not a worktree");
+    const linkKind = process.platform === "win32" ? "junction" : "dir";
+    const probe = NodePath.join(outside, "probe-link");
+    try {
+      NodeFS.symlinkSync(outside, probe, linkKind);
+      NodeFS.rmSync(probe, { force: true });
+    } catch {
+      NodeFS.rmSync(outside, { recursive: true, force: true });
+      skip();
+      return;
+    }
+    NodeFS.mkdirSync(checkout, { recursive: true });
+    let swapped = false;
+    const gitExecutor = new InterferingGitExecutor((args) => {
+      if (swapped || !args.includes("remove")) return;
+      swapped = true;
+      NodeFS.rmSync(checkout, { recursive: true, force: true });
+      NodeFS.symlinkSync(outside, checkout, linkKind);
+    });
+    const remover = { remove: vi.fn().mockResolvedValue(undefined) };
+    const service = new GitWorktreeService(
+      {} as WorkspaceRepo, gitExecutor, TEST_HOST_RUNTIME, remover as unknown as WorktreeDirectoryRemover,
+    );
+
+    try {
+      await expect(service.removeWorktree(repository, "user-swapped", { deleteBranch: false }))
+        .rejects.toThrow(`Worktree path changed before removal: ${checkout}`);
+
+      expect(remover.remove).not.toHaveBeenCalled();
+      expect(swapped).toBe(true);
+      expect(NodeFS.readFileSync(NodePath.join(outside, "outside.txt"), "utf8")).toBe("not a worktree");
+    } finally {
+      NodeFS.rmSync(checkout, { force: true });
+      cleanup();
+      NodeFS.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("lists a worktree it cannot resolve instead of failing the listing", async () => {
+    const repository = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worktree-listing-"));
+    const unreadable = NodePath.join(repository, "bad\0name");
+    const gitExecutor = new FakeGitExecutor();
+    gitExecutor.setResponse(
+      ["worktree", "list", "--porcelain"],
+      { stdout: `worktree ${repository}\nbranch refs/heads/main\n\nworktree ${unreadable}\nbranch refs/heads/feature\n\n`, stderr: "" },
+    );
+    const service = new GitWorktreeService({} as WorkspaceRepo, gitExecutor, TEST_HOST_RUNTIME);
+
+    try {
+      await expect(service.listWorktreesAt(repository)).resolves.toEqual([
+        { name: "bad\0name", path: unreadable, branch: "feature", managed: false },
+      ]);
+      await expect(service.isRegisteredWorktreePath(repository, NodePath.join(repository, "other")))
+        .rejects.toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+    } finally {
+      NodeFS.rmSync(repository, { recursive: true, force: true });
     }
   });
 

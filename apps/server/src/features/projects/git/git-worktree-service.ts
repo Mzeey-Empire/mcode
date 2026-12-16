@@ -48,6 +48,8 @@ type WorktreeRemovalRequest = {
   path: string;
   /** The caller's path before canonical resolution, kept to prove the resolution has not moved. */
   requestedPath: string;
+  /** Filesystem identity of `path` when the request was validated, compared again before deletion. */
+  identity: string;
   managedCanonicalOnly: boolean;
 };
 
@@ -255,7 +257,7 @@ export class GitWorktreeService {
       const [worktreesDirectory, normalizedRepository, identities] = yield* worktreePromise(() => Promise.all([
         normalizeWorktreePath(getManagedWorktreeBaseDir(repoPath)),
         normalizeWorktreePath(repoPath),
-        Promise.all(listed.map((worktree) => normalizeWorktreePath(worktree.path))),
+        Promise.all(listed.map((worktree) => normalizeWorktreePath(worktree.path, "lexical"))),
       ]));
       const worktrees: WorktreeInfo[] = [];
       listed.forEach(({ path, branch }, index) => {
@@ -406,19 +408,30 @@ export class GitWorktreeService {
         : requestedPath;
       const branch = yield* worktreeOperation(() => resolveWorktreeBranch(name, options));
       yield* this.assertRemovableWorktreePath(repoPath, path, managedCanonicalOnly);
-      return { branch, forceDeleteBranch: options.forceDeleteBranch === true, path, requestedPath, managedCanonicalOnly };
+      const identity = yield* worktreePromise(() => normalizeWorktreePath(path));
+      return { branch, forceDeleteBranch: options.forceDeleteBranch === true, path, requestedPath, identity, managedCanonicalOnly };
     });
   }
 
   private assertRemovalPathUnchanged(request: WorktreeRemovalRequest) {
     return Effect.gen({ self: this }, function* () {
-      if (!request.managedCanonicalOnly) return;
-      const current = yield* worktreePromise(() =>
-        this.worktreeSafety.resolveManagedWorktreeRemovalPath(request.requestedPath),
-      );
-      if (current !== request.path) {
+      if (request.managedCanonicalOnly) {
+        const current = yield* worktreePromise(() =>
+          this.worktreeSafety.resolveManagedWorktreeRemovalPath(request.requestedPath),
+        );
+        if (current !== request.path) {
+          return yield* Effect.fail(new GitWorktreeError({
+            cause: new NonCanonicalManagedWorktreePathError(request.requestedPath),
+          }));
+        }
+        return;
+      }
+      // A link or junction at the path, or a swapped ancestor, would point the recursive delete elsewhere.
+      const entry = yield* worktreePromise(() => NodeFSPromises.lstat(request.path));
+      const identity = yield* worktreePromise(() => normalizeWorktreePath(request.path));
+      if (entry.isSymbolicLink() || !entry.isDirectory() || identity !== request.identity) {
         return yield* Effect.fail(new GitWorktreeError({
-          cause: new NonCanonicalManagedWorktreePathError(request.requestedPath),
+          cause: new Error(`Worktree path changed before removal: ${request.path}`),
         }));
       }
     });
@@ -538,11 +551,12 @@ export class GitWorktreeService {
   }
 }
 
-async function normalizeWorktreePath(path: string): Promise<string> {
+async function normalizeWorktreePath(path: string, unreadable: "throw" | "lexical" = "throw"): Promise<string> {
   const resolvedPath = NodePath.resolve(path);
-  // Only absence keeps the lexical identity; any other failure must stop a removal prerequisite, not read as unregistered.
+  // Only absence keeps the lexical identity for a removal prerequisite; any other failure must stop it, not read as
+  // unregistered. A plain listing still shows an entry it cannot read rather than failing the whole repository.
   const identityPath = await NodeFSPromises.realpath(resolvedPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return resolvedPath;
+    if (unreadable === "lexical" || error.code === "ENOENT" || error.code === "ENOTDIR") return resolvedPath;
     throw error;
   });
   return identityPath.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");

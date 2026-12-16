@@ -31,7 +31,6 @@ const source: PullRequestReviewGitSource = {
 class WorktreeCreatingGitExecutor extends FakeGitExecutor {
   readonly createdPaths: string[] = [];
   failWorktreeAdd = false;
-  /** Runs while a Review branch name is being validated, which is after the destination was first checked. */
   onBranchNameCheck: (() => void) | undefined;
 
   override async exec(args: string[], opts?: GitExecOptions): Promise<GitExecResult> {

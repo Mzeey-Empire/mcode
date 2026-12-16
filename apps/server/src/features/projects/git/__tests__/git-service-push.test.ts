@@ -23,7 +23,6 @@ vi.mock("fs/promises", () => ({
   access: vi.fn(),
 }));
 
-/** Make exactly the paths the predicate accepts present, as the awaited existence check sees them. */
 function presentPaths(isPresent: (path: string) => boolean): void {
   vi.mocked(NodeFSPromises.access).mockImplementation(async (path) => {
     if (!isPresent(String(path))) throw Object.assign(new Error("missing"), { code: "ENOENT" });
