@@ -6,6 +6,7 @@ import { Deferred, Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { logger } from "@mcode/shared";
 import { runWithLayer } from "../../../../../../../../packages/shared/src/effect/testing.js";
 import { broadcast } from "../../../../../application/transport/push.js";
 import { AgentFeatureResources } from "../../../composition/agent-feature-effects.js";
@@ -132,6 +133,37 @@ it("interrupts an in-flight scan and never publishes its late filesystem result"
     expect(scan.mock.calls.length).toBe(readsAtDisposal);
     expect(read).toHaveBeenCalledTimes(1);
     yield* Effect.promise(() => expect(skills.list()).rejects.toBeInstanceOf(Error));
+    expect(broadcast).toHaveBeenCalledTimes(0);
+  }), TestClock.layer());
+});
+
+it.each(["watch", "start"] as const)("settles %s without a filesystem warning when disposal interrupts its probe", async (operation) => {
+  await runWithLayer(Effect.gen(function* () {
+    const { scope, watcher } = yield* openFeatures();
+    const entered = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    const finished = Deferred.makeUnsafe<void>();
+    vi.spyOn(NodeFSPromises, "access").mockImplementationOnce(() => runner.run(Effect.gen(function* () {
+      yield* Deferred.succeed(entered, undefined);
+      yield* Deferred.await(release);
+      yield* Deferred.succeed(finished, undefined);
+    })));
+    const watch = vi.spyOn(NodeFS, "watch");
+    const warn = vi.spyOn(logger, "warn");
+    const probe = operation === "watch"
+      ? watcher.watch(root)
+      : watcher.start({ parentDirs: [], roots: [root] });
+    const result = probe.then(() => "resolved", () => "rejected");
+
+    yield* Deferred.await(entered);
+    yield* Scope.close(scope, Exit.void);
+    yield* Deferred.succeed(release, undefined);
+    yield* Deferred.await(finished);
+    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+
+    expect(yield* Effect.promise(() => result)).toBe("resolved");
+    expect(watch).toHaveBeenCalledTimes(0);
+    expect(warn).toHaveBeenCalledTimes(0);
     expect(broadcast).toHaveBeenCalledTimes(0);
   }), TestClock.layer());
 });

@@ -161,7 +161,11 @@ export class SkillWatcherService {
         }
       },
       catch: (cause) => cause,
-    }));
+    })).catch((err: unknown) => {
+      // Scope disposal interrupts probes without a filesystem fault to report.
+      if (this.resources.closed) return false;
+      throw err;
+    });
   }
 
   /**
