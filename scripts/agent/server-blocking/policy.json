@@ -281,12 +281,6 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/features/terminal/profiles/terminal-profile-service.ts": {
-        "statSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/thread-control/testing/thread-persistence-test-runtime.ts": {
         "mkdtempSync": {
           "count": 1,
