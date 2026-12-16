@@ -1,3 +1,4 @@
+import { runBoundary } from "@mcode/shared/effect";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -41,6 +42,7 @@ function createHost(): ProviderHostPorts {
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary } },
     environment: { snapshot: vi.fn(() => ({ WINDSURF_API_KEY: "test-key" })) },
     processes: {
       open: () => { throw new Error("devin-provider.test.ts fixture does not support process sessions"); }, run: async () => { throw new Error("devin-provider.test.ts fixture does not support process runs"); },

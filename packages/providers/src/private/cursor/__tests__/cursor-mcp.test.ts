@@ -1,3 +1,4 @@
+import { runBoundary } from "@mcode/shared/effect";
 import type * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import type { ContentBlock, McpServer } from "@agentclientprotocol/sdk";
@@ -19,6 +20,7 @@ function createHost(): ProviderHostPorts {
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary } },
     environment: { snapshot: vi.fn(() => ({})) },
     processes: { open: () => { throw new Error("cursor-mcp.test.ts fixture does not support process sessions"); }, run: async () => { throw new Error("cursor-mcp.test.ts fixture does not support process runs"); }, attach: vi.fn(), terminateTree: vi.fn(async () => undefined) },
     browser: {

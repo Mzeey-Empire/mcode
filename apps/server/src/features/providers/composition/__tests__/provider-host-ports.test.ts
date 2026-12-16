@@ -1,3 +1,4 @@
+import { runBoundary } from "@mcode/shared/effect";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
@@ -114,6 +115,7 @@ describe("createProviderHostPorts", () => {
     occupancy.openSession(cursor);
     const settled: unknown[] = [];
     const ports = createProviderHostPorts({
+      effect: { runner: { run: runBoundary } },
       occupancy,
       turns: () => ({ settleBackgroundTool: async (value: unknown) => { settled.push(value); } }),
       runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
@@ -163,6 +165,7 @@ describe("createProviderHostPorts", () => {
       submit,
     };
     const ports = createProviderHostPorts({
+      effect: { runner: { run: runBoundary } },
       occupancy,
       events: { commit },
       ingress: { acceptProjectedCommitted: (events: WorkerOwnedProviderEventResult["providerEvents"]) =>
@@ -205,6 +208,7 @@ describe("createProviderHostPorts", () => {
     const key = { providerId: "claude", threadId: batch.threadId };
     occupancy.openSession(key);
     const ports = createProviderHostPorts({
+      effect: { runner: { run: runBoundary } },
       occupancy,
       events: { commit },
       ingress: { acceptProjectedCommitted },
@@ -228,6 +232,7 @@ describe("createProviderHostPorts", () => {
     const acceptProjectedCommitted = vi.fn();
     const result = workerCommit(batch, 1);
     const ports = createProviderHostPorts({
+      effect: { runner: { run: runBoundary } },
       occupancy: new SessionOccupancyRegistry({ now: Date.now }),
       events: { commit },
       ingress: { acceptProjectedCommitted },
@@ -267,6 +272,7 @@ describe("createProviderHostPorts", () => {
       submit,
     };
     const ports = createProviderHostPorts({
+      effect: { runner: { run: runBoundary } },
       occupancy,
       events: { commit },
       ingress: { acceptProjectedCommitted: vi.fn() },

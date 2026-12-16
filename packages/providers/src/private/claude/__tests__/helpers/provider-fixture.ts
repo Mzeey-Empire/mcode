@@ -1,3 +1,4 @@
+import { runBoundary } from "@mcode/shared/effect";
 import sdkMetadata from "../../../../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
 import { ClaudeProvider as RuntimeClaudeProvider } from "../../claude-provider.js";
 import type { ProviderHostPorts, ProviderEventSinkPort, ProviderBrowserPort, ProviderBrowserLeaseRequest, ProviderBrowserLeaseHandle, ProviderBrowserLeaseGrant } from "../../../../host-ports.js";
@@ -9,6 +10,7 @@ export function fixtureHost(overrides: Partial<ProviderHostPorts> = {}): Provide
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: mockProviderHostRuntime,
+    effect: { runner: { run: runBoundary } },
     environment: { snapshot: () => ({}) },
     processes: { open: () => { throw new Error("provider-fixture.ts fixture does not support process sessions"); }, run: async ({ args }) => {
       if (args?.[0] === "--version") return { stdout: `${sdkMetadata.claudeCodeVersion} (Claude Code)`, stderr: "" };

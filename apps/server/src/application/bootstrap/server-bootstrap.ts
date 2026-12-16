@@ -19,7 +19,9 @@ import { resolveServerBuildStage } from "../transport/application-rpc.js";
 import { appDisplayName } from "@mcode/contracts/build-stage";
 import { IpcPushServer, generateIpcPath } from "../transport/ipc-push-server.js";
 import { logger, getMcodeDir } from "@mcode/shared";
-import { runBoundary, runEffectProbe } from "@mcode/shared/effect";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
+import { ManagedRuntime } from "effect";
+import { SettingsEffects, SettingsLive } from "../../features/settings/settings-service.js";
 import { diag } from "@mcode/shared/diagnostics";
 import { disposeServerDiagnostics, recordServerExitError, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
@@ -368,14 +370,20 @@ const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
-const container = await runStartupOrExit(() => setupContainer(getMcodeDir(), {
-  authToken: AUTH_TOKEN,
-  singleInstance: SINGLE_INSTANCE,
-  instanceToken: INSTANCE_TOKEN,
-  worktreeIdentity: WORKTREE_IDENTITY,
-  hostname: "127.0.0.1",
-  port: resolveTerminalDataPort(process.env),
-}), startupFailureTarget(getMcodeDir()));
+const effectRuntime = ManagedRuntime.make(SettingsLive);
+const effectRunner = makeBoundaryRunner(effectRuntime);
+// Inside runStartupOrExit so a settings layer defect is recorded as a startup failure, like a container failure.
+const container = await runStartupOrExit(
+  async () => setupContainer(getMcodeDir(), {
+    authToken: AUTH_TOKEN,
+    singleInstance: SINGLE_INSTANCE,
+    instanceToken: INSTANCE_TOKEN,
+    worktreeIdentity: WORKTREE_IDENTITY,
+    hostname: "127.0.0.1",
+    port: resolveTerminalDataPort(process.env),
+  }, { effectRunner, settingsService: await effectRunner.run(SettingsEffects) }),
+  startupFailureTarget(getMcodeDir()),
+);
 // Before anything spawns, so Windows puts each child in the job when it creates it.
 container.resolve<JobObject>("JobObject").containCurrentProcess();
 recordStartupCheckpoint("dependency container initialized");
@@ -1116,6 +1124,7 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   turnSnapshotRanges: container.resolve(TurnSnapshotRangeReader),
   snapshotService,
   settingsService,
+  effectRunner,
   gitWatcherService,
   memoryPressureService,
   taskRepo,
@@ -1181,11 +1190,6 @@ function listen(port: number): void {
       externalThreadControlMcpRuntime.setPort(listeningPort);
       logger.info(`Mcode server started on ${HOST}:${listeningPort}`);
       recordStartupCheckpoint("HTTP listener opened");
-      // Proves Effect runs in the compiled server; #2828 replaces this with the server runtime.
-      void runBoundary(runEffectProbe("server")).then(
-        (result) => logger.info(result),
-        (error: unknown) => logger.warn("Effect probe failed", { error: String(error) }),
-      );
       startPlannedRestartContinuations();
 
       const browserMcpHost = HOST === "::1" ? "[::1]" : "127.0.0.1";
@@ -1439,7 +1443,6 @@ async function shutdown(): Promise<void> {
       threadAutoCompleteService.dispose();
       await captureCleanupFailure(() => agentService.stopAll());
 
-      settingsService.dispose();
       shutdownCoordinator.setPhase("drain provider catalogs");
       await captureCleanupFailure(() => modelCacheService.close());
       await captureCleanupFailure(() => providerCatalogService.close());
@@ -1489,6 +1492,8 @@ async function shutdown(): Promise<void> {
       shutdownCoordinator.setPhase("drain snapshot pins and turn status saves");
       await captureCleanupFailure(() => snapshotRefPins.drain());
       await captureCleanupFailure(() => container.resolve(AgentEventPublicationRegistry).drain());
+      shutdownCoordinator.setPhase("dispose Effect runtime");
+      await captureCleanupFailure(() => effectRuntime.dispose());
     },
     persist: async (saveAttemptsUntil) => {
       shutdownCoordinator.setPhase("write accepted turn output");

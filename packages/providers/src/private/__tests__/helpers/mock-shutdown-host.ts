@@ -1,3 +1,4 @@
+import { runBoundary } from "@mcode/shared/effect";
 import sdkMetadata from "../../../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
 import type { ProviderHostPorts } from "../../../host-ports.js";
 import { ProviderRuntimeEventSchema, type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -13,6 +14,7 @@ export function mockShutdownHost(
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary } },
     environment: { snapshot: () => ({}) },
     processes: { open: () => { throw new Error("mock-shutdown-host.ts fixture does not support process sessions"); }, run: async ({ args }) => { if (args?.[0] === "--version") return { stdout: `${sdkMetadata.claudeCodeVersion} (Claude Code)`, stderr: "" }; throw new Error("mock-shutdown-host.ts fixture does not support process runs"); }, attach: () => {}, terminateTree: async () => {} },
     browser: {

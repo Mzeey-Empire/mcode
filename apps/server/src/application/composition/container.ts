@@ -80,6 +80,7 @@ import { registerPullRequestDraftService, registerPullRequestServices } from "..
 import { registerPullRequestRepositories } from "../../features/pull-requests/composition/register-pull-request-repositories.js";
 import { registerSettingsService } from "../../features/settings/composition/register-settings.js";
 import type { TerminalDataChannelConfig } from "../../features/terminal/io/terminal-io-protocol.js";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import {
   registerTerminalBackends,
   registerTerminalPreferences,
@@ -95,8 +96,13 @@ import {
 export async function setupContainer(
   mcodeDir: string,
   terminalDataChannel: TerminalDataChannelConfig,
-  options: { createDatabaseWriterWorker?: () => DatabaseWriterWorker } = {},
+  options: {
+    createDatabaseWriterWorker?: () => DatabaseWriterWorker;
+    effectRunner?: BoundaryRunner<never>;
+    settingsService?: SettingsService;
+  } = {},
 ): Promise<typeof container> {
+  const effectRunner = options.effectRunner ?? { run: runBoundary };
   container.register<HostRuntime>("HostRuntime", { useValue: hostRuntime });
   container.register("McodeDir", { useValue: mcodeDir });
   container.register("ProcessStartRunner", { useValue: sharedProcessStartWorkerClient().run });
@@ -167,7 +173,7 @@ export async function setupContainer(
   registerPullRequestRepositories(container);
   registerProviderCatalogRepository(container);
 
-  registerProviderAdapters(container);
+  registerProviderAdapters(container, effectRunner);
   // GitExecutor — registered before services that depend on it
   container.registerInstance(RealGitExecutor, new RealGitExecutor());
   container.register("GitExecutor", {
@@ -215,7 +221,7 @@ export async function setupContainer(
     { lifecycle: Lifecycle.Singleton },
   );
   registerHandoffServices(container);
-  registerSettingsService(container);
+  registerSettingsService(container, options.settingsService);
   registerTerminalPreferences(container);
   container.register(
     GitWatcherService,
