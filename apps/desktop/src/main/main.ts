@@ -32,7 +32,9 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { appendLogSync, getLogPath, getMcodeDir, getRecentLogs, logger } from "@mcode/shared";
 import { makeBoundaryRunner } from "@mcode/shared/effect";
-import { Layer, ManagedRuntime } from "effect";
+import { ManagedRuntime } from "effect";
+import { DesktopServerSupervisionLive } from "../features/server-runtime/supervision.js";
+import { createServerQuitHandler } from "../features/server-runtime/quit.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { appDisplayName, resolveBuildStage } from "@mcode/contracts/build-stage";
 
@@ -377,7 +379,7 @@ ipcMain.on("launch-mark", (event, name: unknown, at: unknown) => {
   launchRecord.rendererMark(event.sender, getMainWindow()?.webContents, name, at);
 });
 
-const mainRuntime = ManagedRuntime.make(Layer.empty);
+const mainRuntime = ManagedRuntime.make(DesktopServerSupervisionLive);
 const mainRunner = makeBoundaryRunner(mainRuntime);
 const serverRuntime = new ServerRuntime({
   runner: mainRunner,
@@ -761,26 +763,11 @@ app.on("window-all-closed", () => {
 // its provider subprocesses) does not leak between runs. Packaged builds keep
 // the server alive for fast relaunch. before-quit supports preventDefault();
 // will-quit does not, so the async stop must hook here and re-quit afterwards.
-let quitInitiated = false;
-let quitReady = false;
-app.on("before-quit", (event) => {
-  launchRecord.quit();
-  if (quitReady) return;
-  event.preventDefault();
-  if (quitInitiated) return;
-  quitInitiated = true;
-  const stopServer = isDesktopDev() ? serverRuntime.stopServerForDevQuit() : Promise.resolve();
-  void stopServer
-    .catch((error) => {
-      console.error("Failed to stop dev server on quit", error);
-    })
-    // Bounded so a stuck finalizer can never block quitting the app.
-    .then(() => Promise.race([mainRuntime.dispose(), new Promise<void>((resolve) => setTimeout(resolve, 2_000))]))
-    .catch((error: unknown) => {
-      console.error("Failed to dispose main runtime on quit", error);
-    })
-    .finally(() => {
-      quitReady = true;
-      app.quit();
-    });
-});
+app.on("before-quit", createServerQuitHandler({
+  recordQuit: () => launchRecord.quit(),
+  isDev: isDesktopDev,
+  stopDevServer: () => serverRuntime.stopServerForDevQuit(),
+  disposeRuntime: () => mainRuntime.dispose(),
+  quit: () => app.quit(),
+  logError: (message, error) => console.error(message, error),
+}));
