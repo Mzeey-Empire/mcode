@@ -1,4 +1,7 @@
 import type { Database } from "bun:sqlite";
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { inject, injectable } from "tsyringe";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -24,6 +27,11 @@ export class ModelSightingsRepo {
   async record(providerId: ProviderId, modelIds: string[], now: string): Promise<void> {
     if (modelIds.length === 0) return;
     if (await this.writer.execute(modelSightingsWriteOperations.record, [providerId, modelIds, now])) this.emit(providerId);
+  }
+
+  /** Include the committed notification in the typed write's lifetime. */
+  recordEffect(providerId: ProviderId, modelIds: string[], now: string): Effect.Effect<void, PersistenceFailure> {
+    return repositoryWriteEffect(modelSightingsWriteOperations.record.name, () => this.record(providerId, modelIds, now));
   }
 
   /** Acknowledges every open announcement for this provider. */

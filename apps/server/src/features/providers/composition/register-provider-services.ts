@@ -1,4 +1,4 @@
-import { Lifecycle, type DependencyContainer } from "tsyringe";
+import { Lifecycle, instanceCachingFactory, type DependencyContainer } from "tsyringe";
 
 import { ConfigService } from "../configuration/config-service.js";
 import {
@@ -21,18 +21,16 @@ import { ProviderRateLimitStore } from "../status/provider-rate-limit-store.js";
 import { ProviderStatusService } from "../status/provider-status-service.js";
 import { NpmReleaseFeed } from "../status/npm-release-feed.js";
 import { CliUpdateRunner } from "../status/cli-update-runner.js";
+import { ProviderResources } from "./provider-resources.js";
 
 /** Register provider configuration before catalog and terminal services. */
-export function registerProviderConfiguration(container: DependencyContainer): void {
-  container.register(
-    ConfigService,
-    { useClass: ConfigService },
-    { lifecycle: Lifecycle.Singleton },
-  );
+export function registerProviderConfiguration(container: DependencyContainer, resources: typeof ProviderResources.Service = ProviderResources.make()): void {
+  container.registerInstance(ConfigService, resources.configuration);
 }
 
 /** Register provider catalog services in application order. */
-export function registerProviderCatalogServices(container: DependencyContainer): void {
+export function registerProviderCatalogServices(container: DependencyContainer, resources: typeof ProviderResources.Service = ProviderResources.make()): void {
+  container.registerInstance(ProviderResources.key, resources);
   container.register(
     CodexCatalogClientFactory,
     { useClass: CodexCatalogClientFactory },
@@ -66,7 +64,8 @@ export function registerProviderCatalogServices(container: DependencyContainer):
 }
 
 /** Register provider availability and model cache services after provider adapters. */
-export function registerProviderRuntimeServices(container: DependencyContainer): void {
+export function registerProviderRuntimeServices(container: DependencyContainer, resources: typeof ProviderResources.Service = ProviderResources.make()): void {
+  container.registerInstance(ProviderResources.key, resources);
   container.register("CliResolver", { useValue: defaultResolver });
   container.register(
     ProviderAvailabilityService,
@@ -78,9 +77,22 @@ export function registerProviderRuntimeServices(container: DependencyContainer):
     { useClass: ProviderUsageWarmupService },
     { lifecycle: Lifecycle.Singleton },
   );
-  container.register(ProviderRateLimitStore, { useValue: new ProviderRateLimitStore() });
-  container.register(NpmReleaseFeed, { useValue: new NpmReleaseFeed() });
-  container.register(CliUpdateRunner, { useValue: new CliUpdateRunner() });
+  container.register(ProviderRateLimitStore, {
+    useFactory: instanceCachingFactory((c) => new ProviderRateLimitStore(
+      Date.now, resources, c.isRegistered("EffectRunner") ? c.resolve("EffectRunner") : undefined,
+    )),
+  });
+  container.register(NpmReleaseFeed, {
+    // Standalone feature containers retain the feed's direct-constructor runner seam.
+    useFactory: instanceCachingFactory((c) => new NpmReleaseFeed(
+      fetch, Date.now, resources, c.isRegistered("EffectRunner") ? c.resolve("EffectRunner") : undefined,
+    )),
+  });
+  container.register(CliUpdateRunner, {
+    useFactory: instanceCachingFactory((c) => new CliUpdateRunner(
+      undefined, resources, c.isRegistered("EffectRunner") ? c.resolve("EffectRunner") : undefined,
+    )),
+  });
   container.register(
     ProviderStatusService,
     { useClass: ProviderStatusService },

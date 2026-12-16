@@ -45,6 +45,7 @@ import { SettingsEffects, SettingsService } from "../../features/settings/settin
 import { Effect, Layer } from "effect";
 import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
 import { AgentResources } from "../../features/agents/composition/agent-resources.js";
+import { ProviderResources } from "../../features/providers/composition/provider-resources.js";
 import { CodexCatalogService } from "../../features/providers/catalog/codex-catalog-service.js";
 import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
 import { ScopedPreGrantService } from "../../features/agents/permissions/scoped-pre-grant.js";
@@ -226,12 +227,17 @@ async function initializeDatabase(createDatabaseWriterWorker?: () => DatabaseWri
   return { db, databaseWriter, persistenceScope, storeId };
 }
 
+function resolveProviderResources(services: { providerResources?: typeof ProviderResources.Service } | undefined, configured: typeof ProviderResources.Service | undefined): typeof ProviderResources.Service {
+  return services?.providerResources ?? configured ?? ProviderResources.make();
+}
+
 /** Initialize server dependencies; the optional worker factory supports fault-injection tests. */
 export async function setupContainer(mcodeDir: string, terminalDataChannel: TerminalDataChannelConfig, options: {
   createDatabaseWriterWorker?: () => DatabaseWriterWorker;
   effectRunner?: BoundaryRunner<never>;
   executionMailbox?: typeof ExecutionMailbox.Service;
   agentResources?: typeof AgentResources.Service;
+  providerResources?: typeof ProviderResources.Service;
   codexLifecycle?: CodexLifecyclePort;
   claudeLifecycle?: ClaudeLifecyclePort;
   acpLifecycle?: AcpLifecyclePort;
@@ -241,6 +247,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   resolveEffectServices?: () => Promise<{
     executionMailbox?: typeof ExecutionMailbox.Service;
     agentResources?: typeof AgentResources.Service;
+    providerResources?: typeof ProviderResources.Service;
     codexLifecycle?: CodexLifecyclePort;
     claudeLifecycle?: ClaudeLifecyclePort;
     acpLifecycle?: AcpLifecyclePort;
@@ -296,6 +303,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   container.registerInstance(ApplicationDatabaseWriter, databaseWriter);
   container.registerInstance(PersistenceScope, persistenceScope);
   const effectServices = await options.resolveEffectServices?.();
+  const providerResources = resolveProviderResources(effectServices, options.providerResources);
   await registerExecutionMailbox(container, effectRunner, { ...options, ...effectServices });
   registerActionPortMonitors(container, effectServices);
   registerServerDiagnostics(container, effectServices);
@@ -318,7 +326,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
 
   registerMcodeSessionAuthority(container, effectServices);
   const providerLifecycles = { ...effectServices, ...options };
-  await registerProviderAdapters(container, effectRunner, effectServices,
+  await registerProviderAdapters(container, effectRunner, { ...effectServices, providerResources },
     providerLifecycles.codexLifecycle,
     providerLifecycles.claudeLifecycle,
     providerLifecycles.acpLifecycle,
@@ -351,13 +359,13 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     { useClass: FileService },
     { lifecycle: Lifecycle.Singleton },
   );
-  registerProviderConfiguration(container);
+  registerProviderConfiguration(container, providerResources);
   container.register(
     SkillService,
     { useClass: SkillService },
     { lifecycle: Lifecycle.Singleton },
   );
-  registerProviderCatalogServices(container);
+  registerProviderCatalogServices(container, providerResources);
   registerTerminalBackends(container, terminalDataChannel, effectServices);
   container.register(
     SnapshotService,
@@ -397,7 +405,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     { lifecycle: Lifecycle.Singleton },
   );
   registerPullRequestDraftService(container);
-  registerProviderRuntimeServices(container);
+  registerProviderRuntimeServices(container, container.resolve(ProviderResources.key));
   container.register(
     DelegationTargetResolver,
     { useClass: DelegationTargetResolver },
@@ -412,16 +420,16 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   );
   container.register(ThreadTitleService, { useClass: ThreadTitleService }, { lifecycle: Lifecycle.Singleton });
 
-  registerClaudeProvider(container, {
+  providerResources.register(() => registerClaudeProvider(container, {
     configuration: {
       get cliPath() { return container.resolve(SettingsService).get().provider.cli.claude || "claude"; },
       idleSessionTtlMs: 10 * 60 * 1_000,
     },
     host: container.resolve("ProviderHostPorts"),
     claude: { skills: container.resolve(SkillService) },
-  });
+  }));
 
-  const codexProvider = registerCodexProvider(container, {
+  const codexProvider = providerResources.register(() => registerCodexProvider(container, {
     configuration: {
       cliPath: "codex",
       idleSessionTtlMs: 10 * 60 * 1_000,
@@ -437,15 +445,15 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
       attachments: container.resolve(AttachmentService),
       catalog: container.resolve(CodexCatalogService),
     },
-  });
+  }));
   container.registerInstance("CodexProvider", codexProvider);
 
   const copilotHost = container.resolve<import("@mcode/providers").ProviderHostPorts>("ProviderHostPorts");
-  registerCopilotProvider(container, {
+  providerResources.register(() => registerCopilotProvider(container, {
     configuration: { cliPath: "copilot", idleSessionTtlMs: 10 * 60 * 1_000 },
     host: copilotHost,
     copilot: { launch: createCopilotLaunchPort(container.resolve(SettingsService), copilotHost) },
-  });
+  }));
 
   const cursorSettings = container.resolve(SettingsService).get();
   // The usage email is auto-derived from the Cursor CLI (`about --format json`)
@@ -461,7 +469,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
       usageEmail: () => cursorUsageEmailResolver.resolve(),
     }),
   );
-  const cursorProvider = registerCursorProvider(container, {
+  const cursorProvider = providerResources.register(() => registerCursorProvider(container, {
     configuration: {
       cliPath: cursorSettings.provider.cli.cursor || "cursor-agent",
       idleSessionTtlMs: cursorSettings.provider.cursor.idleSessionTtlMinutes * 60 * 1_000,
@@ -471,10 +479,10 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
       settings: { get: () => container.resolve(SettingsService).get() },
       skills: container.resolve(SkillService),
     },
-  });
+  }));
   container.registerInstance("CursorProvider", cursorProvider);
 
-  const devinProvider = registerDevinProvider(container, {
+  const devinProvider = providerResources.register(() => registerDevinProvider(container, {
     configuration: {
       cliPath: cursorSettings.provider.cli.devin || "devin",
       // Devin mode is session-scoped config, so a long idle window is safe.
@@ -484,10 +492,10 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     devin: {
       settings: { get: () => container.resolve(SettingsService).get() },
     },
-  });
+  }));
   container.registerInstance("DevinProvider", devinProvider);
 
-  registerOpenCodeProvider(container, {
+  providerResources.register(() => registerOpenCodeProvider(container, {
     configuration: {
       cliPath: "opencode",
       idleSessionTtlMs: 10 * 60 * 1_000,
@@ -501,7 +509,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
           : null,
       },
     },
-  });
+  }));
 
   return container;
 }

@@ -1,4 +1,7 @@
 import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { ProviderResources } from "../composition/provider-resources.js";
 import { PROVIDER_CATALOG, getCatalogEntry } from "@mcode/contracts/providers/catalog";
 import { type ProviderAvailability } from "@mcode/contracts/providers/availability";
 import { type ProviderId, type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
@@ -64,6 +67,8 @@ export class ProviderAvailabilityService {
     @inject(SettingsService) private readonly settings: SettingsService,
     @inject("IProviderRegistry") private readonly registry: IProviderRegistry,
     @inject("CliResolver") private readonly resolver: CliResolver = defaultResolver,
+    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Build the full availability list from catalog + settings + cached CLI state. */
@@ -116,7 +121,14 @@ export class ProviderAvailabilityService {
    * permissions; otherwise falls back to PATH lookup via `which`.
    * Caches the result for subsequent `listAvailability` calls.
    */
-  async verifyCli(id: ProviderId): Promise<CliRuntime> {
+  verifyCli(id: ProviderId): Promise<CliRuntime> {
+    return this.resources.run(this.effectRunner,
+      Effect.tryPromise({ try: () => this.resolveCli(id), catch: (error) => error }).pipe(
+        Effect.tap((result) => Effect.sync(() => this.cliCache.set(id, result))),
+      ));
+  }
+
+  private async resolveCli(id: ProviderId): Promise<CliRuntime> {
     const s = this.settings.get();
     const configured = hasCliPath(id) ? s.provider.cli[id] : "";
 
@@ -129,6 +141,7 @@ export class ProviderAvailabilityService {
     } else {
       let resolved: string | null = null;
       for (const binary of cliPathLookupBinaries(id)) {
+        if (this.resources.closed) break;
         try {
           resolved = await this.resolver.which(binary);
           break;
@@ -140,8 +153,7 @@ export class ProviderAvailabilityService {
         ? { status: "found", resolvedPath: resolved }
         : { status: "not_found", resolvedPath: null };
     }
-    if (id === "claude") result = await this.verifyClaude(result);
-    this.cliCache.set(id, result);
+    if (id === "claude" && !this.resources.closed) result = await this.verifyClaude(result);
     return result;
   }
 
@@ -206,20 +218,25 @@ export class ProviderAvailabilityService {
 
   /** Register a broadcast callback invoked whenever availability changes due to a settings update. */
   onChange(cb: (list: ProviderAvailability[]) => void): void {
+    if (this.resources.closed) return;
     this.broadcastListeners.push(cb);
+    this.resources.onDispose(this.effectRunner, () => {
+      this.broadcastListeners = this.broadcastListeners.filter((listener) => listener !== cb);
+    });
     // Subscribe to SettingsService once, no matter how many onChange callers there are.
     if (!this.settingsSubscribed) {
       this.settingsSubscribed = true;
       this.lastProviderSnapshot = JSON.stringify(this.settings.get().provider);
-      this.settings.on("change", (s) => {
-        void this.handleSettingsChange(s);
-      });
+      this.resources.subscribe(this.effectRunner, () => this.settings.on("change", (s) => {
+        this.resources.start(this.effectRunner, Effect.promise(() => this.handleSettingsChange(s)));
+      }));
     }
   }
 
   private async handleSettingsChange(
     next: ReturnType<SettingsService["get"]>,
   ): Promise<void> {
+    if (this.resources.closed) return;
     // Settings emits on every update — skip when the provider slice didn't change
     // to avoid respawning `which`/`fs.access` probes on unrelated edits (theme, terminal, etc.).
     const snapshot = JSON.stringify(next.provider);
@@ -229,6 +246,7 @@ export class ProviderAvailabilityService {
     try {
       await this.verifyAllEnabled();
     } catch (err) {
+      if (this.resources.closed) return;
       // Log and continue — listeners still need to receive the updated availability
       // snapshot. Per-provider CLI entries will stay at their prior cached status.
       logger.warn("verifyAllEnabled failed during settings change", {
@@ -239,6 +257,7 @@ export class ProviderAvailabilityService {
   }
 
   private broadcastAvailability(): void {
+    if (this.resources.closed) return;
     const list = this.listAvailability();
     for (const cb of this.broadcastListeners) {
       try {

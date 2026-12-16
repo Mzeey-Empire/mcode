@@ -10,12 +10,15 @@
 
 import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
 import type { ProviderId, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { broadcast } from "../../../application/transport/push.js";
 import { ModelCacheRepo } from "./persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../status/model-sightings-repo.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import { runProviderWrite } from "../composition/provider-write.js";
 
 /** How long a cached entry is considered "fresh" (no background refresh). */
 const CACHE_FRESH_MS = 60 * 60 * 1000; // 1 hour
@@ -70,6 +73,8 @@ export class ModelCacheService {
     @inject(ModelCacheRepo) private repo: ModelCacheRepo,
     @inject("IProviderRegistry") private registry: IProviderRegistry,
     @inject(ModelSightingsRepo) private readonly sightings: ModelSightingsRepo,
+    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    @inject(PersistenceScope, { isOptional: true }) private readonly persistence?: PersistenceScope,
   ) {
     // Wrap in try/catch: a single corrupt JSON row in `provider_model_cache`
     // would otherwise crash the DI container at boot. We prefer an empty
@@ -160,7 +165,7 @@ export class ModelCacheService {
     this.inflight.delete(providerId);
     this.memoryCache.delete(providerId);
     this.fetchedAt.delete(providerId);
-    await this.repo.delete(providerId);
+    await runProviderWrite(this.repo.deleteEffect(providerId), this.effectRunner, this.persistence);
   }
 
   /**
@@ -213,7 +218,7 @@ export class ModelCacheService {
     this.fetchedAt.set(providerId, now);
 
     if (changed) {
-      await this.repo.upsert(providerId, models);
+      await runProviderWrite(this.repo.upsertEffect(providerId, models), this.effectRunner, this.persistence);
       if ((this.generation.get(providerId) ?? 0) !== genAtStart) return models;
       // Push the diff to clients so pickers converge without polling; the TTL
       // refetch stays as a fallback for missed pushes.
@@ -234,7 +239,7 @@ export class ModelCacheService {
   private async recordSightings(providerId: ProviderId, models: ProviderModelInfo[], now: number): Promise<void> {
     if (providerId === "opencode") return;
     try {
-      await this.sightings.record(providerId, models.map((model) => model.id), new Date(now).toISOString());
+      await runProviderWrite(this.sightings.recordEffect(providerId, models.map((model) => model.id), new Date(now).toISOString()), this.effectRunner, this.persistence);
     } catch (error) {
       logger.warn("Failed to record provider model sightings", {
         providerId,
