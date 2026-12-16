@@ -32,20 +32,30 @@ class WorktreeCreatingGitExecutor extends FakeGitExecutor {
   readonly createdPaths: string[] = [];
   failWorktreeAdd = false;
   onBranchNameCheck: (() => void) | undefined;
+  onWorktreeAdd: ((destination: string) => void) | undefined;
+  rejectWorktreeRemove = false;
 
   override async exec(args: string[], opts?: GitExecOptions): Promise<GitExecResult> {
     if (args.includes("check-ref-format")) this.onBranchNameCheck?.();
     const worktreeIndex = args.indexOf("worktree");
-    if (worktreeIndex >= 0 && args[worktreeIndex + 1] === "add") {
-      const hasBranch = args[worktreeIndex + 2] === "-b";
-      const destination = args[worktreeIndex + (hasBranch ? 4 : 2)]!;
-      NodeFS.mkdirSync(destination, { recursive: true });
-      this.createdPaths.push(destination);
-      const result = await super.exec(args, opts);
-      if (this.failWorktreeAdd) throw new Error("post-checkout hook failed");
-      return result;
+    const subcommand = worktreeIndex >= 0 ? args[worktreeIndex + 1] : undefined;
+    if (subcommand === "add") return this.addWorktree(args, worktreeIndex, opts);
+    if (subcommand === "remove" && this.rejectWorktreeRemove) {
+      await super.exec(args, opts);
+      throw new Error("fatal: is not a working tree");
     }
     return super.exec(args, opts);
+  }
+
+  private async addWorktree(args: string[], worktreeIndex: number, opts?: GitExecOptions): Promise<GitExecResult> {
+    const hasBranch = args[worktreeIndex + 2] === "-b";
+    const destination = args[worktreeIndex + (hasBranch ? 4 : 2)]!;
+    NodeFS.mkdirSync(destination, { recursive: true });
+    this.createdPaths.push(destination);
+    this.onWorktreeAdd?.(destination);
+    const result = await super.exec(args, opts);
+    if (this.failWorktreeAdd) throw new Error("post-checkout hook failed");
+    return result;
   }
 }
 
@@ -206,6 +216,38 @@ describe("PullRequestReviewGitService", () => {
     } finally {
       NodeFS.rmSync(destination, { recursive: true, force: true });
     }
+  });
+
+  it("refuses a destination filled while Git waits to add it and keeps the files it never created", async () => {
+    const worktreeName = `filled-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    const precious = NodePath.join(destination, "precious.txt");
+    executor.onWorktreeAdd = () => {
+      NodeFS.mkdirSync(destination, { recursive: true });
+      NodeFS.writeFileSync(precious, "user work");
+      throw new Error(`fatal: '${destination}' already exists`);
+    };
+    executor.rejectWorktreeRemove = true;
+
+    await expect(service.provisionPullRequestReviewWorktree(
+      repoPath, source, { action: "create_new", worktreeName },
+    )).rejects.toThrow("already exists");
+
+    expect(NodeFS.readFileSync(precious, "utf8")).toBe("user work");
+    expect(NodeFS.readdirSync(destination)).toEqual(["precious.txt"]);
+  });
+
+  it("removes its own empty destination claim when Git never registered the checkout", async () => {
+    const worktreeName = `unregistered-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    executor.failWorktreeAdd = true;
+    executor.rejectWorktreeRemove = true;
+
+    await expect(service.provisionPullRequestReviewWorktree(
+      repoPath, source, { action: "create_new", worktreeName },
+    )).rejects.toThrow("post-checkout hook failed");
+
+    expect(NodeFS.existsSync(destination)).toBe(false);
   });
 
   it("runs two preparations on one repository one after the other with the Git timeouts intact", async () => {
