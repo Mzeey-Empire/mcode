@@ -416,6 +416,8 @@ describe("installed event-loop lag watch", () => {
     } finally {
       const { diag: recorder } = await import("@mcode/shared/diagnostics");
       recorder.configure({ enabled: false });
+      // A late off-marker write would warn after this test's directory has been removed.
+      await recorder.drainPendingSinks();
       for (const [event, listeners] of originalListeners) {
         for (const listener of process.listeners(event)) {
           if (!listeners.includes(listener)) process.removeListener(event, listener);
