@@ -28,10 +28,64 @@ beforeEach(() => {
   process.env.MCODE_DATA_DIR = dir;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await removeTestDirectory();
   if (originalDataDir === undefined) delete process.env.MCODE_DATA_DIR;
   else process.env.MCODE_DATA_DIR = originalDataDir;
+});
+
+async function removeTestDirectory(): Promise<void> {
+  const { diag } = await import("@mcode/shared/diagnostics");
+  diag.configure({ enabled: false });
+  // Disabling recording starts a background off-marker write that still owns this directory.
+  await diag.drainPendingSinks();
   NodeFS.rmSync(dir, { recursive: true, force: true });
+}
+
+async function resetDiagnosticsModules(): Promise<void> {
+  vi.resetModules();
+  const { logger } = await import("@mcode/shared");
+  // Module resets bypass test-setup.ts, so fresh loggers need the same console-only setup.
+  logger.configure({
+    format: { transform: (info) => info },
+    transports: logger.transports,
+  });
+}
+
+it("keeps reset diagnostic loggers from writing into temporary directories", async () => {
+  await resetDiagnosticsModules();
+  const { logger } = await import("@mcode/shared");
+  logger.warn("diagnostics cleanup probe");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(dailyLogFiles()).toEqual([]);
+});
+
+it("waits for stopped recorder writes before removing the test directory", async () => {
+  const { diag } = await import("@mcode/shared/diagnostics");
+  const appendFile = NodeFS.promises.appendFile.bind(NodeFS.promises);
+  let release!: () => void;
+  const allowed = new Promise<void>((resolve) => { release = resolve; });
+  let notifyStarted!: () => void;
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  const append = vi.spyOn(NodeFS.promises, "appendFile").mockImplementation(async (...args) => {
+    notifyStarted();
+    await allowed;
+    return appendFile(...args);
+  });
+  diag.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
+  diag.configure({ enabled: false });
+  await started;
+  const removing = removeTestDirectory();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(NodeFS.existsSync(dir)).toBe(true);
+  } finally {
+    release();
+    await removing;
+    await diag.drainPendingSinks();
+    append.mockRestore();
+  }
+  expect(NodeFS.existsSync(dir)).toBe(false);
 });
 
 function readJsonl(path: string): Array<Record<string, unknown>> {
@@ -393,7 +447,7 @@ describe("installed event-loop lag watch", () => {
     monotonic = 0;
     clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(0);
-    vi.resetModules();
+    await resetDiagnosticsModules();
     diagnostics = await import("../server-diagnostics.js");
     // The installed watch and the assertions use the same real process recorder.
     ({ diag: recorder } = await import("@mcode/shared/diagnostics"));
@@ -414,10 +468,6 @@ describe("installed event-loop lag watch", () => {
       const observations = await stalls();
       await vi.waitFor(() => expect(stallWarnings()).toHaveLength(observations.length));
     } finally {
-      const { diag: recorder } = await import("@mcode/shared/diagnostics");
-      recorder.configure({ enabled: false });
-      // A late off-marker write would warn after this test's directory has been removed.
-      await recorder.drainPendingSinks();
       for (const [event, listeners] of originalListeners) {
         for (const listener of process.listeners(event)) {
           if (!listeners.includes(listener)) process.removeListener(event, listener);
@@ -668,6 +718,7 @@ describe("asynchronous stall warnings", () => {
     clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const { diag } = await import("@mcode/shared/diagnostics");
     diag.configure({ enabled: false });
+    await diag.drainPendingSinks();
     const { startEventLoopLagWatch } = await import("../server-diagnostics.js");
     watch = startEventLoopLagWatch();
     watch.setPhase("serving");
@@ -755,7 +806,7 @@ describe("appendDailyLogSync", () => {
     const events = ["uncaughtException", "unhandledRejection", "exit"] as const;
     const listeners = events.map((event) => process.listeners(event));
     const scope = Scope.makeUnsafe();
-    vi.resetModules();
+    await resetDiagnosticsModules();
     const { serverDiagnosticsLayer, ServerDiagnosticsEffects } = await import("../server-diagnostics.js");
     const runtime = ManagedRuntime.make(serverDiagnosticsLayer(undefined, scope));
     const runner = makeBoundaryRunner(runtime);
