@@ -5,7 +5,7 @@ import { notifyCommittedThreadActivity } from "../../thread-control/persistence/
 import { gc } from "bun";
 import { Database } from "bun:sqlite";
 import { Context, Effect, Layer, ManagedRuntime, Result } from "effect";
-import { makeBoundaryRunner, type BoundaryRunner } from "@mcode/shared/effect";
+import { makeBoundaryRunner, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { PersistenceOperationError } from "../../../runtime/persistence/sqlite/database-writer.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -33,6 +33,7 @@ import { applicationDatabaseHandlers } from "../../../runtime/persistence/sqlite
 import { executeOwnedDatabaseCommand } from "../../../runtime/persistence/sqlite/owned-database-command.js";
 import { DatabaseQueryOnlyRequestSchema, OrdinaryDatabaseWriteRequestSchema, type ApplicationDatabaseWriterRequest, type ApplicationDatabaseWriterResponse } from "../../../runtime/persistence/sqlite/application-database-writer-protocol.js";
 import type { ParentNarrativeRecoveryCommitInput } from "./canonical-agent-boundary.js";
+import { canonicalWriterImmediate, withSQLiteBusyRetry } from "./canonical-writer-effects.js";
 
 let db: Database | undefined;
 let launchTelemetry: DatabaseLaunchObservations = { migrated: false, marks: [] };
@@ -123,12 +124,9 @@ async function closeDatabase(): Promise<void> {
   runner = undefined;
 }
 
-async function runMessage<A>(operation: () => Promise<A>): Promise<A> {
+async function runMessage<A>(operation: Effect.Effect<A, PersistenceOperationError>): Promise<A> {
   if (!runner) throw new Error("Database writer is not open");
-  const result = await runner.run(Effect.result(Effect.tryPromise({
-    try: operation,
-    catch: (cause) => operationError("canonical", "canonical", cause),
-  })));
+  const result = await runner.run(Effect.result(operation));
   if (Result.isFailure(result)) throw result.failure.cause;
   return result.success;
 }
@@ -169,32 +167,18 @@ function eventMatchesRouting(
     && (event.routing.turnId === undefined || event.routing.turnId === input.turnId);
 }
 
-async function handle(request: CanonicalWriterRequest): Promise<CanonicalWriterResponse> {
+function handle(request: Exclude<CanonicalWriterRequest, { kind: "open" | "close" }>): Effect.Effect<CanonicalWriterResponse, PersistenceOperationError> {
   const correlation = {
     requestId: request.requestId,
     operationId: request.operationId,
     executionId: request.executionId,
   };
-  if (request.kind === "open") {
-    try {
-      await openDatabase(request.dbPath, request.bootstrap);
-      return { ...correlation, kind: "opened", launchTelemetry };
-    } catch (error) {
-      return { ...correlation, kind: "failed", reason: "open-failed", failure: describeFailure(error) };
-    }
-  }
-  if (request.kind === "close") {
-    await closeDatabase();
-    return { ...correlation, kind: "closed" };
-  }
   if (request.kind === "ack-operations") {
-    try {
+    return Effect.try({ try: (): CanonicalWriterResponse => {
       if (!receipts) throw new Error("Canonical writer has not opened its database");
       receipts.acknowledgeMany(request.operations);
       return { ...correlation, kind: "operations-acknowledged" };
-    } catch (error) {
-      return { ...correlation, kind: "failed", reason: "write-failed", failure: describeFailure(error) };
-    }
+    }, catch: (cause) => operationError(request.kind, request.operationId, cause) });
   }
   if (request.kind === "semantic-transact" || request.kind === "semantic-worker-loss") {
     return handleSemanticWrite(request, correlation);
@@ -202,30 +186,31 @@ async function handle(request: CanonicalWriterRequest): Promise<CanonicalWriterR
   return handleWrite(request, correlation);
 }
 
-async function handleSemanticWrite(
+function handleSemanticWrite(
   request: Extract<CanonicalWriterRequest, { kind: "semantic-transact" | "semantic-worker-loss" }>,
   correlation: Pick<CanonicalWriterRequest, "requestId" | "operationId" | "executionId">,
-): Promise<CanonicalWriterResponse> {
-  try {
-    const writer = semanticWriter;
-    if (!writer || semanticPublication) throw new Error("Semantic writer is not ready");
-    if (request.kind === "semantic-transact"
-      ? request.operation.operationId !== request.operationId
-        || request.operation.execution.executionId !== request.executionId
-      : `${request.input.lease.leaseId}:worker-lost` !== request.operationId
-        || request.input.execution.executionId !== request.executionId) {
-      throw new Error("Semantic writer request identity mismatch");
-    }
-    semanticPublication = correlation;
-    const receipt = request.kind === "semantic-transact"
-      ? await withSQLiteBusyRetry(() => writer.transact(request.operation))
-      : await withSQLiteBusyRetry(() => writer.interruptWorkerLoss(request.input));
-    return { ...correlation, kind: "semantic-transacted", receipt };
-  } catch (error) {
-    return { ...correlation, kind: "failed", reason: "write-failed", failure: describeFailure(error) };
-  } finally {
-    semanticPublication = undefined;
-  }
+): Effect.Effect<CanonicalWriterResponse, PersistenceOperationError> {
+  return Effect.gen(function* () {
+    const writer = yield* Effect.try({ try: () => {
+      const writer = semanticWriter;
+      if (!writer || semanticPublication) throw new Error("Semantic writer is not ready");
+      if (request.kind === "semantic-transact"
+        ? request.operation.operationId !== request.operationId
+          || request.operation.execution.executionId !== request.executionId
+        : `${request.input.lease.leaseId}:worker-lost` !== request.operationId
+          || request.input.execution.executionId !== request.executionId) {
+        throw new Error("Semantic writer request identity mismatch");
+      }
+      semanticPublication = correlation;
+      return writer;
+    }, catch: (cause) => operationError(request.kind, request.operationId, cause) });
+    const receipt = yield* withSQLiteBusyRetry(Effect.tryPromise({
+      try: async () => request.kind === "semantic-transact"
+        ? writer.transact(request.operation) : writer.interruptWorkerLoss(request.input),
+      catch: (cause) => operationError(request.kind, request.operationId, cause),
+    }));
+    return { ...correlation, kind: "semantic-transacted", receipt } satisfies CanonicalWriterResponse;
+  }).pipe(Effect.ensuring(Effect.sync(() => { semanticPublication = undefined; })));
 }
 
 function publishSemantic(
@@ -238,51 +223,35 @@ function publishSemantic(
   }
 }
 
-async function withSQLiteBusyRetry<T>(work: () => Promise<T> | T): Promise<T> {
-  const delaysMs = [10, 30, 90, 270, 500];
-  for (const delayMs of delaysMs) {
-    try {
-      return await work();
-    } catch (error) {
-      if (!isSQLiteBusy(error)) throw error;
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-    }
-  }
-  return work();
-}
-
-function isSQLiteBusy(error: unknown): boolean {
-  return error instanceof Error && "code" in error
-    && typeof error.code === "string" && error.code.startsWith("SQLITE_BUSY");
-}
-
-async function handleWrite(
+function handleWrite(
   request: Extract<CanonicalWriterRequest, { kind: "commit" | "append-accepted" | "record-parent-narrative-recovery" | "classify-parent-narrative-recovery" }>,
   correlation: Pick<CanonicalWriterRequest, "requestId" | "operationId" | "executionId">,
-): Promise<CanonicalWriterResponse> {
-  try {
-    const canonical = boundary;
-    if (!canonical || !receipts) throw new Error("Canonical writer has not opened its database");
+): Effect.Effect<CanonicalWriterResponse, PersistenceOperationError> {
+  return Effect.gen(function* () {
+    const resources = yield* Effect.try({ try: () => {
+      const canonical = boundary;
+      const operationReceipts = receipts;
+      if (!canonical || !operationReceipts) throw new Error("Canonical writer has not opened its database");
+      return { canonical, operationReceipts };
+    }, catch: (cause) => operationError(request.kind, request.operationId, cause) });
+    const { canonical, operationReceipts } = resources;
     if (request.kind === "record-parent-narrative-recovery") {
-      if (request.input.executionId !== request.executionId) {
-        throw new Error("Canonical writer recovery execution mismatch");
-      }
-      return await receipts.executeBatchedRecovery(request, async () => ({
-        ...correlation,
-        kind: "parent-narrative-recovery-recorded",
-        receipt: { recorded: await canonical.recordParentNarrativeRecoveryYielding(request.input) },
-      }));
+      return yield* Effect.tryPromise({ try: () => {
+        if (request.input.executionId !== request.executionId) {
+          throw new Error("Canonical writer recovery execution mismatch");
+        }
+        return operationReceipts.executeBatchedRecovery(request, async () => ({
+          ...correlation,
+          kind: "parent-narrative-recovery-recorded",
+          receipt: { recorded: await canonical.recordParentNarrativeRecoveryYielding(request.input) },
+        }));
+      }, catch: (cause) => operationError(request.kind, request.operationId, cause) });
     }
-    return receipts.execute(request, () => applyWrite(request, correlation, canonical));
-  } catch (error) {
-    return {
-      ...correlation,
-      kind: "failed",
-      reason: error instanceof CanonicalWriterOperationConflict ? "operation-conflict"
-        : error instanceof CanonicalWriterReceiptCapacity ? "receipt-capacity" : "write-failed",
-      failure: describeFailure(error),
-    };
-  }
+    return yield* Effect.try({
+      try: () => operationReceipts.execute(request, () => applyWrite(request, correlation, canonical)),
+      catch: (cause) => operationError(request.kind, request.operationId, cause),
+    });
+  });
 }
 
 function applyWrite(
@@ -349,38 +318,81 @@ function failRequest(request: CanonicalWriterRequest, error: unknown): void {
     failure: describeFailure(error) } satisfies CanonicalWriterResponse);
 }
 
-async function handleAppendGroup(requests: Extract<CanonicalWriterRequest, { kind: "semantic-transact" }>[]): Promise<number> {
-  const first = requests[0];
-  if (!first) return 0;
-  let results: ReturnType<CanonicalExecutionSemanticWriter["transactAppendGroup"]>;
-  try {
-    const writer = semanticWriter;
-    if (!writer || semanticPublication) throw new Error("Semantic writer is not ready");
-    results = await withSQLiteBusyRetry(
-      () => writer.transactAppendGroup(requests.map((request) => request.operation)));
-  } catch {
-    // A rolled-back peer must not inherit another execution's write failure.
-    // Replaying semantic operations is safe because their durable receipts fence duplicates.
-    for (const request of requests) await handleSingleRequest(request);
-    return requests.length;
+function handleAppendGroup(requests: Extract<CanonicalWriterRequest, { kind: "semantic-transact" }>[]): Effect.Effect<number, PersistenceOperationError> {
+  return Effect.gen(function* () {
+    const first = requests[0];
+    if (!first) return 0;
+    const outcome = yield* Effect.result(withSQLiteBusyRetry(Effect.try({ try: () => {
+      const writer = semanticWriter;
+      if (!writer || semanticPublication) throw new Error("Semantic writer is not ready");
+      return writer.transactAppendGroup(requests.map((request) => request.operation));
+    }, catch: (cause) => operationError(first.kind, first.operationId, cause) })));
+    if (Result.isFailure(outcome)) {
+      // A rolled-back peer must not inherit another execution's write failure.
+      // Replaying semantic operations is safe because their durable receipts fence duplicates.
+      for (const request of requests) yield* handleCanonicalRequest(request);
+      return requests.length;
+    }
+    for (const [index, result] of outcome.success.entries()) {
+      const request = requests[index];
+      if (!request) throw new Error("Semantic append group lost its request");
+      const correlation = { requestId: request.requestId, operationId: request.operationId, executionId: request.executionId };
+      for (const events of result.publications) publishSemantic(correlation, events);
+      globalThis.postMessage({ ...correlation, kind: "semantic-transacted", receipt: result.receipt } satisfies CanonicalWriterResponse);
+    }
+    return outcome.success.length;
+  });
+}
+
+function handleCanonicalRequest(request: Exclude<CanonicalWriterRequest, { kind: "open" | "close" }>): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const result = yield* Effect.result(handle(request));
+    const response: CanonicalWriterResponse = Result.isSuccess(result) ? result.success : {
+      requestId: request.requestId, operationId: request.operationId, executionId: request.executionId,
+      kind: "failed", reason: writeFailureReason(request, result.failure.cause),
+      failure: describeFailure(result.failure.cause),
+    };
+    notifyActivity(request.requestId);
+    globalThis.postMessage(response);
+    if (requestQueue.length === 1 && response.kind === "semantic-transacted" && response.receipt.kind === "committed"
+      && request.kind === "semantic-transact" && request.operation.mutation.kind === "finish-live-event") gc(true);
+  });
+}
+
+function writeFailureReason(request: CanonicalWriterRequest, error: unknown): Extract<CanonicalWriterResponse, { kind: "failed" }>["reason"] {
+  switch (request.kind) {
+    case "ack-operations":
+    case "semantic-transact":
+    case "semantic-worker-loss": return "write-failed";
+    default: return error instanceof CanonicalWriterOperationConflict ? "operation-conflict"
+      : error instanceof CanonicalWriterReceiptCapacity ? "receipt-capacity" : "write-failed";
   }
-  for (const [index, result] of results.entries()) {
-    const request = requests[index];
-    if (!request) throw new Error("Semantic append group lost its request");
-    const correlation = { requestId: request.requestId, operationId: request.operationId, executionId: request.executionId };
-    for (const events of result.publications) publishSemantic(correlation, events);
-    globalThis.postMessage({ ...correlation, kind: "semantic-transacted", receipt: result.receipt } satisfies CanonicalWriterResponse);
-  }
-  return results.length;
 }
 
 async function handleSingleRequest(request: CanonicalWriterRequest): Promise<void> {
-  const response = request.kind === "open" || request.kind === "close"
-    ? await handle(request) : await runMessage(() => handle(request));
+  if (request.kind !== "open" && request.kind !== "close") return runMessage(handleCanonicalRequest(request));
+  const correlation = { requestId: request.requestId, operationId: request.operationId, executionId: request.executionId };
+  let response: CanonicalWriterResponse;
+  if (request.kind === "open") {
+    try {
+      await openDatabase(request.dbPath, request.bootstrap);
+      response = { ...correlation, kind: "opened", launchTelemetry };
+    } catch (error) {
+      response = { ...correlation, kind: "failed", reason: "open-failed", failure: describeFailure(error) };
+    }
+  } else {
+    await closeDatabase();
+    response = { ...correlation, kind: "closed" };
+  }
   notifyActivity(request.requestId);
   globalThis.postMessage(response);
-  if (requestQueue.length === 1 && response.kind === "semantic-transacted" && response.receipt.kind === "committed"
-    && request.kind === "semantic-transact" && request.operation.mutation.kind === "finish-live-event") gc(true);
+}
+
+function scheduleDrain(): void {
+  const scheduled = canonicalWriterImmediate.pipe(Effect.tap(() => Effect.sync(() => { void drainRequests(); })));
+  // Opening and closing bracket the runtime; only their scheduling needs the service-free boundary.
+  if (runner) runner.start(scheduled);
+  else startBoundary(scheduled);
 }
 
 async function drainRequests(): Promise<void> {
@@ -390,14 +402,14 @@ async function drainRequests(): Promise<void> {
   let consumed = 1;
   try {
     const group = selectAppendGroup(requestQueue);
-    if (group.length > 1) consumed = await runMessage(() => handleAppendGroup(group));
+    if (group.length > 1) consumed = await runMessage(handleAppendGroup(group));
     else await handleSingleRequest(request);
   } catch (error) {
     console.error("Canonical writer request failed unexpectedly", error);
     failRequest(request, error);
   } finally {
     requestQueue.splice(0, consumed);
-    if (requestQueue.length > 0) setImmediate(() => { void drainRequests(); });
+    if (requestQueue.length > 0) scheduleDrain();
     else draining = false;
   }
 }
@@ -423,7 +435,7 @@ globalThis.onmessage = (message: MessageEvent<ApplicationDatabaseWriterRequest>)
   if (!draining) {
     draining = true;
     // Collect already-ready messages without waiting for a group to fill.
-    setImmediate(() => { void drainRequests(); });
+    scheduleDrain();
   }
 };
 

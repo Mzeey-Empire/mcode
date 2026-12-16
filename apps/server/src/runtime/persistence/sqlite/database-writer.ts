@@ -1,5 +1,7 @@
 import { Context, Data, type Effect } from "effect";
 import type { DatabaseWriteOperation } from "./database-write-operation.js";
+import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import type { CanonicalWriterRequest, CanonicalWriterResponse } from "../../../features/agents/canonical/canonical-agent-writer-protocol.js";
 
 interface PersistenceFailureContext {
   readonly operation: string;
@@ -27,6 +29,8 @@ export type PersistenceFailure = PersistenceOperationError | PersistenceAdmissio
 /** Native write capability backed by the application's existing bounded writer. */
 export class DatabaseWriter extends Context.Service<DatabaseWriter, {
   readonly execute: <Input, Output>(operation: DatabaseWriteOperation<Input, Output>, input: Input) => Effect.Effect<Output, PersistenceFailure>;
+  readonly sendCanonical: (request: CanonicalWriterRequest,
+    onPublication?: (events: readonly CanonicalAgentEventEnvelope[]) => void) => Effect.Effect<CanonicalWriterResponse, PersistenceFailure>;
   readonly whenReady: () => Effect.Effect<void, PersistenceFailure>;
   readonly barrier: () => Effect.Effect<void, PersistenceFailure>;
   readonly close: () => Effect.Effect<void, PersistenceFailure>;
