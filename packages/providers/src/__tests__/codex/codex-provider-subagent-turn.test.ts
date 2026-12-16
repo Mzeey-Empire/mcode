@@ -998,7 +998,7 @@ describe("CodexProvider sub-agent turn lifecycle isolation", () => {
     });
     await vi.waitFor(async () => {
       await provider.flushCanonicalEvents();
-      const childResult = events.findLast((runtimeEvent) => (
+      const childResult = events.find((runtimeEvent) => (
         runtimeEvent.event.type === AgentEventType.ToolResult
         && runtimeEvent.event.toolCallId === "call-delayed-task"
       ));

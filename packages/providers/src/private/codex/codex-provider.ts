@@ -3333,9 +3333,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       const allowed = decision !== "deny";
       // A fast command can complete before the response write is acknowledged.
       if (allowed) {
-        const publication = this.publishCommandApproval(entry, true);
-        if (publication) yield* Effect.tryPromise({
-          try: () => publication,
+        yield* Effect.tryPromise({
+          try: async () => { await this.publishCommandApproval(entry, true); },
           catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }),
         });
       }
@@ -3354,9 +3353,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       }
       if (!this.pendingPermissions.delete(requestId)) return { status: "not_pending" } satisfies ApprovalRespondResult;
       if (!allowed) {
-        const publication = this.publishCommandApproval(entry, false);
-        if (publication) yield* Effect.tryPromise({
-          try: () => publication,
+        yield* Effect.tryPromise({
+          try: async () => { await this.publishCommandApproval(entry, false); },
           catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }),
         });
       }
