@@ -7,7 +7,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { LINTABLE_FILE, ensureLintPluginBuilt, gitChangedFiles, lintJob } from "../check-changed.mjs";
+import { LINTABLE_FILE, ensureLintPluginBuilt, gitChangedFiles, lintJobs } from "../check-changed.mjs";
 import { baselinePath, dirtyFileHashes } from "./record-session-baseline.mjs";
 
 let input;
@@ -41,11 +41,14 @@ try {
   if (files.length === 0) process.exit(0);
 
   ensureLintPluginBuilt(root);
-  const job = lintJob(files);
-  const result = NodeChildProcess.spawnSync(process.execPath, job.args, { cwd: root, encoding: "utf8" });
-  if (result.error || result.status === null || result.status === 0) process.exit(0);
-  console.error(`oxlint fails on files you changed. Fix every error before you finish:\n${`${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd()}`);
-  process.exit(2);
+  let failed = false;
+  for (const job of lintJobs(files)) {
+    const result = NodeChildProcess.spawnSync(process.execPath, job.args, { cwd: root, encoding: "utf8" });
+    if (result.error || result.status === null || result.status === 0) continue;
+    console.error(`oxlint fails on files you changed. Fix every error before you finish:\n${`${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd()}`);
+    failed = true;
+  }
+  if (failed) process.exit(2);
 } catch {
   process.exit(0);
 }

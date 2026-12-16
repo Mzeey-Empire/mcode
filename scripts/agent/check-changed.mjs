@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 /**
- * Runs tests tied to changed files by name or import. When neither matches, tries tests named after a direct importer.
+ * Runs changed tests and a source's owner tests by name. Unowned sources run at most three direct importing tests.
+ * Lists importing tests left to CI in a deferred block.
  * Lints changed files and typechecks affected workspaces, including dependents. CI still owns the full suites.
  *
- * Usage: bun run check:changed [--since <ref>] [--full]
+ * Usage: bun run check:changed [--since <ref>] [--full] [--plan]
  *
  * Without --since it checks staged, unstaged, and untracked files. With --since it adds the branch changes since
  * the merge base with <ref>. With --full it uses Vitest's --changed selection in all affected workspaces.
+ * With --plan it prints jobs, test paths, deferred tests, and notes without running checks or building the lint plugin.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -33,13 +35,16 @@ const AGENT_SCRIPTS_DIR = "scripts/agent/";
 const ELECTRON_HARNESS_SCRIPTS_DIR = "scripts/agent/drive";
 // Leave room for the executable and flags under the Windows command-line limit.
 const MAX_LINT_ARGUMENT_CHARS = 24_000;
+// The median source has 2 importing test files; above this limit, importers mostly use the module as setup.
+const MAX_UNOWNED_IMPORTERS = 3;
 const OXLINT_PLUGIN_DIR = "packages/oxlint-plugin";
 const VITEST_FLAGS = ["--passWithNoTests", "--reporter=dot", "--silent=passed-only"];
 
-/** Reads `--since <ref>` and `--full` in either order. */
+/** Reads `--since <ref>`, `--full`, and `--plan` in any order. */
 export function parseCheckArgs(argv) {
   let since = null;
   let full = false;
+  let plan = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const next = argv[index + 1];
@@ -48,11 +53,13 @@ export function parseCheckArgs(argv) {
       index += 1;
     } else if (arg === "--full" && !full) {
       full = true;
+    } else if (arg === "--plan" && !plan) {
+      plan = true;
     } else {
-      throw new Error(`Usage: bun run check:changed [--since <ref>] [--full] (got: ${argv.join(" ")})`);
+      throw new Error(`Usage: bun run check:changed [--since <ref>] [--full] [--plan] (got: ${argv.join(" ")})`);
     }
   }
-  return { since, full };
+  return { since, full, plan };
 }
 
 function gitLines(root, args) {
@@ -204,7 +211,7 @@ function filesByImport(files, sources, dir, readFile) {
   return matches;
 }
 
-function selectDirectTests({ files, dir, exists, listFiles, readFile, notes }) {
+function selectDirectTests({ files, dir, exists, listFiles, readFile, notes, deferred }) {
   const selected = files.filter((file) => TEST_FILE.test(file) && exists(file));
   const sources = files.filter((file) => LINTABLE_FILE.test(file) && !TEST_FILE.test(file));
   if (sources.length === 0) return selected.sort();
@@ -212,23 +219,22 @@ function selectDirectTests({ files, dir, exists, listFiles, readFile, notes }) {
   const index = listFiles(dir).filter((file) => LINTABLE_FILE.test(file) && exists(file));
   const tests = index.filter((file) => TEST_FILE.test(file));
   const testImports = filesByImport(tests, sources, dir, readFile);
-  const unmatched = [];
   for (const source of sources) {
-    const directTests = [...namedTests(tests, stem(source)), ...(testImports.get(source) ?? [])];
-    if (directTests.length === 0) unmatched.push(source);
-    selected.push(...directTests);
-  }
-
-  if (unmatched.length > 0) {
-    const importers = filesByImport(index.filter((file) => !TEST_FILE.test(file)), unmatched, dir, readFile);
-    for (const source of unmatched) {
-      const indirectTests = [...(importers.get(source) ?? [])]
-        .flatMap((importer) => namedTests(tests, stem(importer)));
-      if (indirectTests.length === 0) notes.push(`no direct tests for ${source}`);
-      selected.push(...indirectTests);
+    const owners = namedTests(tests, stem(source));
+    const importers = [...(testImports.get(source) ?? [])];
+    if (owners.length > 0) {
+      selected.push(...owners);
+    } else if (importers.length <= MAX_UNOWNED_IMPORTERS) {
+      selected.push(...importers);
+      if (importers.length === 0) notes.push(`no direct tests for ${source}`);
     }
   }
-  return [...new Set(selected)].sort();
+  const selectedSet = new Set(selected);
+  for (const source of sources) {
+    const count = [...(testImports.get(source) ?? [])].filter((test) => !selectedSet.has(test)).length;
+    if (count > 0) deferred.push({ source, tests: count });
+  }
+  return [...selectedSet].sort();
 }
 
 function directTestJobs(dir, tests) {
@@ -256,14 +262,26 @@ function directTestJobs(dir, tests) {
   return jobs;
 }
 
-/** Lints the given files, or the whole repository when their paths would overflow the Windows command line. */
-export function lintJob(lintFiles) {
-  const scoped = lintFiles.join(" ").length <= MAX_LINT_ARGUMENT_CHARS;
-  return {
-    label: scoped ? `lint ${lintFiles.length} file${lintFiles.length === 1 ? "" : "s"}` : "lint (whole repository)",
+/** Lints the given files in batches that fit the Windows command line. */
+export function lintJobs(lintFiles) {
+  const batches = [];
+  let paths = [];
+  let chars = 0;
+  for (const file of lintFiles) {
+    if (paths.length > 0 && chars + 1 + file.length > MAX_LINT_ARGUMENT_CHARS) {
+      batches.push(paths);
+      paths = [];
+      chars = 0;
+    }
+    chars += paths.length > 0 ? 1 + file.length : file.length;
+    paths.push(file);
+  }
+  if (paths.length > 0) batches.push(paths);
+  return batches.map((batch, index) => ({
+    label: `lint ${batch.length} file${batch.length === 1 ? "" : "s"}${batches.length > 1 ? ` (batch ${index + 1}/${batches.length})` : ""}`,
     cwd: ".",
-    args: ["x", "oxlint", ...(scoped ? lintFiles : [])],
-  };
+    args: ["x", "oxlint", ...batch],
+  }));
 }
 
 /** Selects matching agent script tests and the full suite for any Electron harness change. */
@@ -416,13 +434,14 @@ export function planChecks({
   }
   const affected = affectedWorkspaces(touched.keys(), workspaces);
   const notes = [];
+  const deferred = [];
   const jobs = [
     ...affected
       .filter((workspace) => workspace.scripts.test)
       .flatMap(({ dir, name, scripts }) => {
         if (full) return [fullTestJob(dir, since)];
         if (!touched.has(name) || !TAKES_FILE_ARGUMENTS.test(scripts.test)) return [];
-        const tests = selectDirectTests({ files: touched.get(name), dir, exists, listFiles, readFile, notes });
+        const tests = selectDirectTests({ files: touched.get(name), dir, exists, listFiles, readFile, notes, deferred });
         return directTestJobs(dir, tests);
       }),
     ...affected
@@ -430,7 +449,7 @@ export function planChecks({
       .map((workspace) => ({ label: `typecheck ${workspace.dir}`, cwd: workspace.dir, args: ["run", "typecheck"] })),
   ];
   const lintFiles = files.filter((file) => LINTABLE_FILE.test(file) && exists(file));
-  if (lintFiles.length > 0) jobs.push(lintJob(lintFiles));
+  jobs.push(...lintJobs(lintFiles));
   const agentTests = agentTestFiles(files, exists, listFiles);
   if (agentTests.length > 0) {
     jobs.push({ label: `agent script tests (${agentTests.length})`, cwd: ".", args: ["scripts/agent/test-scripts.mjs", ...agentTests] });
@@ -438,9 +457,9 @@ export function planChecks({
   jobs.push(...serverBlockingJobs(files));
   const sharedConfig = files.filter((file) => SHARED_CONFIG_FILES.has(file) || file.startsWith(`${OXLINT_PLUGIN_DIR}/`));
   if (sharedConfig.length > 0) {
-    notes.push(`Shared config changed (${sharedConfig.join(", ")}): scoped checks cannot vouch for it. Run bun run lint, bun run typecheck, and bun run check:changed --full too.`);
+    notes.push(`Shared config changed (${sharedConfig.join(", ")}): scoped checks cannot vouch for it. CI runs the full lint, typecheck, and test suites for it.`);
   }
-  return { jobs, notes };
+  return { jobs, notes, deferred: deferred.sort((a, b) => a.source.localeCompare(b.source)) };
 }
 
 function newestModifiedTime(dir) {
@@ -480,24 +499,28 @@ export function summarize({ job, code, output, seconds }) {
   return `${status}  ${job.label}  (${seconds.toFixed(1)}s)${detail ? `  ${detail}` : ""}`;
 }
 
-async function main() {
-  const root = NodePath.resolve(gitLines(process.cwd(), ["rev-parse", "--show-toplevel"])[0]);
-  const { since, full } = parseCheckArgs(process.argv.slice(2));
-  const files = gitChangedFiles(root, since);
-  if (files.length === 0) {
-    console.log("No changed files.");
-    return;
+/** Prints the deferred-to-CI block and the notes that close every report. */
+function printDeferredAndNotes(deferred, notes) {
+  if (deferred.length > 0) {
+    console.log("Deferred to CI (it runs the full suite):");
+    for (const { source, tests } of deferred) console.log(`  ${source}: ${tests} importing test file${tests === 1 ? "" : "s"}`);
   }
-  const exists = (file) => NodeFS.existsSync(NodePath.join(root, file));
-  const { jobs, notes } = planChecks({ root, files, workspaces: readWorkspaces(root), since, full, exists });
-  const verificationSkills = selectVerificationSkills(files, (file) => (
-    exists(file) ? NodeFS.readFileSync(NodePath.join(root, file), "utf8") : null
-  ), (file) => gitRemovedLines(root, file, since), root);
-  if (verificationSkills.length > 0) {
-    notes.push(`Verify with: ${verificationSkills.join(", ")}. Then run the handoff-mcode skill so the user can drive the change.`);
+  for (const note of notes) console.log(`\nNOTE  ${note}`);
+}
+
+/** Prints each planned job label with the test paths it would run, for --plan. */
+function printPlannedJobs(jobs) {
+  for (const job of jobs) {
+    console.log(job.label);
+    let paths = [];
+    if (job.label.startsWith("test ")) paths = job.args.slice(3);
+    else if (job.args[0] === "scripts/agent/test-scripts.mjs") paths = job.args.slice(1);
+    for (const path of paths.filter((arg) => !arg.startsWith("-"))) console.log(`  ${path}`);
   }
-  console.log(`${files.length} changed file${files.length === 1 ? "" : "s"}; running: ${jobs.map((job) => job.label).join(", ")}`);
-  if (jobs.some((job) => job.label.startsWith("lint"))) ensureLintPluginBuilt(root);
+}
+
+/** Runs non-test jobs together, then test jobs one at a time, printing each result line. */
+async function runPlannedJobs(root, jobs) {
   async function runAndSummarize(job) {
     const result = await runJob(root, job);
     console.log(summarize(result));
@@ -508,10 +531,37 @@ async function main() {
   for (const job of jobs.filter(isTest)) {
     results.push(await runAndSummarize(job));
   }
+  return results;
+}
+
+async function main() {
+  const root = NodePath.resolve(gitLines(process.cwd(), ["rev-parse", "--show-toplevel"])[0]);
+  const { since, full, plan } = parseCheckArgs(process.argv.slice(2));
+  const files = gitChangedFiles(root, since);
+  if (files.length === 0) {
+    console.log("No changed files.");
+    return;
+  }
+  const exists = (file) => NodeFS.existsSync(NodePath.join(root, file));
+  const { jobs, notes, deferred } = planChecks({ root, files, workspaces: readWorkspaces(root), since, full, exists });
+  const verificationSkills = selectVerificationSkills(files, (file) => (
+    exists(file) ? NodeFS.readFileSync(NodePath.join(root, file), "utf8") : null
+  ), (file) => gitRemovedLines(root, file, since), root);
+  if (verificationSkills.length > 0) {
+    notes.push(`Verify with: ${verificationSkills.join(", ")}. Then run the handoff-mcode skill so the user can drive the change.`);
+  }
+  console.log(`${files.length} changed file${files.length === 1 ? "" : "s"}; ${plan ? "planned" : "running"}: ${jobs.map((job) => job.label).join(", ")}`);
+  if (plan) {
+    printPlannedJobs(jobs);
+    printDeferredAndNotes(deferred, notes);
+    return;
+  }
+  if (jobs.some((job) => job.label.startsWith("lint"))) ensureLintPluginBuilt(root);
+  const results = await runPlannedJobs(root, jobs);
   for (const failed of results.filter((result) => result.code !== 0)) {
     console.log(`\n---- ${failed.job.label} ----\n${failed.output.trimEnd()}`);
   }
-  for (const note of notes) console.log(`\nNOTE  ${note}`);
+  printDeferredAndNotes(deferred, notes);
   process.exitCode = results.some((result) => result.code !== 0) ? 1 : 0;
 }
 

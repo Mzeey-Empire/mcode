@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { agentTestFiles, gitChangedFiles, gitRemovedLines, parseCheckArgs, planChecks, selectVerificationSkills, summarize } from "../check-changed.mjs";
+import { agentTestFiles, gitChangedFiles, gitRemovedLines, lintJobs, parseCheckArgs, planChecks, selectVerificationSkills, summarize } from "../check-changed.mjs";
 
 const WORKSPACES = [
   { dir: "packages/shared", name: "@mcode/shared", scripts: { test: "vitest run", typecheck: "tsc" }, dependsOn: [] },
@@ -207,23 +207,53 @@ NodeTest.test("a changed source runs its named tests in other folders", () => {
   ]);
 });
 
-NodeTest.test("a changed source runs tests that import, re-export, or mock it as well as named tests", () => {
+NodeTest.test("a changed source runs its owner test and defers five other importing tests", () => {
   const plan = planWithFiles(["apps/web/src/stores/threadStore.ts"], {
     "apps/web/src/__tests__/comment.test.ts": "// import '../stores/threadStore';",
     "apps/web/src/__tests__/dynamic.test.ts": "await import('../stores/threadStore');",
     "apps/web/src/__tests__/mock.test.ts": "vi.mock(\"@/stores/threadStore.ts\", () => ({}));",
     "apps/web/src/__tests__/reexport.test.ts": "export { threadStore } from '../stores/threadStore.js';",
     "apps/web/src/__tests__/static.test.ts": "import {\n  threadStore,\n} from '../stores/threadStore';",
+    "apps/web/src/__tests__/side-effect.test.ts": "import '../stores/threadStore';",
     "apps/web/src/__tests__/threadStore.test.ts": "",
   });
 
-  NodeAssertStrict.deepEqual(selectedTests(plan), [
-    "src/__tests__/dynamic.test.ts",
-    "src/__tests__/mock.test.ts",
-    "src/__tests__/reexport.test.ts",
-    "src/__tests__/static.test.ts",
-    "src/__tests__/threadStore.test.ts",
-  ]);
+  NodeAssertStrict.deepEqual(selectedTests(plan), ["src/__tests__/threadStore.test.ts"]);
+  NodeAssertStrict.deepEqual(plan.deferred, [{ source: "apps/web/src/stores/threadStore.ts", tests: 5 }]);
+});
+
+NodeTest.test("an unowned source runs two importing tests without deferring any", () => {
+  const plan = planWithFiles(["apps/web/src/helper.ts"], {
+    "apps/web/src/first.test.ts": "import './helper';",
+    "apps/web/src/second.test.ts": "vi.mock('@/helper');",
+  });
+
+  NodeAssertStrict.deepEqual(selectedTests(plan), ["src/first.test.ts", "src/second.test.ts"]);
+  NodeAssertStrict.deepEqual(plan.deferred, []);
+});
+
+NodeTest.test("an unowned source defers four importing tests and selects none", () => {
+  const plan = planWithFiles(["apps/web/src/helper.ts"], {
+    "apps/web/src/first.test.ts": "import './helper';",
+    "apps/web/src/second.test.ts": "vi.mock('@/helper');",
+    "apps/web/src/third.test.ts": "export { helper } from './helper';",
+    "apps/web/src/fourth.test.ts": "await import('./helper');",
+  });
+
+  NodeAssertStrict.deepEqual(selectedTests(plan), []);
+  NodeAssertStrict.deepEqual(plan.deferred, [{ source: "apps/web/src/helper.ts", tests: 4 }]);
+  NodeAssertStrict.deepEqual(plan.notes, []);
+});
+
+NodeTest.test("an unowned source runs exactly three importing tests at the limit", () => {
+  const plan = planWithFiles(["apps/web/src/helper.ts"], {
+    "apps/web/src/first.test.ts": "import './helper';",
+    "apps/web/src/second.test.ts": "vi.mock('@/helper');",
+    "apps/web/src/third.test.ts": "export { helper } from './helper';",
+  });
+
+  NodeAssertStrict.deepEqual(selectedTests(plan), ["src/first.test.ts", "src/second.test.ts", "src/third.test.ts"]);
+  NodeAssertStrict.deepEqual(plan.deferred, []);
 });
 
 NodeTest.test("an import of a different module with the same file name does not select the test", () => {
@@ -249,7 +279,7 @@ NodeTest.test("a changed index module is reached through its folder", () => {
   NodeAssertStrict.deepEqual(selectedTests(plan), ["src/__tests__/folder.test.ts"]);
 });
 
-NodeTest.test("a source without direct tests runs only the named tests of its immediate importers", () => {
+NodeTest.test("a source imported only by a non-test file does not select that importer's named tests", () => {
   const plan = planWithFiles(["apps/web/src/internal/projection.ts"], {
     "apps/web/src/stores/threadStore.ts": "import { project } from '../internal/projection';",
     "apps/web/src/features/consumer.ts": "import { threadStore } from '../stores/threadStore';",
@@ -258,8 +288,9 @@ NodeTest.test("a source without direct tests runs only the named tests of its im
     "apps/web/src/__tests__/view.test.ts": "import { threadStore } from '../stores/threadStore';",
   });
 
-  NodeAssertStrict.deepEqual(selectedTests(plan), ["src/__tests__/threadStore-reasoning.test.ts"]);
-  NodeAssertStrict.deepEqual(plan.notes, []);
+  NodeAssertStrict.deepEqual(selectedTests(plan), []);
+  NodeAssertStrict.deepEqual(plan.notes, ["no direct tests for apps/web/src/internal/projection.ts"]);
+  NodeAssertStrict.deepEqual(plan.deferred, []);
 });
 
 NodeTest.test("a source without related tests reports the gap and starts no test job", () => {
@@ -289,7 +320,7 @@ NodeTest.test("a shared config change says the scoped run cannot vouch for it", 
 
   NodeAssertStrict.deepEqual(plan.jobs, [{ label: "server blocking-call budget", cwd: ".", args: ["run", "check:server-blocking"] }]);
   NodeAssertStrict.match(plan.notes[0], /tsconfig\.base\.json/);
-  NodeAssertStrict.match(plan.notes[0], /bun run check:changed --full/);
+  NodeAssertStrict.equal(plan.notes[0], "Shared config changed (tsconfig.base.json): scoped checks cannot vouch for it. CI runs the full lint, typecheck, and test suites for it.");
 });
 
 NodeTest.test("server source, checker policy, and tsconfig changes select one root blocking-call check", () => {
@@ -331,6 +362,7 @@ NodeTest.test("--full restores Vitest changed jobs for touched and dependent wor
     });
 
     const jobs = plan.jobs.filter((job) => job.label.startsWith("test "));
+    NodeAssertStrict.deepEqual(plan.deferred, []);
     NodeAssertStrict.deepEqual(jobs.map((job) => job.cwd), ["packages/shared", "packages/contracts", "apps/web"]);
     for (const job of jobs) {
       NodeAssertStrict.deepEqual(job.args, [
@@ -342,7 +374,7 @@ NodeTest.test("--full restores Vitest changed jobs for touched and dependent wor
 
 NodeTest.test("--since alone keeps direct selection and invalid arguments are refused", () => {
   const options = parseCheckArgs(["--since", "origin/main"]);
-  NodeAssertStrict.deepEqual(options, { since: "origin/main", full: false });
+  NodeAssertStrict.deepEqual(options, { since: "origin/main", full: false, plan: false });
   NodeAssertStrict.throws(() => parseCheckArgs(["--since"]));
   NodeAssertStrict.throws(() => parseCheckArgs(["--full", "apps/web"]));
 
@@ -353,6 +385,46 @@ NodeTest.test("--since alone keeps direct selection and invalid arguments are re
     ...options,
   });
   NodeAssertStrict.deepEqual(selectedTests(plan), ["src/a.test.ts"]);
+});
+
+NodeTest.test("--plan combines with --since and --full in any order and refuses duplicates", () => {
+  for (const argv of [
+    ["--plan", "--since", "origin/main"],
+    ["--since", "origin/main", "--plan"],
+  ]) {
+    NodeAssertStrict.deepEqual(parseCheckArgs(argv), { since: "origin/main", full: false, plan: true });
+  }
+  for (const argv of [
+    ["--plan", "--full", "--since", "origin/main"],
+    ["--since", "origin/main", "--plan", "--full"],
+    ["--full", "--since", "origin/main", "--plan"],
+  ]) {
+    NodeAssertStrict.deepEqual(parseCheckArgs(argv), { since: "origin/main", full: true, plan: true });
+  }
+  NodeAssertStrict.throws(() => parseCheckArgs(["--plan", "--plan"]), /Usage:.*--plan/);
+});
+
+NodeTest.test("lint jobs batch long lists within the path limit without losing or duplicating files", () => {
+  const files = Array.from({ length: 50 }, (_, index) => `apps/web/src/${index}-${"x".repeat(990)}.ts`);
+  const jobs = lintJobs(files);
+
+  NodeAssertStrict.equal(jobs.length, 3);
+  NodeAssertStrict.deepEqual(jobs.flatMap((job) => job.args.slice(2)), files);
+  for (const [index, job] of jobs.entries()) {
+    NodeAssertStrict.deepEqual(job.args.slice(0, 2), ["x", "oxlint"]);
+    NodeAssertStrict.ok(job.args.length > 2);
+    NodeAssertStrict.ok(job.args.slice(2).join(" ").length <= 24_000);
+    NodeAssertStrict.equal(job.label, `lint ${index < 2 ? 23 : 4} files (batch ${index + 1}/3)`);
+  }
+});
+
+NodeTest.test("lint jobs isolate an oversized path and produce no job for an empty list", () => {
+  const longPath = `${"x".repeat(24_001)}.ts`;
+  const jobs = lintJobs(["before.ts", longPath, "after.ts"]);
+
+  NodeAssertStrict.deepEqual(jobs.map((job) => job.args.slice(2)), [["before.ts"], [longPath], ["after.ts"]]);
+  NodeAssertStrict.deepEqual(lintJobs([]), []);
+  NodeAssertStrict.deepEqual(lintJobs(["single.ts"]), [{ label: "lint 1 file", cwd: ".", args: ["x", "oxlint", "single.ts"] }]);
 });
 
 NodeTest.test("an agent script change runs its own test file, and a changed test runs itself", () => {
