@@ -10,18 +10,18 @@ type ImageRouteDeps = {
 };
 
 /** Serves authenticated, size-bounded workspace images for Files and project icons. */
-export function handleWorkspaceImageRequest(
+export async function handleWorkspaceImageRequest(
   req: NodeHTTP.IncomingMessage,
   res: NodeHTTP.ServerResponse,
   deps: ImageRouteDeps,
-): boolean {
+): Promise<boolean> {
   if (req.method !== "GET" || !req.url?.startsWith("/workspace-images/")) return false;
   if (!matchesAuthToken(extractToken(req), deps.authToken)) {
     res.writeHead(401);
     res.end("Unauthorized");
     return true;
   }
-  void serveImage(new URL(req.url, "http://localhost"), res, deps);
+  await serveImage(new URL(req.url, "http://localhost"), res, deps);
   return true;
 }
 
@@ -47,7 +47,7 @@ async function resolveImage(url: URL, deps: ImageRouteDeps) {
   const use = url.searchParams.get("use");
   if (!/^[^/]+$/.test(workspaceId) || (use !== "file" && use !== "icon")) throw new Error("Invalid image request");
   if (use === "icon" && url.searchParams.has("threadId")) throw new Error("Icons require workspace scope");
-  const { path, fullPath } = deps.fileService.resolveWorkspaceFile(
+  const { path, fullPath } = await deps.fileService.resolveWorkspaceFile(
     workspaceId, url.searchParams.get("path") ?? "", url.searchParams.get("threadId") ?? undefined,
   );
   const mime = workspaceImageMime(path);
