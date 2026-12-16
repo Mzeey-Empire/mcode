@@ -5,6 +5,7 @@ import {
   THREAD_COUNT,
   attributeControlLaunchToTurnCompletion,
   auditAgentEvents,
+  capturePush,
   createControlLaunch,
   expectedThreadTitle,
   launchActiveControlRequests,
@@ -16,6 +17,78 @@ import {
   summarizeEventThroughput,
   summarizeLatency,
 } from "./seven-thread-live-harness.mjs";
+
+function publication(sequence, type, overrides = {}) {
+  return {
+    eventId: `event-${sequence}`,
+    routing: { threadId: "thread-1", turnId: "turn-1", executionId: "00000000-0000-4000-8000-000000000001" },
+    sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: sequence,
+    progressPosition: { epoch: "epoch-1", sequence },
+    serverTimestamps: { acceptedAt: "2026-12-14T00:00:00.000Z" },
+    payload: { type: "publication.recorded", publicationId: String(sequence), event: {
+      type, threadId: "thread-1",
+      ...(type === "turnComplete" ? { reason: "completed", costUsd: 0, tokensIn: 0, tokensOut: 0 } : {}),
+    } },
+    ...overrides,
+  };
+}
+
+function pushRecorder() {
+  const thread = { id: "thread-1", events: [], startedAtMs: null, completedAtMs: null };
+  const state = new Map([[thread.id, thread]]);
+  let starts = 0;
+  return {
+    thread,
+    starts: () => starts,
+    push: (data) => capturePush({ type: "push", channel: "agent.canonical", data }, state,
+      { notify() {} }, { notify() { starts += 1; } }),
+  };
+}
+
+NodeTest.test("canonical publications record lifecycle once across accepted, saved and recovery frames", () => {
+  const recorder = pushRecorder();
+  const events = [publication(1, "turnStarted"), publication(2, "turnComplete")];
+  const identity = { threadId: "thread-1", epoch: "epoch-1" };
+  recorder.push({ ...identity, phase: "accepted", from: 0, through: 2, events });
+  const saved = events.map((event) => ({ ...event, durableRevision: 1 }));
+  const revision = { conversationRevision: 1, rosterRevision: 0 };
+  recorder.push({ ...identity, phase: "saved", through: 2, revision, events: saved });
+  recorder.push({ ...identity, phase: "recovery", acceptedThrough: 2, savedThrough: 1,
+    durable: { mode: "delta", threadId: "thread-1", from: { conversationRevision: 0, rosterRevision: 0 }, through: revision, events: [saved[0]] },
+    retained: [events[1]], loss: "none" });
+  NodeAssertStrict.deepEqual(recorder.thread.events.map(({ sequence, type }) => ({ sequence, type })), [
+    { sequence: 1, type: "turnStarted" }, { sequence: 2, type: "turnComplete" },
+  ]);
+  NodeAssertStrict.equal(recorder.starts(), 1);
+  NodeAssertStrict.equal(Number.isFinite(recorder.thread.startedAtMs), true);
+  NodeAssertStrict.equal(Number.isFinite(recorder.thread.completedAtMs), true);
+  NodeAssertStrict.equal(auditAgentEvents(recorder.thread.events).sequenceValid, true);
+});
+
+NodeTest.test("canonical routing skips live fragments, mirrored children and another execution", () => {
+  const recorder = pushRecorder();
+  const identity = { threadId: "thread-1", epoch: "epoch-1" };
+  recorder.push({ ...identity, phase: "live", after: 0, liveSequence: 1,
+    events: [{ type: "textDelta", threadId: "thread-1", delta: "fragment" }] });
+  recorder.push({ ...identity, ownerThreadId: "thread-1", phase: "accepted", from: 0, through: 1, events: [publication(1, "turnStarted")] });
+  const other = publication(1, "turnStarted");
+  other.payload.event.turnExecutionId = "00000000-0000-4000-8000-000000000002";
+  recorder.push({ ...identity, phase: "accepted", from: 0, through: 1, events: [other] });
+  NodeAssertStrict.deepEqual(recorder.thread.events, []);
+  NodeAssertStrict.equal(recorder.starts(), 0);
+});
+
+NodeTest.test("canonical validation rejects malformed frames and retains publication sequence gaps", () => {
+  const recorder = pushRecorder();
+  const identity = { threadId: "thread-1", epoch: "epoch-1" };
+  NodeAssertStrict.throws(() => recorder.push({ ...identity, phase: "accepted", from: 0, through: 1, events: [] }),
+    (error) => error.name === "ZodError");
+  const events = [publication(1, "turnStarted"), publication(2, "turnComplete")];
+  events[1].payload.publicationId = "3";
+  recorder.push({ ...identity, phase: "accepted", from: 0, through: 2, events });
+  NodeAssertStrict.deepEqual(auditAgentEvents(recorder.thread.events).missingSequences, [2]);
+  NodeAssertStrict.equal(auditAgentEvents(recorder.thread.events).sequenceValid, false);
+});
 
 NodeTest.test("requires an explicit before or after run confirmation", () => {
   NodeAssertStrict.deepEqual(

@@ -3,10 +3,12 @@ import { Database } from "bun:sqlite";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { probeCdpVersion } from "../../../../scripts/agent/drive/start-electron.mjs";
+import { getRuntimePaths, readPortsFile } from "../../../../scripts/agent/runtime-contract.mjs";
+import { MANAGED_DESKTOP_SESSION_FILE } from "../../../../scripts/agent/managed-desktop.mjs";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../../../");
-const DATABASE_PATH = NodePath.join(REPO_ROOT, ".dev", "electron-live-testing", "runtime", "db", "app.sqlite");
-const ELECTRON_SESSION_PATH = NodePath.join(REPO_ROOT, ".dev", "electron-live-testing.json");
+const DATABASE_PATH = getRuntimePaths(REPO_ROOT).dbPath;
+const ELECTRON_SESSION_PATH = NodePath.join(REPO_ROOT, ".dev", MANAGED_DESKTOP_SESSION_FILE);
 const FIXTURE_WORKSPACE_PATH = NodePath.join(REPO_ROOT, ".dev", "fixture-repo");
 const STATE_PATH = NodePath.join(REPO_ROOT, ".dev", "verification", "selected-text-comments-fixture.json");
 const FIXTURE_THREAD_ID = "mcode-verification-selected-text-thread";
@@ -42,7 +44,7 @@ const SAFE_IDENTIFIER = /^[A-Za-z0-9_-]+$/;
 
 /** Enforces the Electron session state required before a fixture operation. */
 export function assertElectronSessionState(command, healthy) {
-  if (healthy) throw new Error(`${command} requires a stopped Electron session`);
+  if (healthy) throw new Error(`${command} requires a stopped managed runtime`);
 }
 
 /** Rejects a fixture state path outside this worktree's verification directory. */
@@ -144,10 +146,19 @@ function parseLoopbackEndpoint(value) {
   }
 }
 
-async function isElectronSessionHealthy() {
-  if (!NodeFS.existsSync(ELECTRON_SESSION_PATH)) return false;
-  const session = readElectronSession();
-  return probeCdpVersion(session.endpoint);
+async function isManagedRuntimeHealthy() {
+  if (NodeFS.existsSync(ELECTRON_SESSION_PATH)) {
+    const session = readElectronSession();
+    if (await probeCdpVersion(session.endpoint)) return true;
+  }
+  if (!NodeFS.existsSync(getRuntimePaths(REPO_ROOT).portsFile)) return false;
+  const { healthUrl } = readPortsFile(REPO_ROOT);
+  try {
+    return (await fetch(healthUrl, { signal: AbortSignal.timeout(3000) })).ok;
+  } catch {
+    // A stopped runtime leaves its ports record behind.
+    return false;
+  }
 }
 
 function openDatabase() {
@@ -255,9 +266,9 @@ function rollBackCreatedThread(database, state) {
 
 async function setupFixture() {
   if (NodeFS.existsSync(STATE_PATH)) throw new Error("Fixture state already exists. Run cleanup before setup.");
-  assertElectronSessionState("setup", await isElectronSessionHealthy());
+  assertElectronSessionState("setup", await isManagedRuntimeHealthy());
   if (!NodeFS.existsSync(DATABASE_PATH)) {
-    throw new Error("Electron's isolated database is missing. Start and stop Electron once to initialize it.");
+    throw new Error("The managed database is missing. Run agent:up --desktop, agent:ready, then agent:down before setup.");
   }
 
   const database = openDatabase();
@@ -304,7 +315,7 @@ function removeFixtureRows(database, state) {
 }
 
 async function cleanupFixture() {
-  assertElectronSessionState("cleanup", await isElectronSessionHealthy());
+  assertElectronSessionState("cleanup", await isManagedRuntimeHealthy());
   const state = readFixtureState();
   assertOwnedSkillPath(REPO_ROOT, FIXTURE_SKILL_PATH);
   assertOwnedSkillContent(NodeFS.readFileSync(FIXTURE_SKILL_PATH, "utf8"));
