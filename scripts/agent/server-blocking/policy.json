@@ -231,28 +231,6 @@
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
         }
       },
-      "apps/server/src/features/providers/adapters/copilot/copilot-cli-resolver.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/providers/composition/copilot-launch.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/providers/configuration/config-service.ts": {
-        "existsSync": {
-          "count": 5,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/terminal/backends/legacy/terminal-service.ts": {
         "existsSync": {
           "count": 1,
