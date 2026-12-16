@@ -454,6 +454,28 @@ describe("diagnostics recorder", () => {
       expect(syncCalls()).toEqual([]);
     });
 
+    it("reports a failed off-marker drain when recording is turned back on", async () => {
+      vi.spyOn(logger, "warn").mockReturnValue(logger);
+      recorder.configure({ dir, enabled: true });
+      recorder.flushSync();
+      blockProcessFolder();
+      const syncCalls = watchSyncSinkCalls();
+
+      recorder.configure({ enabled: false });
+      await recorder.drainPendingSinks();
+
+      expect(syncCalls()).toEqual([]);
+      unblockProcessFolder();
+      recorder.configure({ enabled: true });
+      recorder.flushSync();
+
+      expect(runStates(processRecords())).toEqual(["on", "dropped"]);
+      // Only the off marker was pending when its drain failed.
+      expect(droppedMarkers()).toMatchObject([{ dropped: 1 }]);
+      recorder.configure({ enabled: false });
+      await recorder.drainPendingSinks();
+    });
+
     it("counts the carried loss again when the first write after recovery fails too", async () => {
       const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
       recorder.configure({ dir, enabled: true });

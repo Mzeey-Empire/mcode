@@ -225,6 +225,15 @@ export class DiagRecorder {
           this.fail(error, lostRecords);
           return;
         }
+        if (dir === this.dir) {
+          this.lostRecords += lostRecords;
+          logger.warn("Diagnostics recording failed while draining a stopped sink", {
+            dir,
+            error: describeError(error),
+            lostRecords,
+          });
+          return;
+        }
         logger.warn("Diagnostics recording failed in a folder it had already left", {
           dir,
           error: describeError(error),
