@@ -221,8 +221,6 @@ export class PrDraftService {
         this.templateCache.set(repoPath, content);
         return content;
       } catch (error) {
-        // A missing path or a directory at a candidate path is an absent template, so the scan moves on quietly.
-        // Any other failure still skips the candidate, as before, but is logged so it stays visible.
         const code = (error as NodeJS.ErrnoException).code;
         if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EISDIR") {
           logger.warn("PR template file unreadable, skipped", { fullPath, code });
