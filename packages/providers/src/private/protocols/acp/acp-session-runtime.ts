@@ -21,6 +21,11 @@ import type {
 } from "./acp-session-types.js";
 import { createAcpClientHandlers } from "./acp-client-handlers.js";
 
+const acquireAcpAbortController = Effect.acquireRelease(
+  Effect.sync(() => new AbortController()),
+  (controller) => Effect.sync(() => controller.abort()),
+);
+
 /** Result of opening package-private ACP transport before protocol negotiation. */
 export type AcpTransport = {
   child: NodeChildProcess.ChildProcess;
@@ -107,10 +112,10 @@ export class AcpSessionRuntime {
   private closed = false;
   private disposed = false;
   private outputRelease: AbortController;
+  private outputScope: Scope.Closeable;
   private openAttemptId = 0;
   private replayGate: ReplayGate | null = null;
   private openingSession: Promise<{ sessionId: string; reloaded: boolean }> | null = null;
-  private readonly requests = new AbortController();
   private closing: Promise<void> | undefined;
   private releaseTransport: () => Promise<void> = async () => {};
 
@@ -120,9 +125,11 @@ export class AcpSessionRuntime {
     private readonly runner: BoundaryRunner<never>,
     private readonly scope: Scope.Closeable,
     private readonly sessionScope: Scope.Closeable,
-    outputRelease = new AbortController(),
+    private readonly requests: AbortController,
+    outputRelease: AbortController,
   ) {
     this.outputRelease = outputRelease;
+    this.outputScope = Scope.forkUnsafe(sessionScope);
     this.state = createAcpSessionState(transport);
     this.selectAuthMethod = options.selectAuthMethod ?? ((methods) => methods[0]?.id);
     this.clientCapabilities = options.clientCapabilities ?? defaultAcpClientCapabilities();
@@ -167,51 +174,58 @@ export class AcpSessionRuntime {
     let child: NodeChildProcess.ChildProcess | undefined;
     let releaseStreams: () => Promise<void> = async () => {};
     try {
-      const client: Client = (options.clientFactory ?? createAcpClientHandlers)(callbacks);
-      if (options.transportFactory) {
-        const transport = await options.transportFactory(options.spawnSpec, client);
-        child = transport.child;
-        runtimeRef = new AcpSessionRuntime(transport, options, runner, scope, sessionScope);
-      } else {
-        child = NodeChildProcess.spawn(options.spawnSpec.command, [...options.spawnSpec.args], {
-          stdio: ["pipe", "pipe", "pipe"],
-          cwd: options.spawnSpec.cwd,
-          env: options.spawnSpec.env,
-          shell: options.spawnSpec.shell,
-          windowsHide: true,
-        });
-        if (!child.stdin || !child.stdout) throw new Error("ACP stdio pipes unavailable");
-        const outputRelease = new AbortController();
-        const reader = NodeStream.Readable.toWeb(child.stdout).getReader();
-        const output = new ReadableStream<Uint8Array>({
-          async pull(controller) {
-            await options.waitForOutputCapacity(runtimeRef?.outputRelease.signal ?? outputRelease.signal);
-            const next = await reader.read();
-            if (next.done) controller.close();
-            else controller.enqueue(next.value);
-          },
-        });
-        const releaseOutput = (): void => (runtimeRef?.outputRelease ?? outputRelease).abort();
-        child.once("exit", releaseOutput);
-        const transportChild = child;
-        releaseStreams = async () => {
-          transportChild.removeListener("exit", releaseOutput);
-          try { await reader.cancel(); } finally {
-            reader.releaseLock();
-            transportChild.stdin?.destroy();
-            transportChild.stdout?.destroy();
-            transportChild.stderr?.destroy();
-          }
-        };
-        const stream = ndJsonStream(
-          NodeStream.Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-          output,
-        );
-        const connection = new ClientSideConnection(() => client, stream);
-        runtimeRef = new AcpSessionRuntime({ child, connection }, options, runner, scope, sessionScope, outputRelease);
-      }
-      await runtimeRef.ownTransport(options.processes, releaseStreams);
-      return runtimeRef;
+      const acquired = await runner.run(Effect.acquireRelease(Effect.tryPromise({ try: async () => {
+        const requests = await runner.run(acquireAcpAbortController.pipe(Scope.provide(sessionScope)));
+        const outputRelease = await runner.run(acquireAcpAbortController.pipe(Scope.provide(sessionScope)));
+        const client: Client = (options.clientFactory ?? createAcpClientHandlers)(callbacks);
+        if (options.transportFactory) {
+          const transport = await options.transportFactory(options.spawnSpec, client);
+          child = transport.child;
+          runtimeRef = new AcpSessionRuntime(transport, options, runner, scope, sessionScope, requests, outputRelease);
+        } else {
+          child = NodeChildProcess.spawn(options.spawnSpec.command, [...options.spawnSpec.args], {
+            stdio: ["pipe", "pipe", "pipe"],
+            cwd: options.spawnSpec.cwd,
+            env: options.spawnSpec.env,
+            shell: options.spawnSpec.shell,
+            windowsHide: true,
+          });
+          if (!child.stdin || !child.stdout) throw new Error("ACP stdio pipes unavailable");
+          const reader = NodeStream.Readable.toWeb(child.stdout).getReader();
+          const output = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              await options.waitForOutputCapacity(runtimeRef?.outputRelease.signal ?? outputRelease.signal);
+              const next = await reader.read();
+              if (next.done) controller.close();
+              else controller.enqueue(next.value);
+            },
+          });
+          const releaseOutput = (): void => (runtimeRef?.outputRelease ?? outputRelease).abort();
+          child.once("exit", releaseOutput);
+          const transportChild = child;
+          releaseStreams = async () => {
+            transportChild.removeListener("exit", releaseOutput);
+            try { await reader.cancel(); } finally {
+              reader.releaseLock();
+              transportChild.stdin?.destroy();
+              transportChild.stdout?.destroy();
+              transportChild.stderr?.destroy();
+            }
+          };
+          const stream = ndJsonStream(
+            NodeStream.Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+            output,
+          );
+          const connection = new ClientSideConnection(() => client, stream);
+          runtimeRef = new AcpSessionRuntime({ child, connection }, options, runner, scope, sessionScope, requests, outputRelease);
+        }
+        await runtimeRef.ownTransport(options.processes, releaseStreams);
+        return runtimeRef;
+      }, catch: (cause) => cause }), (runtime) => Effect.promise(() => runtime.releaseTransport())).pipe(
+        Scope.provide(sessionScope), Effect.result,
+      ));
+      if (Result.isFailure(acquired)) throw acquired.failure;
+      return acquired.success;
     } catch (error) {
       await terminateAcpChild(options.processes, child);
       await releaseStreams();
@@ -243,7 +257,6 @@ export class AcpSessionRuntime {
       await releaseStreams();
       this.disposed = true;
     })();
-    await this.runner.run(Scope.addFinalizer(this.sessionScope, Effect.promise(this.releaseTransport)));
     if (signal?.aborted) onClosed();
   }
 
@@ -318,7 +331,7 @@ export class AcpSessionRuntime {
 
   /** Serializes prompts for this logical ACP session. */
   async prompt<T>(prompt: { sessionId?: string; prompt: readonly unknown[] }): Promise<T> {
-    if (this.outputRelease.signal.aborted) this.outputRelease = new AbortController();
+    if (this.outputRelease.signal.aborted) await this.resetOutputRelease();
     const run = this.promptChain.then(async () => {
       const response = await this.request(() => this.state.connection.prompt({
         sessionId: prompt.sessionId ?? this.state.sessionId,
@@ -336,10 +349,20 @@ export class AcpSessionRuntime {
   /** Cancels the active prompt for this logical session. */
   async cancel(): Promise<void> {
     this.outputRelease.abort();
+    // Dispatch Stop before yielding so an immediately submitted prompt follows it.
+    const cancelling = this.state.sessionId
+      ? this.request(() => this.state.connection.cancel({ sessionId: this.state.sessionId }))
+      : undefined;
     // Release the current read for Stop, but keep a cancel-ignoring agent bounded.
-    this.outputRelease = new AbortController();
-    if (!this.state.sessionId) return;
-    await this.request(() => this.state.connection.cancel({ sessionId: this.state.sessionId }));
+    await Promise.all([cancelling, this.resetOutputRelease()]);
+  }
+
+  private async resetOutputRelease(): Promise<void> {
+    await this.runner.run(Effect.gen({ self: this }, function* () {
+      yield* Scope.close(this.outputScope, Exit.void);
+      this.outputScope = yield* Scope.fork(this.sessionScope);
+      this.outputRelease = yield* acquireAcpAbortController.pipe(Scope.provide(this.outputScope));
+    }));
   }
 
   /** Disposes the ACP transport and child after setup or runtime failure. */

@@ -452,21 +452,21 @@ export class SessionRuntime<TState> {
       if (failures.length > 0) throw new AggregateError(failures, "Provider process retirement failed");
       return;
     }
-    await Promise.all(pids.map((pid) => new Promise<void>((resolve) => {
+    await this.runner.run(Effect.forEach(pids, (pid) => Effect.callback<void>((resume) => {
       if (this.deps.jobObject.isWindowsJob) {
-        NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true }, (error) => {
+        const child = NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true }, (error) => {
           if (error) this.deps.logger?.debug("taskkill failed (process may have exited)", { pid, error: errorMessage(error) });
-          resolve();
+          resume(Effect.void);
         });
-        return;
+        return Effect.sync(() => { child.kill(); });
       }
       try {
         process.kill(pid);
       } catch (error) {
         this.deps.logger?.debug("process.kill failed (process may have exited)", { pid, error: errorMessage(error) });
       }
-      resolve();
-    })));
+      resume(Effect.void);
+    }), { concurrency: "unbounded", discard: true }));
   }
 }
 

@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, type BrowserWindow as BrowserWindowType } from "electron";
-import type { BoundaryRunner } from "@mcode/shared/effect";
+import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 
 import { ThemeSchema, type Theme } from "@mcode/contracts/models/settings";
@@ -65,9 +65,10 @@ export function createDesktopWindowFeature(
   lifetime?: Scope.Closeable,
   runner?: BoundaryRunner<never>,
 ): DesktopWindowFeature {
+  const start = runner?.start ?? startBoundary;
   let mainWindow: BrowserWindowType | null = null;
   const own = (release: () => void) => {
-    if (lifetime) Effect.runSync(Scope.addFinalizer(lifetime, Effect.sync(release)));
+    if (lifetime) start(Scope.addFinalizer(lifetime, Effect.sync(release)));
   };
   const isDisposed = () => lifetime?.state._tag === "Closed";
 
@@ -92,7 +93,7 @@ export function createDesktopWindowFeature(
   let savedTheme: Theme | null = null;
   let latestWrite = 0;
   let pendingThemeWrite = Promise.resolve();
-  if (lifetime) Effect.runSync(Scope.addFinalizer(lifetime, Effect.promise(() => pendingThemeWrite)));
+  if (lifetime) start(Scope.addFinalizer(lifetime, Effect.promise(() => pendingThemeWrite)));
   const currentTheme = (): Theme => {
     if (theme === null) theme = savedTheme = readWindowThemeHint(dependencies.windowThemeHintPath);
     return theme;
@@ -129,7 +130,7 @@ export function createDesktopWindowFeature(
   const create = (options?: { show?: boolean }): BrowserWindowType => {
     if (isDisposed()) throw new Error("Desktop windows are disposed");
     const scope = lifetime ? Scope.forkUnsafe(lifetime) : undefined;
-    const ownWindow = scope ? (release: () => void) => { Effect.runSync(Scope.addFinalizer(scope, Effect.sync(release))); } : undefined;
+    const ownWindow = scope ? (release: () => void) => { start(Scope.addFinalizer(scope, Effect.sync(release))); } : undefined;
     const window = createWindow({
       platform: dependencies.platform,
       displayName: dependencies.displayName,
@@ -146,7 +147,7 @@ export function createDesktopWindowFeature(
     mainWindow = window;
     const closed = () => {
       if (mainWindow === created) mainWindow = null;
-      if (scope) Effect.runSync(Scope.close(scope, Exit.void));
+      if (scope) start(Scope.close(scope, Exit.void));
     };
     window.once("closed", closed);
     ownWindow?.(() => {

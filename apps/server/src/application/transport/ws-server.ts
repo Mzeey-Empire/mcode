@@ -8,7 +8,7 @@ import * as NodeHTTP from "node:http";
 import * as NodeCrypto from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { logger } from "@mcode/shared";
-import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { Data, Effect, Exit, Latch, Scope } from "effect";
 import {
   type DisconnectedTerminalCreate,
@@ -139,6 +139,24 @@ function closeServer(server: NodeHTTP.Server | WebSocketServer) {
   });
 }
 
+function acquireTransportResource<A extends object>(
+  acquisition: Effect.Effect<A, unknown, Scope.Scope>,
+  scope: Scope.Closeable,
+): A {
+  let resource: A | undefined;
+  let failure: unknown;
+  startBoundary(acquisition.pipe(
+    Effect.tap((owned) => Effect.sync(() => { resource = owned; })),
+    Effect.catch((cause) => Effect.sync(() => { failure = cause; })),
+    Effect.provideService(Scope.Scope, scope),
+  ));
+  if (!resource) {
+    startBoundary(Scope.close(scope, Exit.void));
+    throw failure;
+  }
+  return resource;
+}
+
 /** Create and configure the HTTP + WebSocket server. */
 export function createWsServer(deps: WsServerDeps): {
   httpServer: NodeHTTP.Server;
@@ -152,21 +170,30 @@ export function createWsServer(deps: WsServerDeps): {
   const terminalRelays = new Set<import("node:stream").Duplex>();
   let acceptingTerminalConnections = true;
   const connections = Scope.makeUnsafe();
+  const servers = Scope.makeUnsafe("parallel");
+  const relays = Scope.makeUnsafe();
+  const closeErrors: Error[] = [];
   let wss: WebSocketServer;
-  const httpServer = NodeHTTP.createServer((req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse) => {
-    const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
-    if (handleSpecialHttpRequest(req, res, requestPath, deps, wss, admission)) return;
-    if (handleHealthRequest(req, res, deps)) return;
-    if (handleShutdownRequest(req, res, deps)) return;
-    if (handleLaunchTelemetryRequest(req, res, deps.authToken)) return;
-    if (handleAttachmentRequest(req, res, deps)) return;
-    if (handleWorkspaceImageRequest(req, res, deps)) return;
+  const releaseServer = (owned: NodeHTTP.Server | WebSocketServer) => closeServer(owned).pipe(
+    Effect.catchTag("TransportCloseFailed", (error) => Effect.sync(() => { closeErrors.push(error.cause); })),
+  );
+  const httpServer = acquireTransportResource(Effect.acquireRelease(Effect.try({
+    try: () => NodeHTTP.createServer((req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse) => {
+      const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
+      if (handleSpecialHttpRequest(req, res, requestPath, deps, wss, admission)) return;
+      if (handleHealthRequest(req, res, deps)) return;
+      if (handleShutdownRequest(req, res, deps)) return;
+      if (handleLaunchTelemetryRequest(req, res, deps.authToken)) return;
+      if (handleAttachmentRequest(req, res, deps)) return;
+      if (handleWorkspaceImageRequest(req, res, deps)) return;
 
-    res.writeHead(404);
-    res.end("Not found");
-  });
+      res.writeHead(404);
+      res.end("Not found");
+    }),
+    catch: (cause) => cause,
+  }), releaseServer), servers);
 
-  wss = new WebSocketServer({
+  wss = acquireTransportResource(Effect.acquireRelease(Effect.try({ try: () => new WebSocketServer({
     noServer: true,
     maxPayload: 45 * 1024 * 1024,
     perMessageDeflate: {
@@ -180,7 +207,7 @@ export function createWsServer(deps: WsServerDeps): {
       clientNoContextTakeover: false,
       serverNoContextTakeover: true,
     },
-  });
+  }), catch: (cause) => cause }), releaseServer), servers);
 
   httpServer.on("upgrade", async (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -201,10 +228,12 @@ export function createWsServer(deps: WsServerDeps): {
     socket.on("close", () => terminalRelays.delete(socket));
     // Relay raw bytes so the worker owns framing, authentication and flow
     // control even when only the main HTTPS endpoint is publicly reachable.
-    const upstream = NodeHTTP.request({
+    const relay = Scope.forkUnsafe(relays);
+    const upstream = acquireTransportResource(Effect.acquireRelease(Effect.try({ try: () => NodeHTTP.request({
       hostname: "127.0.0.1", port: channel.port, path: req.url,
       headers: req.headers,
-    });
+    }), catch: (cause) => cause }), (owned) => Effect.sync(() => owned.destroy())), relay);
+    socket.once("close", () => { startBoundary(Scope.close(relay, Exit.void)); });
     upstream.on("upgrade", (response, target, upstreamHead) => {
       if (socket.destroyed) { target.destroy(); return; }
       socket.write("HTTP/1.1 101 Switching Protocols\r\n");
@@ -334,15 +363,12 @@ export function createWsServer(deps: WsServerDeps): {
       acceptingTerminalConnections = false;
       await admission.stopAdmissionAndDrain();
       for (const socket of terminalRelays) socket.destroy();
+      await runBoundary(Scope.close(relays, Exit.void));
     },
     close: async () => {
       // The application runtime is disposed before this phase; these effects need no services.
-      const results = await runBoundary(Effect.all([closeServer(wss), closeServer(httpServer)].map((close) => close.pipe(
-        Effect.catchTag("TransportCloseFailed", (error) => Effect.succeed(error)),
-      )), { concurrency: "unbounded" }));
-      for (const result of results) {
-        if (result) throw result.cause;
-      }
+      await runBoundary(Scope.close(servers, Exit.void));
+      if (closeErrors.length > 0) throw closeErrors[0];
     },
   };
 }

@@ -121,7 +121,7 @@ it.each(["timeout", "dispose"] as const)("model probe %s releases its real proce
     return { initializationResult: () => new Promise(() => {}), close: () => { closes++; } };
   });
   const pending = listClaudeModels(() => ({ pathToClaudeCodeExecutable: process.execPath }),
-    () => new ClaudeOwnedProcess(host.processes, "probe", () => {}, undefined, async () => {}), runner);
+    (resources) => new ClaudeOwnedProcess(host.processes, "probe", () => {}, undefined, async () => {}, resources), runner);
   try {
     await vi.waitFor(() => expect(clock.stateUnsafe().sleeps.map(([deadline]) => deadline)).toEqual([10_000]));
     const pid = children[0]?.pid;

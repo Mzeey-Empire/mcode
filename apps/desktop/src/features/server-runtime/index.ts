@@ -1,5 +1,5 @@
 import { logger as fileLogger } from "@mcode/shared";
-import type { BoundaryRunner } from "@mcode/shared/effect";
+import { runBoundary, startTimeout, type BoundaryRunner } from "@mcode/shared/effect";
 import { Effect, Fiber, Result, Scope } from "effect";
 import type { StartupWork } from "@mcode/contracts/launch";
 import type { LaunchEvent } from "../launch-window/launch-state.js";
@@ -173,7 +173,7 @@ export class ServerRuntime {
       ? new ReliabilityHarnessControlPlane(capabilityPath, {
         plannedRestart: () => this.restartPlanned(),
         serverFault: (command, token) => this.forwardServerFault(command, token),
-      })
+      }, dependencies.runner)
       : null;
     this.serverNotifications = new ServerNotifications({
       getMainWindow: dependencies.getMainWindow,
@@ -247,14 +247,26 @@ export class ServerRuntime {
   fetchLaunchTelemetry(usableAt?: number, signal?: AbortSignal): Promise<Response> {
     const query = usableAt === undefined ? "" : `?usableAt=${usableAt}`;
     const url = `http://127.0.0.1:${this.serverManager.port}/__mcode/launch-telemetry${query}`;
-    return new Promise((resolve, reject) => {
-      NodeHTTP.get(url, { signal, headers: { Authorization: `Bearer ${this.serverManager.authToken}` } }, (response) => {
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk: string) => { body += chunk; });
-        response.on("end", () => resolve(new Response(body, { status: response.statusCode })));
-        response.on("error", reject);
-      }).on("error", reject);
+    const read = Effect.scoped(Effect.gen({ self: this }, function* () {
+      let resolve!: (response: Response) => void;
+      let reject!: (reason: unknown) => void;
+      const response = new Promise<Response>((done, fail) => { resolve = done; reject = fail; });
+      yield* Effect.acquireRelease(
+        Effect.sync(() => NodeHTTP.get(url, { signal, headers: { Authorization: `Bearer ${this.serverManager.authToken}` } }, (response) => {
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => { body += chunk; });
+          response.on("end", () => resolve(new Response(body, { status: response.statusCode })));
+          response.on("error", reject);
+        }).on("error", reject)),
+        (request) => Effect.sync(() => { request.destroy(); }),
+      );
+      return yield* Effect.tryPromise({ try: () => response, catch: (error) => error });
+    }));
+    const runner = this.dependencies.runner ?? { run: runBoundary };
+    return runner.run(Effect.result(read)).then((result) => {
+      if (Result.isFailure(result)) throw result.failure;
+      return result.success;
     });
   }
 
@@ -371,13 +383,13 @@ export class ServerRuntime {
   async stopServerForDevQuit(): Promise<void> {
     try {
       if (this.serverStart) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let cancelTimer: (() => void) | undefined;
         const settled = await Promise.race([
           this.serverStart.then(() => true, () => true),
           new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(false), DEV_QUIT_START_WAIT_MS);
+            cancelTimer = startTimeout(DEV_QUIT_START_WAIT_MS, () => resolve(false));
           }),
-        ]).finally(() => clearTimeout(timer));
+        ]).finally(() => cancelTimer?.());
         if (!settled) this.serverManager.stopStartingServer();
       }
     } finally {

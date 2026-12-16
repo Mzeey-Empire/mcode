@@ -64,7 +64,7 @@ export function createProjectGitWorkflows(inputs: {
   return {
     pushes,
     commits: new GitCommitService(inputs.git, inputs.mutationLock, inputs.commitRequests, pushes),
-    commitMessages: new CommitMessageGenerator(inputs.git, inputs.comparison, inputs.completion, inputs.models),
+    commitMessages: new CommitMessageGenerator(inputs.git, inputs.comparison, inputs.completion, inputs.models, inputs.runner),
     watcher: new GitWatcherService(inputs.workspaces, inputs.git, inputs.repository, inputs.handoff, inputs.runner),
   };
 }

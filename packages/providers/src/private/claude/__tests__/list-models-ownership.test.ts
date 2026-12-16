@@ -37,7 +37,7 @@ async function fixture() {
   cleanups.push(async () => { await runtime.dispose(); await runBoundary(Scope.close(scope, Exit.void)); });
   return {
     list: () => listClaudeModels(() => ({ pathToClaudeCodeExecutable: "/owned/claude" }),
-      () => new ClaudeOwnedProcess(processes, "probe", () => {}, undefined, async () => {}), runner),
+      (resources) => new ClaudeOwnedProcess(processes, "probe", () => {}, undefined, async () => {}, resources), runner),
     close: lifecycle.close,
     clock,
     advance: (ms: number) => runBoundary(clock.adjust(ms)),

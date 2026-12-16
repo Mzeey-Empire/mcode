@@ -71,7 +71,7 @@ export class MemoryPressureService {
   private warmIdleTimer: (() => void) | null = null;
   private backgroundIdleTimer: (() => void) | null = null;
   private activeMemoryTimer: (() => void) | null = null;
-  private idleCollectionTimer: ReturnType<typeof setImmediate> | null = null;
+  private idleCollectionTimer: (() => void) | null = null;
   private isWindowBackground = false;
   private lastFullGcAt = 0;
   private readonly activeTurns = new Set<string>();
@@ -164,8 +164,13 @@ export class MemoryPressureService {
     this.stopActiveMemoryPolling();
     if (this.pressure.level !== "normal") {
       // Completion callbacks still hold turn data until their stack unwinds.
-      if (this.idleCollectionTimer) clearImmediate(this.idleCollectionTimer);
-      this.idleCollectionTimer = setImmediate(() => { if (!this.disposed && this.activeTurns.size === 0) gc(true); });
+      this.idleCollectionTimer?.();
+      this.idleCollectionTimer = startBoundary(Effect.callback<void>((resume) => {
+        const timer = setImmediate(() => resume(Effect.sync(() => {
+          if (!this.disposed && this.activeTurns.size === 0) gc(true);
+        })));
+        return Effect.sync(() => clearImmediate(timer));
+      }));
     }
     this.setPressure({ level: "normal", source: this.pressure.source, usedBytes: 0, budgetBytes: 0, ratio: 0 });
     this.clearIdleTimers();
@@ -215,7 +220,7 @@ export class MemoryPressureService {
     this.disposed = true;
     this.clearIdleTimers();
     this.stopActiveMemoryPolling();
-    if (this.idleCollectionTimer) clearImmediate(this.idleCollectionTimer);
+    this.idleCollectionTimer?.();
     return this.pendingOptimization ?? Promise.resolve();
   }
 
@@ -231,10 +236,13 @@ export class MemoryPressureService {
 
   private startTimer(delayMs: number, callback: () => void, repeat = false): () => void {
     if (!this.effects) {
-      // Unmigrated callers keep their host clock until they acquire the scoped layer.
-      const timer = repeat ? setInterval(callback, delayMs) : setTimeout(callback, delayMs);
-      if (repeat) timer.unref?.();
-      return () => { if (repeat) clearInterval(timer); else clearTimeout(timer); };
+      // Direct callers retain their host clock; the fiber owns its cancellation.
+      return startBoundary(Effect.callback<void>((resume) => {
+        const fire = repeat ? callback : () => resume(Effect.sync(callback));
+        const timer = repeat ? setInterval(fire, delayMs) : setTimeout(fire, delayMs);
+        if (repeat) timer.unref?.();
+        return Effect.sync(() => { if (repeat) clearInterval(timer); else clearTimeout(timer); });
+      }));
     }
     const tick = Effect.sleep(delayMs).pipe(Effect.andThen(Effect.sync(callback)));
     const timer = repeat ? Effect.forever(tick) : tick;

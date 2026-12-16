@@ -1,4 +1,5 @@
 import { ProviderCatalogChangeSchema } from "@mcode/contracts/providers/capability-catalog";
+import { startTimeout } from "@mcode/shared/effect";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import { type ProviderAvailability } from "@mcode/contracts/providers/availability";
 import { type Settings } from "@mcode/contracts/models/settings";
@@ -36,13 +37,17 @@ import { openActionPreview } from "@/features/preview/navigation/open-url-in-pre
 
 /** Unsubscribe handles for all push listeners. */
 let unsubs: (() => void)[] = [];
-let skillsInvalidationTimer: ReturnType<typeof setTimeout> | null = null;
+let skillsInvalidationTimer: (() => void) | null = null;
 const SKILLS_INVALIDATION_DEBOUNCE_MS = 100;
-let checkoutEpochTimer: ReturnType<typeof setTimeout> | null = null;
+let checkoutEpochTimer: (() => void) | null = null;
 // A rebase, or HEAD moving in a worktree several threads share, reaches the
 // client as one event per server HEAD watcher, each in its own message. One
 // frame gathers them into a single re-read per mounted view.
 const CHECKOUT_EPOCH_COALESCE_MS = 16;
+
+function startPushTimer(work: () => void, milliseconds: number): () => void {
+  return startTimeout(milliseconds, work);
+}
 
 /**
  * HEAD moved on some checkout. Readers that mount from now on start fresh
@@ -54,7 +59,7 @@ const CHECKOUT_EPOCH_COALESCE_MS = 16;
  */
 function noteCheckoutMoved(): void {
   forgetInFlightReviewProbes();
-  checkoutEpochTimer ??= setTimeout(() => {
+  checkoutEpochTimer ??= startPushTimer(() => {
     checkoutEpochTimer = null;
     useDiffStore.getState().bumpCheckoutEpoch();
   }, CHECKOUT_EPOCH_COALESCE_MS);
@@ -370,9 +375,9 @@ export function startPushListeners(): void {
       const parsed = WS_CHANNELS["skills.changed"].safeParse(data);
       if (!parsed.success) return;
       if (skillsInvalidationTimer !== null) {
-        clearTimeout(skillsInvalidationTimer);
+        skillsInvalidationTimer();
       }
-      skillsInvalidationTimer = setTimeout(() => {
+      skillsInvalidationTimer = startPushTimer(() => {
         skillsInvalidationTimer = null;
         useProviderCatalogStore.getState().invalidate(parsed.data.providerIds);
       }, SKILLS_INVALIDATION_DEBOUNCE_MS);
@@ -638,11 +643,11 @@ export function startPushListeners(): void {
 /** Remove all push channel listeners. Safe to call multiple times. */
 export function stopPushListeners(): void {
   if (skillsInvalidationTimer !== null) {
-    clearTimeout(skillsInvalidationTimer);
+    skillsInvalidationTimer();
     skillsInvalidationTimer = null;
   }
   if (checkoutEpochTimer !== null) {
-    clearTimeout(checkoutEpochTimer);
+    checkoutEpochTimer();
     checkoutEpochTimer = null;
   }
   for (const unsub of unsubs) {

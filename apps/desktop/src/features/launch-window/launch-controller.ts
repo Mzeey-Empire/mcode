@@ -1,4 +1,5 @@
 import type { LaunchState } from "@mcode/contracts/launch";
+import { startTimeout } from "@mcode/shared/effect";
 import { reduceLaunch, type LaunchEvent, type LaunchMachine } from "./launch-state.js";
 
 /** Avoid flashing a card for short updates. */
@@ -77,8 +78,7 @@ export class LaunchController {
   }
   private schedule(callback: () => void, milliseconds: number): () => void {
     if (this.options.schedule) return this.options.schedule(callback, milliseconds);
-    const timer = setTimeout(callback, milliseconds);
-    return () => clearTimeout(timer);
+    return startTimeout(milliseconds, callback);
   }
   private cancelUnansweredCard(): void {
     this.unansweredTimer?.();

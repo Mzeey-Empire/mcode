@@ -28,6 +28,7 @@ import type { CanonicalAcceptedWriteReceipt } from "./canonical-agent-writer-pro
 import { replacedOperationId, type CanonicalAcceptedWriteInput } from "./canonical-accepted-write.js";
 import { AcceptedSaveScheduler } from "./accepted-save-scheduler.js";
 import { Effect } from "effect";
+import { startTimeout } from "@mcode/shared/effect";
 import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { classifySaveFailure, contentRejectionReason, ThreadSaveBlockedError } from "./accepted-save-failure.js";
 import { SavingStatusPublisher, type SavingStatusTimer } from "./saving-status-publisher.js";
@@ -211,8 +212,7 @@ export class CanonicalAcceptedProgress {
     private readonly planFiles?: PlanFileWriter, private readonly completedTurns?: CompletedTurnWatermark,
     savingStatusTimer?: SavingStatusTimer,
     private readonly liveTimer: SavingStatusTimer = { schedule(callback, delayMs) {
-      const timer = setTimeout(callback, delayMs);
-      return () => clearTimeout(timer);
+      return startTimeout(delayMs, callback);
     } }, private readonly persistence: PersistenceScope = new PersistenceScope()) {
     this.savingPublisher = new SavingStatusPublisher((status) => broadcast("turn.savingStatus", status), savingStatusTimer, persistence);
     this.saves = new AcceptedSaveScheduler({ writer: { append: (batch, replacing) => this.save(batch, replacing) },

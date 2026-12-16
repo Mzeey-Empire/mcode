@@ -104,6 +104,25 @@ it("stops observing when the server connection fails", async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each([false, true])("releases the launch deadline when disposed, connected=%s", async (alreadyConnected) => {
+  Object.defineProperty(window, "desktopBridge", { configurable: true, value: { reportLaunchMark: vi.fn() } });
+  const { observeUsableLaunch } = await import("./launch-marks");
+  const store = createStore(() => ({ workspacesLoaded: false, threadSnapshotEpoch: 0, activeThreadId: null }));
+  let connect = () => {};
+  const dispose = observeUsableLaunch(store, new Promise<void>((resolve) => { connect = resolve; }));
+  if (alreadyConnected) {
+    connect();
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(1);
+  }
+
+  dispose();
+  expect(vi.getTimerCount()).toBe(0);
+  connect();
+  await Promise.resolve();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("waits for an open thread's transcript, not its loading shell or another thread", async () => {
   const report = vi.fn();
   Object.defineProperty(window, "desktopBridge", { configurable: true, value: { reportLaunchMark: report } });

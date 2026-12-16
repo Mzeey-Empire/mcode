@@ -2,7 +2,7 @@ import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { makeBoundaryRunner, runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
-import { Clock, Effect, Exit, ManagedRuntime, Scope } from "effect";
+import { Cause, Clock, Effect, Exit, Fiber, ManagedRuntime, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, it, vi } from "vitest";
 import { makeOpenCodeLifecycleLayer, OpenCodeLifecycle } from "../../../opencode-lifecycle.js";
@@ -103,6 +103,38 @@ it("Stop releases idle sleep and SSE, settles once, and drops callbacks from the
     expect(f.provider.listPendingApprovals()).toEqual([]);
     expect(f.http.getSessionStatus).toHaveBeenCalledTimes(0);
   } finally { await f.dispose(); }
+});
+
+it("interrupting controller acquisition releases the turn before the command finishes", async () => {
+  const f = await fixture();
+  const NativeAbortController = globalThis.AbortController;
+  let acquired: AbortController | undefined;
+  try {
+    await f.start();
+    await f.provider.stopSession(request.sessionId);
+    await f.finish();
+    const before = [...f.events];
+    const exit = await runBoundary(Effect.scoped(Effect.withFiber((fiber) => {
+      vi.stubGlobal("AbortController", class extends NativeAbortController {
+        constructor() {
+          super();
+          acquired = this;
+          fiber.interruptUnsafe();
+        }
+      });
+      return f.provider.native.sendTurn({
+        ...request, turnId: "turn-2", turnExecutionId: "88888888-8888-4888-8888-888888888888",
+      });
+    }).pipe(Effect.forkChild, Effect.flatMap(Fiber.await))));
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(acquired?.signal.aborted).toBe(true);
+    expect(f.events).toEqual(before);
+    expect(f.http.promptAsync).toHaveBeenCalledTimes(1);
+    expect(f.released()).toBe(1);
+  } finally {
+    vi.unstubAllGlobals();
+    await f.dispose();
+  }
 });
 
 it.each(["success", "failure"])("drops a permission reply's late %s after Stop", async (outcome) => {

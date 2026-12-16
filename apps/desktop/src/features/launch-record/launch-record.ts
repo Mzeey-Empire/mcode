@@ -5,6 +5,7 @@ import {
   type LaunchRecord,
   type MainLaunchMark,
 } from "@mcode/contracts/launch-telemetry";
+import { startTimeout } from "@mcode/shared/effect";
 
 type LaunchRecordDependencies = {
   launchId: string;
@@ -13,9 +14,7 @@ type LaunchRecordDependencies = {
   bootAt: number;
   mainModuleStart: number;
   now(): number;
-  setTimeout: typeof setTimeout;
-  clearTimeout: typeof clearTimeout;
-  /** Production schedules in the launch-record scope; legacy callers can inject Node timers. */
+  /** Production schedules in the launch-record scope; standalone records own their timer fiber. */
   scheduleDeadline?: (finish: () => void) => () => void;
   /** Fetches the server's window. With `usableAt` the server holds the response until the window closes. */
   fetch(usableAt?: number): Promise<Response>;
@@ -96,10 +95,7 @@ export function createLaunchRecord(deps: LaunchRecordDependencies) {
       record.serverMode = serverMode;
       const onDeadline = () => void finish("usable-timeout");
       if (deps.scheduleDeadline) cancelDeadline = deps.scheduleDeadline(onDeadline);
-      else {
-        const timer = deps.setTimeout(onDeadline, LAUNCH_USABLE_LIMIT_MS);
-        cancelDeadline = () => deps.clearTimeout(timer);
-      }
+      else cancelDeadline = startTimeout(LAUNCH_USABLE_LIMIT_MS, onDeadline);
     },
     failed() {
       write("startup-failed");

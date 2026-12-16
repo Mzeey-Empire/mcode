@@ -94,10 +94,10 @@ export class SubagentRosterService {
   private observe(acquire: (active: () => boolean) => (() => void) | void): () => void {
     if (this.released) return () => {};
     let active = true;
-    const cancel = this.lifetime.resources.hold(this.lifetime.runner, () => {
+    const cancel = this.lifetime.resources.hold(this.lifetime.runner, Effect.acquireRelease(Effect.sync(() => {
       const release = acquire(() => active && !this.released);
       return () => { active = false; release?.(); };
-    });
+    }), (release) => Effect.sync(release)));
     return () => { active = false; cancel(); };
   }
 

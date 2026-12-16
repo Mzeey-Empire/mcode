@@ -16,7 +16,7 @@ import type { SendMessageCommand } from "../../agents/turns/turn-admission-dispa
 import { threadContinuationSettings } from "../../agents/recovery/turn-recovery-service.js";
 import type { PlannedRestart } from "../../agents/recovery/planned-restart/index.js";
 
-type WakeTimer = ReturnType<typeof setTimeout> | number;
+type WakeTimer = ReturnType<typeof setTimeout> | number | (() => void);
 
 /** Timer operations used to schedule and cancel Coordinator wakes. */
 export interface CoordinatorWakeClock {
@@ -43,8 +43,11 @@ export interface CoordinatorWakeDeps {
 }
 
 const systemClock: CoordinatorWakeClock = {
-  setTimeout: (callback, delay) => setTimeout(() => { void callback(); }, delay).unref(),
-  clearTimeout: (timer) => clearTimeout(timer),
+  setTimeout: (callback, delay) => startBoundary(Effect.callback<void>((resume) => {
+    const timer = setTimeout(() => { void callback(); resume(Effect.void); }, delay).unref();
+    return Effect.sync(() => clearTimeout(timer));
+  })),
+  clearTimeout: (timer) => { if (typeof timer === "function") timer(); else clearTimeout(timer); },
 };
 
 type HoldReason = Extract<EventPayload<"delegate.wake">, { outcome: "held" }>["reason"];

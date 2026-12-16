@@ -61,7 +61,7 @@ export class PullRequestCandidateService {
 
   /** The users and teams the viewer can ask to review a pull request of this repository. */
   async reviewerCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestReviewerCandidatesResult> {
-    return runPullRequestQuery(new AbortController(), async (signal) => {
+    return runPullRequestQuery(undefined, async (signal) => {
       try {
         const viewer = await this.client.getViewer(signal);
         const key = cacheKey(viewer.actor.providerNodeId, request.identity.repositoryNodeId);
@@ -81,7 +81,7 @@ export class PullRequestCandidateService {
 
   /** The labels of this pull request's repository. */
   async labelCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestLabelCandidatesResult> {
-    return runPullRequestQuery(new AbortController(), async (signal) => {
+    return runPullRequestQuery(undefined, async (signal) => {
       try {
         const viewer = await this.client.getViewer(signal);
         const key = cacheKey(viewer.actor.providerNodeId, request.identity.repositoryNodeId);

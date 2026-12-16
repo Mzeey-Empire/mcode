@@ -1,3 +1,5 @@
+import { startTimeout } from "@mcode/shared/effect";
+
 interface ServerQuitDependencies {
   recordQuit(): void;
   isDev(): boolean;
@@ -25,17 +27,17 @@ export function createServerQuitHandler(dependencies: ServerQuitDependencies) {
         dependencies.logError("Failed to stop dev server on quit", error);
         return;
       }
-      // This native watchdog must outlive the runtime whose finalizers it bounds.
-      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      // The service-free timer must outlive the runtime whose finalizers it bounds.
+      let cancelWatchdog: (() => void) | undefined;
       try {
         await Promise.race([
           dependencies.disposeRuntime(),
-          new Promise<void>((resolve) => { watchdog = setTimeout(resolve, 2_000); }),
+          new Promise<void>((resolve) => { cancelWatchdog = startTimeout(2_000, resolve); }),
         ]);
       } catch (error) {
         dependencies.logError("Failed to dispose main runtime on quit", error);
       } finally {
-        if (watchdog !== undefined) clearTimeout(watchdog);
+        cancelWatchdog?.();
         quitReady = true;
         dependencies.quit();
       }

@@ -1,3 +1,4 @@
+import { startInterval } from "@mcode/shared/effect";
 import { useEffect, useRef, useState } from "react";
 import { getTransport } from "@/transport";
 
@@ -20,7 +21,7 @@ export function useHasCommitsAhead(
     threadId: string | undefined;
     hasCommits: boolean | null;
   }>({ workspaceId: "", branch: null, threadId: undefined, hasCommits: null });
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cancelIntervalRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!workspaceId || !branch) {
@@ -49,11 +50,11 @@ export function useHasCommitsAhead(
     };
 
     check();
-    intervalRef.current = setInterval(check, POLL_INTERVAL_MS);
+    cancelIntervalRef.current = startInterval(POLL_INTERVAL_MS, check);
 
     return () => {
       cancelled = true;
-      if (intervalRef.current) clearInterval(intervalRef.current);
+      cancelIntervalRef.current?.();
     };
   }, [workspaceId, branch, threadId]);
 

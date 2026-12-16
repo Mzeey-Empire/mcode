@@ -1,7 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import * as NodeV8 from "node:v8";
-import { Effect, Result } from "effect";
+import { Effect, Exit, Result, Scope } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { publishThreadActivity } from "../../../features/thread-control/persistence/thread-activity.js";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
@@ -60,6 +60,8 @@ export interface DatabaseWriterWorker extends EventTarget {
 
 /** Owns one bounded FIFO and the application's only writable runtime connection. */
 export class ApplicationDatabaseWriter {
+  private readonly workerScope = Scope.makeUnsafe();
+  private readonly createWorker: () => DatabaseWriterWorker;
   private bootstrapObservationsValue: DatabaseLaunchObservations = { migrated: false, marks: [] };
   private worker: DatabaseWriterWorker | undefined;
   private readonly queue: PendingWrite[] = [];
@@ -85,11 +87,12 @@ export class ApplicationDatabaseWriter {
 
   constructor(
     private readonly dbPath: string,
-    private readonly createWorker: () => DatabaseWriterWorker = createDatabaseWriterWorker,
+    createWorker?: () => DatabaseWriterWorker,
     private readonly initialization: DatabaseWriterInitialization = { bootstrap: false },
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     if (!NodePath.isAbsolute(dbPath)) throw new Error("Database writer path must be absolute");
+    this.createWorker = createWorker ?? (() => createDatabaseWriterWorker(this.workerScope));
     this.ready = this.startWorker();
   }
 
@@ -238,6 +241,7 @@ export class ApplicationDatabaseWriter {
       const worker = this.worker;
       this.worker = undefined;
       if (worker) await terminateWorker(worker);
+      await runBoundary(Scope.close(this.workerScope, Exit.void));
     }
   }
 
@@ -447,12 +451,32 @@ function terminateWorker(worker: DatabaseWriterWorker): Promise<void> {
 }
 
 /** Start the production writer worker thread. */
-export function createDatabaseWriterWorker(): Worker {
+export function createDatabaseWriterWorker(owner?: Scope.Scope): Worker {
   const moduleUrl = serverModuleUrl(import.meta.url);
   const filename = moduleUrl.endsWith(".cjs")
     ? "./canonical-agent-writer.worker.cjs"
     : "../../../features/agents/canonical/canonical-agent-writer.worker.ts";
   const url = new URL(filename, moduleUrl);
   const options = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
-  return new Worker(url, options);
+  const scope = owner ? Scope.forkUnsafe(owner) : Scope.makeUnsafe();
+  let worker: Worker | undefined;
+  let failure: unknown;
+  let closed = false;
+  startBoundary(Effect.acquireRelease(
+    Effect.try({ try: () => new Worker(url, options), catch: (cause) => cause }),
+    (owned) => Effect.sync(() => { if (!closed) owned.terminate(); }),
+  ).pipe(
+    Effect.tap((owned) => Effect.sync(() => { worker = owned; })),
+    Effect.catch((cause) => Effect.sync(() => { failure = cause; })),
+    Effect.provideService(Scope.Scope, scope),
+  ));
+  if (!worker) {
+    startBoundary(Scope.close(scope, Exit.void));
+    throw failure;
+  }
+  worker.addEventListener("close", () => {
+    closed = true;
+    startBoundary(Scope.close(scope, Exit.void));
+  }, { once: true });
+  return worker;
 }

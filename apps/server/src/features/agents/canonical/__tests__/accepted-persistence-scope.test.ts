@@ -73,6 +73,28 @@ it("drains a held save and its queued suffix after server disposal, before persi
   }
 });
 
+it("publishes the latest status to its family after the default 250 ms delay", async () => {
+  vi.useFakeTimers();
+  const persistence = new PersistenceScope();
+  const published: TurnSavingStatus[] = [];
+  const publisher = new SavingStatusPublisher((status) => published.push(status), undefined, persistence);
+  try {
+    publisher.publish(saving, ["child"]);
+    publisher.publish({ ...saving, pendingEvents: 2 }, ["latest-child"]);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(published).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(published).toEqual([
+      { ...saving, pendingEvents: 2 },
+      { ...saving, threadId: "latest-child", pendingEvents: 2 },
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await persistence.close();
+    publisher.close();
+  }
+});
+
 it("cancels retry, close-wait and status timers at persistence close without later writes or publications", async () => {
   vi.useFakeTimers();
   const persistence = new PersistenceScope();

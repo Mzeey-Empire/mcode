@@ -56,10 +56,10 @@ class AgentFeatureResourceScope {
     }));
   }
 
-  /** Acquire a watcher and release it on either stopAll or layer disposal. */
-  hold(runner: BoundaryRunner<never>, acquire: () => (() => void) | undefined): () => void {
+  /** Hold a scoped resource until explicit cancellation or layer disposal. */
+  hold(runner: BoundaryRunner<never>, acquire: Effect.Effect<(() => void) | undefined, never, Scope.Scope>): () => void {
     const task = Effect.scoped(Effect.gen(function* () {
-      const release = yield* Effect.acquireRelease(Effect.sync(acquire), (release) => Effect.sync(() => release?.()));
+      const release = yield* acquire;
       if (release) yield* Effect.never;
     }));
     return this.start(runner, task);

@@ -38,7 +38,7 @@ class CliUpdateTimedOut extends Data.TaggedError("CliUpdateTimedOut") {}
 /** Installs only CLIs owned by the npm prefix in the server's own environment. */
 export class CliUpdateRunner {
   constructor(
-    private readonly host: CliUpdateProcessHost = nodeProcessHost,
+    private readonly host?: CliUpdateProcessHost,
     private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
@@ -49,16 +49,16 @@ export class CliUpdateRunner {
   }
 
   private prefixOwned(resolvedPath: string): Effect.Effect<boolean> {
-    return this.process(["prefix", "-g"], 5_000).pipe(Effect.map((result) => this.isOwned(resolvedPath, result)));
+    return this.process(["prefix", "-g"], 5_000).pipe(Effect.map((result) => this.isOwned(resolvedPath, result, this.host?.platform ?? hostRuntime.platform)));
   }
 
-  private isOwned(resolvedPath: string, result: CliStatusOutcome): boolean {
+  private isOwned(resolvedPath: string, result: CliStatusOutcome, platform: NodeJS.Platform): boolean {
     if (result.kind !== "exited" || result.code !== 0) return false;
-    const path = this.host.platform === "win32" ? NodePath.win32 : NodePath.posix;
+    const path = platform === "win32" ? NodePath.win32 : NodePath.posix;
     let prefix = result.output.trim();
     let cli = resolvedPath;
     if (!path.isAbsolute(prefix) || !path.isAbsolute(cli)) return false;
-    if (this.host.platform === "win32") {
+    if (platform === "win32") {
       prefix = prefix.toLowerCase();
       cli = cli.toLowerCase();
     }
@@ -89,7 +89,13 @@ export class CliUpdateRunner {
         Effect.try({
           try: () => {
             // Promise-only hosts remain the existing isolated test seam.
-            const child = this.host.start?.(args, timeoutMs) ?? { result: this.host.run(args, timeoutMs), stop: () => {} };
+            let child: CliUpdateProcess;
+            if (this.host) {
+              child = this.host.start?.(args, timeoutMs) ?? { result: this.host.run(args, timeoutMs), stop: () => {} };
+            } else {
+              const controller = new AbortController();
+              child = { result: runNpm(args, timeoutMs, controller.signal).catch(() => ({ kind: "failed" })), stop: () => controller.abort() };
+            }
             const result = child.result.then(
               (value) => { settled = true; return value; },
               () => { settled = true; return { kind: "failed" } satisfies CliStatusOutcome; },
@@ -115,17 +121,6 @@ export class CliUpdateRunner {
       return result;
     })).pipe(Effect.catch(() => Effect.succeed<CliStatusOutcome>({ kind: "failed" })));
   }
-}
-
-const nodeProcessHost: CliUpdateProcessHost = {
-  platform: hostRuntime.platform,
-  run: (args, timeoutMs) => startNpm(args, timeoutMs).result,
-  start: startNpm,
-};
-
-function startNpm(args: readonly string[], timeoutMs: number): CliUpdateProcess {
-  const controller = new AbortController();
-  return { result: runNpm(args, timeoutMs, controller.signal).catch(() => ({ kind: "failed" })), stop: () => controller.abort() };
 }
 
 async function runNpm(args: readonly string[], timeoutMs: number, signal: AbortSignal): Promise<CliStatusOutcome> {
@@ -188,8 +183,8 @@ async function runPrefix(request: Parameters<ReturnType<typeof sharedProcessStar
 }
 
 function execNpm(binary: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal: AbortSignal): Promise<CliStatusOutcome> {
-  return new Promise((resolve) => {
-    if (signal.aborted) { resolve({ kind: "failed" }); return; }
+  return runBoundary(Effect.callback<CliStatusOutcome>((resume) => {
+    if (signal.aborted) { resume(Effect.succeed({ kind: "failed" })); return; }
     let outcome: CliStatusOutcome = { kind: "failed" };
     const child = NodeChildProcess.execFile(binary, [...args], {
       env, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true, encoding: "utf8",
@@ -199,6 +194,13 @@ function execNpm(binary: string, args: readonly string[], env: NodeJS.ProcessEnv
     });
     const stop = () => { child.kill("SIGKILL"); };
     signal.addEventListener("abort", stop, { once: true });
-    child.once("close", () => { signal.removeEventListener("abort", stop); resolve(outcome); });
-  });
+    child.once("close", () => {
+      signal.removeEventListener("abort", stop);
+      resume(Effect.succeed(outcome));
+    });
+    return Effect.sync(() => {
+      signal.removeEventListener("abort", stop);
+      if (child.exitCode === null && child.signalCode === null) stop();
+    });
+  }));
 }

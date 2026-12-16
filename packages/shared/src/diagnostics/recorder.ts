@@ -1,5 +1,6 @@
 import * as NodeCrypto from "node:crypto";
-import { Clock, Duration, Effect, Exit, Scope } from "effect";
+import { Cause, Clock, Duration, Effect, Exit, Scope } from "effect";
+import { startBoundary } from "../effect/index.js";
 import { logger } from "../logging/index.js";
 import {
   DIAG_CATALOG,
@@ -204,7 +205,9 @@ export class DiagRecorder {
       onFailure: (error: unknown) => this.fail(error),
       onDropped: (count: number) => this.writeMarker("dropped", count),
     };
-    return Effect.runSync(Effect.gen(function* () {
+    // Configuration and fatal-path flushing need the sink before this call returns.
+    let result: Exit.Exit<Sink> = Exit.die(new Error("Diagnostics sink acquisition must complete synchronously"));
+    startBoundary(Effect.gen(function* () {
       const clock = yield* Clock.Clock;
       // Effect's live sleep references its timer; pending diagnostics must not keep the process alive.
       const flushClock: Clock.Clock = {
@@ -221,11 +224,17 @@ export class DiagRecorder {
         }),
       };
       return yield* Effect.provideService(Sink.make(options), Clock.Clock, flushClock);
-    }).pipe(Effect.provideService(Scope.Scope, this.sinkScope)));
+    }).pipe(
+      Effect.provideService(Scope.Scope, this.sinkScope),
+      Effect.exit,
+      Effect.map((exit) => { result = exit; }),
+    ));
+    if (Exit.isFailure(result)) throw Cause.squash(result.cause);
+    return result.value;
   }
 
   private discardSink(): void {
-    if (this.sinkScope) Effect.runFork(Scope.close(this.sinkScope, Exit.void));
+    if (this.sinkScope) startBoundary(Scope.close(this.sinkScope, Exit.void));
     this.sinkScope = undefined;
     this.sink = undefined;
     this.touchedThreads.clear();

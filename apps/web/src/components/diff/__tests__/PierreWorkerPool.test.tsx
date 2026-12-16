@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import { WhileWorkerPoolStarting } from "../PierreWorkerPool";
+import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PierreWorkerPool, WhileWorkerPoolStarting } from "../PierreWorkerPool";
 
 const library = vi.hoisted(() => ({
   pool: undefined as undefined | {
@@ -10,10 +10,35 @@ const library = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@pierre/diffs/react", () => ({
+vi.mock("@pierre/diffs/react", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@pierre/diffs/react")>(),
   useWorkerPool: () => library.pool,
-  WorkerPoolContextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it("retains three shared workers until the last diff surface closes and recreates them on reopen", async () => {
+  const workers: Array<{ readonly terminate: ReturnType<typeof vi.fn> }> = [];
+  vi.stubGlobal("Worker", class extends EventTarget {
+    readonly terminate = vi.fn();
+    constructor() {
+      super();
+      workers.push(this);
+    }
+    postMessage(): void {}
+  });
+  const first = render(<PierreWorkerPool>First diff</PierreWorkerPool>);
+  const second = render(<PierreWorkerPool>Second diff</PierreWorkerPool>);
+  await waitFor(() => expect(workers).toHaveLength(3));
+  first.unmount();
+  expect(workers.map((worker) => worker.terminate.mock.calls.length)).toEqual([0, 0, 0]);
+  second.unmount();
+  expect(workers.map((worker) => worker.terminate.mock.calls.length)).toEqual([1, 1, 1]);
+  const reopened = render(<PierreWorkerPool>Reopened diff</PierreWorkerPool>);
+  await waitFor(() => expect(workers).toHaveLength(6));
+  reopened.unmount();
+  expect(workers.map((worker) => worker.terminate.mock.calls.length)).toEqual([1, 1, 1, 1, 1, 1]);
+});
 
 function startingPool(initialized: () => boolean = () => false) {
   const unsubscribe = vi.fn();

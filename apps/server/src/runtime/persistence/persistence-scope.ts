@@ -5,13 +5,6 @@ interface Timer {
   schedule(callback: () => void, delayMs: number): () => void;
 }
 
-const nodeTimer: Timer = {
-  schedule(callback, delayMs) {
-    const timer = setTimeout(callback, delayMs);
-    return () => clearTimeout(timer);
-  },
-};
-
 /** Owns persistence fibers until bootstrap closes them before the database writer. */
 export class PersistenceScope {
   readonly scope = Scope.makeUnsafe();
@@ -36,7 +29,7 @@ export class PersistenceScope {
   }
 
   /** Own the injected timer until it fires, is cancelled, or persistence closes. */
-  schedule(callback: () => void, delayMs: number, timer: Timer = nodeTimer): () => void {
+  schedule(callback: () => void, delayMs: number, timer?: Timer): () => void {
     return this.start(this.timed(callback, delayMs, timer));
   }
 
@@ -44,18 +37,23 @@ export class PersistenceScope {
   wait(delayMs: number): Promise<void> {
     if (this.isClosed) return Promise.resolve();
     return new Promise((resolve) => {
-      this.start(this.timed(() => {}, delayMs, nodeTimer).pipe(Effect.ensuring(Effect.sync(resolve))));
+      this.start(this.timed(() => {}, delayMs).pipe(Effect.ensuring(Effect.sync(resolve))));
     });
   }
 
-  private timed(callback: () => void, delayMs: number, timer: Timer): Effect.Effect<void> {
+  private timed(callback: () => void, delayMs: number, timer?: Timer): Effect.Effect<void> {
     return Effect.scoped(Effect.gen({ self: this }, function* () {
       const fired = Deferred.makeUnsafe<void>();
       // Keep Node timers so existing fake-clock tests exercise the same acquisition and release path.
-      yield* Effect.acquireRelease(Effect.sync(() => timer.schedule(() => {
+      const onTimeout = () => {
         try { if (!this.isClosed) callback(); }
         finally { Deferred.doneUnsafe(fired, Effect.void); }
-      }, delayMs)), (cancel) => Effect.sync(cancel));
+      };
+      if (timer) {
+        yield* Effect.acquireRelease(Effect.sync(() => timer.schedule(onTimeout, delayMs)), (cancel) => Effect.sync(cancel));
+      } else {
+        yield* Effect.acquireRelease(Effect.sync(() => setTimeout(onTimeout, delayMs)), (handle) => Effect.sync(() => clearTimeout(handle)));
+      }
       yield* Deferred.await(fired);
     }));
   }

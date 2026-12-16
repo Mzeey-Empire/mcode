@@ -63,8 +63,10 @@ function setupSave() {
     save: (payload) => new Promise((resolve, reject) => saves.push({ payload, resolve, reject })),
     onVersion: (version) => versions.push(version),
     newId: () => DRAFT_ID,
-    setTimeout: (callback, ms) => setTimeout(callback, ms),
-    clearTimeout: (handle) => clearTimeout(handle),
+    startTimeout: (ms, callback) => {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
   });
   return { ...lifecycle, scheduler, saves, versions };
 }

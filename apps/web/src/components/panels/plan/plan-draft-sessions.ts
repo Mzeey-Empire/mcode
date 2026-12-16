@@ -1,4 +1,5 @@
 import { getTransport } from "@/transport";
+import { startTimeout } from "@mcode/shared/effect";
 import { usePlanStore } from "@/stores/planStore";
 import { planDraftSessions } from "@/transport/planDraftSessionsLayer";
 import { PlanSaveScheduler } from "./plan-save-scheduler";
@@ -9,7 +10,6 @@ export function planSaveScheduler(threadId: string): PlanSaveScheduler {
     save: (payload) => getTransport().savePlanVersion(payload),
     onVersion: (version) => usePlanStore.getState().addPlan(threadId, version),
     newId: () => crypto.randomUUID(),
-    setTimeout: (callback, ms) => setTimeout(callback, ms),
-    clearTimeout: (handle) => clearTimeout(handle),
+    startTimeout,
   }));
 }

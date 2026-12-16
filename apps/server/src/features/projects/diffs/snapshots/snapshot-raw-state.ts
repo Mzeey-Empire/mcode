@@ -2,6 +2,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
+import { Effect, Result } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { z } from "zod";
 import { isLiteralRepoPath } from "../../git/literal-paths.js";
 
@@ -20,13 +22,18 @@ export type RawPathState = z.infer<typeof RawPathStateSchema>;
 export interface RawRestoreEntry { path: string; state: RawPathState }
 
 /** Execute byte-oriented Git plumbing. The text-only GitExecutor cannot carry binary blobs. */
-export function rawGit(cwd: string, args: string[], input?: Buffer | string, env?: NodeJS.ProcessEnv): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
+export async function rawGit(cwd: string, args: string[], input?: Buffer | string, env?: NodeJS.ProcessEnv): Promise<Buffer> {
+  const result = await runBoundary(Effect.result(Effect.callback<Buffer, unknown>((resume) => {
     const child = NodeChildProcess.execFile("git", ["-C", cwd, ...args], { encoding: "buffer", timeout: 30_000,
       maxBuffer: 128 * 1024 * 1024, windowsHide: true, env: { ...process.env, ...env } },
-    (error, stdout) => error ? reject(error) : resolve(stdout));
+    (error, stdout) => resume(error ? Effect.fail(error) : Effect.succeed(stdout)));
     child.stdin?.end(input);
-  });
+    return Effect.sync(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    });
+  })));
+  if (Result.isFailure(result)) throw result.failure;
+  return result.success;
 }
 
 /** Reject traversal and Git metadata before constructing a worktree path. */

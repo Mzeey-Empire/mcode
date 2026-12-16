@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import * as NodeChildProcess from "node:child_process";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Exit, Fiber, Scope } from "effect";
 import { SessionRuntime, type ProtocolAdapter } from "../session-runtime.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 
 const request = { sessionId: "session", threadId: "thread", cwd: ".", permissionMode: "default" };
 
@@ -23,6 +30,48 @@ function pool(adapter: ProtocolAdapter<number>) {
 }
 
 describe("SessionRuntime ownership", () => {
+  it("terminates an unfinished taskkill when the runner's owning scope closes", async () => {
+    const scope = Scope.makeUnsafe();
+    const child = new NodeChildProcess.ChildProcess();
+    const kill = vi.spyOn(child, "kill").mockReturnValue(true);
+    const started = deferred();
+    const execFile = vi.spyOn(NodeChildProcess, "execFile").mockImplementation(() => {
+      started.resolve();
+      return child;
+    });
+    const runner: BoundaryRunner<never> = {
+      run: (effect) => runBoundary(Effect.withFiber((fiber) => Effect.gen(function* () {
+        yield* Scope.addFinalizer(scope, Fiber.interrupt(fiber));
+        return yield* effect;
+      }))),
+      start: startBoundary,
+    };
+    const runtime = new SessionRuntime({
+      spawn: async () => ({ state: 1, pids: [401] }),
+      close: () => {}, interrupt: () => {}, isBusy: () => false, isStale: () => false,
+    }, {
+      providerId: "test",
+      effect: { runner },
+      occupancy: { openSession: () => 1, closeSession: () => {}, nativeChanged: () => {}, read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }) },
+      jobObject: { isWindowsJob: true, assign: () => false, setDescription: () => {} },
+      envService: { getEnv: () => ({}) },
+    });
+    try {
+      await runtime.acquire(request);
+      const stopping = Promise.allSettled([runtime.stop(request.sessionId)]);
+      await started.promise;
+      expect(execFile.mock.calls[0]?.slice(0, 3)).toEqual(["taskkill", ["/T", "/F", "/PID", "401"], { windowsHide: true }]);
+      expect(kill.mock.calls).toEqual([]);
+      await runBoundary(Scope.close(scope, Exit.void));
+      expect(kill.mock.calls).toEqual([[]]);
+      expect((await stopping).map((result) => result.status)).toEqual(["rejected"]);
+    } finally {
+      await runBoundary(Scope.close(scope, Exit.void));
+      await Promise.allSettled([runtime.shutdown()]);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("keeps one shared spawn alive after its first waiter aborts", async () => {
     const gate = deferred();
     const started = deferred();

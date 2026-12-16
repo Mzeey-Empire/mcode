@@ -7,6 +7,8 @@
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import { Effect, Result } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 
 const WINDOWS_EXECUTABLE_SUFFIX = /\.(?:exe|cmd|bat|com)$/i;
 
@@ -18,11 +20,21 @@ function pathCommandFromOutput(cmd: string, platform: NodeJS.Platform, output: s
 
 /** Interruptible PATH process boundary used by the scoped open-in service. */
 export function resolvePathCommandAsync(cmd: string, platform: NodeJS.Platform, signal: AbortSignal): Promise<string | null> {
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(platform === "win32" ? "where.exe" : "which", [cmd], {
-      encoding: "utf-8", signal, ...(platform === "win32" ? { windowsHide: true } : {}),
-    }, (error, output) => resolve(error ? null : pathCommandFromOutput(cmd, platform, output)));
-  });
+  return runBoundary(Effect.scoped(Effect.gen(function* () {
+    let finished = false;
+    let resolve!: (value: string | null) => void;
+    const result = new Promise<string | null>((done) => { resolve = done; });
+    yield* Effect.acquireRelease(
+      Effect.sync(() => NodeChildProcess.execFile(platform === "win32" ? "where.exe" : "which", [cmd], {
+        encoding: "utf-8", signal, ...(platform === "win32" ? { windowsHide: true } : {}),
+      }, (error, output) => {
+        finished = true;
+        resolve(error ? null : pathCommandFromOutput(cmd, platform, output));
+      })),
+      (child) => Effect.sync(() => { if (!finished) child.kill(); }),
+    );
+    return yield* Effect.promise(() => result);
+  })));
 }
 
 function resolvePathCommand(cmd: string, platform: NodeJS.Platform): string | null {
@@ -129,45 +141,46 @@ export function spawnDetached(
   spawnProcess: typeof NodeChildProcess.spawn = NodeChildProcess.spawn,
   signal?: AbortSignal,
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    let child: NodeChildProcess.ChildProcess;
-    if (platform === "win32" && /\.exe$/i.test(cmd)) {
-      child = spawnProcess(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
-    } else if (platform === "win32") {
-      child = spawnWindowsCommand(cmd, args, spawnProcess);
-    } else {
-      child = spawnProcess(cmd, args, { detached: true, stdio: "ignore" });
-    }
-
-    let detached = false;
-    function detach(): void {
-      if (detached) return;
-      detached = true;
-      child.unref();
-    }
-    function cleanup(): void {
-      child.removeListener?.("error", onError);
-      child.removeListener?.("spawn", onSpawn);
-      signal?.removeEventListener("abort", onAbort);
-    }
-    function onError(err: Error): void {
-      cleanup();
-      reject(new Error(err.message));
-    }
-    function onAbort(): void {
-      cleanup();
-      detach();
-      reject(new Error("Open-in launch interrupted"));
-    }
-    function onSpawn(): void {
-      cleanup();
-      detach();
-      resolve();
-    }
-    child.on("error", onError);
-    // The "spawn" event fires once the child process has been created.
-    child.on("spawn", onSpawn);
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (signal?.aborted) onAbort();
+  const launch = Effect.scoped(Effect.gen(function* () {
+    let failed = false;
+    let cleanup = () => {};
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        if (platform === "win32" && /\.exe$/i.test(cmd)) {
+          return spawnProcess(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+        }
+        if (platform === "win32") return spawnWindowsCommand(cmd, args, spawnProcess);
+        return spawnProcess(cmd, args, { detached: true, stdio: "ignore" });
+      }),
+      (child) => Effect.sync(() => {
+        cleanup();
+        // Only the launch handshake is ours; the external app must outlive desktop shutdown.
+        if (!failed) child.unref();
+      }),
+    );
+    yield* Effect.callback<void, Error>((resume) => {
+      function onError(err: Error): void {
+        failed = true;
+        resume(Effect.fail(new Error(err.message)));
+      }
+      function onAbort(): void {
+        resume(Effect.fail(new Error("Open-in launch interrupted")));
+      }
+      function onSpawn(): void {
+        resume(Effect.void);
+      }
+      cleanup = () => {
+        child.removeListener?.("error", onError);
+        child.removeListener?.("spawn", onSpawn);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      child.on("error", onError);
+      child.on("spawn", onSpawn);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+    });
+  }));
+  return runBoundary(Effect.result(launch)).then((result) => {
+    if (Result.isFailure(result)) throw result.failure;
   });
 }

@@ -72,23 +72,27 @@ export class TurnFileEvidenceLedger {
       entry.collection = yield* Effect.forkIn(Effect.scoped(Effect.gen({ self: this }, function* () {
         // Keep Node timers: existing callers/tests control the collection clock with fake timers.
         const timeout = yield* Effect.acquireRelease(Effect.sync(() => {
-          let timer: ReturnType<typeof setTimeout> | undefined;
+          let cancelBudget: (() => void) | undefined;
           let armBudget!: () => void;
           const promise = new Promise<Resolution>((resolve) => {
             armBudget = () => {
-              clearTimeout(timer);
-              timer = setTimeout(() => {
-                logger.warn("Turn file evidence collection timed out", execution);
-                resolve({ evidence: { state: "unavailable", reason: "timed-out", knownPaths: [...entry.observed?.filesChanged ?? []],
-                  ...(entry.observed?.fileEffects.fileCount ? { fileEffects: entry.observed.fileEffects } : {}) },
-                  snapshot: null, diff: entry.observed?.selectedTurnDiff ?? null });
-              }, SNAPSHOT_CAPTURE_BUDGET_MS);
+              cancelBudget?.();
+              cancelBudget = this.runner.start(Effect.callback<void>((resume) => {
+                const timer = setTimeout(() => {
+                  logger.warn("Turn file evidence collection timed out", execution);
+                  resolve({ evidence: { state: "unavailable", reason: "timed-out", knownPaths: [...entry.observed?.filesChanged ?? []],
+                    ...(entry.observed?.fileEffects.fileCount ? { fileEffects: entry.observed.fileEffects } : {}) },
+                    snapshot: null, diff: entry.observed?.selectedTurnDiff ?? null });
+                  resume(Effect.void);
+                }, SNAPSHOT_CAPTURE_BUDGET_MS);
+                return Effect.sync(() => clearTimeout(timer));
+              }));
             };
           });
           // Unsaved endings cannot hold the next turn forever; a saved ending gets a fresh budget.
           const backstop = setTimeout(armBudget, SNAPSHOT_CAPTURE_BUDGET_MS);
           entry.startBudget = () => { entry.startBudget = undefined; clearTimeout(backstop); armBudget(); };
-          return { promise, release: () => { clearTimeout(timer); clearTimeout(backstop); entry.startBudget = undefined; } };
+          return { promise, release: () => { cancelBudget?.(); clearTimeout(backstop); entry.startBudget = undefined; } };
         }), (owned) => Effect.sync(owned.release));
         const result = yield* Effect.raceFirst(Effect.promise(() => this.prepare(frozen, capture, facts)), Effect.promise(() => timeout.promise));
         entry.write = () => this.persist(execution, entry, result);

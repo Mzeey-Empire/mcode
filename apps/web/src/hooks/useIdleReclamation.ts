@@ -6,6 +6,7 @@
  */
 
 import { useEffect } from "react";
+import { startTimeout } from "@mcode/shared/effect";
 import { getTransport } from "@/transport";
 import { useThreadStore } from "@/stores/threadStore";
 
@@ -18,18 +19,18 @@ const BACKGROUND_IDLE_DELAY_MS = 60_000;
  */
 export function useIdleReclamation(): void {
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelTimer: (() => void) | null = null;
     let didEnterBackground = false;
 
     const onBlur = () => {
       // Guard against double-blur: cancel any pending timer before creating a new one
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
+      if (cancelTimer) {
+        cancelTimer();
+        cancelTimer = null;
       }
-      timer = setTimeout(() => {
+      cancelTimer = startTimeout(BACKGROUND_IDLE_DELAY_MS, () => {
         didEnterBackground = true;
-        timer = null;
+        cancelTimer = null;
 
         // Notify server to enter background idle
         try {
@@ -41,13 +42,13 @@ export function useIdleReclamation(): void {
         // Evict client-side caches
         useThreadStore.getState().clearToolCallRecordCache();
         useThreadStore.getState().applyConversationMemoryPressure("warning");
-      }, BACKGROUND_IDLE_DELAY_MS);
+      });
     };
 
     const onFocus = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
+      if (cancelTimer) {
+        cancelTimer();
+        cancelTimer = null;
       }
       // Only notify server if we actually entered background idle
       if (didEnterBackground) {
@@ -66,7 +67,7 @@ export function useIdleReclamation(): void {
     return () => {
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
-      if (timer) clearTimeout(timer);
+      cancelTimer?.();
     };
   }, []);
 }

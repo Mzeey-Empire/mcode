@@ -2,6 +2,7 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { Data, Effect, Exit, Fiber, Result, Scope } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { runPullRequestMutation } from "./pull-request-mutation-scope.js";
 import {
   PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE,
   PULL_REQUEST_ATTACHMENT_CHUNK_BYTES,
@@ -93,11 +94,13 @@ export class PullRequestAttachmentStaging {
   async accept(
     request: PullRequestStageAttachmentRequest,
     bytes: Buffer,
-    signal: AbortSignal = new AbortController().signal,
+    signal?: AbortSignal,
   ): Promise<PullRequestStageAttachmentResult> {
     if (this.disposed) return refused("This attachment upload is no longer open. Add the file again.");
     const previous = this.frames.get(request.uploadId) ?? Promise.resolve();
-    const result = previous.then(() => this.acceptFrame(request, bytes, signal));
+    const result = previous.then(() => runPullRequestMutation(
+      (ownedSignal) => this.acceptFrame(request, bytes, signal ?? ownedSignal), this.runner,
+    ));
     const pending = result.then(() => undefined, () => undefined);
     this.frames.set(request.uploadId, pending);
     void pending.then(() => { if (this.frames.get(request.uploadId) === pending) this.frames.delete(request.uploadId); });

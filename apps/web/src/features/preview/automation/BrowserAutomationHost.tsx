@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startBoundary, startTimeout } from "@mcode/shared/effect";
+import { Effect, Scope } from "effect";
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS, BrowserAutomationHostDispatchSchema, BrowserAutomationPointerEventSchema, type BrowserAutomationHostDispatch, type BrowserAutomationHostDispatchTarget, type BrowserAutomationErrorCode, type BrowserAutomationOperation, type BrowserAutomationResponse, type BrowserAutomationRequest, type BrowserAutomationTargetIdentity } from "@mcode/contracts/models/browser-automation";
 import { getTransport, pushEmitter } from "@/transport";
 import { createBrowserAutomationHostSupervisor } from "@/transport/browserAutomationHostLayer";
@@ -269,12 +271,12 @@ function waitForWebPreviewIframe(
     const observer = new MutationObserver(() => {
       observeReady();
     });
-    const timeout = window.setTimeout(() => {
+    const cancelTimeout = startTimeout(Math.max(1, Math.min(60_000, deadline - Date.now())), () => {
       if (settled) return;
       settled = true;
       cleanup();
       reject(new Error("Web Preview iframe did not attach before the request deadline"));
-    }, Math.max(1, Math.min(60_000, deadline - Date.now())));
+    });
     const onAbort = () => {
       if (settled) return;
       settled = true;
@@ -282,7 +284,7 @@ function waitForWebPreviewIframe(
       reject(signal.reason);
     };
     const cleanup = () => {
-      window.clearTimeout(timeout);
+      cancelTimeout();
       signal.removeEventListener("abort", onAbort);
       if (observedIframe && onLoad) observedIframe.removeEventListener("load", onLoad);
       observer.disconnect();
@@ -388,36 +390,41 @@ function createBrowserAutomationRequestContext(
   bridge: PreviewAutomationBridge | undefined,
   webAutomationEnabled: boolean,
   state: BrowserAutomationHostRequestState,
-): BrowserAutomationRequestContext | null {
-  const { dispatch, lease } = parsed;
-  const key = browserAutomationRequestKey(dispatch.request.requestId, dispatch.request.sequence);
-  if (state.inFlight.has(key)) return null;
-  const flags = browserAutomationWebRequestFlags(bridge, webAutomationEnabled, dispatch);
-  const controller = new AbortController();
-  const operationAbort = flags.interaction ? new AbortController() : null;
-  const targetKey = browserAutomationTargetKey(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId);
-  state.inFlight.set(key, dispatch);
-  const store = useBrowserAutomationStore.getState();
-  store.setActiveRequest({ dispatch, startedAt: Date.now() });
-  projectAgentControl(dispatch);
-  state.requestAbort.set(key, controller);
-  if (operationAbort) state.webAbort.set(key, operationAbort);
-  const target = store.liveTargets.get(targetKey);
-  const controlEpoch = store.controllers.get(targetKey)?.controlEpoch ?? dispatch.request.expectedControlEpoch;
-  return {
-    bridge,
-    webAutomationEnabled,
-    state,
-    dispatch,
-    lease,
-    key,
-    controller,
-    operationAbort,
-    targetKey,
-    flags,
-    initialTargetMatches: Boolean(target && target.revision === dispatch.target.targetGeneration),
-    initialControlEpochMatches: controlEpoch === dispatch.request.expectedControlEpoch,
-  };
+): Effect.Effect<BrowserAutomationRequestContext | null, never, Scope.Scope> {
+  return Effect.acquireRelease(Effect.sync(() => {
+    const { dispatch, lease } = parsed;
+    const key = browserAutomationRequestKey(dispatch.request.requestId, dispatch.request.sequence);
+    if (state.inFlight.has(key)) return null;
+    const flags = browserAutomationWebRequestFlags(bridge, webAutomationEnabled, dispatch);
+    const controller = new AbortController();
+    const operationAbort = flags.interaction ? new AbortController() : null;
+    const targetKey = browserAutomationTargetKey(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId);
+    state.inFlight.set(key, dispatch);
+    const store = useBrowserAutomationStore.getState();
+    store.setActiveRequest({ dispatch, startedAt: Date.now() });
+    projectAgentControl(dispatch);
+    state.requestAbort.set(key, controller);
+    if (operationAbort) state.webAbort.set(key, operationAbort);
+    const target = store.liveTargets.get(targetKey);
+    const controlEpoch = store.controllers.get(targetKey)?.controlEpoch ?? dispatch.request.expectedControlEpoch;
+    return {
+      bridge,
+      webAutomationEnabled,
+      state,
+      dispatch,
+      lease,
+      key,
+      controller,
+      operationAbort,
+      targetKey,
+      flags,
+      initialTargetMatches: Boolean(target && target.revision === dispatch.target.targetGeneration),
+      initialControlEpochMatches: controlEpoch === dispatch.request.expectedControlEpoch,
+    };
+  }), (context) => Effect.sync(() => {
+    context?.controller.abort(new Error("Browser request scope closed"));
+    context?.operationAbort?.abort();
+  }));
 }
 
 function observeExpectedWebNavigationLoad(
@@ -703,7 +710,7 @@ function cleanupBrowserAutomationRequest(context: BrowserAutomationRequestContex
   );
 }
 
-function startBrowserAutomationRequest(context: BrowserAutomationRequestContext): void {
+function startBrowserAutomationRequest(context: BrowserAutomationRequestContext, complete: () => void): void {
   const targetKey = browserAutomationTargetKey(context.dispatch.scope.workspaceId, context.dispatch.target.threadId, context.dispatch.target.tabId);
   const started = context.state.getSupervisor()?.startRequest(
     context.lease,
@@ -718,7 +725,7 @@ function startBrowserAutomationRequest(context: BrowserAutomationRequestContext)
           context.state.getSupervisor()?.closeTarget(targetKey);
         }
       }),
-    () => {},
+    complete,
     {
       key: targetKey,
       releaseSession: () => context.state.sessionDriver.clearIdempotencyForTarget(
@@ -726,7 +733,10 @@ function startBrowserAutomationRequest(context: BrowserAutomationRequestContext)
       ),
     },
   );
-  if (!started) cleanupBrowserAutomationRequest(context);
+  if (!started) {
+    cleanupBrowserAutomationRequest(context);
+    complete();
+  }
 }
 
 function handleBrowserAutomationRequest(
@@ -737,10 +747,14 @@ function handleBrowserAutomationRequest(
 ): void {
   const parsed = parseBrowserAutomationRequest(input, state.getLease);
   if (!parsed) return;
-  const context = createBrowserAutomationRequestContext(parsed, bridge, webAutomationEnabled, state);
-  if (!context) return;
-  trackExpectedWebNavigation(context);
-  startBrowserAutomationRequest(context);
+  startBoundary(Effect.scoped(Effect.gen(function* () {
+    const context = yield* createBrowserAutomationRequestContext(parsed, bridge, webAutomationEnabled, state);
+    if (!context) return;
+    trackExpectedWebNavigation(context);
+    yield* Effect.callback<void>((resume) => {
+      startBrowserAutomationRequest(context, () => resume(Effect.void));
+    });
+  })));
 }
 
 function parseBrowserAutomationCancel(
@@ -1316,7 +1330,7 @@ export function BrowserAutomationHost() {
     const lease = leaseRef.current;
     if (!lease || connectionStatus !== "connected") return;
     let cancelled = false;
-    let retryTimer: number | null = null;
+    let cancelRetry: (() => void) | null = null;
     const bridge = window.desktopBridge?.preview?.automation;
     if (!bridge && !isBrowserAutomationWebRuntimeEnabled()) return;
     if (!bridge) {
@@ -1369,10 +1383,10 @@ export function BrowserAutomationHost() {
         resolved.filter((target): target is BrowserAutomationHostDispatchTarget => target !== null),
       );
       if (resolved.some((target) => target === null) && attempt < TARGET_DISCOVERY_MAX_ATTEMPTS) {
-        retryTimer = window.setTimeout(() => {
-          retryTimer = null;
+        cancelRetry = startTimeout(TARGET_DISCOVERY_RETRY_MS, () => {
+          cancelRetry = null;
           void publishTargets(attempt + 1).catch(() => undefined);
-        }, TARGET_DISCOVERY_RETRY_MS);
+        });
       }
     };
     void publishTargets(1).catch(() => {
@@ -1381,7 +1395,7 @@ export function BrowserAutomationHost() {
     });
     return () => {
       cancelled = true;
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      cancelRetry?.();
     };
   }, [cancelHostedRequest, connectionStatus, liveTargets, registered]);
 

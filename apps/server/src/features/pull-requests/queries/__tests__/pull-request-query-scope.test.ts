@@ -1,12 +1,12 @@
 import { Effect, Exit, Scope } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PullRequestListRequest, PullRequestPatchRequest } from "@mcode/contracts/pull-requests";
 import type { PullRequestRemoteClient, PullRequestRemotePage } from "../../github/pull-request-remote.js";
 import { GithubPullRequestClientError } from "../../github/github-pull-request-client.js";
 import { createPullRequestFileLocator } from "../../github/github-pull-request-file-normalizers.js";
 import { PullRequestService } from "../pull-request-service.js";
-import { PullRequestQueryScope } from "../pull-request-query-scope.js";
+import { PullRequestQueryScope, runPullRequestQuery } from "../pull-request-query-scope.js";
 
 function deferred<A>() {
   let resolve!: (value: A) => void;
@@ -42,6 +42,63 @@ function client(overrides: Partial<PullRequestRemoteClient> = {}): PullRequestRe
 }
 
 describe("pull request query ownership", () => {
+  it("cancels a pending read at its deadline", async () => {
+    vi.useFakeTimers();
+    const started = deferred<AbortSignal>();
+    try {
+      const pending = runPullRequestQuery(undefined, (signal) => {
+        started.resolve(signal);
+        return new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new GithubPullRequestClientError("cancelled", "Cancelled.")), { once: true });
+        });
+      }, undefined, 30_000);
+      const failure = expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      const signal = await started.promise;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await failure;
+      expect(signal.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("clears a completed read's deadline without aborting its signal", async () => {
+    vi.useFakeTimers();
+    try {
+      const signal = await runPullRequestQuery(undefined, async (ownedSignal) => ownedSignal, undefined, 30_000);
+      expect(signal.aborted).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(signal.aborted).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("aborts a scoped read and clears its pending deadline when the server scope closes", async () => {
+    vi.useFakeTimers();
+    const owner = await queryOwner();
+    const started = deferred<AbortSignal>();
+    const pending = runPullRequestQuery(undefined, (signal) => {
+      started.resolve(signal);
+      return new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new GithubPullRequestClientError("cancelled", "Cancelled.")), { once: true });
+      });
+    }, owner.runner, 30_000);
+    const settled = pending.catch(() => undefined);
+    try {
+      const signal = await started.promise;
+      expect(signal.aborted).toBe(false);
+      expect(vi.getTimerCount()).toBe(1);
+      await owner.close();
+      await settled;
+      expect(signal.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await owner.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a shared patch reader for its remaining waiter and releases it when the last waiter cancels", async () => {
     const owner = await queryOwner();
     const started = deferred<AbortSignal>();

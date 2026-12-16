@@ -19,9 +19,24 @@ export class ClaudeQueryFailed extends Data.TaggedError("ClaudeQueryFailed")<{
   }
 }
 
+/** Resources retained by one query, including its synchronous SDK spawn hook. */
+export interface ClaudeProcessResources {
+  readonly spawn: (options: SpawnOptions) => NodeChildProcess.ChildProcessWithoutNullStreams;
+  readonly outputRelease: AbortController;
+}
+
 /** Acquires captured process ownership before the SDK can invoke its synchronous spawn hook. */
-export const acquireClaudeProcess = (create: () => ClaudeOwnedProcess) =>
-  Effect.acquireRelease(Effect.sync(create), (owned) => Effect.promise(() => owned.retire()));
+export const acquireClaudeProcess = (create: (resources: ClaudeProcessResources) => ClaudeOwnedProcess) =>
+  Effect.acquireRelease(Effect.sync(() => create({
+    spawn: (options) => NodeChildProcess.spawn(options.command, options.args, {
+      cwd: options.cwd,
+      env: options.env,
+      signal: options.signal,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    }),
+    outputRelease: new AbortController(),
+  })), (owned) => Effect.promise(() => owned.retire()));
 
 /** Owns one SDK query and its input without changing the SDK's synchronous API. */
 export const acquireClaudeQuery = (create: () => Query, closeInput: () => void) =>
@@ -44,7 +59,6 @@ export class ClaudeOwnedProcess {
   private retired = false;
   private readonly processes = new Map<number, SpawnedProcess>();
   private readonly retirements = new Set<Promise<void>>();
-  private readonly outputRelease = new AbortController();
   private readonly cleanups = new Set<() => void>();
 
   constructor(
@@ -53,17 +67,12 @@ export class ClaudeOwnedProcess {
     private readonly stderr: (chunk: string) => void,
     private readonly threadId: string | undefined,
     private readonly waitForOutputCapacity: (signal: AbortSignal) => Promise<void>,
+    private readonly resources: ClaudeProcessResources,
   ) {}
 
   /** SDK transport callback preserving its forwarded cancellation signal and pipes. */
   spawn = (options: SpawnOptions): SpawnedProcess => {
-    const child = NodeChildProcess.spawn(options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      signal: options.signal,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = this.resources.spawn(options);
     child.stderr.setEncoding("utf8");
     const onStderr = (chunk: string) => this.stderr(chunk);
     child.stderr.on("data", onStderr);
@@ -90,7 +99,7 @@ export class ClaudeOwnedProcess {
       if (this.retired) this.terminate(child.pid, child);
     }
     const wait = this.waitForOutputCapacity;
-    const signal = this.outputRelease.signal;
+    const signal = this.resources.outputRelease.signal;
     const source = child.stdout;
     // The SDK reads stdout eagerly into its own queue, so its iterator cannot hold the pipe.
     const stdout = NodeStream.Readable.from((async function* () {
@@ -106,7 +115,7 @@ export class ClaudeOwnedProcess {
   };
 
   /** Releases held pipe reads before native shutdown. */
-  releaseOutput(): void { this.outputRelease.abort(); }
+  releaseOutput(): void { this.resources.outputRelease.abort(); }
 
   /** Retires captured processes and also fences callbacks that arrive afterward. */
   async retire(): Promise<void> {

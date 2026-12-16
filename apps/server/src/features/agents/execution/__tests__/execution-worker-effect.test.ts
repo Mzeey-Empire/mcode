@@ -60,6 +60,16 @@ describe("execution worker Effect resources", () => {
     expect(construct).toHaveBeenCalledTimes(0);
   });
 
+  it("propagates Worker construction failure synchronously to the readiness caller", async () => {
+    const failure = new Error("worker acquisition failed");
+    vi.stubGlobal("Worker", class {
+      constructor() { throw failure; }
+    });
+    const port = new ExecutionThreadWorkerPort({ transact: async () => { throw new Error("unexpected write"); } });
+    expect(() => port.whenReady()).toThrow(failure);
+    expect(await port.whenReady()).toBe(false);
+  });
+
   it.each(["close", "parent loss"] as const)("settles an in-flight parent RPC on %s and releases listeners", async (ending) => {
     const worker = await workerFixture();
     worker.send({ kind: "command", request });

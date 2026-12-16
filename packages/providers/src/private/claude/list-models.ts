@@ -4,7 +4,7 @@ import { CLAUDE_STATIC_MODELS, withClaudeLifecycle } from "@mcode/contracts/prov
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import * as NodeOS from "node:os";
-import { type ClaudeOwnedProcess, ClaudeQueryFailed, acquireClaudeProcess, acquireClaudeQuery } from "./claude-process.js";
+import { ClaudeQueryFailed, acquireClaudeProcess, acquireClaudeQuery } from "./claude-process.js";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { Data, Effect, Result } from "effect";
 
@@ -58,7 +58,7 @@ function mapModels(reported: ModelInfo[]): ProviderModelInfo[] {
   return [...models.values()];
 }
 
-function probeModels(options: ProbeOptions, createProcess: () => ClaudeOwnedProcess) {
+function probeModels(options: ProbeOptions, createProcess: Parameters<typeof acquireClaudeProcess>[0]) {
   return Effect.scoped(Effect.gen(function* () {
     const ownedProcess = yield* acquireClaudeProcess(createProcess);
     const abort = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()), (controller) => Effect.sync(() => controller.abort()));
@@ -103,7 +103,7 @@ function logFailure(error: unknown): void {
   logger.warn("Claude model discovery failed; using last good list or static catalog", { reason });
 }
 
-function fetchModels(options: ProbeOptions, createProcess: () => ClaudeOwnedProcess) {
+function fetchModels(options: ProbeOptions, createProcess: Parameters<typeof acquireClaudeProcess>[0]) {
   return Effect.gen(function* () {
     const result = yield* probeModels(options, createProcess).pipe(Effect.result);
     if (Result.isFailure(result)) {
@@ -135,7 +135,7 @@ export function resetModelCache(): void {
 }
 
 /** Discover Claude Code's models, caching success or fallback and sharing one in-flight probe. */
-export async function listClaudeModels(resolveOptions: () => ProbeOptions, createProcess: () => ClaudeOwnedProcess, runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): Promise<ProviderModelInfo[]> {
+export async function listClaudeModels(resolveOptions: () => ProbeOptions, createProcess: Parameters<typeof acquireClaudeProcess>[0], runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): Promise<ProviderModelInfo[]> {
   let options: ProbeOptions;
   try {
     options = resolveOptions();

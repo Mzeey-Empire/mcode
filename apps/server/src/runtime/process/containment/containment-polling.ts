@@ -34,7 +34,7 @@ export class ContainmentPolling {
   readonly sleep = (ms: number): Promise<void> => {
     const owner = this.owner;
     // The separate PTY host has not migrated to the server runtime.
-    if (owner.kind === "standalone") return new Promise((resolve) => setTimeout(resolve, ms));
+    if (owner.kind === "standalone") return runBoundary(Effect.sleep(ms));
     const deadline = owner.clock.currentTimeMillisUnsafe() + ms;
     let remainingMs = ms;
     return runBoundary(Effect.sleep(ms).pipe(
@@ -50,7 +50,7 @@ export class ContainmentPolling {
       Effect.provide(owner.context),
     )).then((remaining) => remaining === undefined
       ? undefined
-      : new Promise<void>((resolve) => setTimeout(resolve, remaining)));
+      : runBoundary(Effect.sleep(remaining)));
   };
 }
 

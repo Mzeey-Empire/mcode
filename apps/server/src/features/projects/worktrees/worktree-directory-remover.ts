@@ -234,9 +234,12 @@ function killChildTree(child: NodeChildProcess.ChildProcess, platform: NodeJS.Pl
     if (!child.pid) return;
     if (platform === "win32") {
       const killer = yield* Effect.acquireRelease(
-        removalOperation(() => observeChild(NodeChildProcess.spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
-          stdio: "ignore", windowsHide: true,
-        }))),
+        Effect.try({
+          try: () => observeChild(NodeChildProcess.spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+            stdio: "ignore", windowsHide: true,
+          })),
+          catch: (cause) => new WorktreeRemovalError({ cause }),
+        }),
         (killer) => removalOperation(() => {
           try { if (!killer.hasExited()) killer.child.kill(); } finally { killer.dispose(); }
         }).pipe(Effect.ignore),

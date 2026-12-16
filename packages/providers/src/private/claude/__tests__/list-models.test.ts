@@ -8,7 +8,7 @@ import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js"
 import * as NodeOS from "node:os";
 
 const listClaudeModels = (options: Parameters<typeof discoverModels>[0]) => discoverModels(options,
-  () => new ClaudeOwnedProcess(mockShutdownHost(() => {}).processes, "probe", () => {}, undefined, async () => {}));
+  (resources) => new ClaudeOwnedProcess(mockShutdownHost(() => {}).processes, "probe", () => {}, undefined, async () => {}, resources));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn() }));
 

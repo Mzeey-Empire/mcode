@@ -5,6 +5,7 @@
  */
 
 import type { BoundaryRunner } from "@mcode/shared/effect";
+import { runPullRequestQuery } from "../queries/pull-request-query-scope.js";
 import { GithubRemote, makeGithubRemote, runGithubRemote } from "./github-direct-runner.js";
 import type { PrInfo, ChecksStatus, CheckRun, PullRequestTargetsListParams, PullRequestTargetsListResult } from "@mcode/contracts/github";
 import { newestGithubCheckRuns } from "./github-check-runs.js";
@@ -150,9 +151,9 @@ export class GithubService {
       return { ok: false, error: { code: "remote_not_github", message: "The origin remote is not a GitHub repository." } };
     }
     try {
-      return await this.pullRequestClient.listRepositoryOpenPullRequests({
-        ...params, ...identity, signal: new AbortController().signal,
-      });
+      return await runPullRequestQuery(undefined, (signal) => this.pullRequestClient.listRepositoryOpenPullRequests({
+        ...params, ...identity, signal,
+      }));
     } catch (error) {
       if (!(error instanceof GithubPullRequestClientError)) throw error;
       return { ok: false, error: {

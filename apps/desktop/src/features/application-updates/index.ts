@@ -1,4 +1,4 @@
-import type { BoundaryRunner } from "@mcode/shared/effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { Effect, Scope } from "effect";
 import type { UpdaterSettingsReader } from "./configuration/settings.js";
 import {
@@ -68,9 +68,9 @@ export interface ApplicationUpdates {
 export function createApplicationUpdates(
   dependencies: ApplicationUpdatesDependencies,
   lifetime?: Scope.Closeable,
-  runner?: BoundaryRunner<never>,
+  runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
 ): ApplicationUpdates {
-  const status = createUpdateStatusState(dependencies.windows, lifetime);
+  const status = createUpdateStatusState(dependencies.windows, lifetime, runner);
   const installation = createInstallationLifecycle({
     updater: dependencies.updater,
     application: dependencies.application,
@@ -125,7 +125,7 @@ export function createApplicationUpdates(
       updater.applyReleaseLineSwitch(releaseLine, options),
   };
 
-  if (lifetime) Effect.runSync(Scope.addFinalizer(lifetime, Effect.sync(() => {
+  if (lifetime) runner.start(Scope.addFinalizer(lifetime, Effect.sync(() => {
     removeIpcHandlers?.();
     removeIpcHandlers = null;
     updater.cleanup();

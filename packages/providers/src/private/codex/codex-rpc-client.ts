@@ -303,22 +303,31 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.releaseBackpressure();
     if (this.outputEnd) return this.outputEnd;
     if (this.detached || this.stdout.readableEnded || this.stdout.destroyed) return Promise.resolve();
-    this.outputEnd = new Promise<void>((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        this.stdout.off("end", finish);
-        this.stdout.off("close", finish);
-        this.stopWaitingForOutputEnd = undefined;
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        logger.warn("CodexRpcClient: app-server output did not end after exit", { timeoutMs });
-        finish();
-      }, timeoutMs);
-      this.stdout.once("end", finish);
-      this.stdout.once("close", finish);
-      this.stopWaitingForOutputEnd = finish;
-      this.stdout.resume();
+    this.outputEnd = new Promise<void>((resolve, reject) => {
+      const drain = Effect.callback<void>((resume) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          this.stdout.off("end", finish);
+          this.stdout.off("close", finish);
+          this.stopWaitingForOutputEnd = undefined;
+        };
+        const finish = () => {
+          cleanup();
+          // Settle in the stream event so process-exit classification keeps its ordering.
+          resolve();
+          resume(Effect.void);
+        };
+        const timer = setTimeout(() => {
+          logger.warn("CodexRpcClient: app-server output did not end after exit", { timeoutMs });
+          finish();
+        }, timeoutMs);
+        this.stdout.once("end", finish);
+        this.stdout.once("close", finish);
+        this.stopWaitingForOutputEnd = finish;
+        this.stdout.resume();
+        return Effect.sync(cleanup);
+      });
+      void runBoundary(drain).then(resolve, reject);
     });
     return this.outputEnd;
   }

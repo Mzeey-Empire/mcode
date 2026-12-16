@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { killProcessTree } from "../../../runtime/process/containment/process-kill.js";
+import { sharedContainmentPolling } from "../../../runtime/process/containment/containment-polling.js";
 import {
   type PtyHostCleanupLedgerStore,
   type PtyHostCleanupRecord,
@@ -49,6 +50,7 @@ export interface PtyHostChild {
     callback?: (error: Error | null) => void,
   ): boolean;
   kill(signal?: NodeJS.Signals): boolean;
+  disposeProcess?(): void;
   disposeContainment?(): void;
   on(event: "message", listener: (message: unknown) => void): this;
   on(event: "error", listener: (error: Error) => void): this;
@@ -457,7 +459,8 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       (host) => Effect.sync(() => {
         host.removeAllListeners();
         // A failed IPC channel can disconnect while its host process is still alive.
-        if (!this.stopping || host.connected) host.kill("SIGKILL");
+        if (host.disposeProcess) host.disposeProcess();
+        else if (!this.stopping || host.connected) host.kill("SIGKILL");
         host.disposeContainment?.();
         if (this.child !== host) return;
         this.child = null;
@@ -810,7 +813,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     const deadline = Date.now() + CONTAINMENT_SETTLE_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (!this.isProcessAlive(record.rootPid)) return;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await sharedContainmentPolling().sleep(20);
     }
     if (this.isProcessAlive(record.rootPid)) {
       await killProcessTree(record.rootPid, {

@@ -806,55 +806,56 @@ export class PullRequestMutationService {
       signal: AbortSignal,
     ) => Promise<PullRequestMutationResult>,
   ): Promise<PullRequestMutationResult> {
-    const signal = new AbortController().signal;
-    let viewer: PullRequestViewerContext;
-    try {
-      viewer = await this.client.getViewer(signal);
-    } catch (error) {
-      return failure(safeReadError(error));
-    }
-
-    const key = `${viewer.actor.providerNodeId}\0${identityKey(request.identity)}\0${effect}\0${request.idempotencyKey}`;
-    const fingerprint = requestFingerprint(request);
-    this.pruneRegistry();
-    const existing = this.registry.get(key);
-    if (existing) {
-      if (existing.fingerprint !== fingerprint) {
-        return conflict(
-          "idempotency_key_reused",
-          "The idempotency key was already used for another pull request action payload.",
-        );
+    return runPullRequestMutation(async (signal) => {
+      let viewer: PullRequestViewerContext;
+      try {
+        viewer = await this.client.getViewer(signal);
+      } catch (error) {
+        return failure(safeReadError(error));
       }
-      return existing.promise;
-    }
-    if (!this.reserveRegistrySlot()) {
-      return failure({
-        code: "rate_limited",
-        message: "Too many pull request actions are still running. Try again shortly.",
-        retryAfterSeconds: 1,
-      });
-    }
 
-    const entry: IdempotencyEntry = {
-      fingerprint,
-      createdAt: this.now(),
-      expiresAt: null,
-      promise: Promise.resolve(failure({
-        code: "remote_unavailable",
-        message: "Pull request action initialization failed.",
-      })),
-    };
-    entry.promise = runPullRequestMutation(() => this.executePreflighted(request, viewer, signal, execute), this.runner)
-      .then((result) => {
-        if (result.ok || isOutcomeUnknown(result)) {
-          entry.expiresAt = this.now() + this.idempotencyTtlMs;
-        } else if (this.registry.get(key) === entry) {
-          this.registry.delete(key);
+      const key = `${viewer.actor.providerNodeId}\0${identityKey(request.identity)}\0${effect}\0${request.idempotencyKey}`;
+      const fingerprint = requestFingerprint(request);
+      this.pruneRegistry();
+      const existing = this.registry.get(key);
+      if (existing) {
+        if (existing.fingerprint !== fingerprint) {
+          return conflict(
+            "idempotency_key_reused",
+            "The idempotency key was already used for another pull request action payload.",
+          );
         }
-        return result;
-      });
-    this.registry.set(key, entry);
-    return entry.promise;
+        return existing.promise;
+      }
+      if (!this.reserveRegistrySlot()) {
+        return failure({
+          code: "rate_limited",
+          message: "Too many pull request actions are still running. Try again shortly.",
+          retryAfterSeconds: 1,
+        });
+      }
+
+      const entry: IdempotencyEntry = {
+        fingerprint,
+        createdAt: this.now(),
+        expiresAt: null,
+        promise: Promise.resolve(failure({
+          code: "remote_unavailable",
+          message: "Pull request action initialization failed.",
+        })),
+      };
+      entry.promise = this.executePreflighted(request, viewer, signal, execute)
+        .then((result) => {
+          if (result.ok || isOutcomeUnknown(result)) {
+            entry.expiresAt = this.now() + this.idempotencyTtlMs;
+          } else if (this.registry.get(key) === entry) {
+            this.registry.delete(key);
+          }
+          return result;
+        });
+      this.registry.set(key, entry);
+      return entry.promise;
+    }, this.runner);
   }
 
   private async executePreflighted(

@@ -21,7 +21,7 @@ import { captureClaudePlanFileRef, isClaudePlanFilePath, isWritableClaudePlanPat
 import { z } from "zod";
 import * as NodePath from "node:path";
 import { resolveClaudeExecutable, checkClaudeVersion } from "./claude-executable.js";
-import { ClaudeOwnedProcess, ClaudeQueryFailed, acquireClaudeProcess, acquireClaudeQuery } from "./claude-process.js";
+import { ClaudeOwnedProcess, ClaudeQueryFailed, acquireClaudeProcess, acquireClaudeQuery, type ClaudeProcessResources } from "./claude-process.js";
 import { ProviderOperationFailed } from "../../provider-errors.js";
 import { Cause, Data, Effect, Exit, Fiber, Result, Scope } from "effect";
 import type { BoundaryRunner } from "@mcode/shared/effect";
@@ -703,10 +703,7 @@ export class ClaudeProvider
   /** The loop state of each live SDK query, so a steer can check the turn the stream is on. */
   private readonly streamStates = new WeakMap<Query, ClaudeStreamLoopState>();
   private shuttingDown = false;
-  private readonly shutdownProgram = Effect.runSync(Effect.cached(Effect.suspend(() => {
-    this.shuttingDown = true;
-    return this.performShutdown();
-  }).pipe(Effect.uninterruptible)));
+  private shutdownProgram: Effect.Effect<void, ProviderOperationFailed> | undefined;
   private canonicalTurnDeliveryFailureHandler:
     | ((routing: ClaudeCanonicalEventRouting, error: Error) => void | Promise<void>)
     | undefined;
@@ -911,7 +908,7 @@ export class ClaudeProvider
   ): Effect.Effect<string, ClaudeQueryFailed> {
     const program = Effect.scoped(Effect.gen({ self: this }, function* () {
       const executable = yield* Effect.try({ try: () => this.resolveClaudeExecutable(), catch: (cause) => new ClaudeQueryFailed({ cause }) });
-      const ownedProcess = yield* acquireClaudeProcess(() => this.createOwnedClaudeProcess("completion"));
+      const ownedProcess = yield* acquireClaudeProcess((resources) => this.createOwnedClaudeProcess(resources, "completion"));
       const queue = createPromptQueue();
       const ephemeralId = `complete-${crypto.randomUUID()}`;
 
@@ -1935,12 +1932,12 @@ export class ClaudeProvider
     return this.host.runtime;
   }
 
-  private createOwnedClaudeProcess(description: string, threadId?: string): ClaudeOwnedProcess {
+  private createOwnedClaudeProcess(resources: ClaudeProcessResources, description: string, threadId?: string): ClaudeOwnedProcess {
     let tail = "";
     return new ClaudeOwnedProcess(this.host.processes, `Claude ${description}`, (chunk) => {
       tail = (tail + chunk).slice(-STDERR_CAPTURE_LIMIT);
       this.recentStderr.set(description, tail);
-    }, threadId, (signal) => threadId === undefined ? Promise.resolve() : this.canonicalEventPublisher.waitForCapacity(threadId, signal));
+    }, threadId, (signal) => threadId === undefined ? Promise.resolve() : this.canonicalEventPublisher.waitForCapacity(threadId, signal), resources);
   }
 
   private resolveClaudeExecutable(): string {
@@ -2082,7 +2079,7 @@ export class ClaudeProvider
     let queryResource: NonNullable<ClaudeSessionState["queryResource"]>;
     try {
       const result = await this.effectRunner.run(Effect.gen({ self: this }, function* () {
-        const process = yield* acquireClaudeProcess(() => this.createOwnedClaudeProcess(sessionId, args.threadId));
+        const process = yield* acquireClaudeProcess((resources) => this.createOwnedClaudeProcess(resources, sessionId, args.threadId));
         options.spawnClaudeCodeProcess = process.spawn;
         const resource = yield* acquireClaudeQuery(() => this.startClaudeSdkQuery(sessionId, queue, options, browser), queue.close);
         return { resource, process };
@@ -2308,7 +2305,13 @@ export class ClaudeProvider
     state: ClaudeStreamLoopState,
   ): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
-      const release = new AbortController();
+      const release = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => {
+          controller.abort();
+          this.outputReleases.delete(q);
+        }),
+      );
       this.outputReleases.set(q, release);
       const iterator = q[Symbol.asyncIterator]();
       while (true) {
@@ -2323,7 +2326,7 @@ export class ClaudeProvider
         yield* Effect.promise(() => this.canonicalEventPublisher.waitForCapacity(state.threadId, release.signal));
       }
       yield* Effect.tryPromise({ try: async () => { await iterator.return?.(); }, catch: (cause) => new ClaudeQueryFailed({ cause }) });
-    }).pipe(Effect.catch((error) => Effect.sync(() => this.publishClaudeStreamError(sessionId, q, state, error.cause))));
+    }).pipe(Effect.scoped, Effect.catch((error) => Effect.sync(() => this.publishClaudeStreamError(sessionId, q, state, error.cause))));
   }
 
   private async runClaudeControl<A>(state: ClaudeSessionState, request: () => Promise<A>): Promise<A> {
@@ -3323,7 +3326,7 @@ export class ClaudeProvider
     return Effect.tryPromise({ try: () => listClaudeModels(() => ({
       pathToClaudeCodeExecutable: this.resolveClaudeExecutable(),
       env: { ...this.host.environment.snapshot() },
-    }), () => this.createOwnedClaudeProcess("model discovery"), this.effectRunner),
+    }), (resources) => this.createOwnedClaudeProcess(resources, "model discovery"), this.effectRunner),
     catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "listModels" }) });
   }
 
@@ -3363,7 +3366,16 @@ export class ClaudeProvider
 
   /** Tear down all sessions and release resources. */
   shutdown(): Effect.Effect<void, ProviderOperationFailed> {
-    return this.shutdownProgram;
+    return Effect.suspend(() => {
+      if (this.shutdownProgram) return this.shutdownProgram;
+      return Effect.cached(Effect.suspend(() => {
+        this.shuttingDown = true;
+        return this.performShutdown();
+      }).pipe(Effect.uninterruptible)).pipe(Effect.flatMap((program) => {
+        this.shutdownProgram = program;
+        return program;
+      }));
+    });
   }
 
   private performShutdown(): Effect.Effect<void, ProviderOperationFailed> {

@@ -37,20 +37,6 @@ export interface DevinProbeProcessHost {
   start(cliPath: string, cwd: string | undefined, env: Record<string, string>): DevinProbeProcess;
 }
 
-const nodeProbeHost: DevinProbeProcessHost = {
-  start(cliPath, cwd, env) {
-    let child!: NodeChildProcess.ChildProcess;
-    const result = new Promise<string>((resolve, reject) => {
-      child = NodeChildProcess.execFile(cliPath, ["skills", "list", "--json"], {
-        ...(cwd ? { cwd } : {}), env, windowsHide: true,
-        timeout: DEVIN_SKILLS_PROBE_TIMEOUT_MS, maxBuffer: DEVIN_SKILLS_PROBE_MAX_BUFFER,
-      }, (error, stdout) => error ? reject(error) : resolve(stdout));
-    });
-    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-    return { result, exited, stop: () => { child.kill("SIGKILL"); } };
-  },
-};
-
 /** Result of probing Devin's own skill catalog for one working-directory context. */
 export interface DevinCatalogRefreshResult {
   readonly skills: SkillInfo[];
@@ -68,7 +54,7 @@ export class DevinSkillsProbe {
   constructor(
     private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    private readonly host: DevinProbeProcessHost = nodeProbeHost,
+    private readonly host?: DevinProbeProcessHost,
   ) {}
 
   /** Executes the skills probe; rejects on non-zero exit or timeout. */
@@ -81,7 +67,20 @@ export class DevinSkillsProbe {
       let exited = false;
       const child = yield* Effect.acquireRelease(
         Effect.try({ try: () => {
-          const child = this.host.start(cliPath, cwd, env);
+          let child: DevinProbeProcess;
+          if (this.host) {
+            child = this.host.start(cliPath, cwd, env);
+          } else {
+            let resolve!: (stdout: string) => void;
+            let reject!: (error: unknown) => void;
+            const result = new Promise<string>((onSuccess, onFailure) => { resolve = onSuccess; reject = onFailure; });
+            const process = NodeChildProcess.execFile(cliPath, ["skills", "list", "--json"], {
+              ...(cwd ? { cwd } : {}), env, windowsHide: true,
+              timeout: DEVIN_SKILLS_PROBE_TIMEOUT_MS, maxBuffer: DEVIN_SKILLS_PROBE_MAX_BUFFER,
+            }, (error, stdout) => error ? reject(error) : resolve(stdout));
+            const exited = new Promise<void>((onExit) => process.once("close", () => onExit()));
+            child = { result, exited, stop: () => { process.kill("SIGKILL"); } };
+          }
           void child.exited.then(() => { exited = true; });
           return child;
         }, catch: (error) => error }),

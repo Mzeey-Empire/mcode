@@ -436,7 +436,11 @@ export class DevinProvider implements NativeAgentProvider<ProviderOperationFaile
         executionId: req.turnExecutionId,
         deliveryAttempt: req.deliveryAttempt ?? 1,
       };
-      const pending = { routing, controller: new AbortController() };
+      const controller = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()),
+      );
+      const pending = { routing, controller };
       const signal = pending.controller.signal;
       this.pendingTurns.set(req.sessionId, pending);
       let finish!: () => void;
@@ -470,7 +474,7 @@ export class DevinProvider implements NativeAgentProvider<ProviderOperationFaile
         done.resolve();
         this.turnTasks.delete(done.promise);
       })));
-    });
+    }).pipe(Effect.scoped);
   }
 
   /**

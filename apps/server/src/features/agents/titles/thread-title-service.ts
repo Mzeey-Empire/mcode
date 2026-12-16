@@ -1,6 +1,6 @@
 import { logger } from "@mcode/shared";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
-import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { runBoundary, startTimeout, type BoundaryRunner } from "@mcode/shared/effect";
 import { Effect, Result } from "effect";
 import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { UtilityCompletionService } from "../../../shared/completion/utility-completion-service.js";
@@ -36,10 +36,10 @@ export class ThreadTitleService {
 
   /** Generate a title without delaying creation or overwriting a user rename. */
   async generateInitialTitle(input: { threadId: string; seed: string; content: string; cwd: string }): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelTimeout: (() => void) | undefined;
     try {
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Thread title generation timed out")), 20_000);
+        cancelTimeout = startTimeout(20_000, () => reject(new Error("Thread title generation timed out")));
       });
       const result = await Promise.race([
         this.completion.complete(`${TITLE_PROMPT}\n<message>\n${input.content.slice(0, 2000)}\n</message>`, input.cwd, { reasoningLevel: "low" }),
@@ -53,7 +53,7 @@ export class ThreadTitleService {
     } catch (error) {
       logger.warn("Thread title generation failed", { threadId: input.threadId, error: String(error) });
     } finally {
-      clearTimeout(timer);
+      cancelTimeout?.();
     }
   }
 

@@ -30,7 +30,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { appendLogSync, getLogPath, getMcodeDir, getRecentLogs, logger } from "@mcode/shared";
-import { makeBoundaryRunner } from "@mcode/shared/effect";
+import { makeBoundaryRunner, startInterval, startTimeout } from "@mcode/shared/effect";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { DesktopServerSupervisionLive } from "../features/server-runtime/supervision.js";
 import { createServerQuitHandler } from "../features/server-runtime/quit.js";
@@ -361,8 +361,6 @@ const launchRecord = createLaunchRecord({
   bootAt,
   mainModuleStart: MAIN_MODULE_START,
   now: Date.now,
-  setTimeout,
-  clearTimeout,
   scheduleDeadline: (finish) => mainRunner.start(Effect.flatMap(LaunchRecord, (record) => record.deadline(finish))),
   fetch: async (usableAt) => {
     const result = await mainRunner.run(Effect.flatMap(LaunchRecord, (record) => record.fetchTelemetry(usableAt)).pipe(
@@ -693,11 +691,14 @@ app.whenReady().then(async () => {
       application: app as unknown as ApplicationLifecycle,
       windows: BrowserWindow as unknown as ApplicationWindowProvider,
       timer: {
-        setTimeout: (callback, delay) => setTimeout(callback, delay),
-        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
-        setInterval: (callback, delay) => setInterval(callback, delay),
-        clearInterval: (handle) => clearInterval(handle as NodeJS.Timeout),
-        setImmediate: (callback) => setImmediate(callback),
+        setTimeout: (callback, delay) => startTimeout(delay, callback),
+        clearTimeout: (handle) => { if (typeof handle === "function") handle(); },
+        setInterval: (callback, delay) => startInterval(delay, callback),
+        clearInterval: (handle) => { if (typeof handle === "function") handle(); },
+        setImmediate: (callback) => mainRunner.start(Effect.callback<void>((resume) => {
+          const immediate = setImmediate(() => resume(Effect.sync(callback)));
+          return Effect.sync(() => clearImmediate(immediate));
+        })),
       } satisfies UpdateTimer,
       settings: () => loadUpdaterSettings(app.getVersion()),
       ipc: ipcMain as unknown as ApplicationUpdateIpc,

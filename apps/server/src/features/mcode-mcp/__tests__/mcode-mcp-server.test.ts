@@ -638,6 +638,34 @@ describe("McodeMcpServer cancellation", () => {
     return { listening, response, signal: await started.promise };
   }
 
+  it("aborts in-flight work and closes its transport when the owning runtime is disposed", async () => {
+    const runtime = ManagedRuntime.make(Layer.empty);
+    runtimes.push(runtime);
+    const harness = createHarness(makeBoundaryRunner(runtime));
+    const token = harness.attach(SESSION_A);
+    harness.activateTurn(SESSION_A);
+    const transportClose = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
+    const started = deferred<AbortSignal | undefined>();
+    harness.service.threadWait.mockImplementation(async (_authority, _input, signal) => {
+      started.resolve(signal);
+      await waitUntilAborted(signal);
+      return ThreadWaitResultSchema().parse({ status: "success", timedOut: true, results: [] });
+    });
+    const { call } = await listen(harness, (res, completion) => {
+      // Runtime disposal rejects the handler; the HTTP host owns its response.
+      void completion.catch(() => undefined).finally(() => res.destroy());
+    });
+    const response = call(token, "thread_wait", { threadIds: ["destination"], timeoutSeconds: 10 }, 13).catch(() => undefined);
+    const signal = await started.promise;
+    expect(signal?.aborted).toBe(false);
+
+    await runtime.dispose();
+    await response;
+
+    expect(signal?.aborted).toBe(true);
+    expect(transportClose).toHaveBeenCalledTimes(1);
+  });
+
   it("aborts a browser call and cancels the broker request when the client disconnects", async () => {
     const harness = createHarness();
     const token = harness.attach(SESSION_A, { threadControl: false });

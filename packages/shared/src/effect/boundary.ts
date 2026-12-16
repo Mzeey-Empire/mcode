@@ -1,4 +1,4 @@
-import { Effect, type ManagedRuntime } from "effect";
+import { Effect, Schedule, type ManagedRuntime } from "effect";
 
 /**
  * Runs Effect code from Promise-based callers, with every failure already mapped.
@@ -66,4 +66,21 @@ export function runBoundary<A>(effect: Effect.Effect<A, never, never>): Promise<
 export function startBoundary<A>(effect: Effect.Effect<A, never, never>): () => void {
   const fiber = Effect.runFork(effect);
   return () => fiber.interruptUnsafe();
+}
+
+/**
+ * Fires once after the delay, then completes. Cancellation is idempotent, including
+ * after completion. A thrown callback exception terminates the fiber as a defect.
+ */
+export function startTimeout(delayMs: number, onFire: () => void): () => void {
+  return startBoundary(Effect.sleep(delayMs).pipe(Effect.andThen(Effect.sync(onFire))));
+}
+
+/**
+ * Ticks at a fixed period, starting after one period. Cancellation is idempotent.
+ * A thrown callback exception terminates the fiber as a defect and stops ticking.
+ */
+export function startInterval(periodMs: number, onTick: () => void): () => void {
+  // Fixed preserves setInterval's cadence instead of waiting a period after each callback.
+  return startBoundary(Effect.schedule(Effect.sync(onTick), Schedule.fixed(periodMs)));
 }

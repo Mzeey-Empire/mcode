@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { runBoundary } from "@mcode/shared/effect";
+import { Exit, Scope } from "effect";
 import {
   CodexAppServer as NativeCodexAppServer,
   type CodexAppServerOptions,
@@ -66,6 +68,25 @@ describe("CodexAppServer.startCompaction", () => {
       expect(server.listenerCount("notification")).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closing the process scope cancels a compaction wait and releases its timer and listener", async () => {
+    vi.useFakeTimers();
+    const scope = Scope.makeUnsafe();
+    const server = serverWithRpc(vi.fn().mockResolvedValue({}));
+    Reflect.set(server, "processScope", scope);
+    try {
+      const compaction = server.startCompaction();
+      const rejection = expect(compaction).rejects.toBeInstanceOf(Error);
+      expect(server.listenerCount("notification")).toBe(1);
+      await runBoundary(Scope.close(scope, Exit.void));
+      await rejection;
+      expect(server.listenerCount("notification")).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await runBoundary(Scope.close(scope, Exit.void));
       vi.useRealTimers();
     }
   });

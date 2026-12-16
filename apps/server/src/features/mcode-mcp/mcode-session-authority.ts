@@ -1,5 +1,6 @@
 import * as NodeCrypto from "node:crypto";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import type { ProviderMcodeAttachRequest } from "@mcode/providers";
 import type { InternalThreadControlAuthority } from "@mcode/thread-orchestration";
 
@@ -11,6 +12,7 @@ interface ActiveLease {
   permissionMode: "supervised" | "full";
   active: boolean;
   controller: AbortController;
+  scope: Scope.Closeable;
 }
 
 interface SessionEntry {
@@ -124,15 +126,23 @@ export class McodeSessionAuthority {
   /** Activates a turn lease without rotating the session credential. */
   activate(input: ActivateMcodeSessionLease): McodeSessionCredential {
     const entry = this.entries.get(input.sessionId) ?? newEntry();
-    entry.active?.controller.abort();
-    entry.active = {
-      sourceThreadId: input.sourceThreadId,
-      sourceTurnId: input.sourceTurnId,
-      sourceProviderId: input.sourceProviderId,
-      permissionMode: input.permissionMode,
-      active: true,
-      controller: new AbortController(),
-    };
+    if (entry.active) startBoundary(Scope.close(entry.active.scope, Exit.void));
+    const scope = Scope.makeUnsafe();
+    startBoundary(Effect.gen(function* () {
+      const controller = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()),
+      );
+      entry.active = {
+        sourceThreadId: input.sourceThreadId,
+        sourceTurnId: input.sourceTurnId,
+        sourceProviderId: input.sourceProviderId,
+        permissionMode: input.permissionMode,
+        active: true,
+        controller,
+        scope,
+      };
+    }).pipe(Effect.provideService(Scope.Scope, scope)));
     this.entries.set(input.sessionId, entry);
     return { credential: entry.credential, sessionId: input.sessionId };
   }
@@ -142,13 +152,14 @@ export class McodeSessionAuthority {
     const entry = this.entries.get(sessionId);
     if (entry?.active) {
       entry.active.active = false;
-      entry.active.controller.abort();
+      startBoundary(Scope.close(entry.active.scope, Exit.void));
     }
   }
 
   /** Removes a closed session and its credential permanently. */
   close(sessionId: string): void {
-    this.entries.get(sessionId)?.active?.controller.abort();
+    const active = this.entries.get(sessionId)?.active;
+    if (active) startBoundary(Scope.close(active.scope, Exit.void));
     this.entries.delete(sessionId);
   }
 

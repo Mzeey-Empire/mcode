@@ -11,6 +11,7 @@ import { serverModuleUrl } from "../environment/server-module-url.js";
 import { logger } from "@mcode/shared";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { Context, Effect, Layer } from "effect";
+import { startBoundary, startTimeout } from "@mcode/shared/effect";
 import { killProcessTree } from "./containment/process-kill.js";
 import {
   PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS,
@@ -106,7 +107,7 @@ export class ProcessStartWorkerClient {
   private closed = false;
   private closing: Promise<void> | undefined;
   private resolveClose: (() => void) | undefined;
-  private closeTimer: ReturnType<typeof setTimeout> | undefined;
+  private cancelCloseTimer: (() => void) | undefined;
 
   constructor(private readonly createWorker: ProcessStartWorkerFactory = createProcessStartWorker) {}
 
@@ -187,13 +188,13 @@ export class ProcessStartWorkerClient {
     if (!worker) return this.closing = Promise.resolve();
     this.closing = new Promise<void>((resolve, reject) => {
       this.resolveClose = resolve;
-      this.closeTimer = setTimeout(() => {
+      this.cancelCloseTimer = startTimeout(PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS, () => {
         const error = Object.assign(new Error("Process worker shutdown timed out before child retirement"), {
           code: "PROCESS_START_WORKER_SHUTDOWN_TIMEOUT",
         });
         reject(error);
         this.fail(worker, error);
-      }, PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS);
+      });
     });
     const error = new Error("Process worker exited");
     for (const [id, run] of this.pending) {
@@ -218,7 +219,7 @@ export class ProcessStartWorkerClient {
       if (this.worker !== worker) return;
       if (event.data.id === PROCESS_START_WORKER_SHUTDOWN_ID && "exited" in event.data) {
         this.worker = null;
-        clearTimeout(this.closeTimer);
+        this.cancelCloseTimer?.();
         this.resolveClose?.();
       } else this.settle(event.data);
     });
@@ -261,7 +262,7 @@ export class ProcessStartWorkerClient {
 
   private fail(worker: Worker, error: Error): void {
     if (this.worker !== worker) return;
-    clearTimeout(this.closeTimer);
+    this.cancelCloseTimer?.();
     this.worker = null;
     worker.terminate();
     const runs = [...this.pending.values()];
@@ -304,5 +305,27 @@ export function createProcessStartWorker(): Worker {
   const moduleUrl = serverModuleUrl(import.meta.url);
   const filename = moduleUrl.endsWith(".cjs") ? "./process-start.worker.cjs" : "./process-start.worker.ts";
   const options = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
-  return new Worker(new URL(filename, moduleUrl), options);
+  let worker: Worker | undefined;
+  let failure: { cause: unknown } | undefined;
+  // This factory must return the handle synchronously; the callback owns it until close.
+  const dispose = startBoundary(Effect.callback<void>((resume) => {
+    try {
+      worker = new Worker(new URL(filename, moduleUrl), options);
+    } catch (cause) {
+      failure = { cause };
+      resume(Effect.void);
+      return Effect.void;
+    }
+    const owned = worker;
+    const terminate = owned.terminate.bind(owned);
+    const closed = () => resume(Effect.void);
+    owned.addEventListener("close", closed, { once: true });
+    return Effect.sync(() => {
+      owned.removeEventListener("close", closed);
+      terminate();
+    });
+  }));
+  if (failure) throw failure.cause;
+  worker!.terminate = dispose;
+  return worker!;
 }
