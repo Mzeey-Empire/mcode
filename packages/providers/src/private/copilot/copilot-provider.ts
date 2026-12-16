@@ -322,7 +322,14 @@ export class CopilotProvider implements NativeCompletionCapable<CopilotFailure>,
     const request = admission.request;
     if (admission.utility) {
       const client = await this.getClient();
-      const session = await this.awaitNativeResource(client.createSession({ onPermissionRequest: approveAll, model: request.model || undefined, workingDirectory: args.cwd, enableConfigDiscovery: true, skillDirectories: userSkillDirectories(), systemMessage: { content: readUserInstructions() ?? "" } }), 30_000, "Copilot session startup", client);
+      const session = await this.awaitNativeResource(client.createSession({
+        onPermissionRequest: approveAll,
+        model: request.model || undefined,
+        workingDirectory: args.cwd,
+        enableConfigDiscovery: true,
+        skillDirectories: await userSkillDirectories(),
+        systemMessage: { content: await readUserInstructions() ?? "" },
+      }), 30_000, "Copilot session startup", client);
       return { state: { sessionId: args.sessionId, client, session, planRoot: "", cwd: args.cwd, request, browserGrant: null, browserCapability: "privileged", nativeEventIds: new Set(), sessionGrants: new Set(), utilityBusy: true }, pids: [] };
     }
     const browserCapability = providerBrowserPermissionCapability(request.permissionMode, request.interactionMode);
@@ -384,8 +391,8 @@ export class CopilotProvider implements NativeCompletionCapable<CopilotFailure>,
       reasoningEffort: await this.reasoningEffort(request),
       workingDirectory: request.cwd,
       enableConfigDiscovery: true,
-      skillDirectories: userSkillDirectories(),
-      systemMessage: composeCopilotSystemMessage(readUserInstructions(), instructions),
+      skillDirectories: await userSkillDirectories(),
+      systemMessage: composeCopilotSystemMessage(await readUserInstructions(), instructions),
       mcpServers,
     };
   }
