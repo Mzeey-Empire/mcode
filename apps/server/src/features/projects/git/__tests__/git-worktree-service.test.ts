@@ -10,6 +10,18 @@ import { GitWorktreeService } from "../git-worktree-service.js";
 import { getManagedWorktreeBaseDir } from "../managed-worktree-paths.js";
 import { NonCanonicalManagedWorktreePathError } from "../worktree-safety-service.js";
 
+const pathExistsProbe = vi.hoisted(() => ({ afterCheck: undefined as ((path: string, present: boolean) => void) | undefined }));
+vi.mock("../../../../shared/filesystem/path-existence.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../shared/filesystem/path-existence.js")>();
+  return {
+    pathExists: async (path: string) => {
+      const present = await actual.pathExists(path);
+      pathExistsProbe.afterCheck?.(path, present);
+      return present;
+    },
+  };
+});
+
 const TEST_HOST_RUNTIME = { platform: "win32", architecture: "x64", nodeAbi: "127" } as const;
 
 class InterferingGitExecutor extends FakeGitExecutor {
@@ -172,6 +184,36 @@ describe("GitWorktreeService", () => {
     }
   });
 
+  it("finishes a user removal whose directory disappears before its identity check", async () => {
+    const { repository, base, cleanup } = managedTestRepository();
+    const checkout = NodePath.join(base, "vanishing");
+    NodeFS.mkdirSync(checkout, { recursive: true });
+    let vanished = false;
+    pathExistsProbe.afterCheck = (path, present) => {
+      if (!present || vanished || path !== checkout) return;
+      vanished = true;
+      NodeFS.rmSync(checkout, { recursive: true, force: true });
+    };
+    const gitExecutor = new FakeGitExecutor();
+    const remover = { remove: vi.fn().mockResolvedValue(undefined) };
+    const service = new GitWorktreeService(
+      {} as WorkspaceRepo, gitExecutor, TEST_HOST_RUNTIME, remover as unknown as WorktreeDirectoryRemover,
+    );
+
+    try {
+      await expect(service.removeWorktree(repository, "vanishing", { branchName: "feature/vanishing" })).resolves.toBe(true);
+
+      expect(vanished).toBe(true);
+      expect(remover.remove).not.toHaveBeenCalled();
+      expect(gitExecutor.calls.map((call) => call.args.slice(2))).toEqual(expect.arrayContaining([
+        ["worktree", "prune"], ["branch", "-d", "feature/vanishing"],
+      ]));
+    } finally {
+      pathExistsProbe.afterCheck = undefined;
+      cleanup();
+    }
+  });
+
   it("lists a worktree it cannot resolve instead of failing the listing", async () => {
     const repository = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worktree-listing-"));
     const unreadable = NodePath.join(repository, "bad\0name");
@@ -187,7 +229,7 @@ describe("GitWorktreeService", () => {
         { name: "bad\0name", path: unreadable, branch: "feature", managed: false },
       ]);
       await expect(service.isRegisteredWorktreePath(repository, NodePath.join(repository, "other")))
-        .rejects.toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+        .resolves.toBe(false);
     } finally {
       NodeFS.rmSync(repository, { recursive: true, force: true });
     }

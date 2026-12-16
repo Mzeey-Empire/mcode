@@ -99,7 +99,8 @@ export class GitWorktreeService {
   async isRegisteredWorktreePath(repoPath: string, worktreePath: string): Promise<boolean> {
     const target = await normalizeWorktreePath(worktreePath);
     const worktrees = await this.listWorktreesAt(repoPath);
-    const identities = await Promise.all(worktrees.map((worktree) => normalizeWorktreePath(worktree.path)));
+    // An unreadable sibling can only fail to match the target, so it must not block removing a different worktree.
+    const identities = await Promise.all(worktrees.map((worktree) => normalizeWorktreePath(worktree.path, "lexical")));
     return identities.includes(target);
   }
 
@@ -287,7 +288,7 @@ export class GitWorktreeService {
       const target = yield* worktreePromise(() => normalizeWorktreePath(worktreePath));
       const worktrees = yield* this.listWorktreesEffect(repoPath);
       const identities = yield* worktreePromise(() => Promise.all(
-        worktrees.map((worktree) => normalizeWorktreePath(worktree.path)),
+        worktrees.map((worktree) => normalizeWorktreePath(worktree.path, "lexical")),
       ));
       if (!identities.includes(target)) {
         return yield* Effect.fail(new GitWorktreeError({ cause: new Error(`worktreePath is not a managed or registered worktree: ${worktreePath}`) }));
@@ -424,16 +425,18 @@ export class GitWorktreeService {
             cause: new NonCanonicalManagedWorktreePathError(request.requestedPath),
           }));
         }
-        return;
+        return true;
       }
       // A link or junction at the path, or a swapped ancestor, would point the recursive delete elsewhere.
-      const entry = yield* worktreePromise(() => NodeFSPromises.lstat(request.path));
+      const entry = yield* worktreePromise(() => statIfPresent(request.path));
+      if (!entry) return false;
       const identity = yield* worktreePromise(() => normalizeWorktreePath(request.path));
       if (entry.isSymbolicLink() || !entry.isDirectory() || identity !== request.identity) {
         return yield* Effect.fail(new GitWorktreeError({
           cause: new Error(`Worktree path changed before removal: ${request.path}`),
         }));
       }
+      return true;
     });
   }
 
@@ -461,7 +464,7 @@ export class GitWorktreeService {
         : worktreePromise(() => this.worktreeDirectoryRemover.remove(worktreePath));
       yield* Effect.gen({ self: this }, function* () {
         // Git removal awaited up to its timeout; prove the path still resolves where it did before deleting it.
-        yield* this.assertRemovalPathUnchanged(request);
+        if (!(yield* this.assertRemovalPathUnchanged(request))) return;
         yield* removal;
       }).pipe(
         Effect.tapError((error) => Effect.sync(() => {
