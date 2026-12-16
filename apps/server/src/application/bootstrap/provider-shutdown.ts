@@ -1,9 +1,10 @@
-import type { CodexLifecyclePort } from "@mcode/providers";
+import type { ClaudeLifecyclePort, CodexLifecyclePort } from "@mcode/providers";
 
-/** Keeps Codex's scope backstop and accepted output ahead of the ingress fence. */
+/** Keeps provider scope backstops and accepted output ahead of the ingress fence. */
 export async function shutdownProviderResources(options: {
   providers: { shutdown(): Promise<void> };
   codexLifecycle: Pick<CodexLifecyclePort, "close">;
+  claudeLifecycle?: Pick<ClaudeLifecyclePort, "close">;
   ingress: { stopAdmissionAndDrain(): Promise<void> };
   setPhase: (phase: string) => void;
   captureCleanupFailure: (cleanup: () => Promise<void>) => Promise<void>;
@@ -11,6 +12,8 @@ export async function shutdownProviderResources(options: {
   options.setPhase("shutdown providers");
   await options.captureCleanupFailure(() => options.providers.shutdown());
   await options.captureCleanupFailure(() => options.codexLifecycle.close());
+  const claudeLifecycle = options.claudeLifecycle;
+  if (claudeLifecycle) await options.captureCleanupFailure(() => claudeLifecycle.close());
   options.setPhase("shutdown provider event workers");
   await options.captureCleanupFailure(() => options.ingress.stopAdmissionAndDrain());
 }
