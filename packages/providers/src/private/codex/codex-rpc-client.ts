@@ -98,8 +98,10 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   /** Set by {@link dispose}, after which stdout has no `data` listener to read into. */
   private detached = false;
   private stopWaitingForOutputEnd: (() => void) | undefined;
-  /** The one wait for stdout to end, shared by every {@link readRemainingOutput} caller. */
-  private outputEnd: Promise<void> | undefined;
+  /** The one bounded wait for stdout and its projections to finish, shared by every {@link readRemainingOutput} caller. */
+  private outputDrain: Promise<void> | undefined;
+  /** Set at the drain deadline: no later line dispatches and no pending projection publishes. */
+  private outputDrainExpired = false;
   private dispatchingLines = false;
   private pendingNotification: Promise<void> | undefined;
   private notificationHandler: ((notification: unknown) => void | Promise<void>) | undefined;
@@ -124,7 +126,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.stdout = stdout;
 
     this.onData = (chunk: string) => {
-      if (this.projectionFailed) return;
+      if (this.projectionFailed || this.outputDrainExpired) return;
       this.frameLines(chunk);
       // In-memory projection settles between pipe reads; only a waiting backlog needs backpressure.
       if (this.pendingNotification) this.stdout.pause();
@@ -313,39 +315,56 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
    */
   readRemainingOutput(timeoutMs: number): Promise<void> {
     this.releaseBackpressure();
-    if (this.outputEnd) {
-      return this.outputEnd.then(() => this.waitForNotifications());
-    }
-    if (this.detached || this.stdout.readableEnded || this.stdout.destroyed) {
-      return this.waitForNotifications();
-    }
-    this.outputEnd = new Promise<void>((resolve, reject) => {
+    this.outputDrain ??= new Promise<void>((resolve, reject) => {
       const drain = Effect.callback<void>((resume) => {
+        let settled = false;
         const cleanup = () => {
           clearTimeout(timer);
-          this.stdout.off("end", finish);
-          this.stdout.off("close", finish);
+          this.stdout.off("end", drainProjections);
+          this.stdout.off("close", drainProjections);
           this.stopWaitingForOutputEnd = undefined;
         };
-        const finish = () => {
+        const settle = () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           // Settle in the stream event so process-exit classification keeps its ordering.
           resolve();
           resume(Effect.void);
         };
+        const drainProjections = () => {
+          this.stdout.off("end", drainProjections);
+          this.stdout.off("close", drainProjections);
+          this.stopWaitingForOutputEnd = undefined;
+          void this.waitForNotifications().then(settle);
+        };
+        // One deadline covers the pipe and the projections it feeds, so a held pipe or a slow write cannot hold teardown.
         const timer = setTimeout(() => {
-          logger.warn("CodexRpcClient: app-server output did not end after exit", { timeoutMs });
-          finish();
+          logger.warn("CodexRpcClient: app-server output did not finish after exit", { timeoutMs });
+          this.expireOutputDrain();
+          settle();
         }, timeoutMs);
-        this.stdout.once("end", finish);
-        this.stdout.once("close", finish);
-        this.stopWaitingForOutputEnd = finish;
-        if (!this.pendingNotification) this.stdout.resume();
+        if (this.detached || this.stdout.readableEnded || this.stdout.destroyed) {
+          drainProjections();
+        } else {
+          this.stdout.once("end", drainProjections);
+          this.stdout.once("close", drainProjections);
+          this.stopWaitingForOutputEnd = drainProjections;
+          if (!this.pendingNotification) this.stdout.resume();
+        }
         return Effect.sync(cleanup);
       });
       void runBoundary(drain).then(resolve, reject);
     });
-    return this.outputEnd.then(() => this.waitForNotifications());
+    return this.outputDrain;
+  }
+
+  private expireOutputDrain(): void {
+    this.outputDrainExpired = true;
+    this.unprocessedLines = [];
+    this.stopWaitingForOutputEnd?.();
+    // A process that inherited the pipe may still write; reading discards it instead of blocking that writer.
+    if (!this.detached) this.stdout.resume();
   }
 
   /**
@@ -394,7 +413,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
 
   private dispatchUnprocessedLines(): void {
     // A listener may pause or resume while a line dispatches; only the outer loop drains.
-    if (this.dispatchingLines || this.pendingNotification) return;
+    if (this.dispatchingLines || this.pendingNotification || this.outputDrainExpired) return;
     this.dispatchingLines = true;
     let next = 0;
     try {
@@ -430,8 +449,8 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
 
   /** Waits for already received notifications to finish their artifact writes. */
   async waitForNotifications(): Promise<void> {
-    while (this.pendingNotification || !this.readPaused && this.stdout.readableLength > 0
-      && !this.projectionFailed && !this.stdout.destroyed && !this.detached) {
+    while (!this.outputDrainExpired && (this.pendingNotification || !this.readPaused && this.stdout.readableLength > 0
+      && !this.projectionFailed && !this.stdout.destroyed && !this.detached)) {
       if (this.pendingNotification) await this.pendingNotification;
       else await new Promise<void>((resolve) => {
         const finish = () => {
@@ -481,7 +500,11 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   private dispatchNotification(message: Record<string, unknown>): void | Promise<void> {
     try {
       const projection = this.notificationHandler?.(message);
-      if (projection instanceof Promise) return projection.then(() => { this.emit("notification", message); });
+      if (projection instanceof Promise) {
+        return projection.then(() => {
+          if (!this.outputDrainExpired) this.emit("notification", message);
+        });
+      }
     } catch (error: unknown) {
       this.failProjection(error);
       return;

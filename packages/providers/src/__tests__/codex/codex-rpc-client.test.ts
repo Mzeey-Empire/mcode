@@ -139,6 +139,26 @@ describe("CodexRpcClient", () => {
     client.dispose();
   });
 
+  it("ends the output drain at its deadline while an inherited pipe keeps writing and projection waits", async () => {
+    const { stdout, client } = makeClient();
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const received: string[] = [];
+    client.setNotificationHandler(async () => { await barrier; });
+    client.on("notification", (notification: { method: string }) => { received.push(notification.method); });
+    stdout.write('{"method":"item/completed"}\n');
+    const writer = setInterval(() => { stdout.write('{"method":"item/agentMessage/delta"}\n'); }, 2);
+    try {
+      await client.readRemainingOutput(50);
+      release();
+      await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+      expect(received).toEqual([]);
+    } finally {
+      clearInterval(writer);
+      client.dispose();
+    }
+  });
+
   it("allows one additional pipe chunk while projection waits and holds later input in the pipe", async () => {
     const { stdout, client } = makeClient();
     let release!: () => void;
