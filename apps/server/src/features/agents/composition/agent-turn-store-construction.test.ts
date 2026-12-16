@@ -155,8 +155,11 @@ describe("agent turn store construction", () => {
       } finally {
         try { await root?.terminals.host.shutdown(); }
         finally {
-          try { await runBoundary(Scope.close(resourceScope, Exit.void)); }
-          finally { await persistenceScope.close(); }
+          try { await root?.settingsService.dispose(); }
+          finally {
+            try { await runBoundary(Scope.close(resourceScope, Exit.void)); }
+            finally { await persistenceScope.close(); }
+          }
         }
       }
     }

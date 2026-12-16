@@ -5,10 +5,32 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { AgentResources } from "../composition/agent-resources.js";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
 import { ProviderResources } from "../../providers/composition/provider-resources.js";
+import { SettingsEffects, SettingsLive } from "../../settings/settings-service.js";
+
+const openWatchers = vi.hoisted(() => new Set<NodeFS.FSWatcher>());
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const watch = ((...args: Parameters<typeof actual.watch>) => {
+    const watcher = actual.watch(...args);
+    openWatchers.add(watcher);
+    const close = watcher.close.bind(watcher);
+    watcher.close = () => {
+      openWatchers.delete(watcher);
+      close();
+    };
+    return watcher;
+  }) as typeof actual.watch;
+  return { ...actual, watch, default: { ...actual, watch } };
+});
+
+afterEach(() => {
+  for (const watcher of openWatchers) watcher.close();
+});
 
 it("preserves unstaged changes and reports ignored files through the fake process seam", () => {
   const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agent-git-"));
@@ -40,7 +62,7 @@ it("preserves unstaged changes and reports ignored files through the fake proces
   }
 });
 
-it.each(["fixture", "caller"] as const)("releases subscriptions only when their %s owner closes", async (owner) => {
+it.each(["fixture", "caller"] as const)("releases watchers and subscriptions only when their %s owner closes", async (owner) => {
   const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agent-composition-"));
   const previousDatabase = process.env.MCODE_DB_PATH;
   process.env.MCODE_DB_PATH = NodePath.join(directory, "app.sqlite");
@@ -51,18 +73,22 @@ it.each(["fixture", "caller"] as const)("releases subscriptions only when their 
     agentResources: Context.get(await runBoundary(Layer.buildWithScope(AgentResources.layer(null), callerScope)), AgentResources),
     agentFeatureResources: Context.get(await runBoundary(Layer.buildWithScope(AgentFeatureResources.layer(), callerScope)), AgentFeatureResources),
     providerResources: Context.get(await runBoundary(Layer.buildWithScope(ProviderResources.layer(), callerScope)), ProviderResources),
+    settingsService: Context.get(await runBoundary(Layer.buildWithScope(SettingsLive, callerScope)), SettingsEffects),
   } : {};
   let composition: Awaited<ReturnType<typeof createAgentTestComposition>> | undefined;
   try {
     composition = await createAgentTestComposition(directory, callerResources);
+    expect(openWatchers.size).toBe(1);
     composition.agentResources.bindController(() => () => { released.push("agents"); }, runner);
     composition.agentFeatureResources.onDispose(runner, Effect.sync(() => { released.push("features"); }));
     composition.providerResources.subscribe(runner, () => () => { released.push("providers"); });
     await closeAgentTestComposition(composition);
     composition = undefined;
     expect(released.sort()).toEqual(owner === "fixture" ? ["agents", "features", "providers"] : []);
+    expect(openWatchers.size).toBe(owner === "fixture" ? 0 : 1);
     await runBoundary(Scope.close(callerScope, Exit.void));
     expect(released.sort()).toEqual(["agents", "features", "providers"]);
+    expect(openWatchers.size).toBe(0);
   } finally {
     if (composition) await closeAgentTestComposition(composition);
     await runBoundary(Scope.close(callerScope, Exit.void));

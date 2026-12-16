@@ -45,6 +45,7 @@ async function createService() {
     nodeAbi: process.versions.modules,
   });
   const settings = new SettingsService();
+  await settings.load();
   const host = new InMemoryPtyHostAdapter("1");
   const spawn = vi.spyOn(host, "create");
   const service = new TerminalService(threads, workspaces, gitWorktrees, settings, stubEnvService(), host);

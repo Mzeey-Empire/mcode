@@ -36,10 +36,11 @@ import { testModelCatalog } from "../../__tests__/provider-model-fixture.js";
 let directory: string;
 let settings: SettingsService;
 
-beforeEach(() => {
+beforeEach(async () => {
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-revert-note-"));
   vi.stubEnv("MCODE_DATA_DIR", directory);
   settings = new SettingsService();
+  await settings.load();
 });
 afterEach(async () => {
   settings.dispose();
