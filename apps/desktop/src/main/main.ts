@@ -31,7 +31,8 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { appendLogSync, getLogPath, getMcodeDir, getRecentLogs, logger } from "@mcode/shared";
-import { runBoundary, runEffectProbe } from "@mcode/shared/effect";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
+import { Layer, ManagedRuntime } from "effect";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { appDisplayName, resolveBuildStage } from "@mcode/contracts/build-stage";
 
@@ -376,7 +377,10 @@ ipcMain.on("launch-mark", (event, name: unknown, at: unknown) => {
   launchRecord.rendererMark(event.sender, getMainWindow()?.webContents, name, at);
 });
 
+const mainRuntime = ManagedRuntime.make(Layer.empty);
+const mainRunner = makeBoundaryRunner(mainRuntime);
 const serverRuntime = new ServerRuntime({
+  runner: mainRunner,
   launch: {
     launchId,
     mark: (name) => launchRecord.mark(name),
@@ -562,8 +566,8 @@ function registerIpcHandlers(): void {
     app.quit();
   });
 
-  registerPreviewBrowserHandlers(hostRuntime.platform);
-  registerVisualPreviewHandlers();
+  registerPreviewBrowserHandlers(hostRuntime.platform, mainRunner);
+  registerVisualPreviewHandlers(mainRunner);
 }
 
 // ---------------------------------------------------------------------------
@@ -626,11 +630,6 @@ app.whenReady().then(async () => {
       `[perf] V8 snapshot: ${globalThis.__v8Snapshot ? "loaded" : "not available"}`,
     );
     console.log(`Mcode v${app.getVersion()} starting`);
-    // Proves Effect runs in the main bundle; #2848 replaces this with the main-process runtime.
-    void runBoundary(runEffectProbe("electron-main")).then(
-      (result) => logger.info(result),
-      (error: unknown) => logger.warn("Effect probe failed", { error: String(error) }),
-    );
     if (hostRuntime.platform === "darwin") {
       app.dock?.setIcon(getWindowIconPath(hostRuntime.platform));
     }
@@ -762,18 +761,26 @@ app.on("window-all-closed", () => {
 // its provider subprocesses) does not leak between runs. Packaged builds keep
 // the server alive for fast relaunch. before-quit supports preventDefault();
 // will-quit does not, so the async stop must hook here and re-quit afterwards.
-let devServerStopInitiated = false;
+let quitInitiated = false;
+let quitReady = false;
 app.on("before-quit", (event) => {
   launchRecord.quit();
-  if (!isDesktopDev() || devServerStopInitiated) return;
-  devServerStopInitiated = true;
+  if (quitReady) return;
   event.preventDefault();
-  void serverRuntime
-    .stopServerForDevQuit()
+  if (quitInitiated) return;
+  quitInitiated = true;
+  const stopServer = isDesktopDev() ? serverRuntime.stopServerForDevQuit() : Promise.resolve();
+  void stopServer
     .catch((error) => {
       console.error("Failed to stop dev server on quit", error);
     })
+    // Bounded so a stuck finalizer can never block quitting the app.
+    .then(() => Promise.race([mainRuntime.dispose(), new Promise<void>((resolve) => setTimeout(resolve, 2_000))]))
+    .catch((error: unknown) => {
+      console.error("Failed to dispose main runtime on quit", error);
+    })
     .finally(() => {
+      quitReady = true;
       app.quit();
     });
 });

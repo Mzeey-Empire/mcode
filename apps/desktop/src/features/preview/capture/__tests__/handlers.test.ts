@@ -208,6 +208,16 @@ describe("Preview capture handlers", () => {
     expect(captureTest.webContents.capturePage).not.toHaveBeenCalled();
   });
 
+  it("keeps the capture failure response if the guest disappears after capturing the PNG", async () => {
+    captureTest.webContents.getURL
+      .mockReturnValueOnce("https://example.test/page")
+      .mockImplementationOnce(() => { throw new Error("guest destroyed"); });
+
+    await expect(captureTest.ipcHandlers["preview:capture-annotation-snapshot"]!({ sender: {} }))
+      .resolves.toEqual({ ok: false, error: "capture-failed" });
+    expect(captureTest.webContents.capturePage).toHaveBeenCalledOnce();
+  });
+
   it("rejects empty PNG bytes", async () => {
     captureTest.webContents.capturePage.mockResolvedValueOnce(captureImage(""));
     await expect(captureTest.ipcHandlers["preview:capture-annotation-snapshot"]!({ sender: {} }))

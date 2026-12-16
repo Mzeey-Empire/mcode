@@ -1,4 +1,5 @@
 import { logger as fileLogger } from "@mcode/shared";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import type { StartupWork } from "@mcode/contracts/launch";
 import type { LaunchEvent } from "../launch-window/launch-state.js";
 import * as NodeHTTP from "node:http";
@@ -85,6 +86,7 @@ interface ServerRuntimeDependencies {
   platform: NodeJS.Platform;
   manager?: ServerRuntimeManager;
   relayStarter?: ServerRuntimeRelayStarter;
+  runner?: BoundaryRunner<never>;
   ipcMain: {
     handle(
       channel: string,
@@ -157,7 +159,7 @@ export class ServerRuntime {
       else if (event.type === "work" && event.startupId === this.latestStartup?.startupId) this.latestStartup = { ...this.latestStartup, work: event.work };
       for (const observer of this.startupObservers) observer(event);
     };
-    this.relayStarter = dependencies.relayStarter ?? startIpcRelay;
+    this.relayStarter = dependencies.relayStarter ?? ((path, window) => startIpcRelay(path, window, dependencies.runner));
     const capabilityPath = dependencies.reliabilityHarnessCapabilityPath;
     const capability = capabilityPath ? readReliabilityHarnessCapability(capabilityPath) : null;
     this.reliabilityHarnessControlPlane = capability && capabilityPath

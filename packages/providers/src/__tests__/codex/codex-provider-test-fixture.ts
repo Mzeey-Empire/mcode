@@ -1,4 +1,4 @@
-import { runBoundary } from "@mcode/shared/effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { ProviderRuntimeEventSchema, type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import * as NodeCrypto from "node:crypto";
@@ -207,7 +207,7 @@ export class CodexProvider extends PackageCodexProvider {
     const host: ProviderHostPorts = {
       occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
       runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
-      effect: { runner: { run: runBoundary } },
+      effect: { runner: { run: runBoundary, start: startBoundary } },
       environment: { snapshot: () => environment.getEnv() },
       processes: { open: () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process sessions"); }, run: async () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process runs"); }, attach: () => undefined, terminateTree: async () => undefined },
       browser: {

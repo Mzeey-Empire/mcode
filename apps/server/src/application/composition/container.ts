@@ -80,7 +80,7 @@ import { registerPullRequestDraftService, registerPullRequestServices } from "..
 import { registerPullRequestRepositories } from "../../features/pull-requests/composition/register-pull-request-repositories.js";
 import { registerSettingsService } from "../../features/settings/composition/register-settings.js";
 import type { TerminalDataChannelConfig } from "../../features/terminal/io/terminal-io-protocol.js";
-import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { runBoundary, type BoundaryRunner, startBoundary } from "@mcode/shared/effect";
 import {
   registerTerminalBackends,
   registerTerminalPreferences,
@@ -102,7 +102,7 @@ export async function setupContainer(
     settingsService?: SettingsService;
   } = {},
 ): Promise<typeof container> {
-  const effectRunner = options.effectRunner ?? { run: runBoundary };
+  const effectRunner = options.effectRunner ?? { run: runBoundary, start: startBoundary };
   container.register<HostRuntime>("HostRuntime", { useValue: hostRuntime });
   container.register("McodeDir", { useValue: mcodeDir });
   container.register("ProcessStartRunner", { useValue: sharedProcessStartWorkerClient().run });

@@ -78,6 +78,16 @@ describe("Preview clipboard trust", () => {
     recordTrustedPreviewClipboardClick(guest as never);
   }
 
+  it.each(["release", "destroyed"])("removes guest listeners and revokes trust on %s", (reason) => {
+    click();
+    expect(guest.listenerCount("did-start-navigation")).toBe(1);
+    expect(guest.listenerCount("destroyed")).toBe(1);
+    if (reason === "destroyed") guest.emit("destroyed");
+    else disposeGuest();
+    expect(guest.eventNames()).toEqual([]);
+    expect(recordTrustedPreviewClipboardClick(guest as never)).toBe(false);
+  });
+
   function request(
     permission = "clipboard-sanitized-write",
     details = { isMainFrame: true, requestingUrl: guest.url },
