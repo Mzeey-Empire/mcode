@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,9 @@ import {
 } from "../pull-request-review-git-service.js";
 import { GitRepositoryService } from "../git-repository-service.js";
 import { DatabaseWriteOutcomeUnknown } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import { WorktreeDirectoryRemover } from "../../worktrees/worktree-directory-remover.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof NodeFSPromises>() }));
 
 const TEST_HOST_RUNTIME = { platform: "win32", architecture: "x64", nodeAbi: "127" } as const;
 
@@ -28,22 +32,28 @@ const source: PullRequestReviewGitSource = {
   headOid,
 };
 
+/** Identity that survives the leaf being deleted and short or long spellings of its parent. */
+function worktreeIdentity(path: string): string {
+  return NodePath.join(NodeFS.realpathSync.native(NodePath.dirname(path)), NodePath.basename(path)).toLowerCase();
+}
+
 class WorktreeCreatingGitExecutor extends FakeGitExecutor {
   readonly createdPaths: string[] = [];
+  /** Checkouts `worktree add` registered that `worktree remove` has not removed, keyed by identity. */
+  readonly registeredPaths = new Map<string, string>();
   failWorktreeAdd = false;
   onBranchNameCheck: (() => void) | undefined;
   onWorktreeAdd: ((destination: string) => void) | undefined;
-  rejectWorktreeRemove = false;
+  /** Upcoming `worktree remove` calls that time out and leave the checkout registered. */
+  timedOutWorktreeRemoves = 0;
 
   override async exec(args: string[], opts?: GitExecOptions): Promise<GitExecResult> {
     if (args.includes("check-ref-format")) this.onBranchNameCheck?.();
     const worktreeIndex = args.indexOf("worktree");
     const subcommand = worktreeIndex >= 0 ? args[worktreeIndex + 1] : undefined;
     if (subcommand === "add") return this.addWorktree(args, worktreeIndex, opts);
-    if (subcommand === "remove" && this.rejectWorktreeRemove) {
-      await super.exec(args, opts);
-      throw new Error("fatal: is not a working tree");
-    }
+    if (subcommand === "remove") return this.removeWorktree(args, args[worktreeIndex + 2]!, opts);
+    if (subcommand === "list") return this.listWorktrees(args, opts);
     return super.exec(args, opts);
   }
 
@@ -54,8 +64,28 @@ class WorktreeCreatingGitExecutor extends FakeGitExecutor {
     this.createdPaths.push(destination);
     this.onWorktreeAdd?.(destination);
     const result = await super.exec(args, opts);
+    // Git registers and populates the checkout before a post-checkout hook can fail.
+    this.registeredPaths.set(worktreeIdentity(destination), destination);
+    NodeFS.writeFileSync(NodePath.join(destination, "README.md"), "checked out");
     if (this.failWorktreeAdd) throw new Error("post-checkout hook failed");
     return result;
+  }
+
+  private async removeWorktree(args: string[], path: string, opts?: GitExecOptions): Promise<GitExecResult> {
+    await super.exec(args, opts);
+    if (this.timedOutWorktreeRemoves > 0) {
+      this.timedOutWorktreeRemoves -= 1;
+      throw new Error("git worktree remove timed out");
+    }
+    if (!this.registeredPaths.delete(worktreeIdentity(path))) throw new Error(`fatal: '${path}' is not a working tree`);
+    NodeFS.rmSync(path, { recursive: true, force: true });
+    return { stdout: "", stderr: "" };
+  }
+
+  private async listWorktrees(args: string[], opts?: GitExecOptions): Promise<GitExecResult> {
+    await super.exec(args, opts);
+    const records = [...this.registeredPaths.values()].map((path) => `worktree ${path}\0HEAD ${headOid}\0\0`);
+    return { stdout: records.join(""), stderr: "" };
   }
 }
 
@@ -74,7 +104,12 @@ describe("PullRequestReviewGitService", () => {
     executor = new WorktreeCreatingGitExecutor();
     const workspaceRepo = new WorkspaceRepo(db, agentStorageTestWriter(db));
     gitRepository = new GitRepositoryService(workspaceRepo, executor);
-    service = new PullRequestReviewGitService(executor, gitRepository, TEST_HOST_RUNTIME);
+    service = new PullRequestReviewGitService(
+      executor,
+      gitRepository,
+      TEST_HOST_RUNTIME,
+      new WorktreeDirectoryRemover({ platform: process.platform }),
+    );
     executor.setResponse(
       ["config", "--get-regexp", "^remote\\..*\\.url$"],
       {
@@ -227,7 +262,6 @@ describe("PullRequestReviewGitService", () => {
       NodeFS.writeFileSync(precious, "user work");
       throw new Error(`fatal: '${destination}' already exists`);
     };
-    executor.rejectWorktreeRemove = true;
 
     await expect(service.provisionPullRequestReviewWorktree(
       repoPath, source, { action: "create_new", worktreeName },
@@ -240,14 +274,60 @@ describe("PullRequestReviewGitService", () => {
   it("removes its own empty destination claim when Git never registered the checkout", async () => {
     const worktreeName = `unregistered-${Date.now()}`;
     const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    executor.onWorktreeAdd = () => {
+      throw new Error("fatal: invalid reference");
+    };
+
+    await expect(service.provisionPullRequestReviewWorktree(
+      repoPath, source, { action: "create_new", worktreeName },
+    )).rejects.toThrow("invalid reference");
+
+    expect(NodeFS.existsSync(destination)).toBe(false);
+  });
+
+  it("removes a checkout Git registered before the add failed when the first removal times out", async () => {
+    const worktreeName = `registered-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
     executor.failWorktreeAdd = true;
-    executor.rejectWorktreeRemove = true;
+    executor.timedOutWorktreeRemoves = 1;
 
     await expect(service.provisionPullRequestReviewWorktree(
       repoPath, source, { action: "create_new", worktreeName },
     )).rejects.toThrow("post-checkout hook failed");
 
     expect(NodeFS.existsSync(destination)).toBe(false);
+    expect([...executor.registeredPaths.values()]).toEqual([]);
+  });
+
+  it("finishes ref rollback and keeps the preparation error when the empty claim cannot be removed", async () => {
+    const worktreeName = `held-${Date.now()}`;
+    const destination = await service.getReviewWorktreeDestination(repoPath, worktreeName);
+    executor.onWorktreeAdd = () => {
+      throw new Error("fatal: invalid reference");
+    };
+    const rmdir = vi.spyOn(NodeFSPromises, "rmdir").mockRejectedValueOnce(
+      Object.assign(new Error("EPERM: operation not permitted, rmdir"), { code: "EPERM" }),
+    );
+
+    try {
+      await expect(service.provisionPullRequestReviewWorktree(
+        repoPath, source, { action: "create_new", worktreeName },
+      )).rejects.toThrow("invalid reference");
+
+      const commands = executor.calls.map((call) => call.args.slice(2));
+      const immutableRef = commands.find((args) => args[0] === "update-ref" && args[2] === headOid && args[3] === "")?.[1];
+      expect(immutableRef).toMatch(/^refs\//);
+      expect(commands).toContainEqual(["update-ref", "-d", immutableRef, headOid]);
+      expect(commands).toContainEqual([
+        "update-ref",
+        "-d",
+        "refs/heads/mcode/pr-42-contributor-feature-review-aaaaaaa",
+        headOid,
+      ]);
+    } finally {
+      rmdir.mockRestore();
+      NodeFS.rmSync(destination, { recursive: true, force: true });
+    }
   });
 
   it("runs two preparations on one repository one after the other with the Git timeouts intact", async () => {
