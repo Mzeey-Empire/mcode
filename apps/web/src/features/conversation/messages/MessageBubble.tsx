@@ -385,8 +385,9 @@ function BranchButton({ onClick }: { onClick: () => void }) {
           </button>
         }
       />
-      {/* Beside the row: above it the tooltip would cover the answer the action forks from, and below it the next turn. */}
-      <TooltipContent side="right" className="text-xs">Fork from this message</TooltipContent>
+      {/* Above the row, the primitive's default side: beside it the tooltip lay over Copy and the step counts that share the row,
+          and above it covers only answer text. It flips below when the row sits at the top of the viewport. */}
+      <TooltipContent className="text-xs">Fork from this message</TooltipContent>
     </Tooltip>
   );
 }
