@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { RecordedProcessPort, ReplayLaunchForbidden } from "../provider-recording.js";
+import { RecordedProcessPort, ReplayLaunchForbidden, restoreFixturePaths } from "../provider-recording.js";
 import * as NodeHTTP from "node:http";
 import * as NodeEvents from "node:events";
 import type { StdioChild } from "@mcode/providers";
@@ -227,5 +227,22 @@ describe("replay launch guard", () => {
     expect(() => processes.open({ command: "codex", args: [], timeout: 100 }, {})).toThrow(ReplayLaunchForbidden);
     expect(() => processes.attach(123, "provider")).toThrow(ReplayLaunchForbidden);
     await expect(processes.terminateTree(123)).rejects.toBeInstanceOf(ReplayLaunchForbidden);
+  });
+});
+
+describe("restoreFixturePaths", () => {
+  const root = "C:\\work\\replay";
+  const fixtures = "C:/work/replay/.fixture-paths/";
+
+  it("gives a recorded shell executable the program name its flags show, so the command reads by its program", () => {
+    expect(restoreFixturePaths('"$ABSOLUTE_PATH_a8c5340b2ae4" -Command "Set-Content x"', root))
+      .toBe(`"${fixtures}a8c5340b2ae4/powershell.exe" -Command "Set-Content x"`);
+    expect(restoreFixturePaths('$ABSOLUTE_PATH_b9c68f634078 -lc "ls"', root)).toBe(`${fixtures}b9c68f634078/sh -lc "ls"`);
+  });
+
+  it("leaves a path that is not the command's program as a plain inert path", () => {
+    expect(restoreFixturePaths('cat $ABSOLUTE_PATH_a8c5340b2ae4 -n', root)).toBe(`cat ${fixtures}a8c5340b2ae4 -n`);
+    expect(restoreFixturePaths("$ABSOLUTE_PATH_a8c5340b2ae4", root)).toBe(`${fixtures}a8c5340b2ae4`);
+    expect(restoreFixturePaths('"$ABSOLUTE_PATH_a8c5340b2ae4" --version', root)).toBe(`"${fixtures}a8c5340b2ae4" --version`);
   });
 });
