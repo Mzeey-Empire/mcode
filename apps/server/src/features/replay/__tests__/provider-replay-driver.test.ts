@@ -385,7 +385,7 @@ function twoLaneDriver(id: string, rootEntries: ProviderRecordingEntry[], childE
         return child;
       };
       lane(rootEntries); lane(childEntries);
-      const port = { threadIds: () => [threadId], fence: () => {}, drainMcp: async () => {} };
+      const port = { threadIds: () => [threadId], fence: () => {}, drainMcp: async () => {}, diverged: () => false };
       return { threadId, port: port as unknown as RecordedProcessPort };
     },
     retire: async () => {}, publish: () => {},

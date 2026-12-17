@@ -40,7 +40,12 @@ export const ReplayStatusSchema = /* @__PURE__ */ lazySchema(() => z.object({
   speed: z.number().min(0.5).max(8),
   loop: ReplayLoopSchema().nullable(),
   error: z.string().nullable(),
+  /** Why playback stopped when the server can say. Absent for a failure whose cause playback does not know. */
+  errorCause: z.enum(["diverged"]).optional(),
 }).strict());
+
+/** Why playback stopped. "diverged": the input the provider sent no longer matches what the recording holds. */
+export type ReplayErrorCause = NonNullable<z.infer<ReturnType<typeof ReplayStatusSchema>>["errorCause"]>;
 
 /** Generation attached to replay-owned replies and canonical progress. */
 export const ReplayGenerationSchema = /* @__PURE__ */ lazySchema(() => z.object({
