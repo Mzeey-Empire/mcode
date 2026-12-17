@@ -934,6 +934,26 @@ describe("MessageBubble agent response state", () => {
     expect(queryByText(/128 tok/)).not.toBeInTheDocument();
   });
 
+  it("puts the turn's step counts in the same row as the actions, in the body font, once the agent completes", () => {
+    const counts = { steps: 4, subagents: 1 };
+    const message = makeAgentMessage();
+    const view = render(<MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "finalizing" }} turnCounts={counts} />);
+    expect(view.queryByTestId("turn-counts")).not.toBeInTheDocument();
+
+    view.rerender(<MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} turnCounts={counts} />);
+    const row = view.getByTestId("agent-message-actions");
+    const summary = within(row).getByTestId("turn-counts");
+    expect(summary).toHaveTextContent("4 steps · 1 sub-agent");
+    expect(summary.className).not.toMatch(/font-mono/);
+    expect(within(row).getByRole("button", { name: /fork/i })).toBeInTheDocument();
+  });
+
+  it("keeps a turn without calls to the actions alone", () => {
+    const view = render(<MessageBubble message={makeAgentMessage()} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} />);
+    expect(view.getByTestId("agent-message-actions")).toBeInTheDocument();
+    expect(view.queryByTestId("turn-counts")).not.toBeInTheDocument();
+  });
+
   it("withholds response actions until the agent completes", () => {
     const { queryByTestId } = render(
       <MessageBubble
