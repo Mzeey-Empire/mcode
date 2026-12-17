@@ -96,6 +96,7 @@ export function MessageListOverlays({
             key={stickyPreview.text}
             preview={stickyPreview}
             contentPaddingRight={contentPaddingRight}
+            scrollRef={viewportRef}
             visible={isStickyVisible}
             onJumpToMessage={onJumpToUserMessage}
           />
