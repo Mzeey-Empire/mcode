@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createAgentModelState, type AgentItem, type AgentTurn } from "@mcode/contracts/compat/agent-model";
 import { type Message } from "@mcode/contracts/models/message";
 import { type SelectedTextComment } from "@mcode/contracts/models/selected-text-comment";
+import { JUMP_TO_LATEST_CLEARANCE } from "../MessageListOverlays";
 
 const loadOlderMessagesSpy = vi.fn();
 const loadNewerMessagesSpy = vi.fn();
@@ -898,7 +899,8 @@ describe("MessageList thread switch", () => {
         fireEvent.scroll(viewport);
       });
       await waitFor(() => {
-        expect(editorPositioner).toHaveStyle({ transform: "translate(8px, 746px)" });
+        // The editor stays clear of the strip the transcript keeps free for the jump pill.
+        expect(editorPositioner).toHaveStyle({ transform: `translate(8px, ${746 - JUMP_TO_LATEST_CLEARANCE}px)` });
       });
 
       selectedRangeRect = new DOMRect(160, 220, 128, 20);
