@@ -59,7 +59,7 @@ function ToolChildRow({ row, open, callExpanded, entering, expansion, onToggle }
   const { child } = row;
   return (
     // An opening step's children fade in at full height so the row below moves once. The rail is continuous across stacked children.
-    <AnimatedCollapsible open={open} className={entering ? "transition-[grid-template-rows,opacity] starting:opacity-0" : undefined}>
+    <AnimatedCollapsible open={open} className={entering ? "transition-[grid-template-rows,opacity] starting:opacity-85" : undefined}>
       <ul
         className={`ml-4 min-w-0 max-w-full ${row.index === row.count - 1 ? "pb-2" : ""}`}
         aria-label={`Tool call ${row.index + 1} of ${row.count}`}

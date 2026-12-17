@@ -1256,9 +1256,11 @@ input[type="range"].settings-range:focus-visible::-moz-range-thumb { outline: 2p
   box-shadow: 0 0 0 1px var(--background);
 }
 
+/* A row's text is the muted ink, which clears 4.5:1 on the page. The start is 0.85 and not 0 because a row that
+   fades in from nothing reads below AA for its first frames, and a new row appears on every step. */
 @keyframes narrative-row-in {
   from {
-    opacity: 0;
+    opacity: 0.85;
     transform: translateY(2px);
   }
   to {
