@@ -116,6 +116,27 @@ describe("StickyUserMessage", () => {
     expect(onJumpToMessage).toHaveBeenCalledTimes(1);
   });
 
+  // The clip sits at the box's padding edge, so padding under line two shows the top of line three. Rem is 10px here
+  // and leading-5 is 20px, so a clip of top padding plus two lines is exactly 4.6rem with no bottom padding.
+  it.each([
+    ["the full bar", false],
+    ["a compact bar", true],
+  ])("clips the pinned prompt to exactly two lines in %s, with no padding under line two", (_name, compact) => {
+    overflowWhenTaller({ scroll: 120 });
+    render(<StickyUserMessage preview={plain("word ".repeat(60))} visible compact={compact} onJumpToMessage={vi.fn()} />);
+    const classes = Array.from(screen.getByText(/^word/).classList);
+    const px = (token: string) => Number(/^(?:max-h-\[|p[tb]-)([\d.]+)/.exec(token)?.[1]);
+
+    const clipRem = classes.find((c) => /^max-h-\[[\d.]+rem\]$/.test(c));
+    const topPadding = classes.find((c) => /^pt-[\d.]+$/.test(c));
+    expect(clipRem).toBeDefined();
+    expect(topPadding).toBeDefined();
+    expect(px(clipRem!) * 10).toBe(px(topPadding!) * 4 + 2 * 20);
+    expect(classes.filter((c) => /^(?:py|pb)-/.test(c))).toEqual([]);
+    // The fade covers line two, whose bottom is the box's bottom now that nothing pads beneath it.
+    expect(classes).toContain("after:bottom-0");
+  });
+
   it("hides an open expansion while the bar is compact", () => {
     overflowWhenTaller({ scroll: 120 });
     const props = { preview: plain("word ".repeat(60)), visible: true, onJumpToMessage: vi.fn() };
