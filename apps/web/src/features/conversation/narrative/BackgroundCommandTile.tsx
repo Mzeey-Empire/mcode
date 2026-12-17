@@ -1,4 +1,5 @@
 import { SquareTerminal } from "lucide-react";
+import { useStamp } from "@/features/subagents/live-duration";
 import { formatLiveDuration } from "@/features/subagents/subagent-status";
 import { cn } from "@/lib/utils";
 import type { StillRunningMember } from "./outlived-work";
@@ -16,7 +17,9 @@ export interface BackgroundCommandTileProps {
  */
 export function BackgroundCommandTile({ command, now }: BackgroundCommandTileProps) {
   const finished = command.finishedAt !== undefined;
-  const time = formatLiveDuration((command.finishedAt ?? now) - Date.parse(command.startedAt));
+  const stamp = useStamp();
+  const end = command.finishedAt === undefined ? now : stamp(command.finishedAt);
+  const time = formatLiveDuration(end - stamp(Date.parse(command.startedAt)));
   const status = finished ? "Finished" : "Running";
   return (
     <div role="group" aria-label={`${command.label}, ${status}, ${time}`}

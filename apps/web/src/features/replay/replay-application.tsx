@@ -9,6 +9,7 @@ import { useSubagentRosterStore } from "@/features/subagents/state/subagentRoste
 import { useSidebarUiStore } from "@/features/projects/sidebar/sidebar-ui-store";
 import type { ReplayClient } from "./replay-client";
 import { ReplayTransportBar } from "./ReplayTransportBar";
+import { ReplayClock } from "./replay-clock";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatReplayTime } from "./replay-state";
@@ -107,6 +108,22 @@ function reloadFamily(threadIds: string[]): void {
   // lets an answer and roster arrive first, making a running turn look settled between those replies.
 }
 
+/**
+ * The thread's tools, reusing the published ones while nothing a subscriber reads has changed. While playing,
+ * labels re-read the clock each second; paused, a seek must publish so they re-read it.
+ */
+function threadTools(existing: DevThreadTools | undefined, id: string, status: ReplayStatus, clock: ReplayClock): DevThreadTools {
+  const unchanged = existing?.generation === status.generation && existing.playing === status.playing
+    && (status.playing || existing.position === status.offsetMs);
+  if (existing && unchanged) return existing;
+  return {
+    sidebarVisible: id === status.rootThreadId,
+    generation: status.generation, playing: status.playing, position: status.offsetMs,
+    now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs),
+    Toolbar: ReplayThreadBar,
+  };
+}
+
 /** Installs the lazy replay client into application caches and thread chrome. */
 export function installReplayClient(client: ReplayClient): () => void {
   useReplayStore.setState({ client, fixtures: new Map() });
@@ -128,6 +145,7 @@ export function installReplayClient(client: ReplayClient): () => void {
     if (next.threads !== previous.threads) syncProjects();
   });
   const unsubscribeGeneration = client.onGenerationChange(reloadFamily);
+  const clocks = new Map<string, ReplayClock>();
   const previousRoots = new Map<string, string>();
   let followingRecording: string | undefined;
   function followReplacement(fixtures: ReadonlyMap<string, ReplayStatus>): void {
@@ -147,19 +165,10 @@ export function installReplayClient(client: ReplayClient): () => void {
     const threads = new Map<string, DevThreadTools>();
     const previous = useDevThreadTools.getState().threads;
     for (const status of fixtures.values()) {
-      for (const id of status.threadIds) {
-        const existing = previous.get(id);
-        if (existing?.generation === status.generation && existing.playing === status.playing) {
-          threads.set(id, existing);
-          continue;
-        }
-        threads.set(id, {
-          sidebarVisible: id === status.rootThreadId,
-          generation: status.generation, playing: status.playing,
-          now: Date.now,
-          Toolbar: ReplayThreadBar,
-        });
-      }
+      const clock = clocks.get(status.fixtureId) ?? new ReplayClock();
+      clocks.set(status.fixtureId, clock);
+      clock.observe(status);
+      for (const id of status.threadIds) threads.set(id, threadTools(previous.get(id), id, status, clock));
     }
     if (threads.size !== previous.size || [...threads].some(([id, tools]) => previous.get(id) !== tools)) {
       useDevThreadTools.setState({ threads });

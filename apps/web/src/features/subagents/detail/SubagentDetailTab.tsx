@@ -21,7 +21,7 @@ import { getTransport } from "@/transport";
 import { useSubagentRoster, useSubagentRosterStore } from "../state/subagentRosterStore";
 import { subagentStatusLabel } from "../subagent-status";
 import { SubagentStatusMark } from "../SubagentStatusMark";
-import { elapsed, useNow } from "../live-duration";
+import { elapsed, useNow, useStamp } from "../live-duration";
 import { subagentKind } from "../subagent-kind";
 import { openSubagentDetail, openSubagentsPanel } from "./open-subagent-detail";
 import { ParentPromptBubble } from "./ParentPromptBubble";
@@ -79,8 +79,9 @@ function DetailHeader({ threadId, entry }: { readonly threadId: string; readonly
   const running = isLiveSubagentStatus(entry.status);
   const readOnly = useReadOnlyThread(entry.childThreadId ?? threadId);
   const now = useNow(running, entry.childThreadId ?? threadId);
+  const stamp = useStamp(entry.childThreadId ?? threadId);
   const kind = subagentKind(entry);
-  const duration = elapsed(entry, now);
+  const duration = elapsed(entry, now, stamp);
   return <>
     <PanelHeaderSlot slot="leading">
       <PanelTitle headingLevel={2} icon={<ProviderIcon provider={entry.provider} size={16} />}>{entry.title}</PanelTitle>
