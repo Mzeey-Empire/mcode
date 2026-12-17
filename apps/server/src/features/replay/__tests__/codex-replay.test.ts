@@ -28,6 +28,27 @@ describe("Codex replay JSON-RPC", () => {
       expect(child.exitCode).toBeNull();
     } finally { rpc.dispose(); child.kill("SIGTERM"); }
   });
+  it("refuses a request the recording never made at that point and still answers the recorded one", async () => {
+    const child = new ReplayChild([
+      { kind: "in", seq: 0, t: 0, lane: "root", line: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "account/rateLimits/read", params: {} }) },
+      { kind: "out", seq: 1, t: 0, lane: "root", line: '{"id":1,"result":{"rateLimits":null}}' },
+      { kind: "out", seq: 2, t: 0, lane: "root", line: '{"method":"turn/completed","params":{}}' },
+    ], 0, "/a", "/b", undefined, undefined, undefined, "codex");
+    const output: Record<string, unknown>[] = [];
+    child.stdout.on("data", (chunk) => output.push(JSON.parse(String(chunk))));
+    try {
+      // Both requests arrive in one write, as when a client read lands beside the adapter's own request.
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "thread/goal/get", params: { threadId: "t" } }) + "\n"
+        + JSON.stringify({ jsonrpc: "2.0", id: 4, method: "account/rateLimits/read", params: {} }) + "\n");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(output).toEqual([
+        { id: 9, error: expect.objectContaining({ code: -32602, message: expect.stringContaining("account/rateLimits/read") }) },
+        { id: 4, result: { rateLimits: null } },
+        { method: "turn/completed", params: {} },
+      ]);
+    } finally { child.kill("SIGTERM"); }
+  });
+
   it("ignores locally regenerated turn instructions while comparing the model prompt and effort", () => {
     const ids = new CodexRpcCorrelator();
     const expected = { id: 1, method: "turn/start", params: { threadId: "thread", model: "model", effort: "low", input: [{ type: "text", text: "Run the fixture" }] } };
