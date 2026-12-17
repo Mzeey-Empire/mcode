@@ -6,6 +6,11 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useSubagentThreadId } from "@/features/conversation/narrative/subagent-provider";
 
 const LIVE_TICK_MS = 1_000;
+/**
+ * A replay's clock moves with the transport, which reads whole seconds. A label that re-reads it only once a
+ * second shows a value up to a second old, so beside the transport it gains or loses a second between frames.
+ */
+const REPLAY_TICK_MS = 250;
 
 const wallTime = (wallMs: number): number => wallMs;
 
@@ -16,18 +21,20 @@ function useThreadTools(threadId?: string) {
 }
 
 /**
- * Re-renders once a second only while something is live, so an idle surface costs nothing. A replayed thread
- * reads the transport's clock, so pass every timestamp through {@link useStamp} before subtracting it.
+ * Re-renders once a second (four times a second in a replay) only while something is live, so an idle surface
+ * costs nothing. A replayed thread reads the transport's clock, so pass every timestamp through {@link useStamp}
+ * before subtracting it.
  */
 export function useNow(live: boolean, threadId?: string): number {
   const tools = useThreadTools(threadId);
   const ticking = live && (tools?.playing ?? true);
+  const replayed = tools !== undefined;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!ticking) return;
-    const timer = window.setInterval(() => setNow(Date.now()), LIVE_TICK_MS);
+    const timer = window.setInterval(() => setNow(Date.now()), replayed ? REPLAY_TICK_MS : LIVE_TICK_MS);
     return () => window.clearInterval(timer);
-  }, [ticking]);
+  }, [ticking, replayed]);
   return tools?.now() ?? now;
 }
 

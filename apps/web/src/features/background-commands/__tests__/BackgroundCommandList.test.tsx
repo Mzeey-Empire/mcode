@@ -76,6 +76,15 @@ describe("BackgroundCommandList", () => {
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   });
 
+  it("reloads on a push tagged with its replay generation", async () => {
+    // A replayed thread's pushes carry the generation they belong to; ignoring them leaves a finished command listed as running.
+    list.mockResolvedValueOnce([build]).mockResolvedValueOnce([]);
+    render(<BackgroundCommandList threadId="thread-1" />);
+    await screen.findByRole("listitem", { name: "bun run build" });
+    act(() => { pushEmitter.emit("backgroundCommand.changed", { threadId: "thread-1", replay: { fixtureId: "recording", generation: 1 } }); });
+    await waitFor(() => expect(screen.queryByRole("listitem", { name: "bun run build" })).toBeNull());
+  });
+
   it("drops a deleted thread's list", async () => {
     list.mockResolvedValue([build]);
     await useBackgroundCommandStore.getState().ensure("thread-1");
