@@ -341,6 +341,28 @@ export function isWorkFoldOpen(item: ChatVirtualItem, toggled: ReadonlySet<strin
 }
 
 /**
+ * The rows each open fold or live-turn header holds, by the header's key. The rows are siblings of the header in the
+ * list, so this names which of them the header's disclosure opened: the run of work rows right after it, up to the
+ * answer or the next header. Work the live row opens sits before that row and is not counted.
+ */
+export function foldRowKeys(items: readonly MessageListItem[]): ReadonlyMap<string, readonly string[]> {
+  const owned = new Map<string, string[]>();
+  let current: string[] | undefined;
+  for (const item of items) {
+    if (item.type === "work-fold" || item.type === "live-turn-header") {
+      current = [];
+      owned.set(item.key, current);
+    } else if ((item.type === "narrative-row" || item.type === "tool-row") && !item.inLiveWork || item.type === "fold-note") {
+      current?.push(item.key);
+    } else {
+      current = undefined;
+    }
+  }
+  for (const [key, rows] of owned) if (rows.length === 0) owned.delete(key);
+  return owned;
+}
+
+/**
  * Expands open work folds into their narrative rows without changing message order.
  * A settled current turn still carries its live narrative-flow item after the fold,
  * so an open fold shows those live rows and a closed fold drops them. Saved records stand in only when the

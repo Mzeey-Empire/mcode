@@ -3,8 +3,24 @@ import { describe, expect, it } from "vitest";
 import { CONTEXT_COMPACTED_NOTICE, type Message } from "@mcode/contracts/models/message";
 import { PLAN_ANSWER_MESSAGE_PREFIX } from "@mcode/contracts/models/plan-questions";
 import type { ToolCall } from "@/transport/types";
-import { expandTranscriptNarrative, expandTranscriptToolGroups, isWorkFoldOpen, toolCallDisclosureKey } from "../transcript-narrative-items";
+import { expandTranscriptNarrative, expandTranscriptToolGroups, foldRowKeys, isWorkFoldOpen, toolCallDisclosureKey } from "../transcript-narrative-items";
+import type { MessageListItem } from "../message-list-virtualization";
 import { createTranscriptItemProjector, type ChatVirtualItem, type PersistedNarrativeRecords, type TranscriptProjectionInput } from "../virtual-items";
+
+describe("foldRowKeys", () => {
+  const row = (key: string, extra: object = {}) => ({ type: "narrative-row", key, item: { type: "thought" }, index: 0, ...extra }) as unknown as MessageListItem;
+  const at = (type: string, key: string, extra: object = {}) => ({ type, key, ...extra }) as unknown as MessageListItem;
+
+  it("groups the rows an open fold put under it, and stops at the answer", () => {
+    const items = [at("work-fold", "fold:a1"), row("r1"), at("tool-row", "t1"), at("fold-note", "n1"), at("message", "a1"), at("work-fold", "fold:a2"), row("r2")];
+    expect(foldRowKeys(items)).toEqual(new Map([["fold:a1", ["r1", "t1", "n1"]], ["fold:a2", ["r2"]]]));
+  });
+
+  it("leaves a closed fold out, and keeps live-row work with the live row", () => {
+    const items = [at("work-fold", "fold:a1"), at("message", "a1"), at("live-turn-header", "head"), row("early"), row("later", { inLiveWork: true }), at("live-work-fold", "live")];
+    expect(foldRowKeys(items)).toEqual(new Map([["head", ["early"]]]));
+  });
+});
 
 describe("transcript narrative rows", () => {
   it("streams prose as the response row, demotes it to narration when a step starts, and settles the answer under the same key", () => {

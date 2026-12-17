@@ -21,6 +21,8 @@ export interface TranscriptItemRendererProps {
   item: ChatVirtualItem;
   /** Whether this row's disclosure is open. Only work folds read it. */
   expanded?: boolean;
+  /** DOM ids of the rows a work fold opened, space separated, for the fold to group. */
+  ownedRowIds?: string;
   /** Opens or closes a work fold by its row key. */
   onToggleGroup?: (key: string) => void;
   /** Manual expansion state for persisted turn-change summaries. */
@@ -142,7 +144,7 @@ function useFoldLabel(fold: Extract<ChatVirtualItem, { type: "work-fold" }> | un
 }
 
 /** Keeps one header mounted as the turn's clock becomes its settled disclosure. */
-function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId }: TranscriptItemRendererProps) {
+function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId, ownedRowIds }: TranscriptItemRendererProps) {
   const fold = item.type === "work-fold" ? item : undefined;
   const attention = useFoldAttention(fold?.attentionCalls, threadId, fold?.messageId);
   const { label, counting } = useFoldLabel(fold);
@@ -155,6 +157,7 @@ function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadI
       onToggle={() => onToggleGroup?.(item.key)}
       attention={attention}
       turnId={fold?.messageId}
+      ownedRowIds={ownedRowIds}
     />
   );
 }
@@ -225,6 +228,7 @@ function sameTranscriptItemContext(
 ): boolean {
   return previous.turnExpandRef === next.turnExpandRef
     && previous.expanded === next.expanded
+    && previous.ownedRowIds === next.ownedRowIds
     && previous.threadId === next.threadId
     && previous.showParentAgentProvenance === next.showParentAgentProvenance
     && previous.currentTurnMessageIdByThread === next.currentTurnMessageIdByThread;
@@ -256,6 +260,7 @@ function sameTranscriptItemRendererProps(
 export const TranscriptItemRenderer = memo(function TranscriptItemRenderer({
   item,
   expanded,
+  ownedRowIds,
   onToggleGroup,
   turnExpandRef,
   onBranch,
@@ -270,6 +275,7 @@ export const TranscriptItemRenderer = memo(function TranscriptItemRenderer({
     <ItemComponent
       item={item}
       expanded={expanded}
+      ownedRowIds={ownedRowIds}
       onToggleGroup={onToggleGroup}
       turnExpandRef={turnExpandRef}
       onBranch={onBranch}
