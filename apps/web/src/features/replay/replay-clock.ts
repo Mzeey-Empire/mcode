@@ -4,8 +4,11 @@ import type { ReplayStatus } from "@mcode/contracts/models/replay";
 const MAX_SAMPLES = 2_000;
 
 interface Sample {
-  /** When this client received the status, in the wall time that timestamps on the thread use. */
-  readonly wall: number;
+  /**
+   * The last time this client received a status at this position, in the wall time that timestamps on the thread
+   * use. The server republishes the position every tick, so this keeps moving while the transport holds still.
+   */
+  wall: number;
   readonly offsetMs: number;
 }
 
@@ -29,7 +32,14 @@ export class ReplayClock {
     }
     this.durationMs = status.durationMs;
     this.playing = status.playing;
-    if (this.samples.at(-1)?.offsetMs === status.offsetMs) return;
+    const latest = this.samples.at(-1);
+    if (latest?.offsetMs === status.offsetMs) {
+      // An event is stamped after its line is released and before the commit publishes it, so a tick can report the
+      // position first. Keeping that first receipt would map the stamp to the next position instead, which is
+      // seconds later and differs from one replay of a recording to the next.
+      latest.wall = wall;
+      return;
+    }
     this.samples.push({ wall, offsetMs: status.offsetMs });
     if (this.samples.length > MAX_SAMPLES) this.samples.splice(0, MAX_SAMPLES / 4);
   }
