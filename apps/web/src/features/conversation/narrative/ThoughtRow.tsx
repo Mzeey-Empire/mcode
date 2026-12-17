@@ -45,6 +45,7 @@ const ThoughtRowHeader = memo(function ThoughtRowHeader({
   return (
     <NarrativeToolRow
       icon={Brain}
+      quiet
       label={thoughtLabel(startedAt, endedAt, isActive)}
       disclosure={hasText ? { open, onToggle, controlsId: open ? panelId : undefined } : undefined}
     >

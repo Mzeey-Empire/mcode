@@ -12,7 +12,7 @@ export interface StillRunningLayout<T> {
 /**
  * Chooses the tiles. Up to {@link MAX_STILL_RUNNING_TILES} all show. Past that, one fewer shows and a "+N" tile
  * holds the rest, except that a hidden tile that needs the user takes the slot of the latest visible one that does not.
- * `tiles` arrive in start order and both halves keep it.
+ * `tiles` arrive in arrival order and both halves keep it.
  */
 export function layoutStillRunning<T>(tiles: readonly T[], needsYou: (tile: T) => boolean): StillRunningLayout<T> {
   if (tiles.length <= MAX_STILL_RUNNING_TILES) return { visible: tiles, hidden: [] };

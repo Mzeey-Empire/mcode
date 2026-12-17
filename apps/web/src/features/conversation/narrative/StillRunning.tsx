@@ -16,7 +16,7 @@ import type { SubagentRosterTarget } from "./types";
 
 /** Props for {@link StillRunning}. */
 export interface StillRunningProps {
-  /** The turn's outlived work in start order; the owner keeps a finished member listed while its tile leaves. */
+  /** The turn's outlived work in arrival order; the owner keeps a finished member listed while its tile leaves. */
   readonly members: readonly StillRunningMember[];
   /** The assistant message whose fold header takes focus when no tile can. */
   readonly turnId: string;
