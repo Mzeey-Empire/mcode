@@ -1,7 +1,8 @@
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import { signInToSignedOutProvider } from "@/features/providers/sign-in";
 import { useDevThreadTools } from "@/stores/dev-thread-tools";
-import { RetryingTurnEndNotice, TurnEndNotice, type TurnEndActionHandlers } from "./TurnEndNotice";
+import { RestartingTurnEndNotice, TurnEndNotice, type TurnEndActionHandlers } from "./TurnEndNotice";
+import { noteRetryFocus } from "./retry-focus";
 import { replayFailureNotice, type TurnEndNoticeView } from "./turn-ending-notice";
 import { useTurnActionRequest } from "./useTurnActionRequest";
 import { useTurnResume } from "./useTurnResume";
@@ -24,10 +25,10 @@ export function ThreadTurnEndNotice({ threadId, turnId, providerId, notice }: Th
   const owner = useDevThreadTools((state) => state.threads.get(threadId));
   const restart = useTurnActionRequest();
   // The owner's Retry replaces the failed thread, so the notice answers the click until that thread goes.
-  if (owner && restart.pending) return <RetryingTurnEndNotice />;
+  if (owner && restart.pending) return <RestartingTurnEndNotice />;
   // Resume takes an optional model, so the click event must not reach it.
   const actions: TurnEndActionHandlers = owner
-    ? { retry: () => restart.run(owner.retryTurn) }
+    ? { retry: () => { noteRetryFocus(); restart.run(owner.retryTurn); } }
     : { retry: retry.retry, resume: () => resume.resume() };
   if (providerId && !owner) actions.sign_in = () => signInToSignedOutProvider(providerId);
   return (

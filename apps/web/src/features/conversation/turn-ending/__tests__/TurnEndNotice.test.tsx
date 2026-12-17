@@ -174,7 +174,7 @@ describe("ThreadTurnEndNotice under a recorded thread", () => {
   // Unmount first: clearing the store under a mounted notice is an update outside act.
   afterEach(() => { cleanup(); useDevThreadTools.setState({ threads: new Map() }); });
 
-  it("answers Retry at once with a Retrying state, then restores the notice if the thread stays", async () => {
+  it("answers Retry at once with a Restarting state, then restores the notice if the thread stays", async () => {
     const restart = deferred<void>();
     vi.mocked(mockTransport.retryErroredTurn).mockClear();
     const retryTurn = vi.fn(() => restart.promise);
@@ -185,9 +185,10 @@ describe("ThreadTurnEndNotice under a recorded thread", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(retryTurn).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status")).toHaveTextContent("Retrying…");
+    expect(screen.getByRole("status")).toHaveTextContent("Restarting replay…");
     expect(screen.queryByText("Replay stopped")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    // Retry stays where it was, disabled but focusable, so a second click cannot restart twice.
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
     expect(mockTransport.retryErroredTurn).not.toHaveBeenCalled();
 
     await act(async () => { restart.resolve(); await new Promise((done) => setTimeout(done, 0)); });

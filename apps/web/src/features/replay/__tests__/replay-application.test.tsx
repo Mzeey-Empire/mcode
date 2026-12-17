@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { mockTransport } from "@/__tests__/mocks/transport";
-import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockMessage, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import { REPLAY_WORKSPACE_ID, type ReplayStatus } from "@mcode/contracts/models/replay";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useThreadStore } from "@/stores/threadStore";
-import { createEmptyThreadRecord } from "@/stores/thread-record";
+import { createEmptyThreadRecord, patchThreadRecord } from "@/stores/thread-record";
 import { useNow } from "@/features/subagents/live-duration";
 import { WorkFold } from "@/features/conversation/turn/WorkFold";
 import { BackgroundCommandTile } from "@/features/conversation/narrative/BackgroundCommandTile";
@@ -558,7 +558,7 @@ describe("Retry after a replay stopped", () => {
     primary: { action: "retry", label: "Retry" } } as const;
   const stopped: ReplayStatus = { ...status, threadIds: ["root"], playing: false, error: "Claude Code process terminated by signal SIGTERM", errorCause: "diverged" };
 
-  it("shows Retrying at once, then marks the repeat failure with its own time and cause", async () => {
+  it("shows Restarting replay at once, then marks the repeat failure with its own time and cause", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 9, 11, 14, 2, 7));
     useToastStore.setState({ toasts: [] });
@@ -573,7 +573,9 @@ describe("Retry after a replay stopped", () => {
     expect(screen.getByText(/no longer matches the recording/)).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(screen.getByRole("status")).toHaveTextContent("Retrying…");
+    expect(screen.getByRole("status")).toHaveTextContent("Restarting replay…");
+    // Retry stays in place, disabled but still focusable, so the notice keeps its shape and the reader keeps their place.
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByText("Replay stopped")).toBeNull();
 
     // The restart replaces the failed thread; the new run diverges again a few seconds later.
@@ -589,6 +591,108 @@ describe("Retry after a replay stopped", () => {
     expect(screen.getByText("Replay stopped again · 14:02:12")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText(/process terminated by signal SIGTERM/)).toBeVisible();
+    cleanup();
+    dispose();
+  });
+});
+
+describe("Retry restarting a replay", () => {
+  const stopped: ReplayStatus = { ...status, threadIds: ["root"], playing: false, error: "terminated", errorCause: "diverged" };
+  const NOTICE = { style: "filled", icon: "failed", title: "Claude couldn't finish this turn", detail: "terminated", primary: { action: "retry", label: "Retry" } } as const;
+
+  async function setup(command?: () => Promise<ReplayStatus>) {
+    resetThreadStoreForTests({ currentThreadId: "root" });
+    useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
+    const prompt = createMockMessage({ id: "prompt", role: "user", thread_id: "root", content: "Write three short paragraphs", sequence: 1 });
+    useThreadStore.setState({ records: patchThreadRecord(useThreadStore.getState().records, "root", () => ({ messages: [prompt] })) });
+    const restart = deferred<ReplayStatus>();
+    const client = createReplayClient(async (method) => method === "replay.command" ? (command ? command() : restart.promise) : [stopped]);
+    const dispose = installReplayClient(client);
+    await client.connect();
+    const finish = async (next: ReplayStatus) => {
+      await act(async () => { restart.resolve(next); await new Promise((done) => setTimeout(done, 0)); });
+    };
+    return { client, dispose, finish };
+  }
+  const restartOf = (threadId: string) => useDevThreadTools.getState().threads.get(threadId)?.restart;
+
+  it("keeps the recording's prompt for the failed thread and its replacement, and drops it when another run takes over", async () => {
+    const { client, dispose, finish } = await setup();
+    const user = userEvent.setup();
+    render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={NOTICE} />);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    // The server retires the failed family first: the transcript empties while the old root is still the recording's.
+    act(() => { client.handlePush("replay.status", { ...stopped, generation: 2, error: null, errorCause: undefined }); });
+    expect(restartOf("root")).toEqual({ prompt: "Write three short paragraphs" });
+
+    await finish({ ...status, rootThreadId: "root2", threadIds: ["root2"], generation: 2, error: null });
+    expect(restartOf("root2")).toEqual({ prompt: "Write three short paragraphs" });
+
+    // A seek or another restart builds a third root, which is not this Retry's to describe.
+    act(() => { client.handlePush("replay.status", { ...status, rootThreadId: "root3", threadIds: ["root3"], generation: 3 }); });
+    expect(restartOf("root3")).toBeUndefined();
+    cleanup();
+    dispose();
+  });
+
+  it("forgets the restart when the server refuses it", async () => {
+    const { client, dispose } = await setup(async () => { throw new Error("Restart failed"); });
+    const user = userEvent.setup();
+    render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={NOTICE} />);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText("Restarting replay…")).toBeNull());
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    // The next status the recording publishes no longer carries the refused restart.
+    act(() => { client.handlePush("replay.status", { ...stopped, playing: true }); });
+    expect(restartOf("root")).toBeUndefined();
+    cleanup();
+    dispose();
+  });
+
+  it("hands keyboard focus from Retry to the Retry that returns when the restarted run fails again", async () => {
+    const { client, dispose, finish } = await setup();
+    const user = userEvent.setup();
+    const first = render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={NOTICE} />);
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    // The notice becomes the restarting one; Retry is disabled but keeps focus.
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    // The failed thread is cleared as the restart begins, so its notice is gone before the replacement appears.
+    first.unmount();
+    expect(document.body).toHaveFocus();
+    await finish({ ...status, rootThreadId: "root2", threadIds: ["root2"], generation: 2, error: null });
+    act(() => { client.handlePush("replay.status", { ...stopped, rootThreadId: "root2", threadIds: ["root2"], generation: 2 }); });
+    render(<ThreadTurnEndNotice threadId="root2" turnId="turn2" providerId="claude" notice={NOTICE} />);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toBeEnabled();
+    expect(retry).toHaveFocus();
+    cleanup();
+    dispose();
+  });
+
+  it("leaves focus alone when it was not on Retry, or has moved since", async () => {
+    const { client, dispose, finish } = await setup();
+    const user = userEvent.setup();
+    const first = render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={NOTICE} />);
+    // A click that never focused Retry, as a pointer on a platform that does not focus buttons.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    first.unmount();
+    await finish({ ...status, rootThreadId: "root2", threadIds: ["root2"], generation: 2, error: null });
+    act(() => { client.handlePush("replay.status", { ...stopped, rootThreadId: "root2", threadIds: ["root2"], generation: 2 }); });
+    const second = render(<ThreadTurnEndNotice threadId="root2" turnId="turn2" providerId="claude" notice={NOTICE} />);
+    expect(screen.getByRole("button", { name: "Retry" })).not.toHaveFocus();
+
+    // Focus was on Retry, but the reader moved to another control before the run failed again.
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    second.unmount();
+    const elsewhere = render(<input aria-label="Elsewhere" />);
+    act(() => screen.getByLabelText("Elsewhere").focus());
+    act(() => { client.handlePush("replay.status", { ...stopped, rootThreadId: "root2", threadIds: ["root2"], generation: 3 }); });
+    render(<ThreadTurnEndNotice threadId="root2" turnId="turn3" providerId="claude" notice={NOTICE} />);
+    expect(screen.getByLabelText("Elsewhere")).toHaveFocus();
+    elsewhere.unmount();
     cleanup();
     dispose();
   });
