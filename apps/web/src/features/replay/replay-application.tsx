@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { REPLAY_WORKSPACE_ID, type ReplayStatus } from "@mcode/contracts/models/replay";
 import { useDevThreadTools, type DevThreadTools } from "@/stores/dev-thread-tools";
 import { useThreadStore } from "@/stores/threadStore";
@@ -16,6 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatReplayTime } from "./replay-state";
 import { ProviderIcon } from "@/components/ui/provider-icon";
+import { useElementWidth } from "@/hooks/useElementWidth";
 
 const useReplayStore = create<{
   client: ReplayClient | null;
@@ -44,10 +45,32 @@ function RecordingOptions({ recordings }: { recordings: ReplayStatus[] }) {
   </SelectItem>)}</SelectContent>;
 }
 
-function RecordingPickerAction({ started, busy, disabled, onClick }: { started: boolean; busy: boolean; disabled: boolean; onClick: () => void }) {
-  return <Button variant={started ? "ghost" : "default"} size="compact" disabled={disabled || busy} onClick={onClick}>
-    {busy ? "Opening…" : started ? "Open recording" : "Play recording"}
-  </Button>;
+/** The room the selected recording's name keeps before an action gives up its place to the menu. */
+const SELECTOR_MIN_PX = 160;
+// Compact button widths at their longest labels, the row's padding and its gaps. The row is measured, not
+// its viewport or a container query on the page, because the sidebar and panels decide how wide it is.
+const ROW_PADDING_PX = 24;
+const GAP_PX = 8;
+const OPEN_BUTTON_PX = 128;
+const REFRESH_BUTTON_PX = 144;
+const MENU_BUTTON_PX = 32;
+
+/** Which of the picker's actions stay as labelled buttons beside the selector. */
+export type PickerActions = "buttons" | "refresh-in-menu" | "all-in-menu";
+
+/**
+ * Moves Refresh recordings, then Open recording, into the menu before the selector drops below
+ * {@link SELECTOR_MIN_PX}. A width of 0 is an unmeasured row and keeps the buttons.
+ */
+export function pickerActionsFor(rowWidth: number): PickerActions {
+  if (rowWidth === 0) return "buttons";
+  const beside = (...widths: number[]) => ROW_PADDING_PX + SELECTOR_MIN_PX + widths.reduce((sum, width) => sum + GAP_PX + width, 0);
+  if (rowWidth >= beside(OPEN_BUTTON_PX, REFRESH_BUTTON_PX)) return "buttons";
+  return rowWidth >= beside(OPEN_BUTTON_PX, MENU_BUTTON_PX) ? "refresh-in-menu" : "all-in-menu";
+}
+
+function openLabel(started: boolean, busy: boolean): string {
+  return busy ? "Opening…" : started ? "Open recording" : "Play recording";
 }
 
 /** True while the Replays workspace is the view: its threadless view, or one of its threads. */
@@ -61,13 +84,21 @@ function useReplayWorkspaceInView(): boolean {
 
 /** Dev-only catalogue, shown only inside the Replays workspace: select a local recording and start it without a command-line script. */
 export function ReplayRecordingPicker() {
-  const { client, fixtures, recordings, selectedId, status, setSelected, busy, setBusy } = useRecordingSelection();
+  const selection = useRecordingSelection();
   const inReplays = useReplayWorkspaceInView();
-  if (!inReplays || !client || (recordings.length === 0 && fixtures.size > 0)) return null;
+  if (!inReplays || !selection.client || (selection.recordings.length === 0 && selection.fixtures.size > 0)) return null;
+  return <RecordingPickerRow {...selection} client={selection.client} />;
+}
+
+function RecordingPickerRow({ client, recordings, selectedId, status, setSelected, busy, setBusy }:
+  Omit<ReturnType<typeof useRecordingSelection>, "client"> & { client: ReplayClient }) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const actions = pickerActionsFor(useElementWidth(rowRef));
+  const started = Boolean(status?.threadIds.length);
   const play = async () => {
     if (!selectedId) return;
     setBusy(true);
-    const result = status?.threadIds.length ? status : await client.command(selectedId, { type: "play" });
+    const result = started ? status : await client.command(selectedId, { type: "play" });
     if (result) {
       await useWorkspaceStore.getState().loadWorkspaces();
       useWorkspaceStore.getState().setActiveThread(result.rootThreadId);
@@ -75,22 +106,29 @@ export function ReplayRecordingPicker() {
     setBusy(false);
   };
   const refresh = () => { void client.connect(); };
-  return <div className="@container/picker flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-    <Select value={selectedId} onValueChange={setSelected}>
-      <SelectTrigger size="compact" aria-label="Recording" className="min-w-0 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
+  const choose = (id: string | null) => {
+    if (!id) return;
+    setSelected(id);
+    // A recording that already has threads opens at once; waiting for Open recording leaves the New thread screen up.
+    const chosen = recordings.find((recording) => recording.fixtureId === id);
+    const workspace = useWorkspaceStore.getState();
+    if (chosen?.threadIds.length && workspace.threads.some((thread) => thread.id === chosen.rootThreadId)) workspace.setActiveThread(chosen.rootThreadId);
+  };
+  return <div ref={rowRef} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+    <Select value={selectedId} onValueChange={choose}>
+      <SelectTrigger size="compact" aria-label="Recording" className="min-w-40 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
       <RecordingOptions recordings={recordings} />
     </Select>
-    <RecordingPickerAction started={Boolean(status?.threadIds.length)} busy={busy} disabled={!selectedId} onClick={() => { void play(); }} />
-    {/* Below this width the selector would shrink to a few letters beside two labelled buttons, so the secondary action moves into a menu. */}
-    <span className="hidden @min-[32rem]/picker:contents">
-      <Button variant="ghost" size="compact" onClick={refresh}>Refresh recordings</Button>
-    </span>
-    <span className="@min-[32rem]/picker:hidden">
-      <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-compact" aria-label="More recording actions"><MoreHorizontal aria-hidden /></Button>} />
-        <DropdownMenuContent align="end"><DropdownMenuItem label="Refresh recordings" onClick={refresh} /></DropdownMenuContent>
-      </DropdownMenu>
-    </span>
+    {actions !== "all-in-menu" && <Button variant={started ? "ghost" : "default"} size="compact" disabled={!selectedId || busy} onClick={() => { void play(); }}>{openLabel(started, busy)}</Button>}
+    {actions === "buttons" && <Button variant="ghost" size="compact" onClick={refresh}>Refresh recordings</Button>}
+    {actions !== "buttons" && <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-compact" aria-label="More recording actions"><MoreHorizontal aria-hidden /></Button>} />
+      <DropdownMenuContent align="end">
+        {actions === "all-in-menu" && <DropdownMenuItem label={openLabel(started, busy)}
+          disabledReason={!selectedId ? "Choose a recording first" : busy ? "Opening the recording" : null} onClick={() => { void play(); }} />}
+        <DropdownMenuItem label="Refresh recordings" onClick={refresh} />
+      </DropdownMenuContent>
+    </DropdownMenu>}
     {status?.error && <span role="alert" className="w-full text-body-small text-error">{status.error}</span>}
   </div>;
 }
