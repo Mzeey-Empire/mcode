@@ -113,6 +113,16 @@ function boxOf(element: Element): EdgeBox {
 export const PROMPT_BAND_CUT_PROPERTY = "--prompt-band-cut";
 
 /**
+ * How far down the pinned prompt band paints solid: its own height plus the extension {@link snapPromptBandEdge} added
+ * to hide a cut row whole. A row under either part is not on screen, so a reader of "what is in view" must use this
+ * and not the band's height alone.
+ */
+export function promptBandCover(band: HTMLElement): number {
+  const cut = Number.parseFloat(band.style.getPropertyValue(PROMPT_BAND_CUT_PROPERTY));
+  return band.getBoundingClientRect().height + (Number.isFinite(cut) ? Math.max(0, cut) : 0);
+}
+
+/**
  * Extends the pinned prompt band down to the bottom of the line or tile its edge cuts through in `scroller`,
  * so a row the band reaches is hidden whole or shown whole, never sliced. Measured against the band's own
  * bottom, which the extension is not part of, so the result does not feed back into itself.

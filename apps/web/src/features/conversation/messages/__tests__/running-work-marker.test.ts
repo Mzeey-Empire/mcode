@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StillRunningMember } from "../../narrative/outlived-work";
 import type { MessageListItem } from "../message-list-virtualization";
-import { runningWorkMarker, sameRunningWorkMarker, type RowEdges } from "../running-work-marker";
+import { runningWorkMarker, runningWorkWindow, sameRunningWorkMarker, type RowEdges } from "../running-work-marker";
 
 const command = (id: string, finishedAt?: number): StillRunningMember => ({
   kind: "command", id, startedAt: "2026-08-11T12:00:00.000Z", label: `run ${id}`, ...(finishedAt === undefined ? {} : { finishedAt }),
@@ -13,6 +13,28 @@ const block = (messageId: string, members: StillRunningMember[]): MessageListIte
 // A 225px scroller below a 44px pinned prompt band, as at 200% zoom.
 const WINDOW = { top: 36, bottom: 117 };
 const at = (rows: Record<string, RowEdges>) => (key: string) => rows[key];
+
+describe("the window a reader sees", () => {
+  // 200% zoom, sleep 50 running: the pinned prompt is 37px, and its solid strip runs on to 91px to hide the Still running
+  // heading whole. The block sits at -2..91 from the inset's edge, so all of it is under the band.
+  const block91 = [block("a1", [command("c1")])];
+  const edges = at({ "still-running:a1": { top: -2, bottom: 91 } });
+
+  it("counts the strip under the pinned prompt as covered, so a block hidden there raises the marker", () => {
+    const window = runningWorkWindow({ bandCover: 37 + 54, insetGap: 16, visibleHeight: 225 });
+    expect(runningWorkMarker({ items: block91, edgesOf: edges, window })).toEqual({ count: 1, rowKey: "still-running:a1", direction: "above" });
+  });
+
+  it("reads the same block as in view when only the band's own height is known", () => {
+    // What the window was before the strip counted: the block's 70px below the band's edge passed for visible.
+    const window = runningWorkWindow({ bandCover: 37, insetGap: 16, visibleHeight: 225 });
+    expect(runningWorkMarker({ items: block91, edgesOf: edges, window })).toBeNull();
+  });
+
+  it("starts at the top inset when no band is up", () => {
+    expect(runningWorkWindow({ bandCover: undefined, insetGap: 16, visibleHeight: 225 })).toEqual({ top: 0, bottom: 225 });
+  });
+});
 
 describe("the running work marker", () => {
   it("shows while a command runs and its block sits above the window, pointing up at it", () => {
