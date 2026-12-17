@@ -577,15 +577,23 @@ export class VirtualViewport {
       rest = Math.max(rest, lifted);
     }
     this.floorsHeld = held;
-    return this.notBelowHeld(rest);
+    return this.notBelowHeld(rest, end);
   }
 
-  /** The rest, raised to the armed hold, which the rows growing past it retires. */
-  private notBelowHeld(rest: number): number {
+  /**
+   * The rest, raised to the armed hold. Only the rows' own end growing past the hold retires it: a pass that leaves the
+   * rest where the hold was armed must not, or the shrink the hold was armed for would arrive unheld. A floor that
+   * lifts the rest above the hold (one that joined after it was armed) is not growth either; the hold moves up to that
+   * rest, so the tile closing under the lifted row cannot pull the view back down by its lift.
+   */
+  private notBelowHeld(rest: number, end: number): number {
     if (this.heldRest === undefined) return rest;
-    if (rest < this.heldRest) return this.heldRest;
-    this.heldRest = undefined;
-    return rest;
+    if (end > this.heldRest) {
+      this.heldRest = undefined;
+      return rest;
+    }
+    this.heldRest = Math.max(this.heldRest, rest);
+    return this.heldRest;
   }
 
   /** The first time the end lies past the cap, following stops and the capped row becomes the reading row. */
