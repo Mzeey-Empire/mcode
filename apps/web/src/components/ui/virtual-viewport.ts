@@ -310,13 +310,35 @@ export class VirtualViewport {
     }
   }
 
+  /**
+   * vlist appends the wrapper of a row that enters view after the wrappers already there, so scrolling back up
+   * leaves the DOM out of row order. Screen readers walk the DOM, and would read the first prompt last.
+   * `wrappers` is in row order; each one is moved only when it is not already followed by its successor.
+   */
+  private orderWrappers(wrappers: readonly HTMLElement[]): void {
+    const focused = document.activeElement;
+    let moved = false;
+    for (let index = wrappers.length - 2; index >= 0; index -= 1) {
+      const successor = wrappers[index + 1];
+      if (wrappers[index].nextElementSibling === successor) continue;
+      successor.before(wrappers[index]);
+      moved = true;
+    }
+    // Moving a node drops focus from anything inside it.
+    if (moved && focused instanceof HTMLElement && focused !== document.activeElement && focused.isConnected) {
+      focused.focus({ preventScroll: true });
+    }
+  }
+
   private publishVisible(): void {
     const state = this.context.getState();
     const visible: VirtualHost[] = [];
+    const wrappers: HTMLElement[] = [];
     for (let slot = 0; slot < state.visibleCount; slot += 1) {
       const row = this.rows[state.visibleIndices[slot]];
       const wrapper = this.context.getRenderedElement(state.visibleIndices[slot]);
       if (!row || !wrapper) continue;
+      wrappers.push(wrapper);
       // The flow host's empty wrapper too: left in flow, it stacks below the prefix and suffix that
       // already span the list, then its transform pushes it down again, doubling the scroll height.
       wrapper.style.position = "absolute";
@@ -329,6 +351,7 @@ export class VirtualViewport {
       if (element.parentElement !== wrapper) wrapper.replaceChildren(element);
       visible.push({ id: row.id, element });
     }
+    this.orderWrappers(wrappers.sort((a, b) => Number(a.dataset.index) - Number(b.dataset.index)));
     if (visible.length === this.publishedHosts.length && visible.every((host, index) =>
       host.id === this.publishedHosts[index].id && host.element === this.publishedHosts[index].element)) return;
     this.publishedHosts = visible;

@@ -226,6 +226,18 @@ describe("VirtualViewport additions", () => {
       expect(positions.at(-1)).toEqual({ kind: "reading", key: "r3", offset: -10 });
     });
 
+    // A 200px transcript, as in a zoomed window: the rows after a continuation's notice fill it, so plain
+    // end-following leaves the notice above the band and its answer reading as the reply to the pinned prompt.
+    it("puts a notice under the band when following the end had carried it off the top", () => {
+      view.setRows(rows.slice(0, 12));
+      view.moveTo({ kind: "end" });
+
+      view.capEnd({ key: "r8", top: 44 });
+      view.setRows(rows.slice(0, 13));
+
+      expect(positions.at(-1)).toEqual({ kind: "reading", key: "r8", offset: -44 });
+    });
+
     it("drops the cap when the reader moves, so reaching the end follows it again", () => {
       view.capEnd({ key: "r3", top: 10 });
       view.moveTo({ kind: "end" });
@@ -276,6 +288,33 @@ describe("VirtualViewport additions", () => {
 
       expect(positions.at(-1)).toEqual({ kind: "end" });
     });
+  });
+});
+
+describe("VirtualViewport reading order", () => {
+  it("keeps rows that scroll back into view ahead of the rows below them, for a screen reader", () => {
+    vi.stubGlobal("ResizeObserver", SilentObserver);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+    // Without a scroll height the viewport cannot scroll, so no row would ever enter view.
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(40 * rows.length);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const view = new VirtualViewport(container, (next) => next.forEach((host) => { host.element.textContent = host.id; }), () => {}, { ariaLabel: "Rows" });
+    try {
+      view.setRows(rows);
+      view.moveTo({ kind: "reading", key: "r20", offset: 0 });
+      view.moveTo({ kind: "reading", key: "r2", offset: 0 });
+
+      const read = [...container.querySelectorAll<HTMLElement>('[role="listitem"]')].map((item) => Number(item.textContent?.slice(1)));
+      expect(read.length).toBeGreaterThan(1);
+      expect(read).toEqual([...read].sort((a, b) => a - b));
+      expect(read).toContain(2);
+    } finally {
+      view.destroy();
+      document.body.replaceChildren();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
