@@ -137,14 +137,15 @@ describe("StillRunning", () => {
     expect(visibleWord(screen.getByRole("group", { name: /^bun run build, Finished, / }))).toBe(true);
   });
 
-  it("draws an agent's mark and a command's mark at one size", () => {
+  it("draws an agent's mark and a command's mark at one visual size", () => {
     seed([entry("a", { title: "Alpha" })]);
     const command: StillRunningMember = { kind: "command", id: "build", startedAt: START, label: "bun run build" };
     mountStill([member("a"), command]);
     const markOf = (tile: HTMLElement | null) => tile?.querySelector("svg");
     const agentMark = markOf(tileButton("Alpha"));
     const commandMark = markOf(screen.getByRole("group", { name: /^bun run build, Running, / }));
-    expect(agentMark?.getAttribute("class")).toMatch(/\bsize-6\b/);
+    // Claude's spark fills its box and the terminal glyph draws about 20px of its 24px box, so the spark gets a 20px box.
+    expect(agentMark?.getAttribute("class")).toMatch(/\bsize-5\b/);
     expect(commandMark?.getAttribute("class")).toMatch(/\bsize-6\b/);
   });
 
