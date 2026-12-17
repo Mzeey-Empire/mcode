@@ -85,6 +85,13 @@ function leaveFocusBehind(list: HTMLElement, turnId: string): void {
 const GAP = "pb-1.5";
 
 /**
+ * Rows stay a moment after they finish, so the heading claims running work only while some row still runs.
+ * Only the heading's words change; the rows keep their place and their focus.
+ */
+const RUNNING_HEADING = "Still running";
+const SETTLED_HEADING = "Background tasks";
+
+/**
  * One tile's row. Leaving takes two beats: the tile fades, then its row closes up with its gap, so the tiles
  * below move once. Under reduced motion both happen at the start of the exit.
  */
@@ -181,15 +188,16 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
   const commands = tiles.filter((tile) => tile.member.kind === "command");
   const exit = exitOf(tiles);
   const closing = exit === "close" || (instant && exit !== undefined);
+  const heading = tiles.some(isRunning) ? RUNNING_HEADING : SETTLED_HEADING;
   return (
-    <section aria-label="Still running"
+    <section aria-label={heading}
       className={cn(
         "grid",
         closing ? "mt-0 grid-rows-[0fr]" : "mt-5 grid-rows-[1fr]",
         !instant && "transition-[grid-template-rows,margin-top] duration-(--glide-dur) ease-(--ease-standard)",
       )}>
       <div className="min-h-0 overflow-hidden pb-2">
-        <div className="h-6 text-sm leading-6 font-medium text-muted">Still running</div>
+        <div className="h-6 text-sm leading-6 font-medium text-muted">{heading}</div>
         <div ref={list} className="-mb-1.5 flex flex-col items-stretch">
           <WorkTiles tiles={agents} grouped={agents.length > 1} now={now} instant={instant} onSelect={onSubagentSelect} />
           <WorkTiles tiles={commands} now={now} instant={instant} onSelect={onSubagentSelect} />
