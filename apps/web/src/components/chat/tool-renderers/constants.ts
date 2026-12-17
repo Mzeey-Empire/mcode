@@ -68,6 +68,21 @@ const MCODE_TOOL_PRESENTATION: Record<string, Partial<ToolPresentation>> = {
   thread_wait: { verb: "Waited on", label: "Waited on threads", phase: "Waiting on threads", summary: ["Waited %d time", "Waited %d times"] },
 };
 
+/**
+ * Well-known provider tools that no kind covers, so every reader says what they did instead of the identifier the
+ * provider uses. Keyed by the name after any `mcp__server__` prefix. The live row, a finished row and a fold's
+ * grouped row all read this one table.
+ */
+const NAMED_TOOL_PRESENTATION: Record<string, Partial<ToolPresentation>> = {
+  ToolSearch: { label: "Loaded tools", phase: "Loading tools", summary: ["Loaded tools", "Loaded tools %d times"] },
+  Skill: { label: "Loaded a skill", phase: "Loading a skill", summary: ["Loaded a skill", "Loaded %d skills"] },
+};
+
+/** The wording a tool has of its own, which its kind's does not replace: an Mcode tool's or a well-known provider tool's. */
+function ownPresentation(toolName: string): Partial<ToolPresentation> | undefined {
+  return MCODE_TOOL_PRESENTATION[bareToolName(toolName)] ?? NAMED_TOOL_PRESENTATION[toolName.split("__").at(-1) ?? toolName];
+}
+
 /** A tool call as the readers see it: its typed kind, when a provider set one, and its native name. */
 export interface ToolIdentity {
   kind?: ToolKind | undefined;
@@ -107,7 +122,7 @@ export function toolKindIcon(kind: ToolKind | "tool"): IconComponent {
 export function toolPresentation(tool: ToolIdentity): ToolPresentation & { label: string } {
   const name = bareToolName(tool.toolName);
   const base = KIND_PRESENTATION[toolKindOf(tool)];
-  const own = MCODE_TOOL_PRESENTATION[name];
+  const own = ownPresentation(tool.toolName);
   const merged = own ? { icon: base.icon, ...own } : base;
   return { ...merged, label: merged.label ?? name };
 }
@@ -122,7 +137,7 @@ export function buildToolSummaryText(calls: readonly ToolIdentity[]): string {
     const name = bareToolName(call.toolName);
     const { summary } = toolPresentation(call);
     // A call with no summary wording counts under its own name, so unlike tools stay apart.
-    const kind = summary && !MCODE_TOOL_PRESENTATION[name] ? toolKindOf(call) : undefined;
+    const kind = summary && !ownPresentation(call.toolName) ? toolKindOf(call) : undefined;
     const key = kind ?? name;
     const entry = counts.get(key) ?? { count: 0, template: summary, name };
     entry.count += summaryCount(call, kind);

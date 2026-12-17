@@ -568,6 +568,23 @@ describe.each(MCODE_MCP_SPELLINGS)("Mcode MCP thread tools named %s*", (prefix) 
   });
 });
 
+describe("well-known provider tools", () => {
+  it("name themselves in a fold's grouped row the way the live row does", () => {
+    expect(buildToolSummaryText([{ toolName: "ToolSearch" }])).toBe("Loaded tools");
+    expect(buildToolSummaryText([{ toolName: "mcp__acme__ToolSearch" }])).toBe("Loaded tools");
+    expect(buildToolSummaryText([{ toolName: "ToolSearch" }, { toolName: "ToolSearch" }])).toBe("Loaded tools 2 times");
+    expect(buildToolSummaryText([{ toolName: "Skill" }])).toBe("Loaded a skill");
+    expect(buildToolSummaryText([{ toolName: "Skill" }, { toolName: "Skill" }])).toBe("Loaded 2 skills");
+    expect(buildToolSummaryText([{ toolName: "Bash" }, { toolName: "ToolSearch" }])).toBe("Ran 1 command, loaded tools");
+  });
+
+  it("show no raw name in an expanded row", () => {
+    render(<ToolSummaryLine group={{ calls: [{ id: "ts", toolName: "ToolSearch", toolInput: {}, output: "ok", isError: false, isComplete: true }] }} />);
+    expect(screen.getByText("Loaded tools")).toBeInTheDocument();
+    expect(screen.queryByText(/ToolSearch/)).not.toBeInTheDocument();
+  });
+});
+
 describe("unknown tool summary", () => {
   it("counts calls instead of pluralizing the tool name", () => {
     expect(buildToolSummaryText([{ toolName: "mcp:other/lookup" }])).toBe("1 mcp:other/lookup call");
