@@ -38,7 +38,7 @@ import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewpor
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
-import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn } from "./settled-reply";
+import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn, stillRunningLine } from "./settled-reply";
 import { runningWorkMarker, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
 import { promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
@@ -747,7 +747,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     if (!runningWork) return;
     // Lands the block where a held turn rests, a gap below the pinned prompt, so it is not behind the band.
     const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
-    controllerRef.current?.moveTo({ kind: "reading", key: runningWork.rowKey, offset: -line }, true);
+    controllerRef.current?.moveTo({ kind: "reading", key: runningWork.rowKey, offset: -stillRunningLine(line) }, true);
   }, [runningWork]);
 
   const fillPages = useRef(0);
