@@ -46,9 +46,27 @@ function toolCallOwners(input: OutlivedWorkInput): Map<string, string> {
   return owners;
 }
 
+function runningMessageIds(input: OutlivedWorkInput): Set<string> {
+  const running = new Set(input.runningTurnMessageIds);
+  if (input.runningTurnMessageId) running.add(input.runningTurnMessageId);
+  return running;
+}
+
+/**
+ * The newest answer whose turn has settled. It changes when a turn settles or a thread's answer arrives already settled,
+ * which is when the rows under the work that outlived an older answer change, and not while the answer streams.
+ */
+function latestSettledAnswer(input: OutlivedWorkInput): string | undefined {
+  const running = runningMessageIds(input);
+  for (let index = input.messages.length - 1; index >= 0; index -= 1) {
+    const message = input.messages[index];
+    if (message.role === "assistant" && !running.has(message.id)) return message.id;
+  }
+  return undefined;
+}
+
 function liveWork(input: OutlivedWorkInput, entries: Parameters<typeof liveAgentMembers>[0], commands: Parameters<typeof runningCommandMembers>[0]): LiveWork {
-  const runningMessages = new Set(input.runningTurnMessageIds);
-  if (input.runningTurnMessageId) runningMessages.add(input.runningTurnMessageId);
+  const runningMessages = runningMessageIds(input);
   const settled = new Set(input.messages
     .filter((message) => message.role === "assistant" && !runningMessages.has(message.id))
     .map((message) => message.id));
@@ -81,6 +99,7 @@ function useStableValue<T>(value: T, same: (a: T, b: T) => boolean): T {
 }
 
 type Timers = Map<string, number[]>;
+type Dropping = Set<string>;
 type Patch = (key: string, change: Partial<Retained> | null) => void;
 
 function clearTimers(timers: Timers, key: string): void {
@@ -107,6 +126,26 @@ function scheduleExit(timers: Timers, key: string, patch: Patch, hold: number): 
       after(CLOSE_MS, () => { timers.delete(key); patch(key, null); });
     });
   });
+}
+
+/**
+ * Drops a cut tile once the commit that closed it has run. It stays mounted for that commit so the tile that held focus
+ * can hand it on: an inert element drops focus, and an unmounted one gives it nowhere to go.
+ */
+function scheduleDrop(timers: Timers, dropping: Dropping, key: string, patch: Patch): void {
+  clearTimers(timers, key);
+  dropping.add(key);
+  timers.set(key, [window.setTimeout(() => { timers.delete(key); dropping.delete(key); patch(key, null); }, 0)]);
+}
+
+/**
+ * Ends every held tile at once, with no fade or close. A tile that closes while an answer sits below it slides the
+ * text that just landed up by the tile's height, a beat after the reader saw it. Closing in the render that adds the
+ * answer puts the answer where it will rest the first time it paints.
+ */
+function cutAll(current: ReadonlyMap<string, Retained>): ReadonlyMap<string, Retained> {
+  if (current.size === 0) return current;
+  return new Map([...current].map(([key, held]) => [key, held.exit === "cut" ? held : { ...held, exit: "cut" }]));
 }
 
 /**
@@ -148,7 +187,8 @@ function groupByMessage(live: LiveWork, retained: ReadonlyMap<string, Retained>,
  * The work each settled answer outlived: its subagents that still run or wait on the user, and its background commands
  * that still run. A member that finishes stays listed, marked finished, for the hold, then fades and closes up
  * before it is dropped, so the transcript moves it out of Still running and into the log only after that. Agents and
- * commands share that beat, so no row vanishes ahead of another that finished the same way. Members keep the order they arrived in, so a row never moves when another one joins. The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
+ * commands share that beat, so no row vanishes ahead of another that finished the same way. A tile still held when a
+ * newer answer settles below it is cut at once instead, see {@link cutAll}. Members keep the order they arrived in, so a row never moves when another one joins. The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
  */
 export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
   const roster = useSubagentRoster(input.threadId ?? undefined);
@@ -165,7 +205,15 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
     setPrevious(live);
     setRetained((current) => holdEnded(current, previous, live, Date.now()));
   }
+  // The answer settling lands rows below the group, so a tile still held ends in this render, not a beat after it paints.
+  const answerId = latestSettledAnswer(input);
+  const [landedAnswerId, setLandedAnswerId] = useState(answerId);
+  if (landedAnswerId !== answerId) {
+    setLandedAnswerId(answerId);
+    setRetained(cutAll);
+  }
   const timers = useRef<Timers>(new Map());
+  const dropping = useRef<Dropping>(new Set());
 
   useLayoutEffect(() => {
     const patch: Patch = (key, change) => setRetained((current) => {
@@ -175,11 +223,15 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
       else if (held) next.set(key, { ...held, ...change });
       return next;
     });
-    for (const key of [...timers.current.keys()]) {
-      if (!retained.has(key)) clearTimers(timers.current, key);
+    for (const key of timers.current.keys()) {
+      if (!retained.has(key)) { clearTimers(timers.current, key); dropping.current.delete(key); }
     }
-    for (const key of retained.keys()) {
-      if (!timers.current.has(key)) scheduleExit(timers.current, key, patch, FINISHED_HOLD_MS);
+    for (const [key, held] of retained) {
+      if (held.exit === "cut") {
+        if (!dropping.current.has(key)) scheduleDrop(timers.current, dropping.current, key, patch);
+      } else if (!timers.current.has(key)) {
+        scheduleExit(timers.current, key, patch, FINISHED_HOLD_MS);
+      }
     }
   }, [retained]);
 

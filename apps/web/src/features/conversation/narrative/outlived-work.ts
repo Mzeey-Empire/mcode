@@ -6,8 +6,11 @@ export type OutlivedMember =
   | { readonly kind: "agent"; /** The roster entry id. */ readonly id: string; readonly startedAt: string }
   | { readonly kind: "command"; /** The command's tool call id. */ readonly id: string; readonly startedAt: string; readonly label: string };
 
-/** How far a leaving tile has gone: `fade` is the opacity beat, `close` the row closing up. */
-export type StillRunningExit = "fade" | "close";
+/**
+ * How far a leaving tile has gone: `fade` is the opacity beat, `close` the row closing up. `cut` is both at once, with
+ * no motion: the tile is gone in the frame it is set, for a tile that must not move text that landed below it.
+ */
+export type StillRunningExit = "fade" | "close" | "cut";
 
 /**
  * A member as the Still running group draws it. `finishedAt` (epoch ms) is set once the work stopped running, whatever

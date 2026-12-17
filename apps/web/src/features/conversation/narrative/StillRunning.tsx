@@ -65,7 +65,13 @@ function blocksOf(tiles: readonly Tile[]) {
 
 function exitOf(tiles: readonly Tile[]): StillRunningMember["exit"] {
   if (tiles.some((tile) => tile.member.exit === undefined)) return undefined;
-  return tiles.some((tile) => tile.member.exit === "fade") ? "fade" : "close";
+  if (tiles.some((tile) => tile.member.exit === "fade")) return "fade";
+  return tiles.every((tile) => tile.member.exit === "cut") ? "cut" : "close";
+}
+
+/** Whether a row or the section has shut by now: its close beat, a cut, or any exit at all under reduced motion. */
+function isClosed(exit: StillRunningMember["exit"], instant: boolean): boolean {
+  return exit === "close" || exit === "cut" || (exit !== undefined && instant);
 }
 
 function firstButton(tile: HTMLElement): HTMLElement | undefined {
@@ -112,14 +118,14 @@ const HEADING = "Still running";
 
 /**
  * One tile's row. Leaving takes two beats: the tile fades, then its row closes up with its gap, so the tiles
- * below move once. Under reduced motion both happen at the start of the exit.
+ * below move once. Under reduced motion both happen at the start of the exit, and a cut skips both beats.
  */
 function TileRow({ exit, instant, children }: {
   readonly exit: StillRunningMember["exit"];
   readonly instant: boolean;
   readonly children: ReactNode;
 }) {
-  const closed = exit === "close" || (exit !== undefined && instant);
+  const closed = isClosed(exit, instant);
   return (
     <div data-tile data-exit={exit}
       className={cn(
@@ -206,13 +212,13 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
 
   const { agents, commands, commandsFirst } = blocksOf(tiles);
   const exit = exitOf(tiles);
-  const closing = exit === "close" || (instant && exit !== undefined);
+  const closing = isClosed(exit, instant);
   return (
     <section aria-label={HEADING}
       className={cn(
         "grid",
         closing ? "mt-0 grid-rows-[0fr]" : "mt-5 grid-rows-[1fr]",
-        !instant && "transition-[grid-template-rows,margin-top] duration-(--glide-dur) ease-(--ease-standard)",
+        !instant && exit !== "cut" && "transition-[grid-template-rows,margin-top] duration-(--glide-dur) ease-(--ease-standard)",
       )}>
       <div className="min-h-0 overflow-hidden">
         {/* The block's trailing space sits inside the clipped box. Padding on the clipped box itself would stay
