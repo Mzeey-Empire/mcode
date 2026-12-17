@@ -155,8 +155,8 @@ export class VirtualViewport {
   private pinnedAnchor: PinnedAnchor | undefined;
   private endCap: EndCap | undefined;
   private endFloor: EndFloor | undefined;
-  // The row whose floor lifted the end on the last pass, so a rest that held keeps holding while rows below it shrink.
-  private floorHeld: string | undefined;
+  // A rest the end may not fall below, armed by holdEndRest and dropped once the rows grow past it or the view leaves the end.
+  private heldRest: number | undefined;
   // Set while a cap, not the reader, is what stopped the view following the end.
   private heldAtCap = false;
   private insets: ViewportInsets = { top: 0, bottom: 0 };
@@ -401,6 +401,7 @@ export class VirtualViewport {
   /** An explicit move, as `moveTo` makes it, so the anchor correction a content change needs must not undo it. */
   private land(position: ViewportPosition): void {
     this.endCap = undefined;
+    this.heldRest = undefined;
     this.heldAtCap = false;
     this.context.cancelScroll();
     this.animating = false;
@@ -484,6 +485,7 @@ export class VirtualViewport {
     const height = this.viewport.clientHeight;
     if (height === this.viewportHeight) return false;
     this.viewportHeight = height;
+    this.heldRest = undefined;
     return true;
   }
 
@@ -526,15 +528,25 @@ export class VirtualViewport {
    * reader moves: it only shapes where the end rests, so reaching the end again lands in the same place.
    */
   floorEnd(floor: EndFloor | undefined): void {
-    if (floor?.key !== this.endFloor?.key) this.floorHeld = undefined;
+    if (floor?.key !== this.endFloor?.key) this.heldRest = undefined;
     this.endFloor = floor;
   }
 
   /**
+   * From now until the rows below grow past it, following the end rests no lower than it does now. The owner arms it
+   * when it knows rows under the floor's row are about to shrink and others are on their way, such as a finished tile
+   * closing before a continuation's answer lands: judged afresh, the shrink would pull the view down by the tile's
+   * height and the answer would push it back up. Needs a floor; without one the end is the natural end.
+   */
+  holdEndRest(): void {
+    if (this.position.kind !== "end" || !this.endFloor || this.heldRest !== undefined) return;
+    this.heldRest = this.restingEndScrollTop();
+  }
+
+  /**
    * Where the end rests: the end of the rows, or the floor's row edge when only a sliver of that row's tail would show.
-   * A rest the floor has lifted stays lifted while the rows below shrink, such as a finished tile closing up. Judged
-   * afresh on every pass, that shrink would push the lift past `reach` and drop the view to the natural end, only for
-   * the rows that replace the tile to push it back: the reader would see the transcript dip and return.
+   * A rest armed by {@link holdEndRest} stays where it was while the rows shrink, and gives way only to rows that grow
+   * past it. The blank space below, until they do, is what keeps the reader's text from dipping and returning.
    */
   private restingEndScrollTop(): number {
     const end = this.endScrollTop();
@@ -542,7 +554,7 @@ export class VirtualViewport {
     const index = floor ? this.rowIndexes.get(floor.key) : undefined;
     // A page whose rows fit has nothing scrolled under the chrome to lift.
     if (!floor || index === undefined || end <= 0) {
-      this.floorHeld = undefined;
+      this.heldRest = undefined;
       return end;
     }
     const cache = this.context.sizeCache;
@@ -550,9 +562,10 @@ export class VirtualViewport {
     const lifted = start + cache.getSize(index) - floor.top;
     const lift = lifted - end;
     const sliver = start - end < floor.top && lift <= floor.reach;
-    const lifts = lift > 0 && (sliver || this.floorHeld === floor.key);
-    this.floorHeld = lifts ? floor.key : undefined;
-    return lifts ? lifted : end;
+    const rest = lift > 0 && sliver ? lifted : end;
+    if (this.heldRest === undefined) return rest;
+    if (rest >= this.heldRest) this.heldRest = undefined;
+    return Math.max(rest, this.heldRest ?? 0);
   }
 
   /** The first time the end lies past the cap, following stops and the capped row becomes the reading row. */
@@ -581,7 +594,7 @@ export class VirtualViewport {
   private applyPosition(correctAnchor = false): void {
     if (this.disposed || !this.viewport) return;
     // The floor shapes only a view that follows the end; a reader who leaves it starts afresh on return.
-    if (this.position.kind !== "end") this.floorHeld = undefined;
+    if (this.position.kind !== "end") this.heldRest = undefined;
     this.fitFlowFill();
     this.holdEndAtCap();
     const anchor = correctAnchor ? this.readingAnchorHost() : undefined;
@@ -669,6 +682,7 @@ export class VirtualViewport {
 
   private readonly interrupt = (): void => {
     this.endCap = undefined;
+    this.heldRest = undefined;
     this.heldAtCap = false;
     this.context.cancelScroll();
     this.animating = false;
@@ -700,6 +714,7 @@ export class VirtualViewport {
     const top = this.viewport.scrollTop;
     if (Math.abs(top - this.expectedScrollTop) < 1) return;
     this.endCap = undefined;
+    this.heldRest = undefined;
     this.heldAtCap = false;
     // A taller window pulls scrollTop in, and that scroll can arrive before the resize observer
     // updates the cached height. The live height reads the clamp as still at the end.
@@ -736,6 +751,7 @@ export class VirtualViewport {
   /** Restores an anchor, follows the end, or keeps a navigation target centered. */
   moveTo(position: ViewportPosition, smooth = false, options: MoveOptions = {}): void {
     this.endCap = undefined;
+    this.heldRest = undefined;
     this.heldAtCap = false;
     this.context.cancelScroll();
     this.position = position;
@@ -768,6 +784,7 @@ export class VirtualViewport {
     const shift = insets.top - this.insets.top;
     if (shift === 0 && insets.bottom === this.insets.bottom) return;
     this.insets = insets;
+    this.heldRest = undefined;
     this.viewport.style.paddingTop = `${insets.top}px`;
     this.viewport.style.paddingBottom = `${insets.bottom}px`;
     if (this.pinnedAnchor) {
