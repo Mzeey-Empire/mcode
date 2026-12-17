@@ -422,7 +422,10 @@ describe("MessageBubble user messages", () => {
     while (document.activeElement !== fork && document.activeElement !== document.body) await act(async () => { await user.tab(); });
     expect(fork).toHaveFocus();
     // The glyph has no text of its own, so the only visible words come from the tooltip.
-    expect(await view.findByText("Fork from this message")).toBeInTheDocument();
+    const tip = await view.findByText("Fork from this message");
+    expect(tip).toBeInTheDocument();
+    // Below the row, so it never covers the first lines of the answer it forks from.
+    expect(tip.closest("[data-slot='tooltip-content']")).toHaveAttribute("data-side", "bottom");
   });
 
   it("hides a legacy ladder handoff anchor instead of printing its raw document", () => {
