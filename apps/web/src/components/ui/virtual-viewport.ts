@@ -532,20 +532,22 @@ export class VirtualViewport {
    */
   floorEnd(floors: readonly EndFloor[]): void {
     const keys = new Set(floors.map((floor) => floor.key));
-    // A hold belongs to the rows it was armed over; once none of those floors remain it has nothing to hold.
-    if (!this.endFloors.some((floor) => keys.has(floor.key))) this.heldRest = undefined;
+    // A hold armed over floors belongs to their rows; once none of those remain it has nothing to hold. A hold armed
+    // with no floor belongs to no row, so a pass that still has none leaves it.
+    if (this.endFloors.length > 0 && !this.endFloors.some((floor) => keys.has(floor.key))) this.heldRest = undefined;
     this.floorsHeld = new Set([...this.floorsHeld].filter((key) => keys.has(key)));
     this.endFloors = floors;
   }
 
   /**
    * From now until the rows below grow past it, following the end rests no lower than it does now. The owner arms it
-   * when it knows rows under the floor's row are about to shrink and others are on their way, such as a finished tile
-   * closing before a continuation's answer lands: judged afresh, the shrink would pull the view down by the tile's
-   * height and the answer would push it back up. Needs a floor; without one the end is the natural end.
+   * when it knows rows are about to shrink and others are on their way: a finished tile closing before a continuation's
+   * answer lands, or a turn's live work collapsing into its fold before the work it outlived arrives. Judged afresh, the
+   * shrink would pull the view down and the arrival would push it back up. The hold needs no floor, and a floor that
+   * lifts the rest higher raises it.
    */
   holdEndRest(): void {
-    if (this.position.kind !== "end" || this.endFloors.length === 0 || this.heldRest !== undefined) return;
+    if (this.position.kind !== "end" || this.heldRest !== undefined) return;
     this.heldRest = this.restingEndScrollTop();
   }
 
@@ -556,8 +558,8 @@ export class VirtualViewport {
    */
   private restingEndScrollTop(): number {
     const end = this.endScrollTop();
-    // A page whose rows fit has nothing scrolled under the chrome to lift.
-    if (this.endFloors.length === 0 || end <= 0) {
+    // A page whose rows fit has nothing scrolled under the chrome to lift. With no floor and no hold, the end is the end.
+    if (end <= 0 || (this.endFloors.length === 0 && this.heldRest === undefined)) {
       this.floorsHeld = new Set();
       this.heldRest = undefined;
       return end;
