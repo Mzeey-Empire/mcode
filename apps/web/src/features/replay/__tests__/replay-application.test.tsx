@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { mockTransport } from "@/__tests__/mocks/transport";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockMessage, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
@@ -391,6 +391,17 @@ describe("recording picker with a recording open", () => {
   it("keeps the picker row at a wide width", async () => {
     const dispose = await mountOpen(920);
     expect(selector()).not.toBeNull();
+    dispose();
+  });
+
+  it("keeps the short recording id outside the faded title of the selected value", async () => {
+    const dispose = await mountOpen(920);
+    const id = status.fixtureId.slice(0, 8);
+    // Whole prompts are long; only the title may fade, or the id that tells two same-prompt recordings apart goes with it.
+    const trigger = selector();
+    const idLabel = within(trigger as HTMLElement).getByText(id);
+    expect(idLabel.closest(".text-fade")).toBeNull();
+    expect(idLabel.parentElement?.querySelector(".text-fade")?.textContent).toBe(status.title);
     dispose();
   });
 

@@ -40,6 +40,17 @@ function useRecordingSelection() {
   return { client, fixtures, recordings, selectedId, status, setSelected, busy, setBusy };
 }
 
+/**
+ * The picker's selected value. The short id is what tells two recordings with the same prompt apart, so it sits
+ * outside the faded title and stays whole however long the prompt is.
+ */
+function SelectedRecording({ recording }: { recording: ReplayStatus }) {
+  return <span className="flex min-w-0 flex-1 items-center gap-2">
+    <span className="text-fade min-w-0 flex-1">{recording.title}</span>
+    <span className="shrink-0 font-mono text-caption text-muted-foreground">{recording.fixtureId.slice(0, 8)}</span>
+  </span>;
+}
+
 function RecordingOptions({ recordings }: { recordings: ReplayStatus[] }) {
   return <SelectContent>{recordings.map((recording) => <SelectItem key={recording.fixtureId} value={recording.fixtureId}>
     <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -182,7 +193,7 @@ function RecordingPickerRow(props: Omit<RecordingSelection, "client"> & { client
   const { started, play, refresh, choose } = useRecordingActions(props);
   return <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
     <Select value={selectedId} onValueChange={choose}>
-      <SelectTrigger size="compact" aria-label="Recording" className="min-w-40 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
+      <SelectTrigger size="compact" aria-label="Recording" className="min-w-40 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status && <SelectedRecording recording={status} />}</SelectValue></SelectTrigger>
       <RecordingOptions recordings={recordings} />
     </Select>
     <PickerActionControls actions={actions} started={started} busy={busy} canOpen={Boolean(selectedId)} play={play} refresh={refresh} />  </div>;

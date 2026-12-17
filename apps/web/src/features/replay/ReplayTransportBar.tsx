@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ContinuousSlider } from "@/components/ui/slider";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuGroupLabel, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useElementWidth } from "@/hooks/useElementWidth";
 import { formatReplayTime } from "./replay-state";
 
@@ -25,6 +27,19 @@ const SCRUBBER_MIN_PX = 80;
  */
 export function scrubberInlineFor(barWidth: number): boolean {
   return barWidth === 0 || barWidth >= TRANSPORT_FIXED_PX + SCRUBBER_MIN_PX;
+}
+
+// What Restart and the speed select take off the row, with their gaps, when the menu holds them instead.
+const COMPACT_SAVED_PX = 108;
+
+/**
+ * Whether Restart and the speed move into the menu. A short window (or 200% zoom) leaves the main column too
+ * narrow for the full row plus a scrubber, and a second row for the scrubber costs more height than two small
+ * controls are worth. This applies only where it lets the scrubber stay inline; a bar too narrow even then
+ * keeps every control and wraps. An unmeasured bar is not compact.
+ */
+export function compactTransportFor(barWidth: number): boolean {
+  return barWidth > 0 && !scrubberInlineFor(barWidth) && barWidth >= TRANSPORT_FIXED_PX - COMPACT_SAVED_PX + SCRUBBER_MIN_PX;
 }
 
 function useLoopControls(status: ReplayStatus, send: (command: ReplayCommand) => void) {
@@ -54,6 +69,12 @@ function useLoopControls(status: ReplayStatus, send: (command: ReplayCommand) =>
   return { a, b, range, validLoop, canMarkB, markA, markB, loop };
 }
 
+/** The dragged-to offset while its preview still applies, otherwise null. */
+function previewOffset(preview: { offsetMs: number; generation: number; committedAt: ReplayStatus | null } | null, status: ReplayStatus): number | null {
+  if (preview === null || preview.generation !== status.generation) return null;
+  return preview.committedAt === null || preview.committedAt === status ? preview.offsetMs : null;
+}
+
 function stepCommand(status: ReplayStatus, direction: -1 | 1): ReplayCommand | null {
   if (direction === -1 && (status.cursor === 0 || status.offsetMs === 0)) return null;
   if (direction === 1 && status.cursor >= status.eventCount) return null;
@@ -74,6 +95,15 @@ function shortcutCommand(key: string, shift: boolean, status: ReplayStatus, offs
   }
 }
 
+function SpeedSelect({ speed, send, pushRight }: { speed: number; send: (command: ReplayCommand) => void; pushRight: boolean }) {
+  return <Tooltip><TooltipTrigger render={<span className={pushRight ? "ml-auto" : undefined} />}>
+    <Select value={speed} onValueChange={(next) => { if (next !== null) send({ type: "setSpeed", speed: next }); }}>
+      <SelectTrigger size="compact" aria-label="Playback speed" className="border-transparent bg-transparent px-2"><SelectValue>{speed}x</SelectValue></SelectTrigger>
+      <SelectContent>{SPEEDS.map((option) => <SelectItem key={option} value={option}>{option}x</SelectItem>)}</SelectContent>
+    </Select>
+  </TooltipTrigger><TooltipContent>Playback speed. Only 1x preserves recorded timing.</TooltipContent></Tooltip>;
+}
+
 function Control({ label, children, onClick, disabled, primary = false, pressed }: {
   label: string; children: ReactNode; onClick: () => void; disabled?: boolean; primary?: boolean; pressed?: boolean;
 }) {
@@ -84,15 +114,36 @@ function Control({ label, children, onClick, disabled, primary = false, pressed 
   </Tooltip>;
 }
 
-/** The compact bar's menu: the loop controls its row has no room for, and the way back to the recording picker when that is folded away. */
-function MoreMenu({ loopOn, canMarkB, validLoop, markA, markB, loop, recordingPicker }: {
+/** What the menu takes over from the row when the bar is {@link compactTransportFor compact}. */
+interface CompactControls {
+  readonly speed: number;
+  readonly restart: () => void;
+  readonly setSpeed: (speed: number) => void;
+}
+
+/**
+ * The compact bar's menu: the loop controls its row has no room for, Restart and the speed when the row is
+ * tighter still, and the way back to the recording picker when that is folded away.
+ */
+function MoreMenu({ loopOn, canMarkB, validLoop, markA, markB, loop, recordingPicker, compact }: {
   loopOn: boolean; canMarkB: boolean; validLoop: boolean; markA: () => void; markB: () => void; loop: () => void;
   recordingPicker: { readonly shown: boolean; readonly toggle: () => void } | undefined;
+  compact: CompactControls | null;
 }) {
   return (
     <div className="@min-[56rem]/replay:hidden">
       <DropdownMenu><Tooltip><TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-compact" aria-label="More replay controls"><MoreHorizontal aria-hidden /></Button>} />} /><TooltipContent>More replay controls</TooltipContent></Tooltip>
         <DropdownMenuContent align="end">
+          {compact && <>
+            <DropdownMenuItem label="Restart" shortcut={["Home"]} onClick={compact.restart} />
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuGroupLabel>Playback speed</DropdownMenuGroupLabel>
+              {SPEEDS.map((speed) => <DropdownMenuItem key={speed} label={`${speed}x`} description={speed === 1 ? "Recorded timing" : undefined}
+                checked={compact.speed === speed} onClick={() => compact.setSpeed(speed)} />)}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+          </>}
           <DropdownMenuItem label="Set loop start" onClick={markA} />
           <DropdownMenuItem label="Set loop end" disabledReason={canMarkB ? null : "Set A before the current event"} onClick={markB} />
           <DropdownMenuItem label="Toggle loop" disabledReason={validLoop ? null : "Set A and B first"} checked={loopOn} onClick={loop} />
@@ -113,13 +164,13 @@ export function ReplayTransportBar({ status, command, recordingPicker }: {
   readonly recordingPicker?: { readonly shown: boolean; readonly toggle: () => void };
 }) {
   const barRef = useRef<HTMLDivElement>(null);
-  const scrubberInline = scrubberInlineFor(useElementWidth(barRef));
+  const barWidth = useElementWidth(barRef);
+  const compact = compactTransportFor(barWidth);
+  const scrubberInline = compact || scrubberInlineFor(barWidth);
   const [preview, setPreview] = useState<{ offsetMs: number; generation: number; committedAt: ReplayStatus | null } | null>(null);
   // A committed seek holds its preview only while the status it was committed against is current,
   // so a failed rebuild (same generation, error status) falls back to the authoritative position.
-  const previewActive = preview !== null && preview.generation === status.generation
-    && (preview.committedAt === null || preview.committedAt === status);
-  const offset = previewActive ? preview.offsetMs : status.offsetMs;
+  const offset = previewOffset(preview, status) ?? status.offsetMs;
   const atStart = stepCommand(status, -1) === null;
   const atEnd = status.cursor >= status.eventCount;
   const send = (next: ReplayCommand) => {
@@ -145,7 +196,7 @@ export function ReplayTransportBar({ status, command, recordingPicker }: {
     <div ref={barRef} className="@container/replay border-b border-border bg-background px-3 py-1">
       <div role="toolbar" aria-label="Replay controls" tabIndex={0} onKeyDown={onKeyDown}
         className="flex flex-wrap items-center gap-1 rounded-control text-body-small outline-none focus-visible:outline-2 focus-visible:outline-focus">
-        <Control label="Restart" onClick={() => send({ type: "restart" })}><RotateCcw aria-hidden /></Control>
+        {!compact && <Control label="Restart" onClick={() => send({ type: "restart" })}><RotateCcw aria-hidden /></Control>}
         <Control label="Step back" disabled={atStart} onClick={() => step(-1)}><SkipBack aria-hidden /></Control>
         <Control label={status.playing ? "Pause" : "Play"} primary onClick={toggle}>{status.playing ? <Pause aria-hidden /> : <Play aria-hidden />}</Control>
         <Control label="Step forward" disabled={atEnd} onClick={() => step(1)}><SkipForward aria-hidden /></Control>
@@ -160,18 +211,14 @@ export function ReplayTransportBar({ status, command, recordingPicker }: {
               send({ type: "seek", offsetMs: value });
             }} />
         </div>
-        <Tooltip><TooltipTrigger render={<span className={scrubberInline ? undefined : "ml-auto"} />}>
-          <Select value={status.speed} onValueChange={(speed) => { if (speed !== null) send({ type: "setSpeed", speed }); }}>
-            <SelectTrigger size="compact" aria-label="Playback speed" className="border-transparent bg-transparent px-2"><SelectValue>{status.speed}x</SelectValue></SelectTrigger>
-            <SelectContent>{SPEEDS.map((speed) => <SelectItem key={speed} value={speed}>{speed}x</SelectItem>)}</SelectContent>
-          </Select>
-        </TooltipTrigger><TooltipContent>Playback speed. Only 1x preserves recorded timing.</TooltipContent></Tooltip>
+        {!compact && <SpeedSelect speed={status.speed} send={send} pushRight={!scrubberInline} />}
         <div className="hidden items-center @min-[56rem]/replay:flex">
           <Control label="Set loop start" pressed={a !== null} onClick={markA}>A</Control>
           <Control label="Set loop end" pressed={b !== null} disabled={!canMarkB} onClick={markB}>B</Control>
           <Control label="Toggle loop" pressed={status.loop !== null} disabled={!validLoop} onClick={loop}><Repeat2 aria-hidden /></Control>
         </div>
-        <MoreMenu loopOn={status.loop !== null} canMarkB={canMarkB} validLoop={validLoop} markA={markA} markB={markB} loop={loop} recordingPicker={recordingPicker} />
+        <MoreMenu loopOn={status.loop !== null} canMarkB={canMarkB} validLoop={validLoop} markA={markA} markB={markB} loop={loop} recordingPicker={recordingPicker}
+          compact={compact ? { speed: status.speed, restart: () => send({ type: "restart" }), setSpeed: (speed) => send({ type: "setSpeed", speed }) } : null} />
       </div>
     </div>
   );
