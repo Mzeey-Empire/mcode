@@ -534,3 +534,51 @@ describe("a failed replay", () => {
     dispose();
   });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+describe("Retry after a replay stopped", () => {
+  const SIGTERM = { style: "filled", icon: "failed", title: "Claude couldn't finish this turn",
+    detail: "Claude Code process terminated by signal SIGTERM", details: "Claude Code process terminated by signal SIGTERM",
+    primary: { action: "retry", label: "Retry" } } as const;
+  const stopped: ReplayStatus = { ...status, threadIds: ["root"], playing: false, error: "Claude Code process terminated by signal SIGTERM", errorCause: "diverged" };
+
+  it("shows Retrying at once, then marks the repeat failure with its own time and cause", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 9, 11, 14, 2, 7));
+    useToastStore.setState({ toasts: [] });
+    useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
+    const restart = deferred<ReplayStatus>();
+    const client = createReplayClient(async (method) => method === "replay.command" ? restart.promise : [stopped]);
+    const dispose = installReplayClient(client);
+    await client.connect();
+    const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+    const first = render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={SIGTERM} />);
+    expect(screen.getByText("Replay stopped")).toBeVisible();
+    expect(screen.getByText(/no longer matches the recording/)).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Retrying…");
+    expect(screen.queryByText("Replay stopped")).toBeNull();
+
+    // The restart replaces the failed thread; the new run diverges again a few seconds later.
+    vi.setSystemTime(new Date(2026, 9, 11, 14, 2, 12));
+    await act(async () => {
+      restart.resolve({ ...status, rootThreadId: "root2", threadIds: ["root2"], generation: 2, error: null });
+      await new Promise((done) => setTimeout(done, 0));
+    });
+    first.unmount();
+    act(() => { client.handlePush("replay.status", { ...stopped, rootThreadId: "root2", threadIds: ["root2"], generation: 2 }); });
+    render(<ThreadTurnEndNotice threadId="root2" turnId="turn2" providerId="claude" notice={SIGTERM} />);
+
+    expect(screen.getByText("Replay stopped again · 14:02:12")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText(/process terminated by signal SIGTERM/)).toBeVisible();
+    cleanup();
+    dispose();
+  });
+});

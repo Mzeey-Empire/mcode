@@ -26,7 +26,7 @@ function installReplay(): void {
   useWorkspaceStore.setState({ activeThreadId: THREAD });
   useDevThreadTools.setState({ threads: new Map([[THREAD, {
     sidebarVisible: true, generation: 1, playing: true, position: 9_000,
-    now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: () => {},
+    now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 0, failedAt: null },
   }]]) });
 }
 
@@ -67,7 +67,7 @@ describe("a settled turn's duration", () => {
     act(() => {
       useDevThreadTools.setState({ threads: new Map([[THREAD, {
         sidebarVisible: true, generation: 1, playing: false, position: 5_000,
-        now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: () => {},
+        now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 0, failedAt: null },
       }]]) });
     });
     expect(view.container.textContent).toContain("Worked for 3s");
@@ -81,7 +81,7 @@ describe("a settled turn's duration", () => {
     const publish = (position: number) => act(() => {
       useDevThreadTools.setState({ threads: new Map([[THREAD, {
         sidebarVisible: true, generation: 1, playing: true, position,
-        now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: () => {},
+        now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 0, failedAt: null },
       }]]) });
     });
     useWorkspaceStore.setState({ activeThreadId: THREAD });
@@ -104,7 +104,7 @@ describe("a settled turn's duration", () => {
     const publish = (position: number) => act(() => {
       useDevThreadTools.setState({ threads: new Map([[THREAD, {
         sidebarVisible: true, generation: 1, playing: true, position,
-        now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: () => {},
+        now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 0, failedAt: null },
       }]]) });
     });
     useWorkspaceStore.setState({ activeThreadId: THREAD });
