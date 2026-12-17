@@ -385,8 +385,8 @@ function BranchButton({ onClick }: { onClick: () => void }) {
           </button>
         }
       />
-      {/* Below the row: above it the tooltip would cover the start of the answer the action forks from. */}
-      <TooltipContent side="bottom" className="text-xs">Fork from this message</TooltipContent>
+      {/* Beside the row: above it the tooltip would cover the answer the action forks from, and below it the next turn. */}
+      <TooltipContent side="right" className="text-xs">Fork from this message</TooltipContent>
     </Tooltip>
   );
 }
