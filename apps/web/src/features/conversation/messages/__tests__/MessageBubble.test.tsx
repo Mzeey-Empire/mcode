@@ -413,6 +413,18 @@ describe("MessageBubble user messages", () => {
     expect(queryByRole("button", { name: /fork/i })).not.toBeInTheDocument();
   });
 
+  it("names the fork glyph on keyboard focus, in the words of its accessible name", async () => {
+    const user = userEvent.setup();
+    const message = { ...makeMessage("Final answer"), role: "assistant" as const };
+    const view = render(<TooltipProvider><MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} /></TooltipProvider>);
+    const fork = view.getByRole("button", { name: "Fork from this message" });
+    await act(async () => { await user.tab(); });
+    while (document.activeElement !== fork && document.activeElement !== document.body) await act(async () => { await user.tab(); });
+    expect(fork).toHaveFocus();
+    // The glyph has no text of its own, so the only visible words come from the tooltip.
+    expect(await view.findByText("Fork from this message")).toBeInTheDocument();
+  });
+
   it("hides a legacy ladder handoff anchor instead of printing its raw document", () => {
     const anchor = '<!-- mcode-handoff {"parentThreadId":"p1"} -->\n# Handoff\nPrior context';
     const { container } = render(<MessageBubble message={{ ...makeMessage(anchor), role: "system" }} />);

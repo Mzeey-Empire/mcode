@@ -382,7 +382,7 @@ function BranchButton({ onClick }: { onClick: () => void }) {
           </button>
         }
       />
-      <TooltipContent side="top" className="text-xs">Fork from here</TooltipContent>
+      <TooltipContent side="top" className="text-xs">Fork from this message</TooltipContent>
     </Tooltip>
   );
 }
