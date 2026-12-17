@@ -424,8 +424,8 @@ describe("MessageBubble user messages", () => {
     // The glyph has no text of its own, so the only visible words come from the tooltip.
     const tip = await view.findByText("Fork from this message");
     expect(tip).toBeInTheDocument();
-    // Beside the row, so it covers neither the answer it forks from nor the next turn.
-    expect(tip.closest("[data-slot='tooltip-content']")).toHaveAttribute("data-side", "right");
+    // Above the row, so it covers neither Copy nor the step counts that share it.
+    expect(tip.closest("[data-slot='tooltip-content']")).toHaveAttribute("data-side", "top");
   });
 
   it("hides a legacy ladder handoff anchor instead of printing its raw document", () => {
