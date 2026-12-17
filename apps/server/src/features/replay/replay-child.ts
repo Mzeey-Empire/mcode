@@ -10,6 +10,25 @@ import type { ReplayPacing } from "./replay-pacing.js";
 type WireMessage = Record<string, unknown>;
 type McpEntry = Extract<ProviderRecordingEntry, { kind: "mcp" }>;
 
+class CodexReplayDivergence extends Error {
+  constructor(readonly requestId: string | number, method: string, paths: string[]) {
+    super(`Replay diverged from the recording at ${method}: ${paths.join(", ")}`);
+  }
+}
+
+function differingPaths(expected: unknown, actual: unknown, path = ""): string[] {
+  if (NodeUtil.isDeepStrictEqual(expected, actual)) return [];
+  if (expected === null || actual === null || typeof expected !== "object" || typeof actual !== "object"
+    || Array.isArray(expected) !== Array.isArray(actual)) return [path];
+  const left = expected as Record<string, unknown>;
+  const right = actual as Record<string, unknown>;
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].sort().flatMap((key) => {
+    const next = path ? `${path}.${key}` : key;
+    if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) return [next];
+    return differingPaths(left[key], right[key], next);
+  });
+}
+
 function isSdkControlMessage(message: WireMessage, provider: string): boolean {
   return ["control_request", "control_response", "control_cancel_request", "keep_alive", "transcript_mirror"].includes(String(message.type))
     || (message.type === "system" && message.subtype === "session_state_changed" && message.sdk_host_only === true)
@@ -104,7 +123,7 @@ export class CodexRpcCorrelator {
   accept(recorded: string, actual: string, recordedRoot: string, runtimeRoot: string): void {
     const expected = remapPaths(JSON.parse(recorded), recordedRoot, runtimeRoot) as WireMessage;
     const received = JSON.parse(actual) as WireMessage;
-    const request = typeof expected.method === "string" && expected.id !== undefined;
+    const request = typeof expected.method === "string";
     const id = expected.id;
     if (request && isRpcId(id) && isRpcId(received.id)) expected.id = received.id;
     const fixtureRequest = ["initialize", "thread/start", "thread/resume", "config/read"].includes(String(expected.method));
@@ -117,7 +136,11 @@ export class CodexRpcCorrelator {
       }
       return message;
     };
-    if (!NodeUtil.isDeepStrictEqual(comparable(expected), comparable(received))) throw new Error("Replay input diverged from the recorded Codex request");
+    const paths = differingPaths(comparable(expected), comparable(received));
+    if (paths.length > 0) {
+      if (request && isRpcId(received.id)) throw new CodexReplayDivergence(received.id, String(expected.method), paths);
+      throw new Error("Replay input diverged from the recorded Codex request");
+    }
     if (request && isRpcId(id) && isRpcId(received.id)) this.ids.set(id, received.id);
   }
 
@@ -150,6 +173,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   private crossedInputs = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private ended = false;
+  private inputRejected = false;
   private pendingInput = "";
   private readonly started = performance.now();
   private readonly releasedReplies = new Set<number>();
@@ -176,7 +200,16 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
         if (this.entries) this.acceptInput();
         this.pump();
         done();
-      } catch {
+      } catch (error) {
+        if (error instanceof CodexReplayDivergence) {
+          // A protocol refusal reaches the turn's error path without a retryable process crash.
+          this.inputRejected = true;
+          clearTimeout(this.timer);
+          this.timer = undefined;
+          this.output.write(JSON.stringify({ id: error.requestId, error: { code: -32602, message: error.message } }) + "\n");
+          done();
+          return;
+        }
         // JSON parser diagnostics can quote the wire, which can contain credentials.
         done(new Error("Replay input diverged from the recorded request"));
         this.kill("SIGTERM");
@@ -230,6 +263,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   }
 
   private pump(): void {
+    if (this.inputRejected) return;
     try {
       this.pumpEntries();
     } catch {
