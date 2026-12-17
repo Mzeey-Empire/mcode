@@ -1243,7 +1243,7 @@ describe("MessageList thread switch", () => {
     const { container, rerender } = render(<MessageList />);
     let viewport = screen.getByTestId("transcript-viewport");
     const visibleCommandGroup = "Ran 32 commands";
-    fireEvent.click(screen.getByRole("button", { name: "Worked for 3m" }));
+    fireEvent.click(screen.getByRole("button", { name: "Worked for 2m 59s" }));
     fireEvent.click(screen.getByRole("button", { name: visibleCommandGroup }));
     expect(container.querySelectorAll("li").length).toBeGreaterThan(0);
     expect(container.querySelectorAll("li").length).toBeLessThan(60);
