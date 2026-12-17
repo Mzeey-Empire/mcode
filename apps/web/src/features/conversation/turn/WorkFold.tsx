@@ -20,8 +20,9 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
   if (durationMs == null || durationMs < 0) {
     return outcome == null || outcome === "completed" ? "Worked" : ENDED_LABELS[outcome];
   }
-  // A sub-second turn still reads as work done, so it rounds up to one second.
-  const duration = formatDuration(Math.max(1, Math.round(durationMs / 1000)));
+  // Whole seconds are floored, like the live "Working for" clock and a replay's transport, so the label never reads
+  // a second more than either did. A sub-second turn still reads as work done, so it shows one second.
+  const duration = formatDuration(Math.max(1, Math.floor(durationMs / 1000)));
   return outcome == null || outcome === "completed"
     ? `Worked for ${duration}`
     : `${ENDED_LABELS[outcome]} after ${duration}`;
