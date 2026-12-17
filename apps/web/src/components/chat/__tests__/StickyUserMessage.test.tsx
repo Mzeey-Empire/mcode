@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StickyUserMessage, isShortTranscript, stickyUserMessageHeight } from "../StickyUserMessage";
+import { StickyUserMessage, isShortTranscript, promptOverflows, stickyUserMessageHeight } from "../StickyUserMessage";
 import type { UserMessagePreview } from "../user-message-preview";
 
 const plain = (text: string): UserMessagePreview => ({ kind: "plain", text });
@@ -28,7 +28,7 @@ describe("StickyUserMessage", () => {
     expect(onJumpToMessage).toHaveBeenCalledTimes(1);
   });
 
-  function overflowWhenTaller(heights: { scroll: number }) {
+  function overflowWhenTaller(heights: { scroll: number; client?: number }) {
     class ManualResizeObserver implements ResizeObserver {
       static readonly all: ManualResizeObserver[] = [];
       constructor(readonly callback: ResizeObserverCallback) { ManualResizeObserver.all.push(this); }
@@ -38,8 +38,9 @@ describe("StickyUserMessage", () => {
     }
     vi.stubGlobal("ResizeObserver", ManualResizeObserver);
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => heights.scroll);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(52);
-    return () => act(() => ManualResizeObserver.all.forEach((observer) => observer.callback([], observer)));
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => heights.client ?? 52);
+    return (width?: number) => act(() => ManualResizeObserver.all.forEach((observer) =>
+      observer.callback(width === undefined ? [] : [{ contentRect: { width } } as ResizeObserverEntry], observer)));
   }
 
   it("offers no Show all when the prompt fits", () => {
@@ -56,6 +57,32 @@ describe("StickyUserMessage", () => {
     heights.scroll = 120;
     resize();
     expect(screen.getByRole("button", { name: "Show full message" })).toBeInTheDocument();
+  });
+
+  it("offers no Show full message for a prompt that fits but reads a pixel over from rounding", () => {
+    expect(promptOverflows(53, 52)).toBe(false);
+    expect(promptOverflows(72, 52)).toBe(true);
+    overflowWhenTaller({ scroll: 53 });
+    render(<StickyUserMessage preview={plain("Two lines that fit")} visible onJumpToMessage={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Show full message" })).toBeNull();
+  });
+
+  it("keeps the bar's height when Show full message itself changes the text's height", () => {
+    const heights = { scroll: 120, client: 74 };
+    const resize = overflowWhenTaller(heights);
+    render(<StickyUserMessage preview={plain("word ".repeat(60))} visible onJumpToMessage={vi.fn()} />);
+    resize(280);
+    expect(screen.getByRole("button", { name: "Show full message" })).toBeInTheDocument();
+
+    // The controls move under the text, which now reads as fitting its own box. The width it wraps at has not moved.
+    heights.scroll = 46;
+    heights.client = 46;
+    resize(280);
+    expect(screen.getByRole("button", { name: "Show full message" })).toBeInTheDocument();
+
+    // A wider transcript lets it fit for real.
+    resize(420);
+    expect(screen.queryByRole("button", { name: "Show full message" })).toBeNull();
   });
 
   it("toggles an overflowing prompt between Show all and Show less without jumping", () => {
