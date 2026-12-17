@@ -132,11 +132,24 @@ export function answerTailFloor(items: readonly MessageListItem[], line: number)
 }
 
 /**
- * Whether a Still running group has a tile on its way out. Its row closing up shrinks the rows under the answer,
- * which the view following the end must ride out without dipping.
+ * Whether a Still running group has a tile closing up over time. Its row shrinking under the answer is what the view
+ * following the end must ride out without dipping. A cut tile is gone in the frame it is set, together with whatever
+ * landed below it, so there is no shrink to ride out.
  */
 export function hasLeavingWork(items: readonly MessageListItem[]): boolean {
-  return items.some((item) => item.type === "still-running" && item.members.some((member) => member.exit !== undefined));
+  return items.some((item) => item.type === "still-running"
+    && item.members.some((member) => member.exit !== undefined && member.exit !== "cut"));
+}
+
+/**
+ * Whether a turn that settled under a reader following the end should hold the rest through its fold collapse. Near
+ * the top of the transcript the view cannot take the collapse up by scrolling: it drops part of the way, and rises
+ * again when the work the answer outlived arrives below. Holding the rest keeps what is above still. Deeper in, the
+ * collapse is taken up by scrolling and the reply stays where it is on screen, so a hold would only lift the reply off
+ * the bottom edge and leave blank space under it.
+ */
+export function holdsRestThroughSettle(scrollTop: number, viewportHeight: number): boolean {
+  return scrollTop <= viewportHeight;
 }
 
 /**

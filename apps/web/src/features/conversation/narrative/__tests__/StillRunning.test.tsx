@@ -439,6 +439,26 @@ describe("Still running with the log's Subagents group", () => {
     expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
   });
 
+  // The close a beat after the continuation's answer painted slid that answer up. A newer answer settling ends the held
+  // tile in the same render, and the section is gone before it paints, with no fade or glide to run.
+  it("closes a held tile at once, with no glide, when a newer answer settles below it", () => {
+    const view = mountTranscript();
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    advance(500);
+    expect(tileOf("Alpha")).not.toHaveAttribute("data-exit");
+
+    view.rerender(<Transcript messages={[answer("message"), answer("next")]} calls={[agent("a")]} />);
+    expect(tileOf("Alpha")).toHaveAttribute("data-exit", "cut");
+    const section = screen.getByRole("region", { name: SECTION_NAME, hidden: true });
+    expect(section).toHaveClass("mt-0", "grid-rows-[0fr]");
+    expect(section.className).not.toMatch(/transition-|duration-/);
+    expect(tileOf("Alpha")?.className).not.toMatch(/transition-|duration-/);
+
+    advance(0);
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
+    expect(inLog("Alpha")).not.toBeNull();
+  });
+
   it("handles a finish that arrives long after the answer", () => {
     mountTranscript();
     advance(10 * 60_000);

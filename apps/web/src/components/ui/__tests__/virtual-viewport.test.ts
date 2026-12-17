@@ -370,9 +370,9 @@ describe("VirtualViewport end floor", () => {
   let view: VirtualViewport;
   let positions: ViewportPosition[];
 
-  function mount(rowsToShow: VirtualRow[]): void {
+  function mount(rowsToShow: VirtualRow[], height = 225): void {
     vi.stubGlobal("ResizeObserver", SilentObserver);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(225);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(height);
     // jsdom has no layout, so without a scroll height the scroller clamps every scrollTop to 0.
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(10_000);
     const container = document.createElement("div");
@@ -605,14 +605,119 @@ describe("VirtualViewport end floor", () => {
       expect(view.viewport.scrollTop).toBe(16 + 382 + 56 - 225);
     });
 
-    it("holds nothing without a floor", () => {
+    // A hold needs no floor: a settled turn's live work collapses into its fold with no continuation in sight.
+    it("holds the rest with no floor too", () => {
       seen.length = 0;
       mount(withTile(142));
       view.setRows(withTile(142));
+      const resting = view.viewport.scrollTop;
       view.holdEndRest();
       closeTile();
 
+      expect(seen).toEqual([resting, resting, resting, resting]);
+    });
+
+    it("keeps a floorless hold through passes that change the floors to none", () => {
+      seen.length = 0;
+      mount(withTile(142));
+      view.setRows(withTile(142));
+      const resting = view.viewport.scrollTop;
+      view.holdEndRest();
+      view.floorEnd([]);
+      closeTile();
+
+      expect(seen).toEqual([resting, resting, resting, resting]);
+    });
+
+    it("rests at the natural end when nothing was armed and no floor asks", () => {
+      seen.length = 0;
+      mount(withTile(142));
+      view.setRows(withTile(142));
+      closeTile();
+
       expect(seen.at(-1)).toBe(16 + 382 + 56 - 225);
+    });
+  });
+
+  // The reader follows the end of a short transcript at 760x500. The turn settles: its live rows collapse into the fold
+  // and the work the answer outlived arrives below, a second tile a moment later. The viewport's scrollTop went 97, 37,
+  // 85: the fold dropped down the screen and rose again.
+  describe("when a turn's live work collapses into its fold", () => {
+    const PROMPT = 279;
+    const turn = (rows: VirtualRow[]): VirtualRow[] => [{ id: "prompt", height: PROMPT }, { id: "header", height: 28 }, ...rows];
+    const live = turn([{ id: "narrative", height: 190 }, { id: "answer", height: 100 }, { id: "status", height: 20 }]);
+    const settled = (outlived: number) => turn([{ id: "answer", height: 100 }, { id: "still", height: outlived }]);
+    const settle = (hold: boolean) => {
+      mount(live, 500);
+      const resting = view.viewport.scrollTop;
+      // The owner arms the hold on the rows as they stand, before the collapse arrives.
+      if (hold) view.holdEndRest();
+      return resting;
+    };
+
+    it("keeps the fold where it is while the live rows collapse and the outlived work arrives and grows", () => {
+      const resting = settle(true);
+      const tops: number[] = [];
+      for (const outlived of [87, 87, 135]) {
+        view.setRows(settled(outlived));
+        tops.push(view.viewport.scrollTop);
+      }
+
+      expect(tops).toEqual([resting, resting, resting]);
+      expect(view.rowTop("header")).toBe(PROMPT - resting);
+    });
+
+    it("drops the view and brings it back when nothing was armed", () => {
+      const resting = settle(false);
+      const tops: number[] = [];
+      for (const outlived of [87, 135]) {
+        view.setRows(settled(outlived));
+        tops.push(view.viewport.scrollTop);
+      }
+
+      expect(tops[0]).toBeLessThan(resting);
+      expect(tops[1]).toBeGreaterThan(tops[0]!);
+    });
+
+    it("follows the end again once the rows below grow past the held rest", () => {
+      const resting = settle(true);
+      view.setRows(settled(135));
+      view.setRows([...settled(135), { id: "next", height: 160 }]);
+
+      expect(view.viewport.scrollTop).toBeGreaterThan(resting);
+      expect(view.viewport.scrollTop).toBe(16 + (PROMPT + 28 + 100 + 135 + 160) + 56 - 500);
+    });
+
+    it("lets go when the reader scrolls away and comes back", () => {
+      settle(true);
+      view.setRows(settled(87));
+      view.moveTo({ kind: "reading", key: "prompt", offset: 0 });
+      view.moveTo({ kind: "end" });
+
+      expect(view.viewport.scrollTop).toBe(16 + (PROMPT + 28 + 100 + 87) + 56 - 500);
+    });
+  });
+
+  // A finished tile above the answer closes in the render the answer lands, so the rows move once: the tile's height
+  // leaves and the answer's arrives in the same pass. Closed afterwards, the same tile slid the answer up by its height.
+  describe("when a tile closes in the pass the answer lands", () => {
+    const rowsWith = (tile: number | undefined, below: VirtualRow[]): VirtualRow[] => [
+      { id: "prompt", height: 140 }, { id: "answer", height: 80 },
+      ...(tile === undefined ? [] : [{ id: "tile", height: tile }]),
+      { id: "notice", height: 40 }, ...below,
+    ];
+    const landed = [{ id: "fold", height: 40 }, { id: "reply", height: 150 }, { id: "meta", height: 32 }];
+
+    it("rests the reply where it first paints, through the tile's row closing and then leaving", () => {
+      mount(rowsWith(94, [{ id: "live", height: 28 }]));
+      view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
+      view.setRows(rowsWith(94, [{ id: "live", height: 28 }]));
+
+      view.setRows(rowsWith(0, landed));
+      const first = { scrollTop: view.viewport.scrollTop, reply: view.rowTop("reply") };
+      view.setRows(rowsWith(undefined, landed));
+
+      expect({ scrollTop: view.viewport.scrollTop, reply: view.rowTop("reply") }).toEqual(first);
     });
   });
 
