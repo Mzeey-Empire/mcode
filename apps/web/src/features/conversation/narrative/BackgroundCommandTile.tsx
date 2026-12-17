@@ -26,7 +26,8 @@ export function BackgroundCommandTile({ command, now }: BackgroundCommandTilePro
       className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-border px-3 py-2">
       <SquareTerminal aria-hidden strokeWidth={1.5} className={cn("size-6 shrink-0", finished ? "text-muted" : "text-ink")} />
       <span className={cn("min-w-0 flex-1 text-fade font-mono text-sm whitespace-nowrap", finished ? "text-muted" : "text-ink")}>{command.label}</span>
-      {finished && <span aria-hidden className="shrink-0 text-xs font-medium whitespace-nowrap text-muted">Finished</span>}
+      {/* Both words sit in the status column, so a running row reads as plainly as a finished one. */}
+      <span aria-hidden className="shrink-0 text-xs font-medium whitespace-nowrap text-muted">{status}</span>
       <span className="w-12 shrink-0 text-right font-mono text-xs tabular-nums text-muted">{time}</span>
       <span role="status" className="sr-only">{status}</span>
     </div>

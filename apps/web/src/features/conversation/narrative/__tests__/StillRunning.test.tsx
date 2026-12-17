@@ -127,16 +127,19 @@ describe("StillRunning", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("says Finished in view on a tile whose work ended, for an agent and a command alike", () => {
+  it("names every row's status in view, Running while it works and Finished once it ended, for an agent and a command alike", () => {
     seed([entry("a", { title: "Alpha", ...finished }), entry("b", { title: "Beta" })]);
     const command: StillRunningMember = { kind: "command", id: "build", startedAt: START, label: "bun run build" };
     mountStill([member("a", { finishedAt: NOW.getTime() }), member("b"), { ...command, finishedAt: NOW.getTime() }]);
     expandAgents();
     const visibleWord = (tile: HTMLElement | null | undefined) =>
-      [...(tile?.querySelectorAll("span") ?? [])].some((span) => span.textContent === "Finished" && span.getAttribute("role") !== "status");
-    expect(visibleWord(tileButton("Alpha"))).toBe(true);
-    expect(visibleWord(tileButton("Beta"))).toBe(false);
-    expect(visibleWord(screen.getByRole("group", { name: /^bun run build, Finished, / }))).toBe(true);
+      [...(tile?.querySelectorAll("span") ?? [])].find((span) => /^(Running|Finished)$/.test(span.textContent ?? "") && span.getAttribute("role") !== "status")?.textContent;
+    expect(visibleWord(tileButton("Alpha"))).toBe("Finished");
+    expect(visibleWord(tileButton("Beta"))).toBe("Running");
+    expect(visibleWord(screen.getByRole("group", { name: /^bun run build, Finished, / }))).toBe("Finished");
+    cleanup();
+    mountStill([{ kind: "command", id: "serve", startedAt: START, label: "bun run serve" }]);
+    expect(visibleWord(screen.getByRole("group", { name: /^bun run serve, Running, / }))).toBe("Running");
   });
 
   it("draws an agent's mark and a command's mark at one visual size", () => {
@@ -173,21 +176,41 @@ describe("StillRunning", () => {
     expect(tileOf("Alpha")).toBe(row);
   });
 
-  it("heads a group that mixes a finished row with a running one Background tasks, for an agent and a command alike", () => {
+  it("keeps the heading Still running while any row runs, however finished rows and new ones come and go", () => {
     seed([entry("a", { title: "Alpha", ...finished }), entry("b", { title: "Beta" })]);
     const running = { kind: "command", id: "build", startedAt: START, label: "bun run build" } as const;
+    const headings = () => screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"));
     const { rerender } = mountStill([member("a", { finishedAt: NOW.getTime() }), member("b")]);
-    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
-    expect(screen.queryByText("Still running")).toBeNull();
+    expect(headings()).toEqual(["Still running"]);
+    expect(screen.getByText("Still running")).toBeInTheDocument();
+    expect(screen.queryByText("Background tasks")).toBeNull();
 
+    // A finished agent beside a running command, and a running agent beside a finished command.
     rerender([member("a", { finishedAt: NOW.getTime() }), running]);
-    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
-
+    expect(headings()).toEqual(["Still running"]);
     rerender([member("b"), { ...running, finishedAt: NOW.getTime() }]);
-    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
-
+    expect(headings()).toEqual(["Still running"]);
     rerender([member("b"), running]);
-    expect(screen.getByRole("region", { name: "Still running" })).toBeInTheDocument();
+    expect(headings()).toEqual(["Still running"]);
+  });
+
+  it("does not change the heading when a row finishes while another still runs, and reads each row's own status", () => {
+    seed([entry("a", { title: "Alpha" }), entry("b", { title: "Beta" })]);
+    const first = { kind: "command", id: "first", startedAt: START, label: "bun run first" } as const;
+    const second = { kind: "command", id: "second", startedAt: START, label: "bun run second" } as const;
+    const { rerender } = mountStill([first, second]);
+    expect(screen.getByRole("group", { name: /^bun run first, Running, / })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /^bun run second, Running, / })).toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "Still running" });
+
+    rerender([{ ...first, finishedAt: NOW.getTime() }, second]);
+    expect(screen.getByRole("region", { name: "Still running" })).toBe(section);
+    expect(screen.getByRole("group", { name: /^bun run first, Finished, / })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /^bun run second, Running, / })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Background tasks" })).toBeNull();
+
+    rerender([{ ...first, finishedAt: NOW.getTime() }, { ...second, finishedAt: NOW.getTime() }]);
+    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
   });
 
   it("heads a finished command Background tasks too", () => {

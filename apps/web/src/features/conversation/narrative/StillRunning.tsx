@@ -85,8 +85,9 @@ function leaveFocusBehind(list: HTMLElement, turnId: string): void {
 const GAP = "pb-1.5";
 
 /**
- * Rows stay a moment after they finish, so the heading claims running work only while every row still runs; a
- * Finished row under "Still running" would contradict it. Only the heading's words change; the rows keep their place and their focus.
+ * Rows stay a moment after they finish, and each names its own status ("Running" or "Finished"). The heading
+ * therefore speaks for the section: "Still running" while any row runs, "Background tasks" only once none does.
+ * Following the rows one by one made it flip each time one finished while another started.
  */
 const RUNNING_HEADING = "Still running";
 const SETTLED_HEADING = "Background tasks";
@@ -118,7 +119,7 @@ function TileRow({ exit, instant, children }: {
 function TileBody({ tile, now, onSelect }: { readonly tile: Tile; readonly now: number; readonly onSelect: StillRunningProps["onSubagentSelect"] }) {
   const { member, entry } = tile;
   if (member.kind === "command") return <BackgroundCommandTile command={member} now={now} />;
-  return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} labelEnded /> : null;
+  return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} labelStatus /> : null;
 }
 
 function WorkTiles({ tiles, now, instant, onSelect, grouped = false }: {
@@ -188,7 +189,7 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
   const commands = tiles.filter((tile) => tile.member.kind === "command");
   const exit = exitOf(tiles);
   const closing = exit === "close" || (instant && exit !== undefined);
-  const heading = tiles.every(isRunning) ? RUNNING_HEADING : SETTLED_HEADING;
+  const heading = tiles.some(isRunning) ? RUNNING_HEADING : SETTLED_HEADING;
   return (
     <section aria-label={heading}
       className={cn(
