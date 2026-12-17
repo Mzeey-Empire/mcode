@@ -37,6 +37,8 @@ import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewpor
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
+import { endCapForRows } from "./settled-reply";
+import { snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
 import { usePlanStore } from "@/stores/planStore";
 import type { Message } from "@/transport";
@@ -399,6 +401,12 @@ function loadHistoryAtBoundary(viewport: HTMLElement, data: MessageListData, dir
   return true;
 }
 
+/** Applies what following the end may do now that the rows changed, see {@link endCapForRows}. */
+function capEndForRows(view: TranscriptViewport, previous: readonly MessageListItem[], next: readonly MessageListItem[], position: TranscriptPosition, line: number): void {
+  const cap = endCapForRows({ previous, next, following: position.kind === "end", previousTopOf: (key) => view.rowTop(key), line });
+  if (cap !== "keep") view.capEnd(cap);
+}
+
 function findReadingUserRow(view: TranscriptViewport, rows: readonly MessageListItem[], boundary: number) {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     if ((view.rowTop(rows[index].key) ?? Infinity) <= boundary) return rows[index];
@@ -563,6 +571,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   // The rows last installed and the viewport that holds them. A streamed token changes row content, not row
   // identity or estimate, so the viewport is left alone until one of those moves.
   const installedRows = useRef<{ readonly view: TranscriptViewport; readonly rows: readonly VirtualRow[] } | null>(null);
+  const previousItems = useRef(items);
 
   const syncPosition = useCallback((position: TranscriptPosition) => {
     positionRef.current = position;
@@ -635,6 +644,15 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     syncPosition(positionRef.current);
   }, [shortTranscript, syncPosition]);
 
+  // Before the rows install, so the first pass at the new rows already knows how far following the end may go.
+  useLayoutEffect(() => {
+    const before = previousItems.current;
+    previousItems.current = items;
+    const view = controllerRef.current;
+    // Rows installed for the first time land on a saved position, not on a settle.
+    if (view && restored.current) capEndForRows(view, before, items, positionRef.current, stickyBoundary(latest.current.shortTranscript));
+  }, [items]);
+
   useLayoutEffect(() => {
     const view = controllerRef.current;
     if (!view) return;
@@ -652,6 +670,25 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       recordThreadPositioned(data.activeThreadId);
     }
   }, [items, data.loading, data.renderedThreadId, data.activeThreadId]);
+
+  // The pinned prompt band's edge lands between rows, so a row it reaches is hidden whole or shown whole.
+  useLayoutEffect(() => {
+    const view = controllerRef.current;
+    const root = rootRef.current;
+    if (!view || !root) return;
+    const band = root.querySelector<HTMLElement>("[data-prompt-band]");
+    if (!band) return;
+    const snap = () => snapPromptBandEdge(band, view.viewport);
+    snap();
+    // Show full message resizes the band with no scroll to say so.
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(snap);
+    observer?.observe(band);
+    const stopLayout = view.onLayout(snap);
+    return () => {
+      observer?.disconnect();
+      stopLayout();
+    };
+  }, [stickyVisible, stickyKey, shortTranscript]);
 
   const fillPages = useRef(0);
   const fillOldestSequence = useRef<number | undefined>(undefined);
