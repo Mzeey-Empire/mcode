@@ -17,6 +17,31 @@ import {
  */
 export const STICKY_USER_MESSAGE_ESTIMATED_HEIGHT = 90;
 
+/** Bar height when the preview and its controls share one line (outer chrome plus a 32px row). */
+export const STICKY_USER_MESSAGE_COMPACT_HEIGHT = 44;
+
+/** Height of the soft edge below the full bar; the compact bar's edge is shorter, see {@link StickyUserMessage}. */
+const STICKY_USER_MESSAGE_FADE_HEIGHT = 32;
+
+/**
+ * A visible transcript shorter than four full bars (bar plus its edge) gives the pinned prompt over a
+ * quarter of the reading space, so it collapses to one line. Zoomed windows land here.
+ */
+const SHORT_TRANSCRIPT_MAX_PX = 4 * (STICKY_USER_MESSAGE_ESTIMATED_HEIGHT + STICKY_USER_MESSAGE_FADE_HEIGHT);
+
+/**
+ * Whether the visible transcript is too short to spare the full pinned prompt.
+ * An unmeasured (zero) height is not short: a hidden transcript has nothing to protect.
+ */
+export function isShortTranscript(visibleHeight: number): boolean {
+  return visibleHeight > 0 && visibleHeight < SHORT_TRANSCRIPT_MAX_PX;
+}
+
+/** Estimated height of the bar for the layout it is in. */
+export function stickyUserMessageHeight(compact: boolean): number {
+  return compact ? STICKY_USER_MESSAGE_COMPACT_HEIGHT : STICKY_USER_MESSAGE_ESTIMATED_HEIGHT;
+}
+
 /** Props for {@link StickyUserMessage}. */
 export interface StickyUserMessageProps {
   /** Preview of the prompt for the turn in view. */
@@ -27,6 +52,69 @@ export interface StickyUserMessageProps {
   onJumpToMessage: () => void;
   /** Space reserved for Overview, shared with the transcript rows. */
   contentPaddingRight?: string;
+  /** One line with the controls beside it, for a transcript too short to spare the full bar. */
+  compact?: boolean;
+}
+
+/** The card's controls: Show full message when the text overflows, and the jump to the prompt's own bubble. */
+function StickyControls({ compact, canToggle, open, onToggle, onJumpToMessage }: {
+  compact: boolean;
+  canToggle: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onJumpToMessage: () => void;
+}) {
+  return (
+  <div className={cn("flex items-center justify-end gap-0.5 px-1", compact ? "shrink-0" : "pb-1")}>
+    {canToggle && (
+      <Button
+        type="button"
+        variant="ghost"
+        size="compact"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="h-7 px-2 text-muted hover:bg-ink/5 hover:text-ink"
+      >
+        {open ? "Show less" : "Show full message"}
+      </Button>
+    )}
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-inline"
+            onClick={onJumpToMessage}
+            className="text-muted hover:bg-ink/5 hover:text-ink"
+            aria-label="Jump to your message"
+          >
+            <ArrowUp size={15} aria-hidden />
+          </Button>
+        }
+      />
+      <TooltipContent side="bottom" sideOffset={6} className="text-xs">
+        Jump to message
+      </TooltipContent>
+    </Tooltip>
+  </div>
+  );
+}
+
+/** A compact bar never grows: its one line is a pointer, and the jump control opens the full message. */
+function promptDisclosure(compact: boolean, expanded: boolean, overflows: boolean) {
+  const open = expanded && !compact;
+  return { open, clamped: !open && !compact && overflows, canToggle: !compact && (overflows || open) };
+}
+
+/** Classes of the prompt text for each layout. A compact bar fades its one line at the edge instead of wrapping. */
+function promptTextClass(compact: boolean, open: boolean, clamped: boolean): string {
+  if (compact) return "flex-1 py-1.5 text-fade";
+  return cn(
+    "pt-1.5",
+    open ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : "max-h-[4.6rem] overflow-hidden",
+    clamped && "[mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]",
+  );
 }
 
 /**
@@ -42,6 +130,7 @@ export function StickyUserMessage({
   visible,
   onJumpToMessage,
   contentPaddingRight,
+  compact = false,
 }: StickyUserMessageProps) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -65,8 +154,7 @@ export function StickyUserMessage({
     return () => observer.disconnect();
   }, [visible, expanded, preview]);
 
-  const clamped = !expanded && overflows;
-  const canToggle = overflows || expanded;
+  const { open, clamped, canToggle } = promptDisclosure(compact, expanded, overflows);
 
   if (!visible) {
     return null;
@@ -78,54 +166,21 @@ export function StickyUserMessage({
       className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] top-0 z-(--layer-sticky) bg-background px-4 pb-2 pt-1 sm:px-[var(--chat-gutter,--spacing(8))]"
       data-testid="sticky-user-message"
     >
-      {/* Taller than one answer line (28px) and opaque at its top, so a line cut by the band fades in from nothing as it scrolls clear, never as a sliced line. */}
-      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full h-8 bg-gradient-to-b from-background from-30% via-background/60 via-65% to-transparent" />
+      {/* Taller than one answer line (28px) and opaque at its top, so a line cut by the band fades in from nothing as it scrolls clear, never as a sliced line.
+          The compact edge is shorter to spare a short transcript, and its opaque top covers most of a line. */}
+      <div aria-hidden className={cn("pointer-events-none absolute inset-x-0 top-full bg-gradient-to-b from-background from-30% via-background/60 via-65% to-transparent", compact ? "h-6" : "h-8")} />
       <div className="w-full" style={{ paddingRight: contentPaddingRight }}>
       <div className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0")}>
-        <div className="pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink">
+        <div className={cn("pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink", compact && "flex items-center")}>
           <p
             ref={textRef}
             className={cn(
-              "break-words px-3 pt-1.5 leading-5",
-              expanded ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : "max-h-[4.6rem] overflow-hidden",
-              clamped && "[mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]",
-            )}
+              "break-words px-3 leading-5",
+              promptTextClass(compact, open, clamped))}
           >
             {preview.kind === "mentions" ? <MentionedText text={preview.text} mentions={preview.mentions} /> : preview.text}
           </p>
-          <div className="flex items-center justify-end gap-0.5 px-1 pb-1">
-            {canToggle && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="compact"
-                aria-expanded={expanded}
-                onClick={() => setExpanded((value) => !value)}
-                className="h-7 px-2 text-muted hover:bg-ink/5 hover:text-ink"
-              >
-                {expanded ? "Show less" : "Show full message"}
-              </Button>
-            )}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-inline"
-                    onClick={onJumpToMessage}
-                    className="text-muted hover:bg-ink/5 hover:text-ink"
-                    aria-label="Jump to your message"
-                  >
-                    <ArrowUp size={15} aria-hidden />
-                  </Button>
-                }
-              />
-              <TooltipContent side="bottom" sideOffset={6} className="text-xs">
-                Jump to message
-              </TooltipContent>
-            </Tooltip>
-          </div>
+          <StickyControls compact={compact} canToggle={canToggle} open={open} onToggle={() => setExpanded((value) => !value)} onJumpToMessage={onJumpToMessage} />
         </div>
       </div>
       </div>

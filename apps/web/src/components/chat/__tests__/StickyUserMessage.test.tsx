@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StickyUserMessage } from "../StickyUserMessage";
+import { StickyUserMessage, isShortTranscript, stickyUserMessageHeight } from "../StickyUserMessage";
 import type { UserMessagePreview } from "../user-message-preview";
 
 const plain = (text: string): UserMessagePreview => ({ kind: "plain", text });
@@ -72,6 +72,38 @@ describe("StickyUserMessage", () => {
 
     fireEvent.click(showLess);
     expect(screen.getByRole("button", { name: "Show full message" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps a long prompt to one line with only the jump control when compact", () => {
+    overflowWhenTaller({ scroll: 120 });
+    const onJumpToMessage = vi.fn();
+    render(<StickyUserMessage preview={plain("word ".repeat(60))} visible compact onJumpToMessage={onJumpToMessage} />);
+
+    // Growing the bar would take the reading space compact mode exists to protect.
+    expect(screen.queryByRole("button", { name: "Show full message" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Jump to your message" }));
+    expect(onJumpToMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides an open expansion while the bar is compact", () => {
+    overflowWhenTaller({ scroll: 120 });
+    const props = { preview: plain("word ".repeat(60)), visible: true, onJumpToMessage: vi.fn() };
+    const { rerender } = render(<StickyUserMessage {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show full message" }));
+    expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
+
+    rerender(<StickyUserMessage {...props} compact />);
+    expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
+    rerender(<StickyUserMessage {...props} />);
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("goes compact only in a transcript too short to spare the full bar", () => {
+    expect(isShortTranscript(300)).toBe(true);
+    expect(isShortTranscript(600)).toBe(false);
+    // A transcript that is not laid out yet reports no height and must keep the full bar.
+    expect(isShortTranscript(0)).toBe(false);
+    expect(stickyUserMessageHeight(true)).toBeLessThan(stickyUserMessageHeight(false));
   });
 
   it("unmounts when hidden so focused controls are not aria-hidden", () => {
