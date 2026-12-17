@@ -264,3 +264,66 @@ describe("SlashCommandTray selection indicator", () => {
     await waitFor(() => expect(positioner).toHaveAttribute("data-side", "top"));
   });
 });
+
+describe("SlashCommandTray matched letters", () => {
+  const skill = (name: string): Command => ({
+    id: `skill:${name}`,
+    name,
+    description: "A skill",
+    namespace: "skill",
+    capabilityKind: "skill",
+    nativeId: name,
+  });
+  const plugin = (name: string): Command => ({
+    id: `plugin:${name}`,
+    name,
+    description: "A plugin",
+    namespace: "plugin",
+    capabilityKind: "plugin",
+    nativeId: name,
+  });
+
+  function boldRuns(optionName: RegExp): string[] {
+    const row = screen.getByRole("option", { name: optionName });
+    return Array.from(row.querySelectorAll("b")).map((bold) => bold.textContent ?? "");
+  }
+
+  function renderMatches(items: Command[], query: string) {
+    render(
+      <SlashCommandTray
+        state={{ kind: "ready", items }}
+        selectedIndex={0}
+        anchorRect={makeAnchorRect()}
+        query={query}
+        onSelect={() => {}}
+        onDismiss={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+  }
+
+  it("bolds the initials a query matched, one run per letter", () => {
+    renderMatches([skill("verify-mcode-web")], "vmw");
+    expect(boldRuns(/verify/)).toEqual(["v", "m", "w"]);
+  });
+
+  it("bolds one run for a contiguous match, whatever its case", () => {
+    renderMatches([skill("verify-mcode-web")], "MCODE");
+    expect(boldRuns(/verify/)).toEqual(["mcode"]);
+  });
+
+  it("bolds the letters a typo shares with the label, leaving the misplaced one plain", () => {
+    renderMatches([skill("poteto-mode")], "poteot");
+    expect(boldRuns(/poteto/)).toEqual(["pote", "o"]);
+  });
+
+  it("matches the label as drawn, so a plugin's @ is never bold", () => {
+    renderMatches([plugin("github")], "git");
+    expect(boldRuns(/github/)).toEqual(["git"]);
+  });
+
+  it("bolds nothing for an empty query", () => {
+    renderMatches([skill("verify-mcode-web")], "");
+    expect(boldRuns(/verify/)).toEqual([]);
+  });
+});

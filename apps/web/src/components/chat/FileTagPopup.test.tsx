@@ -297,4 +297,53 @@ describe("FileTagPopup", () => {
     );
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
+
+  describe("matched letters", () => {
+    const file = (path: string): MentionSuggestion => ({
+      id: `file:${path}`,
+      kind: "file",
+      group: "Files",
+      label: path,
+      path,
+    });
+
+    function boldRuns(optionName: RegExp): string[] {
+      const row = screen.getByRole("option", { name: optionName });
+      return Array.from(row.querySelectorAll("b")).map((bold) => bold.textContent ?? "");
+    }
+
+    function renderMatches(rows: MentionSuggestion[], query: string) {
+      render(
+        <FileTagPopup
+          items={rows}
+          isOpen={true}
+          anchorRect={ANCHOR_RECT}
+          onSelect={onSelect}
+          listRef={mockListRef}
+          selectedIndex={0}
+          query={query}
+        />,
+      );
+    }
+
+    it("bolds the file name letters a query matched, and none of the folder", () => {
+      renderMatches([file("src/components/use-file-autocomplete.ts")], "ufa");
+      expect(boldRuns(/autocomplete/)).toEqual(["u", "f", "a"]);
+    });
+
+    it("bolds the folder letters when the query matched the path, but not the separator", () => {
+      renderMatches([file("src/components/index.ts")], "components/index");
+      expect(boldRuns(/index/)).toEqual(["components", "index"]);
+    });
+
+    it("bolds an agent name's matched run", () => {
+      renderMatches(items.slice(0, 1), "plan");
+      expect(boldRuns(/planner/)).toEqual(["plan"]);
+    });
+
+    it("bolds nothing for an empty query", () => {
+      renderMatches([file("src/a.ts")], "");
+      expect(boldRuns(/a\.ts/)).toEqual([]);
+    });
+  });
 });

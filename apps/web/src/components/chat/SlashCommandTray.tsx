@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SlidingHighlight } from "@/components/ui/sliding-highlight";
@@ -7,6 +7,8 @@ import { slashOptionId, type Command, type PopupState } from "./useSlashCommand"
 import { ComposerOverlaySurface } from "./ComposerOverlaySurface";
 import { shortenPathPrefixedName } from "./command-name";
 import { EntityIcon } from "./EntityToken";
+import { compileQuery } from "@/lib/fuzzy-match";
+import { HighlightedText, labelPositions } from "./match-highlight";
 
 const TRAY_SURFACE_CLASS = "p-2";
 // Floating over the transcript it keeps the rail border, where `panel` alone matches the light canvas.
@@ -45,7 +47,7 @@ interface SlashCommandTrayProps {
   className?: string;
   /** Active workspace root used to identify local workspace skills. */
   workspacePath?: string;
-  /** The text typed after the trigger key; its first match in each name is set in semibold. */
+  /** The text typed after the trigger key; the letters of each name that matched it are set in semibold. */
   query?: string;
   /** Docks in the composer capsule, in the attachment tray's place. Otherwise it floats above its anchor. */
   docked?: boolean;
@@ -180,6 +182,13 @@ function SlashMenuContent({
   onRetry: () => void;
   onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => void;
 }) {
+  const items = state.kind === "ready" || state.kind === "staleRevalidating" ? state.items : NO_COMMANDS;
+  // Matched against each label as drawn, so the bold letters line up for a typo, initials or a plugin's "@". Memoized
+  // so moving the selection does not match every row again.
+  const matchedLetters = useMemo(() => {
+    const compiled = compileQuery(query);
+    return items.map((cmd) => labelPositions(compiled, commandDisplayLabel(cmd)));
+  }, [items, query]);
   // Render priority (stale-while-revalidate) is encoded by PopupState: error, then the list (ready, or
   // staleRevalidating while cached items show during a fresh load), then the inline loader, then empty.
   // The switch over the open kinds is exhaustive and compiler-checked.
@@ -188,7 +197,6 @@ function SlashMenuContent({
       return <ErrorRow message={state.error.message} onRetry={onRetry} tone={tone} />;
     case "ready":
     case "staleRevalidating": {
-      const items = state.items;
       return (
         <div
           ref={scrollRef}
@@ -209,7 +217,7 @@ function SlashMenuContent({
                 id={slashOptionId(listboxId, index)}
                 index={index}
                 selected={index === selectedIndex}
-                query={query}
+                matchedLetters={matchedLetters[index]}
                 onSelect={onSelect}
                 tone={tone}
                 origin={duplicateSkillOriginTag(cmd, items, workspacePath)}
@@ -226,25 +234,14 @@ function SlashMenuContent({
   }
 }
 
-/** The label with its first case-insensitive match of `query` in semibold. */
-function highlightMatch(label: string, query: string): ReactNode {
-  const at = query ? label.toLowerCase().indexOf(query.toLowerCase()) : -1;
-  if (at < 0) return label;
-  return (
-    <>
-      {label.slice(0, at)}
-      <b className="font-semibold">{label.slice(at, at + query.length)}</b>
-      {label.slice(at + query.length)}
-    </>
-  );
-}
+const NO_COMMANDS: Command[] = [];
 
 function CommandRow({
   cmd,
   id,
   index,
   selected,
-  query,
+  matchedLetters,
   onSelect,
   tone = "default",
   origin,
@@ -253,7 +250,8 @@ function CommandRow({
   id: string;
   index: number;
   selected: boolean;
-  query: string;
+  /** Indices in the displayed label of the letters the query matched. */
+  matchedLetters: readonly number[];
   onSelect: (cmd: Command) => void;
   tone?: "default" | "dark";
   origin?: "Local";
@@ -281,7 +279,7 @@ function CommandRow({
     >
       <CommandIdentityMark command={cmd} />
       <span className="max-w-[55%] shrink-0 text-fade text-body-small text-ink">
-        {highlightMatch(commandDisplayLabel(cmd), query)}
+        <HighlightedText text={commandDisplayLabel(cmd)} positions={matchedLetters} />
       </span>
       <span className="min-w-0 flex-1 text-fade text-compact text-muted">
         {cmd.description}
