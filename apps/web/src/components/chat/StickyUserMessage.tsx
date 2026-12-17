@@ -20,7 +20,7 @@ export const STICKY_USER_MESSAGE_ESTIMATED_HEIGHT = 90;
 /** Bar height when the preview and its controls share one line (outer chrome plus a 32px row). */
 export const STICKY_USER_MESSAGE_COMPACT_HEIGHT = 44;
 
-/** Height of the soft edge below the full bar; the compact bar's edge is shorter, see {@link StickyUserMessage}. */
+/** Room the band's edge takes below the full bar: a soft ramp and the longest line it hides, see {@link StickyUserMessage}. */
 const STICKY_USER_MESSAGE_FADE_HEIGHT = 32;
 
 /**
@@ -120,8 +120,9 @@ function promptTextClass(compact: boolean, open: boolean, clamped: boolean): str
 /**
  * Sticky chip that keeps the current turn's prompt visible while users read
  * long assistant output below it in the transcript. The chip owns a full-width band, so no
- * transcript line shows beside or under the card; text leaves through a soft edge below it that stays solid
- * for the first 16px, so a line the band cuts through shows no part of a glyph.
+ * transcript line shows beside or under the card. The transcript snaps the band's edge to the bottom of the line
+ * or tile it cuts (`snapPromptBandEdge`), so a row is hidden whole or shown whole and the short ramp below sits in
+ * the space between rows.
  * The band only paints: it takes no pointer events, so wheel and clicks on its empty part reach the
  * transcript underneath, and only the card takes input.
  */
@@ -165,11 +166,14 @@ export function StickyUserMessage({
       // The right inset is the transcript scrollbar's track, so the opaque band never paints over its thumb.
       className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] top-0 z-(--layer-sticky) bg-background px-4 pb-2 pt-1 sm:px-[var(--chat-gutter,--spacing(8))]"
       data-testid="sticky-user-message"
+      data-prompt-band
     >
-      {/* Solid for 16px, the part of a 28px answer line where its glyphs sit when the band cuts it, then a ramp to clear.
-          A cut line therefore shows nothing, and a whole line arrives faint and gains weight as it scrolls clear, never as a sliced glyph.
-          The compact edge is shorter to spare a short transcript, so its ramp is steeper. */}
-      <div aria-hidden className={cn("pointer-events-none absolute inset-x-0 top-full bg-gradient-to-b from-background from-[16px] to-transparent", compact ? "h-6" : "h-8")} />
+      {/* Solid down to the bottom of the line or tile the band's edge cuts (set by snapPromptBandEdge), then a ramp that is
+          short enough to sit in the space between rows. Unsnapped, as before the first layout, the cut is 0. */}
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full">
+        <div className="bg-background" style={{ height: "var(--prompt-band-cut, 0px)" }} />
+        <div className="h-1.5 bg-gradient-to-b from-background to-transparent" />
+      </div>
       <div className="w-full" style={{ paddingRight: contentPaddingRight }}>
       <div className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0")}>
         <div className={cn("pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink", compact && "flex items-center")}>
