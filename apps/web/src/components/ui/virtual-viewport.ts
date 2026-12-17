@@ -111,6 +111,18 @@ export interface EndCap {
   readonly top: number;
 }
 
+/**
+ * A floor under where following the end may rest. When the end would leave the bottom edge of row `key` less than
+ * `reach` px below `top` (measured from the top inset's edge) with the row's start already above `top`, only a
+ * sliver of its tail shows under the floating chrome. The view rests the row's bottom edge at `top` instead, so what
+ * follows the row opens right under the chrome. The end is padded with blank space to allow it.
+ */
+export interface EndFloor {
+  readonly key: string;
+  readonly top: number;
+  readonly reach: number;
+}
+
 /** Measured heights kept for rows that left the list, beyond the rows it holds now. */
 const DETACHED_HEIGHT_LIMIT = 1000;
 const FLIP_DURATION_MS = 180;
@@ -134,6 +146,7 @@ export class VirtualViewport {
   private animating = false;
   private pinnedAnchor: PinnedAnchor | undefined;
   private endCap: EndCap | undefined;
+  private endFloor: EndFloor | undefined;
   // Set while a cap, not the reader, is what stopped the view following the end.
   private heldAtCap = false;
   private insets: ViewportInsets = { top: 0, bottom: 0 };
@@ -496,6 +509,28 @@ export class VirtualViewport {
     this.endCap = cap;
   }
 
+  /**
+   * Sets or clears the floor under following the end, see {@link EndFloor}. Unlike a cap it is not dropped when the
+   * reader moves: it only shapes where the end rests, so reaching the end again lands in the same place.
+   */
+  floorEnd(floor: EndFloor | undefined): void {
+    this.endFloor = floor;
+  }
+
+  /** Where the end rests: the end of the rows, or the floor's row edge when only a sliver of that row's tail would show. */
+  private restingEndScrollTop(): number {
+    const end = this.endScrollTop();
+    const floor = this.endFloor;
+    const index = floor ? this.rowIndexes.get(floor.key) : undefined;
+    // A page whose rows fit has nothing scrolled under the chrome to lift.
+    if (!floor || index === undefined || end <= 0) return end;
+    const cache = this.context.sizeCache;
+    const start = cache.getOffset(index);
+    const lifted = start + cache.getSize(index) - floor.top;
+    const lift = lifted - end;
+    return start - end < floor.top && lift > 0 && lift <= floor.reach ? lifted : end;
+  }
+
   /** The first time the end lies past the cap, following stops and the capped row becomes the reading row. */
   private holdEndAtCap(): void {
     const cap = this.endCap;
@@ -525,11 +560,7 @@ export class VirtualViewport {
     this.holdEndAtCap();
     const anchor = correctAnchor ? this.readingAnchorHost() : undefined;
     const target = Math.max(0, this.targetScrollTop());
-    const padsBelowReadingRow = this.position.kind === "reading" && this.options.padBelowReadingRow === true;
-    this.context.updateContentSize(Math.max(
-      this.context.sizeCache.getTotalSize(),
-      padsBelowReadingRow ? target + this.viewportHeight - this.insets.top - this.insets.bottom : 0,
-    ));
+    this.context.updateContentSize(this.paddedContentSize(target));
     if (!this.animating) this.context.scrollTo(target);
     this.context.forceRender();
     // Rows sit at their new offsets only after the render, so drift is read from there.
@@ -538,6 +569,17 @@ export class VirtualViewport {
     this.layoutFlowHost();
     this.scheduleLayout();
     this.onPosition(this.position);
+  }
+
+  /**
+   * The rows' height, or more when the target lies past the rows' end: a reading row held on a short page, or an end
+   * rested on a floor, needs blank space below to scroll to.
+   */
+  private paddedContentSize(target: number): number {
+    const reading = this.position.kind === "reading" && this.options.padBelowReadingRow === true;
+    const floored = this.position.kind === "end" && target > this.endScrollTop();
+    const padded = reading || floored ? target + this.viewportHeight - this.insets.top - this.insets.bottom : 0;
+    return Math.max(this.context.sizeCache.getTotalSize(), padded);
   }
 
   /** The element that must hold still on screen, and the screen top it must keep. */
@@ -580,7 +622,7 @@ export class VirtualViewport {
     const { top: insetTop, bottom: insetBottom } = this.insets;
     const height = this.viewportHeight;
     if (this.position.kind === "offset") return this.position.top;
-    if (this.position.kind === "end") return this.endScrollTop();
+    if (this.position.kind === "end") return this.restingEndScrollTop();
     const index = this.rowIndexes.get(this.position.key);
     if (index === undefined) return this.viewport.scrollTop;
     const offset = cache.getOffset(index);

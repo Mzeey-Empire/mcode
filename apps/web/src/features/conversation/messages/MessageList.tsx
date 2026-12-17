@@ -38,7 +38,7 @@ import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewpor
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
-import { endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn } from "./settled-reply";
+import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn } from "./settled-reply";
 import { runningWorkMarker, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
 import { promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
@@ -678,10 +678,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     // A reply held under the prompt band has had its moment once another turn begins below it. Only a hold the
     // cap made is released: a reader who scrolled away stays where they are.
     const followedIntoNewTurn = startsNewTurn(before, items) && view.followEndIfHeld();
-    capEndForRows(
-      view, before, items, followedIntoNewTurn || positionRef.current.kind === "end",
-      heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP),
-    );
+    const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
+    capEndForRows(view, before, items, followedIntoNewTurn || positionRef.current.kind === "end", line);
+    view.floorEnd(answerTailFloor(items, line));
     // A reader still off the tail is told an answer landed below, since the pill alone says nothing new.
     if (positionRef.current.kind !== "end" && newAnswerLanded(before, items)) setReplyBelow(true);
   }, [items]);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { endCapForRows, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn } from "../settled-reply";
+import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -156,5 +156,27 @@ describe("newAnswerLanded", () => {
   it("is false when older history pages in above or the first rows load", () => {
     expect(newAnswerLanded(settled, [user("u0"), answer("a0"), ...settled])).toBe(false);
     expect(newAnswerLanded([], settled)).toBe(false);
+  });
+});
+
+describe("answerTailFloor", () => {
+  const first = [user("u1"), fold("a1"), answer("a1")];
+
+  it("floors the answer before a continuation notice at the held line", () => {
+    const items = [...first, notice("n1", "delegated-task"), fold("a2"), answer("a2")];
+    expect(answerTailFloor(items, LINE)).toEqual(expect.objectContaining({ key: "a1", top: LINE }));
+  });
+
+  it("looks past the answer's closing rows, such as the work still running under it", () => {
+    const items = [...first, stillRunning("a1"), notice("n1", "provider-turn"), liveHeader];
+    expect(answerTailFloor(items, LINE)?.key).toBe("a1");
+  });
+
+  it("has no floor when the reader started the newest turn, since their prompt sits under the answer", () => {
+    expect(answerTailFloor([...first, user("u2"), liveHeader], LINE)).toBeUndefined();
+  });
+
+  it("has no floor when nothing but a notice precedes it", () => {
+    expect(answerTailFloor([notice("n1", "delegated-task"), liveHeader], LINE)).toBeUndefined();
   });
 });
