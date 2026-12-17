@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { REPLAY_WORKSPACE_ID, type ReplayStatus } from "@mcode/contracts/models/replay";
 import { useDevThreadTools, type DevThreadTools } from "@/stores/dev-thread-tools";
 import { useThreadStore } from "@/stores/threadStore";
@@ -22,7 +22,11 @@ import { useElementWidth } from "@/hooks/useElementWidth";
 const useReplayStore = create<{
   client: ReplayClient | null;
   fixtures: ReadonlyMap<string, ReplayStatus>;
-}>(() => ({ client: null, fixtures: new Map() }));
+  /** The picker row has a recording open in a narrow window, so it can fold into the transport's menu. */
+  pickerFoldable: boolean;
+  /** The thread the reader asked the folded picker back for. Another thread folds it again. */
+  pickerRevealedFor: string | null;
+}>(() => ({ client: null, fixtures: new Map(), pickerFoldable: false, pickerRevealedFor: null }));
 
 function useRecordingSelection() {
   const client = useReplayStore((state) => state.client);
@@ -56,6 +60,18 @@ const OPEN_BUTTON_PX = 128;
 const REFRESH_BUTTON_PX = 144;
 const MENU_BUTTON_PX = 32;
 
+/** A recording's own header and transport already name it below this row width, so the picker folds away. */
+const PICKER_FOLD_BELOW_PX = 640;
+
+/**
+ * Whether the picker row may fold into the transport's menu: a recording is open and the row is narrow. The picker
+ * repeats the open recording's title there, in the space a short window needs for the transcript. An unmeasured
+ * (zero) row keeps the picker.
+ */
+export function pickerFoldableFor(recordingOpen: boolean, rowWidth: number): boolean {
+  return recordingOpen && rowWidth > 0 && rowWidth < PICKER_FOLD_BELOW_PX;
+}
+
 /** Which of the picker's actions stay as labelled buttons beside the selector. */
 export type PickerActions = "buttons" | "refresh-in-menu" | "all-in-menu";
 
@@ -87,8 +103,29 @@ function useReplayWorkspaceInView(): boolean {
 export function ReplayRecordingPicker() {
   const selection = useRecordingSelection();
   const inReplays = useReplayWorkspaceInView();
-  if (!inReplays || !selection.client || (selection.recordings.length === 0 && selection.fixtures.size > 0)) return null;
-  return <RecordingPickerRow {...selection} client={selection.client} />;
+  const visible = inReplays && Boolean(selection.client) && !(selection.recordings.length === 0 && selection.fixtures.size > 0);
+  const { wrapperRef, width, folded } = usePickerFold(visible, selection.status);
+  if (!visible || !selection.client) return null;
+  return <div ref={wrapperRef} className="shrink-0">
+    {!folded && <RecordingPickerRow {...selection} width={width} client={selection.client} />}
+  </div>;
+}
+
+/**
+ * Whether the picker row is folded into the transport's menu. The wrapper outlives a folded row: its width is what
+ * says whether the window is still narrow. The fold is published so the transport knows to offer the way back.
+ */
+function usePickerFold(visible: boolean, status: ReplayStatus | undefined) {
+  const threadId = useWorkspaceStore((state) => state.activeThreadId);
+  const revealed = useReplayStore((state) => state.pickerRevealedFor !== null && state.pickerRevealedFor === threadId);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const width = useElementWidth(wrapperRef, visible);
+  const foldable = visible && pickerFoldableFor(Boolean(threadId && status?.threadIds.includes(threadId)), width);
+  useEffect(() => {
+    useReplayStore.setState({ pickerFoldable: foldable });
+    return () => useReplayStore.setState({ pickerFoldable: false });
+  }, [foldable]);
+  return { wrapperRef, width, folded: foldable && !revealed };
 }
 
 type RecordingSelection = ReturnType<typeof useRecordingSelection>;
@@ -110,6 +147,8 @@ function useRecordingActions({ client, recordings, selectedId, status, setSelect
   const choose = (id: string | null) => {
     if (!id) return;
     setSelected(id);
+    // Picking is how a revealed picker is done: it folds away again with the recording chosen.
+    useReplayStore.setState({ pickerRevealedFor: null });
     // A recording that already has threads opens at once; waiting for Open recording leaves the New thread screen up.
     const chosen = recordings.find((recording) => recording.fixtureId === id);
     const workspace = useWorkspaceStore.getState();
@@ -137,12 +176,11 @@ function PickerActionControls({ actions, started, busy, canOpen, play, refresh }
   </>;
 }
 
-function RecordingPickerRow(props: Omit<RecordingSelection, "client"> & { client: ReplayClient }) {
+function RecordingPickerRow(props: Omit<RecordingSelection, "client"> & { client: ReplayClient; width: number }) {
   const { recordings, selectedId, status, busy } = props;
-  const rowRef = useRef<HTMLDivElement>(null);
-  const actions = pickerActionsFor(useElementWidth(rowRef));
+  const actions = pickerActionsFor(props.width);
   const { started, play, refresh, choose } = useRecordingActions(props);
-  return <div ref={rowRef} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+  return <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
     <Select value={selectedId} onValueChange={choose}>
       <SelectTrigger size="compact" aria-label="Recording" className="min-w-40 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
       <RecordingOptions recordings={recordings} />
@@ -153,8 +191,14 @@ function RecordingPickerRow(props: Omit<RecordingSelection, "client"> & { client
 function ReplayThreadBar({ threadId }: { threadId: string }) {
   const status = useReplayStore((state) => [...state.fixtures.values()].find((fixture) => fixture.threadIds.includes(threadId)));
   const client = useReplayStore((state) => state.client);
+  const foldable = useReplayStore((state) => state.pickerFoldable);
+  const revealed = useReplayStore((state) => state.pickerRevealedFor === threadId);
   if (!status || !client) return null;
-  return <ReplayTransportBar status={status} command={(command) => { void client.command(status.fixtureId, command); }} />;
+  const recordingPicker = foldable
+    ? { shown: revealed, toggle: () => useReplayStore.setState({ pickerRevealedFor: revealed ? null : threadId }) }
+    : undefined;
+  return <ReplayTransportBar status={status} recordingPicker={recordingPicker}
+    command={(command) => { void client.command(status.fixtureId, command); }} />;
 }
 
 function reloadFamily(threadIds: string[]): void {
@@ -194,7 +238,7 @@ function threadTools(existing: DevThreadTools | undefined, id: string, status: R
 
 /** Installs the lazy replay client into application caches and thread chrome. */
 export function installReplayClient(client: ReplayClient): () => void {
-  useReplayStore.setState({ client, fixtures: new Map() });
+  useReplayStore.setState({ client, fixtures: new Map(), pickerRevealedFor: null });
   const discoveredProjects = new Set<string>();
   const syncProjects = () => {
     const projects = new Set<string>();
@@ -266,6 +310,6 @@ export function installReplayClient(client: ReplayClient): () => void {
     unsubscribeFailures();
     unsubscribeProjects();
     useDevThreadTools.setState({ threads: new Map(), projects: new Set() });
-    useReplayStore.setState({ client: null, fixtures: new Map() });
+    useReplayStore.setState({ client: null, fixtures: new Map(), pickerRevealedFor: null });
   };
 }
