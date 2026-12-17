@@ -38,7 +38,7 @@ import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
 import { endCapForRows, newAnswerLanded, startsNewTurn } from "./settled-reply";
-import { snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
+import { promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
 import { usePlanStore } from "@/stores/planStore";
 import type { Message } from "@/transport";
@@ -594,7 +594,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     const userRow = findReadingUserRow(view, current.userRows, boundary);
     setStickyKey(userRow?.key);
     const bottom = userRow ? view.rowBottom(userRow.key) : undefined;
-    setStickyVisible((visible) => bottom !== undefined && bottom <= boundary + (visible ? 4 : -8));
+    setStickyVisible((visible) => bottom !== undefined && promptBandPinned(bottom, boundary, visible));
     if (!current.data.renderedThreadId || !restored.current) return;
     rememberScrollTop(
       current.data.renderedThreadId,
