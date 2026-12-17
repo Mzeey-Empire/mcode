@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DeltaBlock } from "../DeltaBlock";
 import { NarrationLine } from "../NarrationLine";
+import { REVEAL_CAP_MS } from "../paragraph-reveal";
 import { SubagentProviderScope } from "../subagent-provider";
 
 const THREE_PARAGRAPHS = "One.\n\nTwo.\n\nThree.\n\n";
@@ -11,6 +12,9 @@ const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g,
 const advance = (ms: number, chunk: number) => {
   for (let elapsed = 0; elapsed < ms; elapsed += chunk) act(() => vi.advanceTimersByTime(chunk));
 };
+// A step is shorter than the 50 ms chunks the older tests advanced by, so these advance 1 ms at a time. Timers fire on
+// whole milliseconds, so each of a long jump's steps may round up by 1 ms.
+const TIMER_ROUNDING_MS = 25;
 const fading = (container: HTMLElement) => container.querySelector('[data-testid="markdown-content"]')?.getAttribute("data-fading");
 
 afterEach(() => {
@@ -154,15 +158,15 @@ describe("DeltaBlock paragraph reveal", () => {
     expect(shown(container)).toBe("One. Two.");
   });
 
-  it("shortens the step so one jump never takes more than 1200 ms", () => {
+  it(`shortens the step so one jump never takes more than ${REVEAL_CAP_MS} ms`, () => {
     vi.useFakeTimers();
     const paragraphs = Array.from({ length: 25 }, (_, index) => `P${index + 1}.\n\n`).join("");
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={paragraphs} isStreaming />);
     expect(shown(container)).toBe("P1.");
-    for (let elapsed = 0; elapsed < 1150; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    advance(REVEAL_CAP_MS - 50, 1);
     expect(shown(container)).not.toContain("P25.");
-    act(() => vi.advanceTimersByTime(50));
+    advance(50 + TIMER_ROUNDING_MS, 1);
     expect(shown(container)).toContain("P25.");
   });
 
@@ -283,7 +287,7 @@ describe("DeltaBlock paragraph reveal", () => {
     first.unmount();
     const second = render(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming={false} revealThreadId="delta-repace-handoff" />);
     expect(shown(second.container)).toBe("One.");
-    advance(1200, 50);
+    advance(REVEAL_CAP_MS + TIMER_ROUNDING_MS, 1);
     expect(shown(second.container)).toContain("P22.");
   });
 
@@ -296,7 +300,7 @@ describe("DeltaBlock paragraph reveal", () => {
     first.unmount();
     const second = render(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming={false} revealThreadId="delta-handoff-grows" />);
     expect(shown(second.container)).toBe("One.");
-    advance(1200, 50);
+    advance(REVEAL_CAP_MS + TIMER_ROUNDING_MS, 1);
     expect(shown(second.container)).toContain("P22.");
   });
 
@@ -308,7 +312,7 @@ describe("DeltaBlock paragraph reveal", () => {
     act(() => vi.advanceTimersByTime(60));
     rerender(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming />);
     expect(shown(container)).toBe("One.");
-    for (let elapsed = 0; elapsed < 1200; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    advance(REVEAL_CAP_MS + TIMER_ROUNDING_MS, 1);
     expect(shown(container)).toContain("P22.");
   });
 
