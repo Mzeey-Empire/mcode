@@ -43,7 +43,7 @@ const FOLD_FOCUS_RING_CLASS = "rounded-sm outline-none focus-visible:outline-2 f
 /**
  * A settled header's ring wraps its label with a little room, not the whole row, so it does not touch the first letter.
  * The button keeps the full-width hit target. The negative margin cancels the padding so the label stays on the column's
- * left edge, and the transcript rail's clip margin lets the ring's left side show.
+ * left edge. The transcript rail's clip begins 6px left of the column, so the ring's left side shows.
  */
 const FOLD_LABEL_RING_CLASS = "-mx-1.5 inline-flex h-6 items-center gap-1.5 rounded-sm px-1.5 group-focus-visible/fold:outline-2 group-focus-visible/fold:-outline-offset-2 group-focus-visible/fold:outline-solid group-focus-visible/fold:outline-focus";
 

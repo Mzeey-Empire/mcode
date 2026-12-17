@@ -756,11 +756,15 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
           <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item, keysBeforeLiveRow.has(item.key)))}>
-            <div className="w-full overflow-x-clip [overflow-clip-margin:6px]" style={{ paddingRight: props.contentPaddingRight }}>
+            <div className="w-full" style={{ paddingRight: props.contentPaddingRight }}>
             <div
-              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip [overflow-clip-margin:6px]", highlightedKey === id && "animate-flash-highlight")}
+              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0", highlightedKey === id && "animate-flash-highlight")}
               onAnimationEnd={(event) => { if (event.target === event.currentTarget) setHighlightedKey(undefined); }}
             >
+            {/* Wide content is clipped at the rail, but the clip starts 6px left of it: overflow-clip-margin does not
+                hold in Electron, and a row's keyboard focus ring sits that far outside its label. The negative margin
+                cancels the padding, so every row keeps its x position. */}
+            <div className="-ml-1.5 w-[calc(100%+6px)] min-w-0 overflow-x-clip pl-1.5">
               {item.type === "leading-content" || item.type === "after-first-user-content" ? (
                 <div data-testid="message-list-leading-content">{item.content}</div>
               ) : item.type === "fold-note" ? (
@@ -770,6 +774,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
               ) : (
                 <TranscriptItemRenderer item={item} expanded={isWorkFoldOpen(item, expandedGroups)} onToggleGroup={toggleGroup} turnExpandRef={turnExpandRef} onBranch={props.onBranch} onSubagentSelect={props.onSubagentSelect} onScrollToMessage={scrollToMessage} currentTurnMessageIdByThread={data.currentTurnMessageIdByThread} threadId={data.renderedThreadId} showParentAgentProvenance={props.showParentAgentProvenance ?? true} />
               )}
+            </div>
             </div>
             </div>
           </GlidingRow>
