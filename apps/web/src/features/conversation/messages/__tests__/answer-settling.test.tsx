@@ -214,9 +214,21 @@ describe("answer settling", () => {
     const { header } = await streamRecordedTurn(view, turn);
     const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
 
+    // The reasoning folded when the answer began, so settling changes only the header's label.
+    const rowTypes = () => [...view.container.querySelectorAll("[data-row-type]")].map((row) => row.getAttribute("data-row-type"));
+    expect(rowTypes()).not.toContain("narrative-row");
+    expect(view.container.textContent).not.toMatch(/Thought for/);
+    const working = view.getByRole("button", { name: /^Working for/ });
+    expect(working.closest("[data-row-key]")).toBe(header);
+    expect(working.getAttribute("aria-expanded")).toBe("false");
+    const answerRowBefore = response.closest("[data-row-key]");
+    const rowsAboveAnswer = (row: Element | null) => { let count = 0; for (let node = row?.previousElementSibling; node; node = node.previousElementSibling) count += 1; return count; };
+    const above = rowsAboveAnswer(answerRowBefore);
+
     settle(turn.answer);
     await frame(2000);
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
+    expect(rowsAboveAnswer(response.closest("[data-row-key]"))).toBe(above);
     const folds = view.getAllByRole("button", { name: /^Worked/ });
     expect(folds).toHaveLength(1);
     expect(folds[0]!.textContent).toMatch(/^Worked( for \d+s)?$/);
@@ -263,7 +275,7 @@ describe("answer settling", () => {
     expect(view.container.textContent).not.toContain("Let me read the file.");
   });
 
-  it("keeps narration above a tool and the post-tool text as the answer when the provider sends no boundaries", async () => {
+  it("folds narration under the header when the post-tool text starts as the answer, with no provider boundaries", async () => {
     const view = render(<Transcript />);
     send({ type: "turnStarted", threadId: THREAD });
     act(() => useThreadStore.getState().applyThreadRuntimeSnapshot({ threadId: THREAD, turnExecutionId: EXECUTION, phase: "running" }));
@@ -276,11 +288,17 @@ describe("answer settling", () => {
     send(textDelta("## Result\n\nIt works.\n\nNothing else changed."));
     await frame(1000);
 
-    expect(view.container.textContent?.split("Let me read the file.").length).toBe(2);
     const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
     expect(response.textContent).toContain("It works.");
     expect(response.textContent).not.toContain("Let me read the file.");
     expect(response.querySelector("h2")?.textContent).toBe("Result");
+    // The narration and the tool folded under the header when the answer began, so settling moves nothing above it.
+    expect(view.container.textContent).not.toContain("Let me read the file.");
+    const header = view.getByRole("button", { name: /^Working for/ });
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    act(() => header.click());
+    expect(view.container.textContent?.split("Let me read the file.").length).toBe(2);
+    act(() => header.click());
     const before = answerText(view.container);
 
     settle("## Result\n\nIt works.\n\nNothing else changed.");

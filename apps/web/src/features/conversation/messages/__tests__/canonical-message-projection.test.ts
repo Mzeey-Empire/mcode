@@ -454,7 +454,7 @@ describe("projectCanonicalMessageList", () => {
           responseKeysByMessageId: projection.assistantResponseKeys,
         },
       });
-      const rows = expandTranscriptNarrative(timeline, {}, new Set(timeline.filter((row) => row.type === "live-work-fold").map((row) => row.key)));
+      const rows = expandTranscriptNarrative(timeline, {}, new Set(timeline.filter((row) => row.type === "live-work-fold").flatMap((row) => [row.key, `turn-header:${row.key}`])));
       expect(rows.map((row) => {
         if (row.type === "message") return `message:${row.message.content}`;
         if (row.type === "narrative-row") return row.item.type;
