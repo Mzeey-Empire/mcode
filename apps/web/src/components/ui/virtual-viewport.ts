@@ -102,6 +102,15 @@ function contentAtLine(host: Element, line: number): Element {
   }
 }
 
+/**
+ * A limit on following the end: the view stops following once the end lies past the point where the
+ * row `key` starts `top` px below the top inset's edge, and holds that row there instead.
+ */
+export interface EndCap {
+  readonly key: string;
+  readonly top: number;
+}
+
 /** Measured heights kept for rows that left the list, beyond the rows it holds now. */
 const DETACHED_HEIGHT_LIMIT = 1000;
 const FLIP_DURATION_MS = 180;
@@ -124,6 +133,7 @@ export class VirtualViewport {
   private disposed = false;
   private animating = false;
   private pinnedAnchor: PinnedAnchor | undefined;
+  private endCap: EndCap | undefined;
   private insets: ViewportInsets = { top: 0, bottom: 0 };
   private flow: { prefix: HTMLDivElement; host: HTMLDivElement; suffix: HTMLDivElement } | undefined;
   private flowFill = 0;
@@ -340,6 +350,7 @@ export class VirtualViewport {
 
   /** An explicit move, as `moveTo` makes it, so the anchor correction a content change needs must not undo it. */
   private land(position: ViewportPosition): void {
+    this.endCap = undefined;
     this.context.cancelScroll();
     this.animating = false;
     this.position = position;
@@ -450,9 +461,30 @@ export class VirtualViewport {
     this.context.rebuildSizeCache();
   }
 
+  /**
+   * Limits how far following the end may carry a row off the top. Rows added after the capped row then extend
+   * below it, and the reader keeps what they were about to read. The cap lasts until the reader or a
+   * `moveTo` takes the position, and it applies on the next layout pass, not at once.
+   */
+  capEnd(cap: EndCap | undefined): void {
+    this.endCap = cap;
+  }
+
+  /** The first time the end lies past the cap, following stops and the capped row becomes the reading row. */
+  private holdEndAtCap(): void {
+    const cap = this.endCap;
+    if (!cap || this.position.kind !== "end") return;
+    const index = this.rowIndexes.get(cap.key);
+    if (index === undefined) return;
+    if (this.endScrollTop() <= this.context.sizeCache.getOffset(index) - cap.top) return;
+    this.endCap = undefined;
+    this.position = { kind: "reading", key: cap.key, offset: -cap.top };
+  }
+
   private applyPosition(correctAnchor = false): void {
     if (this.disposed || !this.viewport) return;
     this.fitFlowFill();
+    this.holdEndAtCap();
     const anchor = correctAnchor ? this.readingAnchorHost() : undefined;
     const target = Math.max(0, this.targetScrollTop());
     const padsBelowReadingRow = this.position.kind === "reading" && this.options.padBelowReadingRow === true;
@@ -530,6 +562,7 @@ export class VirtualViewport {
   }
 
   private readonly interrupt = (): void => {
+    this.endCap = undefined;
     this.context.cancelScroll();
     this.animating = false;
     // Input cannot move rows that fit the scroller, so the reader has not left the end. Taking the
@@ -559,6 +592,7 @@ export class VirtualViewport {
     this.scheduleLayout();
     const top = this.viewport.scrollTop;
     if (Math.abs(top - this.expectedScrollTop) < 1) return;
+    this.endCap = undefined;
     // A taller window pulls scrollTop in, and that scroll can arrive before the resize observer
     // updates the cached height. The live height reads the clamp as still at the end.
     const atEnd = this.viewport.scrollHeight - this.viewport.clientHeight - top <= 2;
@@ -593,6 +627,7 @@ export class VirtualViewport {
 
   /** Restores an anchor, follows the end, or keeps a navigation target centered. */
   moveTo(position: ViewportPosition, smooth = false, options: MoveOptions = {}): void {
+    this.endCap = undefined;
     this.context.cancelScroll();
     this.position = position;
     this.animating = smooth && !prefersReducedMotion();
