@@ -352,14 +352,18 @@ export function foldRowKeys(items: readonly MessageListItem[]): ReadonlyMap<stri
     if (item.type === "work-fold" || item.type === "live-turn-header") {
       current = [];
       owned.set(item.key, current);
-    } else if ((item.type === "narrative-row" || item.type === "tool-row") && !item.inLiveWork || item.type === "fold-note") {
+    } else if (isFoldRow(item)) {
       current?.push(item.key);
     } else {
       current = undefined;
     }
   }
-  for (const [key, rows] of owned) if (rows.length === 0) owned.delete(key);
-  return owned;
+  return new Map([...owned].filter(([, rows]) => rows.length > 0));
+}
+
+function isFoldRow(item: MessageListItem): boolean {
+  if (item.type === "fold-note") return true;
+  return (item.type === "narrative-row" || item.type === "tool-row") && !item.inLiveWork;
 }
 
 /**
