@@ -95,12 +95,16 @@ function FilledTurnEndNotice({ notice, actions, pending, restarting, live }: Fil
         <p className="text-body-small font-medium text-ink">{restarting ? RESTARTING_TITLE : notice.title}</p>
         {notice.detail ? <p className="text-body-small text-muted">{notice.detail}</p> : null}
       </div>
-      {notice.details ? (
-        <Button type="button" variant="ghost" className={TEXT_BUTTON} aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}>
-          {detailsOpen ? "Hide details" : "Details"}
-        </Button>
-      ) : null}
-      <TurnEndPrimaryAction notice={notice} actions={actions} pending={pending} restarting={restarting} />
+      {/* A notice with a detail line gives its actions a row of their own, so Retry sits in one place whatever the
+          detail's length (a repeat failure's longer detail would otherwise pull Details down beside it). */}
+      <div className={cn("flex items-center gap-x-3", notice.detail && "basis-full")}>
+        <TurnEndPrimaryAction notice={notice} actions={actions} pending={pending} restarting={restarting} />
+        {notice.details ? (
+          <Button type="button" variant="ghost" className={TEXT_BUTTON} aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}>
+            {detailsOpen ? "Hide details" : "Details"}
+          </Button>
+        ) : null}
+      </div>
       {notice.details && detailsOpen ? <TurnEndDetails text={notice.details} /> : null}
     </div>
   );
