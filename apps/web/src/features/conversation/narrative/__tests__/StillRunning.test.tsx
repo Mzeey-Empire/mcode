@@ -15,8 +15,7 @@ import { agent, entry, seed } from "./subagent-fixtures";
 const NOW = new Date("2026-10-10T10:00:48.000Z");
 const finished = { status: "finished", endedAt: "2026-10-10T10:00:40.000Z" } as const;
 const START = "2026-10-10T10:00:00.000Z";
-/** The section's name under either heading, so a check that it is gone cannot pass just because the heading changed. */
-const SECTION_NAME = /^(Still running|Background tasks)$/;
+const SECTION_NAME = "Still running";
 
 const member = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt" | "exit">> = {}): StillRunningMember => ({ kind: "agent", id: `call:${id}`, startedAt: START, ...extra });
 const tileButton = (title: string) => screen.queryByRole("button", { name: new RegExp(`^${title}(,|$)`) });
@@ -161,7 +160,7 @@ describe("StillRunning", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Finished");
   });
 
-  it("heads the section Background tasks, not Still running, while every row left is finished, without remounting the row", () => {
+  it("keeps the heading Still running once every row is finished, without remounting the row", () => {
     seed([entry("a", { title: "Alpha" })]);
     const { rerender } = mountStill([member("a")]);
     const row = tileOf("Alpha");
@@ -171,8 +170,9 @@ describe("StillRunning", () => {
     act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
     rerender([member("a", { finishedAt: NOW.getTime() })]);
 
-    expect(screen.queryByText("Still running")).toBeNull();
-    expect(within(screen.getByRole("region", { name: "Background tasks" })).getByText("Background tasks")).toBeInTheDocument();
+    // The section is the group the answer outlived until it closes, so finishing the last row renames nothing.
+    expect(screen.getByRole("region", { name: "Still running" })).toBe(section);
+    expect(screen.queryByText("Background tasks")).toBeNull();
     // The finished row is the same node, so focus and its fade-out carry on.
     expect(tileOf("Alpha")).toBe(row);
   });
@@ -211,7 +211,8 @@ describe("StillRunning", () => {
     expect(screen.queryByRole("region", { name: "Background tasks" })).toBeNull();
 
     rerender([{ ...first, finishedAt: NOW.getTime() }, { ...second, finishedAt: NOW.getTime() }]);
-    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Still running" })).toBe(section);
+    expect(screen.queryByRole("region", { name: "Background tasks" })).toBeNull();
   });
 
   it("shows a long command in full on hover, since the row fades it at the edge", async () => {
@@ -223,9 +224,9 @@ describe("StillRunning", () => {
     await waitFor(() => expect(screen.getAllByText(command)).toHaveLength(2));
   });
 
-  it("heads a finished command Background tasks too", () => {
+  it("heads a finished command Still running too", () => {
     mountStill([{ kind: "command", id: "build", startedAt: START, label: "bun run build", finishedAt: NOW.getTime() }]);
-    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Still running" })).toBeInTheDocument();
   });
 
   it("closes the section when the last tile leaves, then renders nothing once the owner drops it", () => {

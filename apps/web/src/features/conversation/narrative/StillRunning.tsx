@@ -104,12 +104,11 @@ function leaveFocusBehind(list: HTMLElement, turnId: string): void {
 const GAP = "pb-1.5";
 
 /**
- * Rows stay a moment after they finish, and each names its own status ("Running" or "Finished"). The heading
- * therefore speaks for the section: "Still running" while any row runs, "Background tasks" only once none does.
- * Following the rows one by one made it flip each time one finished while another started.
+ * Rows stay a moment after they finish, and each names its own status ("Running" or "Finished"), so the heading
+ * speaks for the section and never changes: it is the group of work the answer outlived, up to the moment the group
+ * closes. Renaming it once the last row finished showed a new word for the second the section had left.
  */
-const RUNNING_HEADING = "Still running";
-const SETTLED_HEADING = "Background tasks";
+const HEADING = "Still running";
 
 /**
  * One tile's row. Leaving takes two beats: the tile fades, then its row closes up with its gap, so the tiles
@@ -208,9 +207,8 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
   const { agents, commands, commandsFirst } = blocksOf(tiles);
   const exit = exitOf(tiles);
   const closing = exit === "close" || (instant && exit !== undefined);
-  const heading = tiles.some(isRunning) ? RUNNING_HEADING : SETTLED_HEADING;
   return (
-    <section aria-label={heading}
+    <section aria-label={HEADING}
       className={cn(
         "grid",
         closing ? "mt-0 grid-rows-[0fr]" : "mt-5 grid-rows-[1fr]",
@@ -220,7 +218,7 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
         {/* The block's trailing space sits inside the clipped box. Padding on the clipped box itself would stay
             when the section closes to 0fr, and the transcript would drop that space in one step when it removes the row. */}
         <div className="pb-2">
-          <div className="h-6 text-sm leading-6 font-medium text-muted">{heading}</div>
+          <div className="h-6 text-sm leading-6 font-medium text-muted">{HEADING}</div>
           <div ref={list} className="-mb-1.5 flex flex-col items-stretch">
             <WorkTiles tiles={agents} grouped={agents.length > 1} now={now} instant={instant} onSelect={onSubagentSelect} />
             <WorkTiles tiles={commands} now={now} instant={instant} onSelect={onSubagentSelect} className={commandsFirst ? "order-first" : undefined} />
