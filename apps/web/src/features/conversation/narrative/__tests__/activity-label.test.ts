@@ -96,6 +96,13 @@ describe("live command sentence", () => {
     expect(toolActivityLabel(command, [{ ...summary, kind: "narration" }])).toBe("Running bun run lint");
     expect(toolActivityLabel(command, [{ ...summary, text: "" }])).toBe("Running bun run lint");
   });
+  it("names simultaneous tools that differ, the way Claude's own tool phases read", () => {
+    const bash = tool({ id: "bash", toolName: "Bash" });
+    expect(runningActivityLabel([bash, tool({ id: "search", toolName: "ToolSearch" })])).toBe("Running Bash, ToolSearch");
+    expect(runningActivityLabel([bash, tool({ id: "again", toolName: "Bash" }), tool({ id: "mcp", toolName: "mcp__github__create_issue" })])).toBe("Running Bash, create_issue");
+    const four = ["Bash", "Read", "Grep", "ToolSearch"].map((toolName) => tool({ id: toolName, toolName }));
+    expect(runningActivityLabel(four)).toBe("Running Bash, Read, Grep +1");
+  });
   it("summarizes parallel commands in one sentence", () => {
     expect(runningActivityLabel([command, { ...command, id: "second" }, { ...command, id: "third" }], [summary])).toBe("Running 3 commands at once");
   });
