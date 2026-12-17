@@ -122,18 +122,19 @@ function promptDisclosure(compact: boolean, expanded: boolean, overflows: boolea
 /**
  * Classes of the prompt text for each layout. Every layout, compact or not, holds a cut prompt to two whole lines and
  * fades only the end of the second, where the text is cut, so every full line keeps its contrast and the same prompt
- * reads the same at any window size. A row that shares its line with the controls has padding above and below the two
- * lines, so its box is taller by that padding; without it the second line would lose its bottom padding and read
- * as overflow. Both layouts leave the jump control's width on the right, so the text wraps the same either way and
- * measuring overflow cannot flip the layout.
+ * reads the same at any window size. The clip is the box's padding edge, so any padding under the second line would sit
+ * inside it and show the top of a third. The box therefore carries only top padding and holds exactly that plus two
+ * lines (6px + 2 x 20px = 4.6rem); a row that shares its line with the controls gets its bottom spacing as a margin,
+ * outside the clip. Both layouts leave the jump control's width on the right, so the text wraps the same either way
+ * and measuring overflow cannot flip the layout.
  */
 function promptTextClass(beside: boolean, open: boolean, clamped: boolean): string {
   return cn(
-    "pl-3",
-    beside ? "flex-1 py-1.5 pr-3" : "pt-1.5 pr-12",
-    open ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : beside ? "max-h-[5.2rem] overflow-hidden" : "max-h-[4.6rem] overflow-hidden",
-    clamped && "relative after:pointer-events-none after:absolute after:h-5 after:w-16 after:bg-gradient-to-r after:from-transparent after:to-selected-solid",
-    clamped && (beside ? "after:bottom-1.5 after:right-3" : "after:bottom-0 after:right-12"),
+    "pl-3 pt-1.5",
+    beside ? "mb-1.5 flex-1 pr-3" : "pr-12",
+    open ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : "max-h-[4.6rem] overflow-hidden",
+    clamped && "relative after:pointer-events-none after:absolute after:bottom-0 after:h-5 after:w-16 after:bg-gradient-to-r after:from-transparent after:to-selected-solid",
+    clamped && (beside ? "after:right-3" : "after:right-12"),
   );
 }
 
