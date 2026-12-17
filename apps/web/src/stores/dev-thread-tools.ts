@@ -6,7 +6,12 @@ export interface DevThreadTools {
   readonly sidebarVisible: boolean;
   readonly generation: number;
   readonly playing: boolean;
+  /** Where the transport stands when these tools were published. A paused thread publishes again on a seek, so its labels re-read `now`. */
+  readonly position: number;
+  /** The thread's clock for elapsed labels. Without these tools it is wall time. */
   readonly now: () => number;
+  /** Puts a wall-time timestamp from the thread on the same clock as `now`. */
+  readonly stamp: (wallMs: number) => number;
   readonly Toolbar: ComponentType<{ threadId: string }>;
 }
 

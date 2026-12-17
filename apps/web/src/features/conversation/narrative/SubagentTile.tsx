@@ -3,7 +3,7 @@ import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts
 import { providerLabel, ProviderIcon } from "@/components/ui/provider-icon";
 import { STATUS_LABEL_TEXT_CLASS } from "@/components/ui/status-mark";
 import { TooltipTrigger } from "@/components/ui/tooltip";
-import { elapsed } from "@/features/subagents/live-duration";
+import { elapsed, useStamp } from "@/features/subagents/live-duration";
 import { subagentStatusLabel } from "@/features/subagents/subagent-status";
 import { subagentRunLabel } from "@/features/subagents/subagent-kind";
 import { SubagentStatusMark } from "@/features/subagents/SubagentStatusMark";
@@ -101,7 +101,8 @@ function TileText({ title, entry, time }: { readonly title: string; readonly ent
  */
 export function SubagentTile({ view, now, onSelect }: SubagentTileProps) {
   const entry = view.kind === "resolved" ? view.entry : undefined;
-  const time = entry ? elapsed(entry, now) : null;
+  const stamp = useStamp();
+  const time = entry ? elapsed(entry, now, stamp) : null;
   const handle = useContext(SubagentPreviewHandleContext);
   const open = () => {
     if (entry) onSelect?.(entry.id, isLiveSubagentStatus(entry.status) ? "active" : "finished");
