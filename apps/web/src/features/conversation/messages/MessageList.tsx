@@ -1,5 +1,6 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { VirtualRows } from "@/components/ui/VirtualRows";
+import { ShortTranscriptContext } from "./short-transcript";
 import { cn } from "@/lib/utils";
 import { recordThreadPositioned } from "@/lib/thread-switch-telemetry";
 import { rememberScrollTop, recallScrollPosition } from "@/components/chat/scrollPositionMemory";
@@ -824,6 +825,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   }, [sourceTarget, sourceCallbacks, items, data.hasMore, data.hasNewer, data.isLoadingMore, data.isLoadingNewer, data.loadOlderMessages, data.loadNewerMessages, data.renderedThreadId]);
 
   return (
+    <ShortTranscriptContext.Provider value={shortTranscript}>
     <div ref={rootRef} className="relative h-full" data-testid="message-list">
       {/* Rows fade out across the header's bottom edge and stay visible around the composer card. A fade spanning
           the whole header left text half-visible in the gaps between its controls. */}
@@ -877,5 +879,6 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         onJumpToLatest={() => controllerRef.current?.moveTo({ kind: "end" }, true)}
       />
     </div>
+    </ShortTranscriptContext.Provider>
   );
 }
