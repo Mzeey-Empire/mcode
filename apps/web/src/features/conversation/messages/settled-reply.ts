@@ -1,4 +1,4 @@
-import type { EndCap } from "@/components/ui/virtual-viewport";
+import type { EndCap, EndFloor } from "@/components/ui/virtual-viewport";
 import type { MessageListItem } from "./message-list-virtualization";
 import { isAgentDisplayActive } from "./virtual-items";
 
@@ -84,6 +84,37 @@ export const HELD_TURN_GAP = 8;
  */
 export function heldTurnLine(bandHeight: number, insetGap: number): number {
   return Math.max(0, bandHeight + HELD_TURN_GAP - insetGap);
+}
+
+/**
+ * How much of an answer's tail may show under the band before the view lifts it clear: the action row (24px) and its
+ * row padding, the gap above it and the one text line the band's edge hides whole.
+ */
+const ANSWER_TAIL_REACH = 72;
+
+function isAnswerFooterRow(item: MessageListItem): boolean {
+  return item.type === "turn-meta-line" || item.type === "still-running" || item.type === "turn-changes" || item.type === "turn-end-notice";
+}
+
+/**
+ * Where following the end must not rest while a continuation turn (a wake-up or provider continuation) is the newest.
+ * Its pinned prompt is an older one, and the answer before it sits between the two. With the turn short, plain
+ * end-following scrolls that answer under the band but for its action row, which then sits alone under the prompt
+ * with its text gone. The floor lifts the answer's bottom edge to the held line instead, so what follows the answer
+ * (its still-running work, or the notice) opens under the band. A turn the reader started has its own prompt between.
+ */
+export function answerTailFloor(items: readonly MessageListItem[], line: number): EndFloor | undefined {
+  let opener = -1;
+  items.forEach((item, index) => {
+    const prompt = item.type === "message" && item.message.role === "user" && !item.message.is_internal && !item.message.systemNotice;
+    if (prompt || isContinuationNotice(item)) opener = index;
+  });
+  if (opener < 0 || !isContinuationNotice(items[opener])) return undefined;
+  let index = opener - 1;
+  while (index >= 0 && isAnswerFooterRow(items[index])) index -= 1;
+  const answer = items[index];
+  if (answer?.type !== "message" || answer.message.role !== "assistant") return undefined;
+  return { key: answer.key, top: line, reach: ANSWER_TAIL_REACH };
 }
 
 /**
