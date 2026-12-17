@@ -20,7 +20,7 @@ describe("deriveRunStatus", () => {
     ["plan being written", { planning: true }, { label: "Planning", icon: "layers" }],
     ["plan being written while text streams", { planning: true, answering: true }, { label: "Planning", icon: "layers" }],
     ["a running tool while planning", { planning: true, activeTool: lint }, { label: "Running bun run lint", icon: "layers", kind: "shell", tool: { kind: "shell", toolName: "Bash" } }],
-    ["answer streaming", { answering: true }, { label: "Answering", icon: "layers" }],
+    ["answer streaming", { answering: true }, { label: "Answering", icon: "layers", kind: "answering" }],
     ["summary heading", { summaryHeading: "Inspecting layout" }, { label: "Inspecting layout", icon: "layers", kind: "thinking" }],
     ["nothing else", {}, { label: "Thinking", icon: "layers", kind: "thinking" }],
   ])("reads %s", (_name, input, expected) => {
@@ -36,6 +36,6 @@ describe("deriveRunStatus", () => {
     expect(deriveRunStatus({ ...everything, stopPending: false })).toEqual({ label: "Compacting context", icon: "spinner" });
     expect(deriveRunStatus({ ...idle, activeTool: lint, subagentsRunning: true, answering: true })).toEqual({ label: "Running bun run lint", icon: "layers", kind: "shell", tool: { kind: "shell", toolName: "Bash" } });
     expect(deriveRunStatus({ ...idle, subagentsRunning: true, answering: true })).toEqual({ label: "Waiting on subagents", icon: "layers", kind: "subagent" });
-    expect(deriveRunStatus({ ...idle, answering: true, summaryHeading: "Inspecting layout" })).toEqual({ label: "Answering", icon: "layers" });
+    expect(deriveRunStatus({ ...idle, answering: true, summaryHeading: "Inspecting layout" })).toEqual({ label: "Answering", icon: "layers", kind: "answering" });
   });
 });

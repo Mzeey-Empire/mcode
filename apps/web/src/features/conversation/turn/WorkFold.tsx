@@ -1,4 +1,4 @@
-import { Brain, ChevronRight } from "lucide-react";
+import { Brain, ChevronRight, PenLine } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import type { RunStatus } from "../narrative/run-status";
@@ -109,7 +109,10 @@ export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label" | "attent
 
 function LiveActivityIcon({ status }: { status: RunStatus }) {
   if (status.icon !== "layers") return <RunStatusIcon icon={status.icon} />;
-  const ActivityIcon = status.kind === "thinking" ? Brain : status.tool ? toolPresentation(status.tool).icon : toolKindIcon(status.kind ?? "tool");
+  const ActivityIcon = status.kind === "thinking" ? Brain
+    // Writing the reply is not a tool call, so it must not borrow the tool wrench.
+    : status.kind === "answering" ? PenLine
+    : status.tool ? toolPresentation(status.tool).icon : toolKindIcon(status.kind ?? "tool");
   return <ActivityIcon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />;
 }
 
