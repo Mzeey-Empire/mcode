@@ -111,6 +111,45 @@ const MCODE_STOP_NOTICES: Readonly<Record<Exclude<SystemStopReason, "thread_dele
   thread_control: { style: "quiet", title: "Stopped by another thread" },
 };
 
+/** What a recording's owner knows about a failed turn that the persisted failure does not say. */
+export interface ReplayFailureContext {
+  /** Why playback stopped. "diverged" means the input no longer matches the recording. */
+  cause: "diverged" | null;
+  /** Retry restarts that led to this run; 0 for a first run. */
+  retries: number;
+  /** Wall time the failure was first seen, in epoch milliseconds. */
+  failedAt: number | null;
+}
+
+/** Zero-padded local 24-hour time, so two failures a few seconds apart read differently. */
+function clockTime(epochMs: number): string {
+  const at = new Date(epochMs);
+  return [at.getHours(), at.getMinutes(), at.getSeconds()].map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+/**
+ * A failed turn's notice told from a recording's side. A divergence says why playback stopped in plain words
+ * and keeps the process error behind Details. A turn that failed after a Retry says so, with the time, so a
+ * repeat of the same failure is not mistaken for a Retry that did nothing.
+ */
+export function replayFailureNotice(notice: TurnEndNoticeView, replay: ReplayFailureContext): TurnEndNoticeView {
+  if (notice.style !== "filled" || notice.icon !== "failed") return notice;
+  const diverged = replay.cause === "diverged";
+  if (!diverged && replay.retries === 0) return notice;
+  const base = diverged ? "Replay stopped" : notice.title;
+  return {
+    ...notice,
+    title: replay.retries > 0 ? repeatTitle(base, replay) : base,
+    ...(diverged ? { detail: "The input no longer matches the recording. Retry restarts it, or choose another recording." } : {}),
+  };
+}
+
+function repeatTitle(base: string, replay: ReplayFailureContext): string {
+  const retry = replay.retries > 1 ? `retry ${replay.retries}` : null;
+  const time = replay.failedAt === null ? null : clockTime(replay.failedAt);
+  return [`${base} again`, retry, time].filter((part) => part !== null).join(" · ");
+}
+
 const HIDDEN: TurnEndingView = { foldLabel: null, notice: null };
 
 /** Maps a turn's persisted ending to its fold label and end notice. */
