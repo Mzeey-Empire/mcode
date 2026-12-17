@@ -4,7 +4,7 @@ import { ProviderIcon } from "@/components/ui/provider-icon";
 import { STATUS_LABEL_TEXT_CLASS } from "@/components/ui/status-mark";
 import { createTooltipHandle, Tooltip, TooltipContent, type TooltipChangeDetails, type TooltipHandle } from "@/components/ui/tooltip";
 import { useElementWidth } from "@/hooks/useElementWidth";
-import { elapsed, useNow } from "@/features/subagents/live-duration";
+import { elapsed, useNow, useStamp } from "@/features/subagents/live-duration";
 import { subagentRunSummary } from "@/features/subagents/subagent-kind";
 import { subagentStatusLabel } from "@/features/subagents/subagent-status";
 import { SubagentStatusMark } from "@/features/subagents/SubagentStatusMark";
@@ -104,8 +104,9 @@ function SubagentPreviewContent({ entry }: { readonly entry: SubagentRosterEntry
 
 function SubagentPreviewBody({ entry }: { readonly entry: SubagentRosterEntry }) {
   const now = useNow(isLiveSubagentStatus(entry.status), entry.childThreadId ?? undefined);
+  const stamp = useStamp(entry.childThreadId ?? undefined);
   const run = subagentRunSummary(entry);
-  const time = elapsed(entry, now);
+  const time = elapsed(entry, now, stamp);
   return (
     <div data-testid={`subagent-preview-${entry.id}`} className="flex w-full min-w-0 flex-col gap-2 text-ink">
       <div className="text-fade-lines-2 min-w-0 shrink-0 text-label font-semibold [overflow-wrap:anywhere]">{entry.title}</div>

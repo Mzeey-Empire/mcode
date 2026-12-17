@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import type { RunStatus } from "../narrative/run-status";
 import { formatDuration } from "@/lib/time";
-import { useNow } from "@/features/subagents/live-duration";
+import { useNow, useStamp } from "@/features/subagents/live-duration";
 import { cn } from "@/lib/utils";
 import { RunStatusIcon } from "../narrative/NarrativeIndicator";
 import { toolKindIcon, toolPresentation } from "@/components/chat/tool-renderers/constants";
@@ -70,7 +70,8 @@ function FoldAttention({ attention, visible }: { attention: TurnAttention | unde
 
 function WorkClock({ startTime }: { startTime: number | undefined }) {
   const now = useNow(true);
-  const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - startTime) / 1000));
+  const stamp = useStamp();
+  const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - stamp(startTime)) / 1000));
   return <>Working for {formatDuration(seconds)}</>;
 }
 

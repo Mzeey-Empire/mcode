@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import type { SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
 import { STATUS_LABEL_TEXT_CLASS } from "@/components/ui/status-mark";
 import { useElementWidth } from "@/hooks/useElementWidth";
-import { groupElapsed } from "@/features/subagents/live-duration";
+import { groupElapsed, useStamp } from "@/features/subagents/live-duration";
 import { subagentOverviewCounts, subagentStatusLabel } from "@/features/subagents/subagent-status";
 import { cn } from "@/lib/utils";
 import { Avatar } from "./SubagentTile";
@@ -98,7 +98,7 @@ function AttentionWords({ needsYou, failed }: { readonly needsYou: number; reado
 export function SubagentGroupHeader({ entries, open, now, instant, panelId, onToggle }: SubagentGroupHeaderProps) {
   const ref = useRef<HTMLButtonElement>(null);
   const { needsYou, failed } = subagentOverviewCounts(entries);
-  const time = groupElapsed(entries, now);
+  const time = groupElapsed(entries, now, useStamp());
   const shown = useAvatarCount(ref, entries.length, `${needsYou}:${failed}`);
   return (
     <button

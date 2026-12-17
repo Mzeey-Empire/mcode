@@ -8,6 +8,8 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { useNow } from "@/features/subagents/live-duration";
+import { WorkFold } from "@/features/conversation/turn/WorkFold";
+import { BackgroundCommandTile } from "@/features/conversation/narrative/BackgroundCommandTile";
 import { installReplayClient, ReplayRecordingPicker } from "../replay-application";
 import { createReplayClient } from "../replay-client";
 import { useSidebarModel } from "@/features/projects/sidebar/use-sidebar-model";
@@ -208,27 +210,57 @@ it("invalidates the actual cached family once and keeps the selected child", asy
   dispose();
 });
 
-it("keeps replay and normal thread clocks on wall time while paused or playing", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
-  const client = createReplayClient(async () => [status]);
-  const dispose = installReplayClient(client);
-  await client.connect();
-  function Clocks() {
-    const child = useNow(true, "child");
-    const normal = useNow(true, "normal");
-    return <><output aria-label="Child clock">{child}</output><output aria-label="Normal clock">{normal}</output></>;
+describe("elapsed labels", () => {
+  const label = () => screen.getByTestId("work-fold").textContent;
+  const wallStart = new Date("2026-01-01T00:00:00.000Z");
+
+  function CommandTile({ startedAt }: { startedAt: string }) {
+    const now = useNow(true);
+    return <BackgroundCommandTile command={{ kind: "command", id: "sleep", label: "sleep 50", startedAt }} now={now} />;
   }
-  render(<Clocks />);
-  act(() => vi.advanceTimersByTime(5_000));
-  expect(screen.getByLabelText("Child clock")).toHaveTextContent("1767225605000");
-  expect(screen.getByLabelText("Normal clock")).toHaveTextContent("1767225605000");
-  act(() => client.handlePush("replay.status", { ...status, playing: true }));
-  act(() => vi.advanceTimersByTime(2_000));
-  expect(screen.getByLabelText("Child clock")).toHaveTextContent("1767225607000");
-  expect(screen.getByLabelText("Normal clock")).toHaveTextContent("1767225607000");
-  cleanup();
-  dispose();
+
+  it("follow the replay transport, not wall time since a stamp made before it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(wallStart);
+    useWorkspaceStore.setState({ activeThreadId: "child" });
+    const client = createReplayClient(async () => [{ ...status, offsetMs: 0, playing: true, speed: 1 }]);
+    const dispose = installReplayClient(client);
+    await client.connect();
+    const push = (offsetMs: number, playing: boolean) => act(() => client.handlePush("replay.status", { ...status, offsetMs, playing, speed: 1 }));
+    // The thread stamped this work 43s before the transport's first status, as a rebuild or a slow start does.
+    const stamped = wallStart.getTime() - 43_000;
+    render(<><WorkFold label="" clock={{ startTime: stamped }} expanded={false} onToggle={() => {}} />
+      <CommandTile startedAt={new Date(stamped).toISOString()} /></>);
+    expect(label()).toContain("Working for 0s");
+    push(1_000, true);
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(label()).toContain("Working for 1s");
+    expect(screen.getByRole("group", { name: /sleep 50, Running, 1s/ })).toBeInTheDocument();
+    // Half a minute of wall time passes while the transport is paused.
+    push(1_000, false);
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(label()).toContain("Working for 1s");
+    expect(screen.getByRole("group", { name: /sleep 50, Running, 1s/ })).toBeInTheDocument();
+    // Seeking while paused moves the labels with the transport.
+    push(40_000, false);
+    expect(label()).toContain("Working for 40s");
+    expect(screen.getByRole("group", { name: /sleep 50, Running, 40s/ })).toBeInTheDocument();
+    cleanup();
+    dispose();
+  });
+
+  it("keep counting wall time in a thread that is not a replay", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(wallStart);
+    useWorkspaceStore.setState({ activeThreadId: "normal" });
+    render(<><WorkFold label="" clock={{ startTime: wallStart.getTime() - 44_000 }} expanded={false} onToggle={() => {}} />
+      <CommandTile startedAt={new Date(wallStart.getTime() - 44_000).toISOString()} /></>);
+    expect(label()).toContain("Working for 44s");
+    expect(screen.getByRole("group", { name: /sleep 50, Running, 44s/ })).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(label()).toContain("Working for 46s");
+    expect(screen.getByRole("group", { name: /sleep 50, Running, 46s/ })).toBeInTheDocument();
+  });
 });
 
 describe("recording picker scope", () => {
