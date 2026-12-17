@@ -7,6 +7,7 @@ import { patchThreadRecord } from "@/stores/thread-record";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
 import { useSidebarUiStore } from "@/features/projects/sidebar/sidebar-ui-store";
+import { useToastStore } from "@/stores/toastStore";
 import type { ReplayClient } from "./replay-client";
 import { ReplayTransportBar } from "./ReplayTransportBar";
 import { ReplayClock } from "./replay-clock";
@@ -146,9 +147,7 @@ function RecordingPickerRow(props: Omit<RecordingSelection, "client"> & { client
       <SelectTrigger size="compact" aria-label="Recording" className="min-w-40 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
       <RecordingOptions recordings={recordings} />
     </Select>
-    <PickerActionControls actions={actions} started={started} busy={busy} canOpen={Boolean(selectedId)} play={play} refresh={refresh} />
-    {status?.error && <span role="alert" className="w-full text-body-small text-error">{status.error}</span>}
-  </div>;
+    <PickerActionControls actions={actions} started={started} busy={busy} canOpen={Boolean(selectedId)} play={play} refresh={refresh} />  </div>;
 }
 
 function ReplayThreadBar({ threadId }: { threadId: string }) {
@@ -180,7 +179,7 @@ function reloadFamily(threadIds: string[]): void {
  * The thread's tools, reusing the published ones while nothing a subscriber reads has changed. While playing,
  * labels re-read the clock each second; paused, a seek must publish so they re-read it.
  */
-function threadTools(existing: DevThreadTools | undefined, id: string, status: ReplayStatus, clock: ReplayClock): DevThreadTools {
+function threadTools(existing: DevThreadTools | undefined, id: string, status: ReplayStatus, clock: ReplayClock, client: ReplayClient): DevThreadTools {
   const unchanged = existing?.generation === status.generation && existing.playing === status.playing
     && (status.playing || existing.position === status.offsetMs);
   if (existing && unchanged) return existing;
@@ -189,6 +188,7 @@ function threadTools(existing: DevThreadTools | undefined, id: string, status: R
     generation: status.generation, playing: status.playing, position: status.offsetMs,
     now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs),
     Toolbar: ReplayThreadBar,
+    retryTurn: () => { void client.command(status.fixtureId, { type: "restart" }); },
   };
 }
 
@@ -213,6 +213,22 @@ export function installReplayClient(client: ReplayClient): () => void {
     if (next.threads !== previous.threads) syncProjects();
   });
   const unsubscribeGeneration = client.onGenerationChange(reloadFamily);
+  // One announcement per failure: an open recording shows a failed turn under it in the transcript, so a toast
+  // is only for a failure the open transcript cannot show, or one in a recording that is not open.
+  const announce = (fixtureId: string, message: string) => useToastStore.getState().show({
+    kind: "failed", title: "Replay failed", meta: message, dedupeKey: `replay:${fixtureId}`,
+  });
+  const unsubscribeFailures = client.onCommandFailure(announce);
+  const lastErrors = new Map<string, string | null>();
+  function announceStatusErrors(fixtures: ReadonlyMap<string, ReplayStatus>): void {
+    const active = useWorkspaceStore.getState().activeThreadId;
+    for (const status of fixtures.values()) {
+      const previous = lastErrors.get(status.fixtureId) ?? null;
+      lastErrors.set(status.fixtureId, status.error);
+      if (!status.error && previous) useToastStore.getState().dismissByKey(`replay:${status.fixtureId}`);
+      else if (status.error && status.error !== previous && !(active && status.threadIds.includes(active))) announce(status.fixtureId, status.error);
+    }
+  }
   const clocks = new Map<string, ReplayClock>();
   const previousRoots = new Map<string, string>();
   let followingRecording: string | undefined;
@@ -230,13 +246,14 @@ export function installReplayClient(client: ReplayClient): () => void {
     const fixtures = new Map(client.state.getStatuses().map((status) => [status.fixtureId, status]));
     useReplayStore.setState({ fixtures });
     followReplacement(fixtures);
+    announceStatusErrors(fixtures);
     const threads = new Map<string, DevThreadTools>();
     const previous = useDevThreadTools.getState().threads;
     for (const status of fixtures.values()) {
       const clock = clocks.get(status.fixtureId) ?? new ReplayClock();
       clocks.set(status.fixtureId, clock);
       clock.observe(status);
-      for (const id of status.threadIds) threads.set(id, threadTools(previous.get(id), id, status, clock));
+      for (const id of status.threadIds) threads.set(id, threadTools(previous.get(id), id, status, clock, client));
     }
     if (threads.size !== previous.size || [...threads].some(([id, tools]) => previous.get(id) !== tools)) {
       useDevThreadTools.setState({ threads });
@@ -246,6 +263,7 @@ export function installReplayClient(client: ReplayClient): () => void {
   return () => {
     unsubscribe();
     unsubscribeGeneration();
+    unsubscribeFailures();
     unsubscribeProjects();
     useDevThreadTools.setState({ threads: new Map(), projects: new Set() });
     useReplayStore.setState({ client: null, fixtures: new Map() });

@@ -111,9 +111,11 @@ describe("replay transport", () => {
     ]);
   });
 
-  it("keeps controls usable when the server reports an error", () => {
-    mount({ ...initial, error: "Replay failed" });
-    expect(screen.getByRole("alert")).toHaveTextContent("Replay failed");
+  it("keeps the time and the controls when the server reports an error", () => {
+    mount({ ...initial, offsetMs: 12_000, error: "Replay failed" });
+    // The transcript announces a failure; the transport keeps showing where the recording stands.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("0:12 / 1:00")).toBeVisible();
     expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
   });

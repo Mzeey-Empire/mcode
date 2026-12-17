@@ -494,6 +494,11 @@ function isVisibleCliError(error: string | null, dismissedError: string | null):
   return error !== null && isCliError(error) && error !== dismissedError;
 }
 
+/** Whether the CLI setup notice shows. A recording that failed reports that once, under its turn, and a CLI setup notice cannot help a replay. */
+function useCliErrorVisible(threadId: string, error: string | null, dismissedError: string | null): boolean {
+  return !useReadOnlyThread(threadId) && isVisibleCliError(error, dismissedError);
+}
+
 /** Selects the visible conversation stage while MessageList remains the scroll owner. */
 function getConversationStage(state: ChatViewState): ConversationStage {
   if (hasConversationHold(state)) return "hold";
@@ -710,7 +715,8 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
   } = props;
   const thread = state.activeThread!;
   const showConversationLoadError = (state.messageCount > 0 || state.isAgentRunning) && hasConversationLoadError(state);
-  const showCliError = isVisibleCliError(state.sessionError, dismissedError);
+  const showCliError = useCliErrorVisible(thread.id, state.sessionError, dismissedError);
+  const readOnly = useReadOnlyThread(thread.id);
   const paneRef = useRef<HTMLDivElement>(null);
   const { canvasWidth: paneWidth, overview } = useCanvasOverview(paneRef, threadOverviewScope(thread), thread.id);
   const overviewDocked = overview.presentation === "docked";
@@ -718,7 +724,6 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
   const topChromeRef = useRef<HTMLDivElement>(null);
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const chromeInsets = useChromeInsets(topChromeRef, bottomChromeRef);
-  const readOnly = useReadOnlyThread(thread.id);
   const [forkPoint, setForkPoint] = useState<ThreadForkPoint | null>(null);
   useLoadStartupFixes(thread.id);
   return (
