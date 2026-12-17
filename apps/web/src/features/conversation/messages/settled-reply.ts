@@ -17,25 +17,32 @@ function isReplyLead(item: MessageListItem | undefined, answerId: string): boole
   return (item.type === "work-fold" || item.type === "turn-meta-line") && item.messageId === answerId;
 }
 
-/**
- * The first row of the newest turn's settled reply: its fold or time line, then any visuals, then the answer.
- * Undefined when the turn wrote no answer.
- */
-export function settledReplyStartKey(items: readonly MessageListItem[]): string | undefined {
-  let lastUser = -1;
+function isContinuationNotice(item: MessageListItem): boolean {
+  return item.type === "message" && (item.message.systemNotice?.kind === "provider-turn" || item.message.systemNotice?.kind === "delegated-task");
+}
+
+/** Where the newest turn's settled reply starts, and the notice that opens the turn when it continues an earlier one. */
+export interface SettledTurnStart {
+  /** The first row of the reply: its fold or time line, then any visuals, then the answer. */
+  readonly replyKey: string;
+  /** The wake-up or provider continuation notice that is the turn's first row. Absent for a turn the user started. */
+  readonly noticeKey?: string;
+}
+
+/** The newest turn is the rows after the last prompt or continuation notice. Undefined when that turn wrote no answer. */
+export function settledTurnStart(items: readonly MessageListItem[]): SettledTurnStart | undefined {
+  let turnStart = -1;
   items.forEach((item, index) => {
-    if (item.type === "message" && item.message.role === "user" && !item.message.is_internal && !item.message.systemNotice) lastUser = index;
+    const prompt = item.type === "message" && item.message.role === "user" && !item.message.is_internal && !item.message.systemNotice;
+    if (prompt || isContinuationNotice(item)) turnStart = index;
   });
-  const answer = items.findIndex((item, index) => index > lastUser && item.type === "message" && item.message.role === "assistant");
+  const answer = items.findIndex((item, index) => index > turnStart && item.type === "message" && item.message.role === "assistant");
   const answerItem = items[answer];
   if (answerItem?.type !== "message") return undefined;
   let start = answer;
   while (isReplyLead(items[start - 1], answerItem.message.id)) start -= 1;
-  return items[start].key;
-}
-
-function isContinuationNotice(item: MessageListItem): boolean {
-  return item.type === "message" && (item.message.systemNotice?.kind === "provider-turn" || item.message.systemNotice?.kind === "delegated-task");
+  const opener = items[turnStart];
+  return { replyKey: items[start].key, noticeKey: opener && isContinuationNotice(opener) ? opener.key : undefined };
 }
 
 /**
@@ -71,6 +78,10 @@ export function newAnswerLanded(previous: readonly MessageListItem[], next: read
  * keeps its reply's start in view: the rows that settling adds below it (the work it outlived, the footer) would
  * otherwise scroll the answer off the top before it is read. A reply already read past its start, as a long
  * streamed answer is, keeps following. A turn at work lifts the cap.
+ *
+ * A turn that continues an earlier one (a wake-up or provider continuation) is held at its notice instead, whether it
+ * settled under the reader or arrived already settled: the notice says whose answer follows, and with only the fold
+ * under the band the answer reads as the reply to the prompt pinned above it.
  */
 export function endCapForRows({ previous, next, following, previousTopOf, line }: {
   readonly previous: readonly MessageListItem[];
@@ -82,10 +93,12 @@ export function endCapForRows({ previous, next, following, previousTopOf, line }
   readonly line: number;
 }): EndCap | undefined | "keep" {
   if (hasLiveTurnRows(next)) return undefined;
-  if (!following || !hasLiveTurnRows(previous)) return "keep";
-  const key = settledReplyStartKey(next);
-  if (key === undefined) return "keep";
-  const top = previousTopOf(key);
+  if (!following) return "keep";
+  const turn = settledTurnStart(next);
+  if (!turn) return "keep";
+  const arrivedContinued = turn.noticeKey !== undefined && !previous.some((item) => item.key === turn.noticeKey);
+  if (!hasLiveTurnRows(previous) && !arrivedContinued) return "keep";
+  const top = previousTopOf(turn.replyKey);
   if (top !== undefined && top < line) return "keep";
-  return { key, top: line };
+  return { key: turn.noticeKey ?? turn.replyKey, top: line };
 }
