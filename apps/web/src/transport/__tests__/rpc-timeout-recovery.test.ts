@@ -8,8 +8,10 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 
 import { useApprovalStore } from "@/stores/approvalStore";
 import * as transportRegistry from "@/transport";
+import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import {
   createWsTransport,
+  pushEmitter,
   parseLateTerminalCreateId,
   RpcTimeoutError,
 } from "../ws-transport";
@@ -167,6 +169,46 @@ describe("interactive RPC timeout recovery", () => {
     socket.respond(latestRequest(socket, "push.setThreadSubscriptions"), result);
     await vi.advanceTimersByTimeAsync(0);
     expect(await replacement).toEqual(result);
+  });
+
+  it("applies a replay-tagged push on a strict channel and drops one from a stale generation", async () => {
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(0);
+    const status: ReplayStatus = {
+      fixtureId: "tagged-push", title: "Recording", rootThreadId: "replay-root", threadIds: ["replay-root"],
+      generation: 1, cursor: 1, eventCount: 10, offsetMs: 1_000, durationMs: 60_000, playing: false,
+      speed: 1, loop: null, error: null,
+    };
+    socket.respond(latestRequest(socket, "replay.list"), [status]);
+    await vi.advanceTimersByTimeAsync(0);
+    const delivered: unknown[] = [];
+    const stop = [
+      pushEmitter.on("backgroundCommand.changed", (data) => delivered.push(["backgroundCommand.changed", data])),
+      pushEmitter.on("files.changed", (data) => delivered.push(["files.changed", data])),
+    ];
+    const push = (channel: string, data: unknown, generation: number) =>
+      socket.onmessage?.({ data: JSON.stringify({ type: "push", channel, data, replay: { fixtureId: status.fixtureId, generation } }) });
+    const files = { workspaceId: "workspace-1", threadId: "replay-root", wholeWorkspace: true };
+
+    push("backgroundCommand.changed", { threadId: "replay-root" }, 1);
+    push("files.changed", files, 1);
+    // A seek moves the recording to generation 2; the old generation's pushes must no longer reach the stores.
+    socket.onmessage?.({ data: JSON.stringify({ type: "push", channel: "replay.status", data: { ...status, generation: 2 } }) });
+    await vi.advanceTimersByTimeAsync(0);
+    push("backgroundCommand.changed", { threadId: "replay-root" }, 1);
+    push("files.changed", files, 1);
+    push("files.changed", { ...files, wholeWorkspace: false }, 2);
+    stop.forEach((off) => off());
+
+    expect(delivered).toEqual([
+      ["backgroundCommand.changed", { threadId: "replay-root" }],
+      ["files.changed", files],
+      ["files.changed", { ...files, wholeWorkspace: false }],
+    ]);
+    // What the stores see still satisfies the strict contracts.
+    for (const [channel, data] of delivered as Array<["backgroundCommand.changed" | "files.changed", unknown]>) {
+      expect(WS_CHANNELS[channel].safeParse(data).success).toBe(true);
+    }
   });
 
   it("reconciles the server workspace list on reconnect without listing twice on first connect", async () => {

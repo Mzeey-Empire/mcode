@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { diag, parseDiagLine, threadRecordingFileId } from "@mcode/shared/diagnostics";
 import { createMockApproval } from "@mcode/contracts/testing";
+import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import { WebSocket } from "ws";
 import { bindProviderReplayGeneration, fenceProviderReplayGeneration } from "../../../features/replay/provider-replay-generations.js";
 import {
@@ -86,6 +87,27 @@ it("drops a fenced family's canonical output but delivers its authoritative side
   expect(received.map(({ buf }) => JSON.parse(buf.toString()))).toEqual([
     { type: "push", channel: "thread.deleted", data: { threadId } },
   ]);
+  removeClient(ws);
+});
+
+it("tags a replayed thread's push on the envelope so strict channel payloads stay valid", () => {
+  _resetForTest();
+  const received: Array<{ buf: Buffer; binary: boolean }> = [];
+  const ws = fakeOpenSocket(received);
+  addClient(ws);
+  const threadId = crypto.randomUUID();
+  const tag = { fixtureId: crypto.randomUUID(), generation: 3 };
+  bindProviderReplayGeneration(threadId, tag);
+  // files.changed and backgroundCommand.changed are strict: a replay key inside data would fail their schemas.
+  broadcast("files.changed", { workspaceId: "workspace-1", threadId, wholeWorkspace: true });
+  broadcast("backgroundCommand.changed", { threadId });
+  const frames = received.map(({ buf }) => JSON.parse(buf.toString()));
+  expect(frames).toEqual([
+    { type: "push", channel: "files.changed", data: { workspaceId: "workspace-1", threadId, wholeWorkspace: true }, replay: tag },
+    { type: "push", channel: "backgroundCommand.changed", data: { threadId }, replay: tag },
+  ]);
+  for (const frame of frames) expect(WS_CHANNELS[frame.channel as "files.changed"].safeParse(frame.data).success).toBe(true);
+  fenceProviderReplayGeneration(tag);
   removeClient(ws);
 });
 
