@@ -8,13 +8,13 @@ export class ReplayPacing {
   target: number | undefined;
   stepping = false;
   fenced = false;
-  private originMs = 0;
+  private originMicroseconds = 0;
   releasedOffset = 0;
   awaitingOutput = false;
   private outputOwner?: object;
 
   /** Ignore discovery and idle time before the recorded create-and-send action. */
-  origin(microseconds: number): void { this.originMs = microseconds / 1000; }
+  origin(microseconds: number): void { this.originMicroseconds = microseconds; }
 
   /** Current recording offset in milliseconds, independent of wall-clock timestamps. */
   now(): number {
@@ -57,7 +57,7 @@ export class ReplayPacing {
 
   /** Remember source time even while the transport clock is pinned to a seek target. */
   released(t: number, owner: object): void {
-    this.releasedOffset = t / 1000 - this.originMs;
+    this.releasedOffset = (t - this.originMicroseconds) / 1000;
     this.awaitingOutput = this.stepping || this.target !== undefined;
     this.outputOwner = owner;
   }
@@ -75,7 +75,8 @@ export class ReplayPacing {
   /** Returns infinity for held output, zero for a prefix, or the scaled lane delay. */
   delay(t: number, approval = false): number {
     if (this.fenced) return Infinity;
-    const at = t / 1000 - this.originMs;
+    // Subtract integer source timestamps before converting, just as the catalogue does.
+    const at = (t - this.originMicroseconds) / 1000;
     if (this.awaitingOutput && !approval) return Infinity;
     if (this.stepping) { this.offset = Math.max(this.offset, at); return 0; }
     if (this.target !== undefined) return at <= this.target ? 0 : Infinity;
