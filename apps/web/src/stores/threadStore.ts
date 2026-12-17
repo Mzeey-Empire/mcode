@@ -1361,7 +1361,10 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
         const rec = getThreadRecord(records, tid);
         const projected = projectPendingTextChunks(rec, chunks, textEncoder,
           streamingTextByteSizes.get(tid) ?? textEncoder.encode(rec.streaming).byteLength);
-        records = patchThreadRecord(records, tid, projected.patch);
+        // A canonical frame can mark the turn running before turnStarted, which then returns early and mints no
+        // key. Without one the answer streams under the shared pending row key and moves to a new row when saved.
+        const liveKey = rec.currentTurnResponseKey ? {} : { currentTurnResponseKey: createTurnResponseKey(tid) };
+        records = patchThreadRecord(records, tid, { ...projected.patch, ...liveKey });
         streamingTextByteSizes.set(tid, projected.bytes);
         flushedTextByteSizes.set(tid, projected.bytes);
       }
