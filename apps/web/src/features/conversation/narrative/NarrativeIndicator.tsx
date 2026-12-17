@@ -14,7 +14,12 @@ interface NarrativeIndicatorProps {
 /** Shared activity glyph for live narrative rows. */
 export function RunStatusIcon({ icon }: { icon: RunStatus["icon"] }) {
   if (icon === "dot") {
-    return <span className="size-1.5 shrink-0 rounded-full bg-primary" data-run-status-icon="dot" />;
+    // The 14px slot of every other status icon, so a held row's text starts where a running row's does.
+    return (
+      <span className="flex size-3.5 shrink-0 items-center justify-center" data-run-status-icon="dot">
+        <span className="size-2 rounded-full bg-primary" />
+      </span>
+    );
   }
   if (icon === "spinner") {
     // D5 keeps spinners on the 12/16 scale, so the 12px spinner sits centred in the 14px icon slot.
@@ -53,7 +58,7 @@ export function NarrativeIndicator({
 
   return (
     <div
-      className={cn("mt-2 flex h-6 items-center pl-2 text-xs", waiting ? "gap-2" : "gap-1.5")}
+      className="mt-2 flex h-6 items-center gap-1.5 pl-2 text-xs"
       data-state="running"
     >
       <RunStatusIcon icon={status.icon} />

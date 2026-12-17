@@ -56,16 +56,18 @@ export function currentActivityHeading(segments: readonly ThoughtSegment[]): str
 }
 
 const FILE_ACTIVITY_VERBS: Partial<Record<ToolKind, string>> = { read: "Reading", edit: "Editing", write: "Writing" };
+/** A call that has not started names its file with the bare verb, because "Editing" would say it already runs. */
+const PENDING_FILE_VERBS: Partial<Record<ToolKind, string>> = { read: "Read", edit: "Edit", write: "Write" };
 
 /** Live recovered tool calls keep only the server's input summary, which for file tools is the bare path. */
 function filePath(tool: ToolCall): unknown {
   return tool.subject?.paths?.[0] ?? tool.toolInput.file_path ?? tool.toolInput.path ?? tool.toolInput._summary;
 }
 
-function fileActivity(tool: ToolCall, kind: ToolKind): string | undefined {
+function fileActivity(tool: ToolCall, kind: ToolKind, verbs = FILE_ACTIVITY_VERBS): string | undefined {
   // A recovered thread_get's summary is its JSON input, not a path.
   if (isMcodeTool(tool.toolName)) return undefined;
-  const verb = FILE_ACTIVITY_VERBS[kind];
+  const verb = verbs[kind];
   const path = filePath(tool);
   if (!verb || typeof path !== "string") return undefined;
   const file = shortLabel(path.split(/[\\/]/).at(-1));
@@ -145,9 +147,13 @@ function commandSummary(command: string): string {
 /**
  * Live recovered calls carry only the server's `_summary`, so the fallback shares the shell row's extraction.
  */
-function shellActivity(tool: ToolCall): string {
+function shellSummary(tool: ToolCall): string | undefined {
   const command = extractNarrativeCommand(tool);
-  const summary = command.trim() ? shortLabel(commandSummary(command)) : undefined;
+  return command.trim() ? shortLabel(commandSummary(command)) : undefined;
+}
+
+function shellActivity(tool: ToolCall): string {
+  const summary = shellSummary(tool);
   return shortLabel(summary && `Running ${summary}`) ?? "Running command";
 }
 
@@ -176,16 +182,24 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
   return stepActivityLabel(tool, thoughts);
 }
 
-/**
- * What a call does, in the live row's words, whatever state it is in. A row that holds the turn on the user names
- * the step it holds with this, so "Waiting for approval" says what waits.
- */
-export function stepActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegment[] = []): string {
+/** What a call does, in the live row's words. */
+function stepActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegment[] = []): string {
   const description = shortLabel(tool.toolInput.description);
   if (description) return description;
   const kind = toolKindOf(tool);
   if (kind === "shell") return shellActivityWithReasoning(tool, thoughts);
   return fileActivity(tool, kind) ?? toolPhase(tool);
+}
+
+/**
+ * What a call that waits for approval would do, without the "Running" or "Editing" of a step under way. A row
+ * that says both "Waiting" and "Running" contradicts itself. Undefined when nothing can name the step.
+ */
+export function pendingStepLabel(tool: ToolCall): string | undefined {
+  const description = shortLabel(tool.toolInput.description);
+  const kind = toolKindOf(tool);
+  const step = description ?? (kind === "shell" ? shellSummary(tool) : fileActivity(tool, kind, PENDING_FILE_VERBS) ?? shortLabel(toolDisplayName(tool)));
+  return step && endAtWord(step, PENDING_STEP_LIMIT);
 }
 
 /**
@@ -202,6 +216,17 @@ export function finishedStepLabel(tool: ToolCall): string | undefined {
 }
 
 const NAMED_TOOL_LIMIT = 3;
+/** Long enough for a command's program and its first flags, short enough that the row's count stays beside it. */
+const PENDING_STEP_LIMIT = 56;
+
+/** Cuts at a word and says so with an ellipsis, because the row's edge fade would cut mid-word and say nothing. */
+function endAtWord(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const room = text.slice(0, limit + 1);
+  const space = room.lastIndexOf(" ");
+  // A single long word has no earlier break worth keeping.
+  return `${(space > limit / 2 ? room.slice(0, space) : text.slice(0, limit)).trimEnd()} …`;
+}
 
 /**
  * The tool as the model named it, without the MCP server prefix, so a list of tools stays short.
