@@ -1379,7 +1379,15 @@ describe("settled work fold attention", () => {
     expect(items.map((item) => item.type)).toEqual(["message", "message"]);
   });
 
-  it("shows no settled fold when the live turn has thoughts but no tool calls", () => {
+  it("opens an answer-only turn with its time, with no fold to open", () => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: { tools: [], thoughts: [], approvals: [], hooks: [] },
+    }, { a1: { counts: { steps: 0, thoughts: 0, subagents: 0 }, durationMs: 4_000, outcome: "completed" } });
+    expect(items.map((item) => item.type)).toEqual(["message", "turn-meta-line", "message"]);
+    expect(items[1]).toMatchObject({ messageId: "a1", durationMs: 4_000, header: true });
+  });
+
+  it("keeps a settled fold when the live turn has thoughts but no tool calls", () => {
     const project = createTranscriptItemProjector();
     const items = project({
       messages,
@@ -1390,10 +1398,10 @@ describe("settled work fold attention", () => {
       agentStartTime: 1000,
       streamingText: undefined,
     });
-    expect(items.map((item) => item.type)).not.toContain("work-fold");
+    expect(items.map((item) => item.type)).toContain("work-fold");
   });
 
-  it("shows no settled fold after reloading thoughts without tool calls", () => {
+  it("keeps a settled fold after reloading thoughts without tool calls", () => {
     const items = buildStableItems(messages, undefined, undefined, undefined, {
       a1: {
         tools: [],
@@ -1404,7 +1412,7 @@ describe("settled work fold attention", () => {
         approvals: [], hooks: [],
       },
     });
-    expect(items.map((item) => item.type)).not.toContain("work-fold");
+    expect(items.map((item) => item.type)).toContain("work-fold");
   });
 
   it.each(["Read", "Agent"])("keeps a settled fold with one %s call", (toolName) => {

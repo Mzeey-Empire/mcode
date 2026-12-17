@@ -29,7 +29,7 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
 }
 
 /**
- * Row classes of a work header. A settled tool-free continuation reuses them, so its
+ * Row classes of a work header. A settled turn with nothing to fold reuses them, so its
  * "Working for" line becomes "Worked for" as a text change, with nothing moving or changing type.
  */
 export const WORK_HEADER_ROW_CLASS = "flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted";
