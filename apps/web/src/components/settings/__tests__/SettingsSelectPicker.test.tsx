@@ -54,6 +54,24 @@ describe("SettingsSelectPicker with a short list", () => {
     expect(screen.queryByPlaceholderText("Search apps")).toBeNull();
   });
 
+  it("opens the menu below its trigger instead of over it", async () => {
+    render(<Harness initial="code" onChange={() => {}} />);
+    await openMenu();
+    const popup = screen.getByRole("listbox").closest("[data-slot='select-content']");
+    // jsdom has no layout, so placement itself is unobservable; the prop that decides it reaches the popup as these attributes.
+    expect(popup).toHaveAttribute("data-align-trigger", "false");
+    expect(popup).toHaveAttribute("data-side", "bottom");
+  });
+
+  it("blocks opening and shows Loading while the catalog loads", async () => {
+    render(<SettingsSelectPicker value="code" onChange={() => {}} options={OPTIONS} loading data-testid="trigger" />);
+    const trigger = screen.getByTestId("trigger");
+    expect(trigger).toHaveTextContent("Loading…");
+    expect(trigger).toBeDisabled();
+    await userEvent.click(trigger);
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("round-trips the empty-string value, so Auto stays a real choice", async () => {
     const onChange = vi.fn();
     render(<Harness initial="code" onChange={onChange} />);

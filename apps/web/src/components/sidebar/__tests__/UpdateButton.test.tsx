@@ -213,6 +213,24 @@ describe("UpdateButton in the Settings sidebar", () => {
     expect(screen.getByRole("button", { name: "Install nightly" })).toBeInTheDocument();
     unmount();
   });
+
+  it.each([
+    ["check", "checkForUpdates"],
+    ["download", "downloadUpdate"],
+  ] as const)("repeats a failed %s from Retry update", async (failedOperation, method) => {
+    showStatus({ state: "error", message: "boom", failedOperation });
+    render(<UpdateButton presentation="settings" />);
+    await userEvent.click(screen.getByRole("button", { name: "Retry update" }));
+    expect(app[method]).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a scheduled install from its menu", async () => {
+    showStatus({ state: "downloaded", version: "0.10.0", installWhenIdle: true });
+    render(<UpdateButton presentation="settings" />);
+    await userEvent.click(screen.getByRole("button", { name: "Installs when idle" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Cancel scheduled install" }));
+    expect(app.cancelInstallWhenIdle).toHaveBeenCalledOnce();
+  });
 });
 
 describe("Install on a nightly build", () => {
