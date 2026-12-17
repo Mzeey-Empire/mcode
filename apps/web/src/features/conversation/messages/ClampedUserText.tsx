@@ -1,9 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-
-/** Eight lines of the bubble's 24px body leading. A longer prompt would push the live work off the screen. */
-const CLAMP_MAX_HEIGHT_CLASS = "max-h-[19.2rem]";
+import { useShortTranscript, userPromptMaxHeight } from "./short-transcript";
 
 /** Props for {@link ClampedUserText}. */
 export interface ClampedUserTextProps {
@@ -12,12 +9,13 @@ export interface ClampedUserTextProps {
 }
 
 /**
- * Holds a sent prompt to eight whole lines, with a toggle for the rest. The cap is a multiple of the line height,
+ * Holds a sent prompt to eight whole lines (three in a short transcript), with a toggle for the rest. The cap is a multiple of the line height,
  * so the last line stays readable and the toggle alone says more exists. The toggle shows only when text is
  * hidden, so a short prompt looks the same as before. The height is measured, so a window resize that
  * reflows the text adds or removes the toggle.
  */
 export function ClampedUserText({ children }: ClampedUserTextProps) {
+  const short = useShortTranscript();
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -41,7 +39,8 @@ export function ClampedUserText({ children }: ClampedUserTextProps) {
       <div
         ref={boxRef}
         data-testid="user-message-text"
-        className={cn(!expanded && CLAMP_MAX_HEIGHT_CLASS, !expanded && "overflow-hidden")}
+        className={expanded ? undefined : "overflow-hidden"}
+        style={expanded ? undefined : { maxHeight: userPromptMaxHeight(short) }}
       >
         <div ref={contentRef}>{children}</div>
       </div>
