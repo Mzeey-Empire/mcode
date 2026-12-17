@@ -1,5 +1,5 @@
 import { ArrowLeft, Braces, ExternalLink, GitPullRequest, Settings } from "lucide-react";
-import { Button, IconButton } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SETTINGS_SIDEBAR_ROW_CLASS } from "@/components/settings/settings-sidebar-row";
 import { useUiStore } from "@/stores/uiStore";
@@ -55,24 +55,23 @@ function PullRequestsButton() {
 
 function SettingsFileFooter({ onCloseSettings }: { onCloseSettings: (() => void) | undefined }) {
   return (
-    <footer data-testid="sidebar-footer" className="shrink-0 space-y-1 px-2">
-      <UpdateButton />
-      {IS_DESKTOP && <Button
-        variant="ghost"
-        className="w-full justify-start text-muted hover:text-ink"
-        onClick={() => void window.desktopBridge?.openSettingsFile()}
-      >
-        <Braces aria-hidden />
-        Edit settings.json
-        <ExternalLink size={11} aria-hidden />
-      </Button>}
+    // The rows share the nav's gap and padding, so the footer's icons line up with the page list above.
+    <footer data-testid="sidebar-footer" className="flex shrink-0 flex-col gap-0.5 px-2">
+      <UpdateButton presentation="settings" />
+      {IS_DESKTOP && (
+        <button type="button" onClick={() => void window.desktopBridge?.openSettingsFile()} className={SETTINGS_SIDEBAR_ROW_CLASS}>
+          <Braces size={16} aria-hidden className="shrink-0" />
+          <span className="min-w-0 text-fade">Edit settings.json</span>
+          <ExternalLink size={11} aria-hidden className="shrink-0" />
+        </button>
+      )}
       {/* Settings opened from the bottom of the app sidebar, so the way back sits in that same spot. */}
       <Tooltip>
         <TooltipTrigger render={<button type="button" aria-label="Close Settings" onClick={onCloseSettings} className={SETTINGS_SIDEBAR_ROW_CLASS} />}>
           <ArrowLeft size={16} aria-hidden className="shrink-0" />
-          <span aria-hidden>Settings</span>
+          <span>Back to app</span>
         </TooltipTrigger>
-        <TooltipContent side="top">Back to app</TooltipContent>
+        <TooltipContent side="top">Close Settings</TooltipContent>
       </Tooltip>
     </footer>
   );
