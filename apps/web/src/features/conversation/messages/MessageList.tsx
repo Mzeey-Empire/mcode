@@ -737,7 +737,8 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
           the whole header left text half-visible in the gaps between its controls. */}
       <div
         ref={containerRef}
-        className="h-full"
+        // The scrollbar track is always reserved, so the column does not shift sideways when the transcript starts to overflow.
+        className="h-full [&_.transcript-viewport]:[scrollbar-gutter:stable]"
         style={{
           maskImage: `linear-gradient(to bottom, transparent ${Math.max(0, chrome.top - HEADER_EDGE_FADE_PX)}px, black ${chrome.top}px)`,
         }}
