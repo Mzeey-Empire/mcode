@@ -24,7 +24,7 @@ describe("tool activity label", () => {
   });
 
   it("does not read a recovered Mcode thread read's summary as a file", () => {
-    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_get", kind: "read", toolInput: { _summary: '{"threadId":"thread-1"}' } }))).toBe("Working");
+    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_get", kind: "read", toolInput: { _summary: '{"threadId":"thread-1"}' } }))).toBe("Reading a thread");
   });
 
   it("names the file for Read, Edit and Write", () => {
@@ -38,7 +38,13 @@ describe("tool activity label", () => {
     expect(toolActivityLabel(tool({ toolName: "Grep" }))).toBe("Searching the codebase");
     expect(toolActivityLabel(tool({ toolInput: { description: {} } }))).toBe("Reading files");
     expect(toolActivityLabel(tool({ toolName: "file_change" }))).toBe("Making changes");
-    expect(toolActivityLabel(tool({ toolName: "mystery" }))).toBe("Working");
+    expect(toolActivityLabel(tool({ toolName: "mystery" }))).toBe("Running mystery");
+  });
+
+  it("names a running tool of any provider, Mcode's own and a plain MCP tool included, instead of falling back to Working", () => {
+    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_target_list", toolInput: {} }))).toBe("Listing targets");
+    expect(toolActivityLabel(tool({ toolName: "mcp__github__create_issue", toolInput: {} }))).toBe("Running mcp__github__create_issue");
+    expect(toolActivityLabel(tool({ toolName: "ToolSearch", toolInput: { query: "select:x" } }))).toBe("Running ToolSearch");
   });
 
   it("bounds labels with a hard cut and removes control characters", () => {
@@ -46,6 +52,34 @@ describe("tool activity label", () => {
     const long = toolActivityLabel(tool({ toolName: "Bash", toolInput: { command: "x".repeat(5000) } }));
     expect(long).toBe(`Running ${"x".repeat(112)}`);
     expect(long).not.toContain("…");
+  });
+});
+
+describe("live command label", () => {
+  const command = (text: string) => toolActivityLabel(tool({ toolName: "command_execution", toolInput: { command: text } }));
+
+  it("names a shell's script, not the shell's path or flags", () => {
+    expect(command(String.raw`"C:/Program Files/PowerShell/7/pwsh.exe" -Command "Set-Content -LiteralPath 'codex-replay.txt' -Value 'X' -NoNewline; Get-Content 'codex-replay.txt'"`))
+      .toBe("Running Set-Content -LiteralPath 'codex-replay.txt' -Value 'X' -NoNewline");
+    expect(command('bash -lc "bun run lint && bun test"')).toBe("Running bun run lint");
+    expect(command('cmd.exe /c "dir /b"')).toBe("Running dir /b");
+  });
+
+  it("opens with the program's own name when it is not a shell", () => {
+    expect(command("C:\\tools\\bun.exe run lint")).toBe("Running bun run lint");
+    expect(command("/usr/local/bin/rg -n TODO src")).toBe("Running rg -n TODO src");
+  });
+
+  it("cuts a long absolute path in the middle so its end stays visible", () => {
+    const label = command("cat C:/Users/someone/.claude/workflow-runs/replay-layout-build/worktrees/answer-settling/.dev/verify/run/f004.png");
+    expect(label).toBe("Running cat C:/…/.dev/verify/run/f004.png");
+    expect(label.length).toBeLessThan(60);
+    expect(command("rg TODO src/features/conversation/narrative/activity-label.ts")).toBe("Running rg TODO src/features/conversation/narrative/activity-label.ts");
+  });
+
+  it("keeps the readable end of one path longer than the budget", () => {
+    const file = `/${"d".repeat(60)}/${"f".repeat(45)}.ts`;
+    expect(command(`cat ${file}`)).toBe(`Running cat …${file.slice(-39)}`);
   });
 });
 

@@ -661,6 +661,8 @@ describe("live work fold expansion", () => {
     const rows = expandTranscriptNarrative(items, {}, open);
     expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "narrative-row", "message", "live-work-fold"]);
     expect(rows[3]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 1 });
+    // Every step folded under the header, so the live row counts it but has nothing of its own to open.
+    expect(rows[3]).toMatchObject({ canOpen: false });
     expect(isWorkFoldOpen(rows[0] as ChatVirtualItem, open)).toBe(true);
   });
 
@@ -688,7 +690,7 @@ describe("live work fold expansion", () => {
     expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "live-work-fold"]);
     const currentFold = closed[3]!;
     // The turn's three calls, not the one row the current chunk shows.
-    expect(currentFold).toMatchObject({ stepCount: 3 });
+    expect(currentFold).toMatchObject({ stepCount: 3, canOpen: true });
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
     expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "live-work-fold"]);
     expect(opened[1]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
@@ -714,7 +716,7 @@ describe("live work fold expansion", () => {
     expect(advanced.filter((row) => row.type === "live-work-fold")).toHaveLength(1);
     expect(advanced.some((row) => row.type === "narrative-row" && row.inLiveWork)).toBe(false);
     // Prose starting a new chunk leaves no rows to disclose, but the turn's calls still count.
-    expect(advanced.at(-1)).toMatchObject({ stepCount: 3 });
+    expect(advanced.at(-1)).toMatchObject({ stepCount: 3, canOpen: false });
     expect(advanced.at(-1)?.key).not.toBe(currentFold.key);
   });
 
