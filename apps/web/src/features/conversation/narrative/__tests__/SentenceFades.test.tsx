@@ -99,6 +99,50 @@ describe("sentence reveal", () => {
     expect(container.querySelector(".animate-sentence-fade")).toBeNull();
   });
 
+  describe("lag behind delivered text", () => {
+    const paragraphs = (count: number) => Array.from({ length: count }, (_, index) => `Paragraph ${index + 1}.\n\n`).join("");
+    const shownCount = (container: HTMLElement) => container.textContent?.match(/Paragraph \d+\./g)?.length ?? 0;
+    // A reader sees the answer as still arriving when it trails by more than this; the reveal's own cap is half of it.
+    const BOUND_MS = 600;
+    // One act per tick, so each step's timer is armed before the next is due, as it is in the app.
+    const run = (ms: number) => { for (let elapsed = 0; elapsed < ms; elapsed += 5) act(() => vi.advanceTimersByTime(5)); };
+
+    it("shows a burst of paragraphs within the bound, however long it is", () => {
+      vi.useFakeTimers();
+      const { container, rerender } = render(<StreamingMarkdown text="" />);
+      for (const count of [3, 12, 30]) {
+        rerender(<StreamingMarkdown text={paragraphs(count)} />);
+        run(BOUND_MS);
+        expect(shownCount(container)).toBe(count);
+      }
+    });
+
+    it("does not let chunks that arrive faster than the reveal pile up a backlog", () => {
+      vi.useFakeTimers();
+      const { container, rerender } = render(<StreamingMarkdown text="" />);
+      for (let chunk = 1; chunk <= 10; chunk += 1) {
+        rerender(<StreamingMarkdown text={paragraphs(chunk * 6)} />);
+        run(100);
+      }
+      run(BOUND_MS);
+      expect(shownCount(container)).toBe(60);
+    });
+
+    it("finishes within the bound after the stream ends, in the element already on screen", () => {
+      vi.useFakeTimers();
+      const { container, rerender } = render(<StreamingMarkdown text="" />);
+      rerender(<StreamingMarkdown text={paragraphs(6)} />);
+      expect(shownCount(container)).toBe(1);
+      const first = container.querySelector("p");
+      expect(first).not.toBeNull();
+      // The settled text also carries a final paragraph that was still being written when streaming stopped.
+      rerender(<StreamingMarkdown text={paragraphs(6) + "Paragraph 7."} streaming={false} />);
+      run(BOUND_MS);
+      expect(shownCount(container)).toBe(7);
+      expect(container.querySelector("p")).toBe(first);
+    });
+  });
+
   it("maps entity and escape offsets to the new sentence without replaying earlier text", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<StreamingMarkdown text={"One &amp; two\\*. More"} />);
