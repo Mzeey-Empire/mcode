@@ -588,7 +588,8 @@ describe("Retry after a replay stopped", () => {
     act(() => { client.handlePush("replay.status", { ...stopped, rootThreadId: "root2", threadIds: ["root2"], generation: 2 }); });
     render(<ThreadTurnEndNotice threadId="root2" turnId="turn2" providerId="claude" notice={SIGTERM} />);
 
-    expect(screen.getByText("Replay stopped again · 14:02:12")).toBeVisible();
+    expect(screen.getByText("Replay stopped again")).toBeVisible();
+    expect(screen.getByText(/^14:02:12 · The input no longer matches the recording/)).toBeVisible();
     // The open thread's notice is the one announcement: the repeat failure raises no toast beside it.
     expect(useToastStore.getState().toasts).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Details" }));
