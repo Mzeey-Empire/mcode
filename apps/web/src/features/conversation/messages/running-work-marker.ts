@@ -34,6 +34,15 @@ function isInView(edges: RowEdges, window: VisibleWindow): boolean {
 }
 
 /**
+ * Which side of the window a row that is out of view lies on. A row can be out of view while its edge still overlaps
+ * the window (a sliver of it shows), so comparing one edge to the window's edge reads such a row as lying on the far
+ * side. The side the row's middle falls on is the side most of it is.
+ */
+function lies(edges: RowEdges, window: VisibleWindow): "above" | "below" {
+  return edges.top + edges.bottom < window.top + window.bottom ? "above" : "below";
+}
+
+/**
  * The marker a reader needs when background work still runs and no Still running row that holds it is in view.
  * A turn held under the pinned prompt, or a reader who scrolled on, can leave the block off screen while the chat
  * looks finished. Returns null when nothing runs (a finished row waiting to leave does not count), or when a
@@ -56,7 +65,7 @@ export function runningWorkMarker({ items, edgesOf, window }: {
   }
   const target = rows.at(-1);
   if (count === 0 || !target || rows.some((row) => isInView(row.edges, window))) return null;
-  return { count, rowKey: target.key, direction: target.edges.bottom <= window.top ? "above" : "below" };
+  return { count, rowKey: target.key, direction: lies(target.edges, window) };
 }
 
 /** Whether two markers say the same thing, so a layout frame that changes nothing renders nothing. */

@@ -240,6 +240,46 @@ describe("StillRunning", () => {
     expect(screen.queryByRole("region", { hidden: true })).toBeNull();
   });
 
+  it("holds no padding outside the clipped box, so the closed section is as tall as nothing and its removal moves no row", () => {
+    three();
+    const { rerender } = mountStill([member("a")]);
+    rerender([member("a", { exit: "close" })]);
+    const section = screen.getByRole("region", { name: "Still running", hidden: true });
+    expect(section).toHaveClass("grid-rows-[0fr]");
+    expect(section.firstElementChild?.className).not.toMatch(/(^|\s)p[tblrxy]?-/);
+  });
+
+  describe("row order", () => {
+    const command = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt">> = {}): StillRunningMember =>
+      ({ kind: "command", id, startedAt: START, label: id, ...extra });
+    const names = () => screen.getAllByRole("group").map((tile) => tile.getAttribute("aria-label")?.split(",")[0]);
+
+    it("lists a running command above a finished one that arrived first", () => {
+      mountStill([command("first", { finishedAt: NOW.getTime() }), command("second"), command("third")]);
+      expect(names()).toEqual(["second", "third", "first"]);
+    });
+
+    it("keeps arrival order among running rows, and among finished ones", () => {
+      const done = { finishedAt: NOW.getTime() };
+      mountStill([command("a", done), command("b"), command("c", done), command("d")]);
+      expect(names()).toEqual(["b", "d", "a", "c"]);
+    });
+
+    it("lifts the commands above a finished agent while a command still runs, so a clipped view shows the running work", () => {
+      seed([entry("a", { title: "Alpha", ...finished })]);
+      mountStill([member("a", { finishedAt: NOW.getTime() }), command("serve")]);
+      const tile = screen.getByRole("group", { name: /^serve, Running, / });
+      expect(tile.closest(".order-first")).not.toBeNull();
+      expect(tileOf("Alpha")?.closest(".order-first")).toBeNull();
+    });
+
+    it("leaves the agents first while an agent still runs", () => {
+      seed([entry("a", { title: "Alpha" })]);
+      mountStill([member("a"), command("serve", { finishedAt: NOW.getTime() })]);
+      expect(document.querySelector(".order-first")).toBeNull();
+    });
+  });
+
   it("keeps the section open while another tile stays", () => {
     three();
     mountStill([member("a", { exit: "close" }), member("b")]);
