@@ -3,7 +3,7 @@ import { VirtualRows } from "@/components/ui/VirtualRows";
 import { cn } from "@/lib/utils";
 import { recordThreadPositioned } from "@/lib/thread-switch-telemetry";
 import { rememberScrollTop, recallScrollPosition } from "@/components/chat/scrollPositionMemory";
-import { STICKY_USER_MESSAGE_ESTIMATED_HEIGHT } from "@/components/chat/StickyUserMessage";
+import { isShortTranscript, stickyUserMessageHeight } from "@/components/chat/StickyUserMessage";
 import { registerCommand } from "@/lib/command-registry";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
 import type { SelectedTextComment } from "@mcode/contracts/models/selected-text-comment";
@@ -52,8 +52,9 @@ const END_IN_VIEW_SLACK = 8;
 /**
  * Row edges are measured from the top inset's edge, TRANSCRIPT_TOP_GAP below the sticky message's top,
  * so a prompt whose row starts above this line is the one the sticky message stands in for.
+ * The line follows the bar's height, which shrinks to one line in a short transcript.
  */
-const STICKY_BOUNDARY = STICKY_USER_MESSAGE_ESTIMATED_HEIGHT - TRANSCRIPT_TOP_GAP;
+const stickyBoundary = (compact: boolean) => stickyUserMessageHeight(compact) - TRANSCRIPT_TOP_GAP;
 const NO_CHROME: ViewportInsets = { top: 0, bottom: 0 };
 /** How far above the header's bottom edge the transcript starts to show. */
 const HEADER_EDGE_FADE_PX = 12;
@@ -512,6 +513,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const [hosts, setHosts] = useState<readonly TranscriptHost[]>([]);
   const [endInView, setEndInView] = useState(true);
   const [stickyVisible, setStickyVisible] = useState(false);
+  const [shortTranscript, setShortTranscript] = useState(false);
   const [stickyKey, setStickyKey] = useState<string>();
   const [highlightedKey, setHighlightedKey] = useState<string>();
   const { expanded: expandedGroups, present: presentGroups, entering: enteringGroups, toggle: toggleExpandedGroup } = useTranscriptGroupExpansion(() =>
@@ -539,13 +541,13 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const stickyItem = stickyKey ? itemsByKey.get(stickyKey) : undefined;
   const stickyMessage = stickyItem?.type === "message" ? stickyItem.message : undefined;
   const stickyPreview = useMemo(() => stickyMessage ? resolveUserMessagePreview(stickyMessage) : null, [stickyMessage]);
-  const latest = useRef({ data, items, userRows, expandedGroups });
+  const latest = useRef({ data, items, userRows, expandedGroups, shortTranscript });
   const positionRef = useRef<TranscriptPosition>({ kind: "end" });
   revealFoldHidingReadingAnchor(latest.current.items, items, positionRef.current, expandedGroups, (key) => {
     autoOpenedFolds.current.add(key);
     toggleExpandedGroup(key);
   });
-  latest.current = { data, items, userRows, expandedGroups };
+  latest.current = { data, items, userRows, expandedGroups, shortTranscript };
   const paginationDirection = useRef<"older" | "newer" | null>(null);
   const restored = useRef(false);
   // The rows last installed and the viewport that holds them. A streamed token changes row content, not row
@@ -561,10 +563,11 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     setEndInView(position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK));
     if (!view) return;
     const current = latest.current;
-    const userRow = findReadingUserRow(view, current.userRows, STICKY_BOUNDARY);
+    const boundary = stickyBoundary(current.shortTranscript);
+    const userRow = findReadingUserRow(view, current.userRows, boundary);
     setStickyKey(userRow?.key);
     const bottom = userRow ? view.rowBottom(userRow.key) : undefined;
-    setStickyVisible((visible) => bottom !== undefined && bottom <= STICKY_BOUNDARY + (visible ? 4 : -8));
+    setStickyVisible((visible) => bottom !== undefined && bottom <= boundary + (visible ? 4 : -8));
     if (!current.data.renderedThreadId || !restored.current) return;
     rememberScrollTop(
       current.data.renderedThreadId,
@@ -599,9 +602,28 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     if (!view) return;
     view.setInsets({ top: chrome.top + TRANSCRIPT_TOP_GAP, bottom: chrome.bottom + JUMP_TO_LATEST_CLEARANCE });
     // Focus scrolling keeps a control clear of the header and the pinned prompt band that cover the top of the scroller.
-    view.viewport.style.scrollPaddingTop = `${chrome.top + STICKY_USER_MESSAGE_ESTIMATED_HEIGHT}px`;
+    view.viewport.style.scrollPaddingTop = `${chrome.top + stickyUserMessageHeight(shortTranscript)}px`;
     view.viewport.style.scrollPaddingBottom = `${chrome.bottom + JUMP_TO_LATEST_CLEARANCE}px`;
+  }, [chrome.top, chrome.bottom, shortTranscript]);
+
+  // The pinned prompt collapses to one line when the transcript it covers is short, as in a zoomed window.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = () => setShortTranscript(isShortTranscript(root.clientHeight - chrome.top - chrome.bottom));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
   }, [chrome.top, chrome.bottom]);
+  // A new bar height moves the line a prompt must cross, with no scroll to say so.
+  const syncedShort = useRef(shortTranscript);
+  useLayoutEffect(() => {
+    if (syncedShort.current === shortTranscript) return;
+    syncedShort.current = shortTranscript;
+    syncPosition(positionRef.current);
+  }, [shortTranscript, syncPosition]);
 
   useLayoutEffect(() => {
     const view = controllerRef.current;
@@ -788,7 +810,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         onSelectedTextCommentEditorChange={props.onSelectedTextCommentEditorChange} onOpenSelectedTextCommentEditor={props.onOpenSelectedTextCommentEditor}
         selectedTextCommentEditor={props.selectedTextCommentEditor} selectedTextCommentEditorScope={props.selectedTextCommentEditorScope}
         viewportRef={viewportRef} renderedThreadId={data.renderedThreadId} stickyPreview={stickyPreview}
-        isStickyVisible={stickyVisible} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
+        isStickyVisible={stickyVisible} compactSticky={shortTranscript} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
         showJumpToLatest={!endInView}
         onJumpToLatest={() => controllerRef.current?.moveTo({ kind: "end" }, true)}
       />
