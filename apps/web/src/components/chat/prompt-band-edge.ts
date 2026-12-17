@@ -20,6 +20,27 @@ const WHOLE_PIECE_MAX_PX = 48;
 
 const crossesEdge = (span: Span, edge: number) => span.top < edge && span.bottom > edge;
 
+/**
+ * Empty space this thin below a box's last content is its own padding, such as a bubble's bottom padding.
+ * Left showing, it reads as an empty strip under the band.
+ */
+const TRAILING_PADDING_MAX_PX = 24;
+
+/**
+ * What a user row holds below its text: the bubble's bottom padding, the gap and the footer row.
+ * Once the text is gone the row is only that tail, which the band should already have replaced.
+ */
+export const PROMPT_ROW_TAIL_PX = 40;
+
+/**
+ * Whether the pinned prompt shows, given where its row ends and the line the band stands on. Judged by the end of
+ * the prompt's text, not its row, so the band is up before only the bubble's padding and footer are left under the
+ * header. A band already up stays until the text is clearly back, so a row near the line does not flicker.
+ */
+export function promptBandPinned(rowBottom: number, boundary: number, wasPinned: boolean): boolean {
+  return rowBottom - PROMPT_ROW_TAIL_PX <= boundary + (wasPinned ? 4 : -8);
+}
+
 /** Index of some child that crosses `edge`, or -1. Children are in flow order, so this bisects. */
 function crossingChild(children: readonly EdgeBox[], edge: number): number {
   let low = 0;
@@ -32,6 +53,13 @@ function crossingChild(children: readonly EdgeBox[], edge: number): number {
     else return middle;
   }
   return -1;
+}
+
+/** The bottom of `box` when `edge` falls in its own padding below its last content, so the strip goes with the band; else `edge`. */
+function trailingPaddingEnd(box: EdgeBox, children: readonly EdgeBox[], edge: number): number {
+  // Children are in flow order, so the last one ends the content; reading only it keeps a walk of the scroller cheap.
+  const contentEnd = Math.max(...box.lines().map((line) => line.bottom), children.at(-1)?.bottom ?? -Infinity);
+  return contentEnd <= edge && box.bottom - edge <= TRAILING_PADDING_MAX_PX ? box.bottom : edge;
 }
 
 /**
@@ -47,7 +75,7 @@ export function pieceEndBelow(box: EdgeBox, edge: number): number {
   }
   const children = box.children();
   const found = crossingChild(children, edge);
-  if (found < 0) return end;
+  if (found < 0) return Math.max(end, trailingPaddingEnd(box, children, edge));
   for (let index = found; index >= 0 && crossesEdge(children[index], edge); index -= 1) {
     end = Math.max(end, pieceEndBelow(children[index], edge));
   }

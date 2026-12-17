@@ -12,8 +12,8 @@ import {
 } from "@/components/ui/tooltip";
 
 /**
- * Approximate collapsed bar height (outer chrome, two-line preview, and footer
- * row). The transcript treats a prompt that scrolls above it as the one the bar stands in for.
+ * Approximate height of the tallest collapsed bar (outer chrome, two-line preview, and footer
+ * row; with no Show full message to offer, the jump arrow shares the text's line and the bar is shorter). The transcript treats a prompt that scrolls above it as the one the bar stands in for.
  */
 export const STICKY_USER_MESSAGE_ESTIMATED_HEIGHT = 90;
 
@@ -57,15 +57,16 @@ export interface StickyUserMessageProps {
 }
 
 /** The card's controls: Show full message when the text overflows, and the jump to the prompt's own bubble. */
-function StickyControls({ compact, canToggle, open, onToggle, onJumpToMessage }: {
-  compact: boolean;
+function StickyControls({ beside, canToggle, open, onToggle, onJumpToMessage }: {
+  /** The controls share the text's line instead of taking a row of their own. */
+  beside: boolean;
   canToggle: boolean;
   open: boolean;
   onToggle: () => void;
   onJumpToMessage: () => void;
 }) {
   return (
-  <div className={cn("flex items-center justify-end gap-0.5 px-1", compact ? "shrink-0" : "pb-1")}>
+  <div className={cn("flex items-center justify-end gap-0.5 px-1", beside ? "shrink-0 pb-0.5" : "pb-1")}>
     {canToggle && (
       <Button
         type="button"
@@ -107,13 +108,19 @@ function promptDisclosure(compact: boolean, expanded: boolean, overflows: boolea
   return { open, clamped: !open && !compact && overflows, canToggle: !compact && (overflows || open) };
 }
 
-/** Classes of the prompt text for each layout. A compact bar fades its one line at the edge instead of wrapping. */
-function promptTextClass(compact: boolean, open: boolean, clamped: boolean): string {
-  if (compact) return "flex-1 py-1.5 text-fade";
+/**
+ * Classes of the prompt text for each layout. A compact bar fades its one line at the edge instead of wrapping.
+ * A cut prompt is held to two whole lines and fades only the end of the second, where the text is cut, so every full
+ * line keeps its contrast. Both layouts leave the jump control's width on the right, so the text wraps the same either
+ * way and measuring overflow cannot flip the layout.
+ */
+function promptTextClass(compact: boolean, beside: boolean, open: boolean, clamped: boolean): string {
+  if (compact) return "flex-1 py-1.5 pl-3 pr-3 text-fade";
   return cn(
-    "pt-1.5",
+    "pl-3",
+    beside ? "flex-1 py-1.5 pr-3" : "pt-1.5 pr-12",
     open ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : "max-h-[4.6rem] overflow-hidden",
-    clamped && "[mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]",
+    clamped && "relative after:pointer-events-none after:absolute after:bottom-0 after:right-12 after:h-5 after:w-16 after:bg-gradient-to-r after:from-transparent after:to-selected-solid",
   );
 }
 
@@ -156,6 +163,8 @@ export function StickyUserMessage({
   }, [visible, expanded, preview]);
 
   const { open, clamped, canToggle } = promptDisclosure(compact, expanded, overflows);
+  // With no Show full message to offer, the jump arrow sits on the prompt's last line instead of under it.
+  const beside = compact || !canToggle;
 
   if (!visible) {
     return null;
@@ -176,16 +185,14 @@ export function StickyUserMessage({
       </div>
       <div className="w-full" style={{ paddingRight: contentPaddingRight }}>
       <div className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0")}>
-        <div className={cn("pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink", compact && "flex items-center")}>
+        <div className={cn("pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink", beside && "flex items-end")}>
           <p
             ref={textRef}
-            className={cn(
-              "break-words px-3 leading-5",
-              promptTextClass(compact, open, clamped))}
+            className={cn("break-words leading-5", promptTextClass(compact, beside, open, clamped))}
           >
             {preview.kind === "mentions" ? <MentionedText text={preview.text} mentions={preview.mentions} /> : preview.text}
           </p>
-          <StickyControls compact={compact} canToggle={canToggle} open={open} onToggle={() => setExpanded((value) => !value)} onJumpToMessage={onJumpToMessage} />
+          <StickyControls beside={beside} canToggle={canToggle} open={open} onToggle={() => setExpanded((value) => !value)} onJumpToMessage={onJumpToMessage} />
         </div>
       </div>
       </div>

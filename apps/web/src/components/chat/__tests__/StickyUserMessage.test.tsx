@@ -98,6 +98,26 @@ describe("StickyUserMessage", () => {
     expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
   });
 
+  it("puts the jump arrow on the prompt's last line when nothing needs Show full message", () => {
+    overflowWhenTaller({ scroll: 40 });
+    render(<StickyUserMessage preview={plain("Short prompt")} visible onJumpToMessage={vi.fn()} />);
+    const text = screen.getByText("Short prompt");
+    const arrow = screen.getByRole("button", { name: "Jump to your message" });
+    // One row holds both, so the arrow does not get a row of its own under the text.
+    expect(arrow.closest(".flex.items-end")).toBe(text.parentElement);
+  });
+
+  it("gives the arrow a row under the text only when Show full message shares it", () => {
+    overflowWhenTaller({ scroll: 120 });
+    render(<StickyUserMessage preview={plain("word ".repeat(60))} visible onJumpToMessage={vi.fn()} />);
+    const text = screen.getByText(/^word/);
+    const toggle = screen.getByRole("button", { name: "Show full message" });
+    const arrow = screen.getByRole("button", { name: "Jump to your message" });
+    expect(toggle.parentElement).toBe(arrow.parentElement);
+    expect(arrow.closest(".flex.items-end")).toBeNull();
+    expect(arrow.parentElement).not.toBe(text.parentElement);
+  });
+
   it("goes compact only in a transcript too short to spare the full bar", () => {
     expect(isShortTranscript(300)).toBe(true);
     expect(isShortTranscript(600)).toBe(false);
