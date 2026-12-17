@@ -2247,6 +2247,20 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
       : call) }));
   };
 
+  /** A status update on a call still running. It may also complete a call Claude named before its input streamed. */
+  const updateRunningToolUse = (
+    event: Extract<AgentEvent, { type: "toolUse" }>,
+    existing: ToolCall,
+    status: NonNullable<ToolCall["status"]>,
+    toolName: string,
+    toolInput: Record<string, unknown>,
+  ): void => {
+    patchRec(event.threadId, (record) => ({ toolCalls: record.toolCalls.map((call) => call.id === event.toolCallId
+      ? { ...(status === "running" && call.status !== "running" ? restartedToolCall(call, event) : call), status }
+      : call) }));
+    if (shouldMergeToolUse(existing, { kind: event.kind, toolName })) mergeToolUse(event, existing, toolName, toolInput);
+  };
+
   const handleToolUse = (
     event: Extract<AgentEvent, { type: "toolUse" }>,
     runtime: { isActiveThread: boolean },
@@ -2258,9 +2272,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
     const status = toolUseStatus(event);
     applyToolMetadata(event, existing);
     if (existing && status && !existing.isComplete) {
-      patchRec(event.threadId, (record) => ({ toolCalls: record.toolCalls.map((call) => call.id === event.toolCallId
-        ? { ...(status === "running" && call.status !== "running" ? restartedToolCall(call, event) : call), status }
-        : call) }));
+      updateRunningToolUse(event, existing, status, toolName, toolInput);
       return;
     }
     if (existing && shouldMergeToolUse(existing, { kind: event.kind, toolName })) {
