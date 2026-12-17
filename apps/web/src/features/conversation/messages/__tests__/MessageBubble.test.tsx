@@ -372,6 +372,19 @@ describe("MessageBubble user messages", () => {
       fireEvent.click(await view.findByRole("link", { name: WAKE_TOKEN_NAME }), { ctrlKey: true });
       expect(openUrlInPreview).toHaveBeenCalledWith({ url: "https://github.com/o/r/pull/412", threadId: "thread-1" });
     });
+    it("opens a delegated child's wake with the provider's continuation line, without its prompt", () => {
+      const wake = createMockMessage({ id: "wake", thread_id: "thread-1", role: "user", content: "private wake prompt",
+        systemNotice: { kind: "delegated-task", presentation: "timeline", delegatedTasks: [{
+          taskId: "task-1", threadId: "child", title: "Replay child", providerId: "claude", status: "completed",
+        }] } });
+      const record = createEmptyThreadRecord();
+      record.messages = [createMockMessage({ id: "first-answer", thread_id: "thread-1", role: "assistant", provider: "claude" }), wake];
+      resetThreadStoreForTests({ records: new Map([["thread-1", record]]) });
+      const view = render(<TooltipProvider><MessageBubble message={wake} /></TooltipProvider>);
+      expect(view.getByText("Claude continued after a delegated task finished")).toBeVisible();
+      expect(view.queryByText("private wake prompt")).toBeNull();
+      expect(view.queryByText("Replay child")).toBeNull();
+    });
     it.each([false, true])("hides the wake prompt with PR evidence (mixed: %s)", async (mixed) => {
       const message = createMockMessage({
         role: "user", content: "private wake prompt",
