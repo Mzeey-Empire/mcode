@@ -1336,17 +1336,27 @@ describe("assistant response reveal", () => {
       expect(shown(container)).toBe("One. Two. Three.");
     });
 
-    it("swaps to the settled markdown once the last paragraph has faded in", async () => {
+    it("shows a saved answer in a watched thread at once when it mounts as history", () => {
+      const answer = answerIn("thread-history-mount");
+      holdMessages(answer.thread_id, [answer, { ...makeMessage("Next."), id: "next", thread_id: answer.thread_id }]);
+      watch(answer.thread_id);
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One. Two. Three.");
+      expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    });
+
+    it("keeps its markdown element once the last paragraph has faded in", async () => {
       vi.useFakeTimers();
       const answer = answerIn("thread-whole-settles");
       holdMessages(answer.thread_id, [answer]);
       watch(answer.thread_id);
       const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
-      const response = container.querySelector('[data-testid="assistant-response-text"]')!;
+      const markdown = container.querySelector('[data-testid="markdown-content"]')!;
       expect(shown(container)).toBe("One.");
       for (const ms of [120, 120, 280]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
       expect(shown(container)).toBe("One. Two. Three.");
-      expect(response.querySelector('[data-testid="markdown-content"]')?.parentElement).toBe(response);
+      // Settling reconciles the markdown the reveal built; a swap to a settled branch would replace the node.
+      expect(container.querySelector('[data-testid="markdown-content"]')).toBe(markdown);
     });
 
     it("settles at once with reduced motion", async () => {
@@ -1359,10 +1369,10 @@ describe("assistant response reveal", () => {
       holdMessages(answer.thread_id, [answer]);
       watch(answer.thread_id);
       const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
-      const response = container.querySelector('[data-testid="assistant-response-text"]')!;
+      const markdown = container.querySelector('[data-testid="markdown-content"]')!;
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(shown(container)).toBe("One. Two. Three.");
-      expect(response.querySelector('[data-testid="markdown-content"]')?.parentElement).toBe(response);
+      expect(container.querySelector('[data-testid="markdown-content"]')).toBe(markdown);
       vi.unstubAllGlobals();
     });
 

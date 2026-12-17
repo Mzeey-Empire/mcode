@@ -7,7 +7,7 @@ import { stepChildren, type StepChild } from "../narrative/step-children";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
 import type { MessageListItem } from "./message-list-virtualization";
 import type { ToolCallTransition } from "./useToolCallTransitions";
-import { isAgentDisplayActive, liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
+import { isAgentDisplayActive, liveFinalResponseItemKey, liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
 const PERSISTED_NARRATIVE_VISIBLE_TOOL_LIMIT = 32;
 
@@ -332,26 +332,37 @@ interface ExpansionContext {
   messages: ReadonlyMap<string, Message>;
 }
 
+/** Whether a message row is the current turn's response, by its own key or by the key its saved message was mapped to. */
+function isLiveResponseRow(item: Extract<ChatVirtualItem, { type: "message" }>, currentTurn: CurrentTurnResponseIdentity | undefined): boolean {
+  const threadId = currentTurn?.threadId ?? "__active_thread__";
+  // Saving the answer rotates the turn's response key, so the saved message is recognised by the key it was mapped to.
+  const mappedKey = currentTurn?.responseKeysByMessageId?.[item.message.id];
+  return item.key === liveFinalResponseItemKey(threadId, currentTurn?.responseKey)
+    || (mappedKey !== undefined && item.key === liveFinalResponseItemKey(threadId, mappedKey));
+}
+
+/**
+ * Where an assistant message goes among a live turn's rows. The live answer is a message row under the
+ * response key from its first delta, and its saved message carries that key, so settling never changes the
+ * row. Any other prose that arrives while the turn runs is narration, and is dropped when a segment repeats it.
+ */
 function assistantProseRows(item: Extract<ChatVirtualItem, { type: "message" }>, context: ExpansionContext): ExpandedTranscriptItem[] {
   const flow = context.liveFlow;
   if (item.message.role !== "assistant" || !flow) return [item];
-  const segment = flow.thoughtSegments.filter((thought) => (
+  if (!isAgentDisplayActive(item.agentDisplayState)) return [item];
+  if (isLiveResponseRow(item, context.currentTurn)) return [item];
+  const repeated = flow.thoughtSegments.some((thought) => (
     thought.kind !== "reasoning" && thought.text.trim() === item.message.content.trim()
-  )).at(-1);
-  const running = isAgentDisplayActive(item.agentDisplayState);
-  if (running) {
-    if (segment) return [];
-    return [{
-      type: "narrative-row", key: item.key, index: 0,
-      item: {
-        type: "thought",
-        segment: { text: item.message.content, startedAt: flow.startTime ?? 0 },
-        isActive: item.textIsStreaming !== false,
-      },
-    }];
-  }
-  const current = context.currentTurn !== undefined && (item.message.id === context.currentTurn.messageId || item.key === context.currentTurn.responseKey);
-  return current && segment ? [{ ...item, key: `narrative:${context.livePrefix}:thought:${segment.startedAt}:0` }] : [item];
+  ));
+  if (repeated) return [];
+  return [{
+    type: "narrative-row", key: item.key, index: 0,
+    item: {
+      type: "thought",
+      segment: { text: item.message.content, startedAt: flow.startTime ?? 0 },
+      isActive: item.textIsStreaming !== false,
+    },
+  }];
 }
 
 function expandItem(
@@ -412,12 +423,8 @@ function liveNarrativeRows(
   prefix: string,
   transitions: ReadonlyMap<string, ToolCallTransition>,
 ): TranscriptNarrativeItem[] {
-  // A quiet stream is not a final-answer boundary. Keep prose on the narrative tape until the turn ends.
-  const thoughtSegments = item.isAgentRunning
-    ? item.thoughtSegments.map((segment) => ({ ...segment, isExplicitNonFinal: true }))
-    : item.thoughtSegments;
   const rows = narrativeRows(prefix, buildNarrativeItems({
-    ...item, thoughtSegments,
+    ...item,
     committedAssistantBody: item.isAgentRunning ? undefined : item.committedAssistantBody,
   }).items);
   return rows.map((row) => {

@@ -315,6 +315,19 @@ describe("ClaudeEventMapper text classification", () => {
       { type: AgentEventType.AssistantMessageBoundary, threadId: "test", isFinalResponse: true },
     ]);
   });
+
+  // The web client shows streamed text as the live answer by its place in the turn, so a provider flag on the
+  // text would make the answer jump rows when a tool follows. Only the boundary classifies it.
+  it("leaves isFinalResponse unset on streamed text, even in a turn that ends without tools", async () => {
+    const { mapper, events } = createMapper();
+    await mapper.map(textDelta("Hello."));
+    await mapper.map(textDelta(" World."));
+    await mapper.map({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" } } });
+
+    const deltas = events.filter((event) => event.type === AgentEventType.TextDelta);
+    expect(deltas).toHaveLength(2);
+    for (const delta of deltas) expect(delta).not.toHaveProperty("isFinalResponse");
+  });
 });
 
 describe("ClaudeEventMapper user interrupts", () => {

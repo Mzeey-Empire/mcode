@@ -1,7 +1,5 @@
-import { isTaskListToolName } from "@mcode/contracts/models/task-list-tools";
 import type { HookExecution, ToolCall } from "@/transport/types";
 import {
-  collapseSubagentCalls,
   isNativeSubagentHook,
   isSubagentLifecycleCall,
   subagentLifecycleParticipants,
@@ -9,17 +7,17 @@ import {
 } from "./subagent-lifecycle";
 import {
   addStepReasoning,
-  buildToolCallHierarchy,
   createPendingStep,
   createSubagentItem,
   flushStep,
   isSubagentLaunchCall,
-  isTurnWorkRunning,
+  liveToolCallView,
   type PendingStep,
 } from "./narrative-builder-helpers";
 import {
   filterThoughtsMatchingAssistantBody,
   isReasoningSegment,
+  liveAnswerSegment,
   narrationSegments,
 } from "./narrative-thought-classification";
 import type { ApprovalReceipt, NarrativeItem, SubagentActivity, ThoughtSegment, TurnNotice } from "./types";
@@ -61,18 +59,11 @@ export interface LiveNarrativePreparation {
 export function prepareLiveNarrative(
   inputs: LiveNarrativeInputs,
 ): LiveNarrativePreparation {
-  const toolCalls = collapseSubagentCalls(inputs.toolCalls)
-    .filter((toolCall) => !isTaskListToolName(toolCall.toolName));
+  const { toolCalls, hierarchy, hasRunningTopLevelTool } = liveToolCallView(inputs.toolCalls);
   const thoughtSegments = filterLiveThoughtSegments(
     inputs.thoughtSegments,
     inputs.committedAssistantBody,
   );
-  const hierarchy = buildToolCallHierarchy(
-    toolCalls,
-    (toolCall) => toolCall.parentToolCallId,
-    true,
-  );
-  const hasRunningTopLevelTool = hierarchy.topLevel.some(isTurnWorkRunning);
   return {
     toolCalls,
     topLevelCalls: hierarchy.topLevel,
@@ -244,7 +235,12 @@ function projectLiveTimeline(
 ): { items: NarrativeItem[]; emittedFinalDeltaFromTape: boolean } {
   const items: NarrativeItem[] = [];
   const step = createPendingStep();
-  const latestThoughtStartedAt = preparation.thoughtSegments.at(-1)?.startedAt ?? -1;
+  // The answer is decided once so the row and the omitted narration are the same segment.
+  const answer = streamingSuffix.length > 0 ? undefined : liveAnswerSegment({
+    thoughtSegments: preparation.thoughtSegments,
+    hasRunningTopLevelTool: preparation.hasRunningTopLevelTool,
+    isAgentRunning,
+  });
   let emittedFinalDeltaFromTape = false;
   const subagentEvents = preparation.timeline.filter(
     (event): event is Extract<LiveTimelineEvent, { kind: "subagent" }> => event.kind === "subagent" && !event.call.parentToolCallId,
@@ -264,10 +260,8 @@ function projectLiveTimeline(
           items,
           step,
           event.segment,
-          latestThoughtStartedAt,
+          answer,
           isAgentRunning,
-          preparation.hasRunningTopLevelTool,
-          streamingSuffix,
         )) {
           emittedFinalDeltaFromTape = true;
         }
@@ -316,18 +310,11 @@ function projectThoughtEvent(
   items: NarrativeItem[],
   step: PendingStep,
   segment: ThoughtSegment,
-  latestThoughtStartedAt: number,
+  answer: ThoughtSegment | undefined,
   isAgentRunning: boolean,
-  hasRunningTopLevelTool: boolean,
-  streamingSuffix: string,
 ): boolean {
-  if (shouldPromoteThoughtToFinalDelta(
-    segment,
-    latestThoughtStartedAt,
-    isAgentRunning,
-    hasRunningTopLevelTool,
-    streamingSuffix,
-  )) {
+  // The live answer renders as the response message, so the narrative tape omits it.
+  if (segment === answer) {
     items.push({ type: "delta", text: segment.text });
     return true;
   }
@@ -339,18 +326,6 @@ function projectThoughtEvent(
   if (isReasoningSegment(segment)) addStepReasoning(step, segment, isActive);
   else items.push({ type: "thought", segment, isActive });
   return false;
-}
-
-function shouldPromoteThoughtToFinalDelta(
-  segment: ThoughtSegment,
-  latestThoughtStartedAt: number,
-  isAgentRunning: boolean,
-  hasRunningTopLevelTool: boolean,
-  streamingSuffix: string,
-): boolean {
-  if (streamingSuffix.length > 0 || segment.startedAt !== latestThoughtStartedAt) return false;
-  if (segment.endedAt != null || hasRunningTopLevelTool || !isAgentRunning) return false;
-  return !segment.isExplicitNonFinal && !isReasoningSegment(segment);
 }
 
 function collectSubagentEvents(
