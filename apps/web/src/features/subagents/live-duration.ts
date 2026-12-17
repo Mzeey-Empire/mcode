@@ -48,18 +48,19 @@ export function useStamp(threadId?: string): (wallMs: number) => number {
  * because the recorded length is wall time and pausing or seeking pulls that away from the transport. Without
  * bounds, or outside a replay, it is the recorded length.
  * A replay's length is unknown until the transport has reported the position of the span's end: counting from
- * the latest position instead would show a number that grows once the next position arrives.
+ * the latest position instead would show a number that grows once the next position arrives. Until then
+ * `pending` is true and the length is null, so a label can keep counting live instead of reading a placeholder.
  */
-export function useSpanDurationMs(durationMs: number | null | undefined, startedAt: number | undefined, endedAt: number | undefined): number | null | undefined {
+export function useSpanDuration(durationMs: number | null | undefined, startedAt: number | undefined, endedAt: number | undefined): { durationMs: number | null | undefined; pending: boolean } {
   const tools = useThreadTools();
   const bounded = startedAt !== undefined && endedAt !== undefined;
   const pending = bounded && tools !== undefined && !tools.reached(endedAt);
   // Ticks only while pending, to read the position the transport reports next.
   useNow(pending);
-  if (!bounded) return durationMs;
-  if (pending) return null;
+  if (!bounded) return { durationMs, pending: false };
+  if (pending) return { durationMs: null, pending: true };
   const stamp = tools?.stamp ?? wallTime;
-  return Math.max(0, stamp(endedAt) - stamp(startedAt));
+  return { durationMs: Math.max(0, stamp(endedAt) - stamp(startedAt)), pending: false };
 }
 
 /**

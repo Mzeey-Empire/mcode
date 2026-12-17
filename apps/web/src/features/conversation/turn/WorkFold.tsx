@@ -81,7 +81,8 @@ function FoldAttention({ attention, visible }: { attention: TurnAttention | unde
   return <>{" "}<AttentionWords attention={attention} /></>;
 }
 
-function WorkClock({ startTime }: { startTime: number | undefined }) {
+/** The live "Working for" clock, also held by a replayed settled header until the transport reports its end. */
+export function WorkClock({ startTime }: { startTime: number | undefined }) {
   const now = useNow(true);
   const stamp = useStamp();
   const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - stamp(startTime)) / 1000));
