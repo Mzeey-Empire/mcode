@@ -1,4 +1,11 @@
-import { VirtualViewport, type VirtualHost, type ViewportPosition } from "@/components/ui/virtual-viewport";
+import { VirtualViewport, virtualRowElementId, type VirtualHost, type ViewportPosition } from "@/components/ui/virtual-viewport";
+
+const TRANSCRIPT_PREFIX = "transcript";
+
+/** The DOM id of a transcript row's wrapper, for an element that groups rows with `aria-owns`. */
+export function transcriptRowElementId(rowKey: string): string {
+  return virtualRowElementId(TRANSCRIPT_PREFIX, rowKey);
+}
 
 /** A React-owned transcript host published by the shared viewport. */
 export type TranscriptHost = VirtualHost;
@@ -14,7 +21,7 @@ export class TranscriptViewport extends VirtualViewport {
     onPosition: (position: TranscriptPosition) => void,
   ) {
     super(container, publish, onPosition, {
-      classPrefix: "transcript",
+      classPrefix: TRANSCRIPT_PREFIX,
       ariaLabel: "Conversation",
       initialPosition: { kind: "end" },
       positionOnScroll: (anchor, atEnd) => atEnd ? { kind: "end" } : anchor,

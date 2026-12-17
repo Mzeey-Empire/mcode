@@ -87,6 +87,14 @@ export function heldTurnLine(bandHeight: number, insetGap: number): number {
 }
 
 /**
+ * Where a Still running group's first row rests under the band. The group opens with its own 20px lead, the gap
+ * between transcript groups, so adding the held gap on top of it left about 40px between the prompt and its heading.
+ */
+export function stillRunningLine(line: number): number {
+  return Math.max(0, line - HELD_TURN_GAP);
+}
+
+/**
  * How much of an answer's tail may show under the band before the view lifts it clear: the action row (24px) and its
  * row padding, the gap above it and the one text line the band's edge hides whole.
  */
@@ -114,7 +122,9 @@ export function answerTailFloor(items: readonly MessageListItem[], line: number)
   while (index >= 0 && isAnswerFooterRow(items[index])) index -= 1;
   const answer = items[index];
   if (answer?.type !== "message" || answer.message.role !== "assistant") return undefined;
-  return { key: answer.key, top: line, reach: ANSWER_TAIL_REACH };
+  // The answer's closing edge is where the group after it begins, so a group that leads with its own gap sits closer.
+  const top = items[index + 1]?.type === "still-running" ? stillRunningLine(line) : line;
+  return { key: answer.key, top, reach: ANSWER_TAIL_REACH + (line - top) };
 }
 
 /**

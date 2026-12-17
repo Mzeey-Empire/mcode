@@ -30,15 +30,15 @@ import { useBlockGlide } from "../narrative/useBlockGlides";
 import { useTranscriptRowGlides } from "./useTranscriptRowGlides";
 import { useTranscriptGroupExpansion } from "./useTranscriptGroupExpansion";
 import { useTranscriptParallelFold } from "./useTranscriptParallelFold";
-import { isTranscriptGroupOpen, isWorkFoldOpen, subagentDisclosureProps, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
+import { foldRowKeys, isTranscriptGroupOpen, isWorkFoldOpen, subagentDisclosureProps, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
 import { resolveUserMessagePreview } from "@/components/chat/user-message-preview";
 import { estimateMessageListItemHeight, type MessageListItem } from "./message-list-virtualization";
-import { TranscriptViewport, type TranscriptHost, type TranscriptPosition } from "./transcript-viewport";
+import { TranscriptViewport, transcriptRowElementId, type TranscriptHost, type TranscriptPosition } from "./transcript-viewport";
 import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewport";
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
-import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn } from "./settled-reply";
+import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn, stillRunningLine } from "./settled-reply";
 import { runningWorkMarker, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
 import { promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
@@ -572,6 +572,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   }, [toggleExpandedGroup, touchParallelGroup]);
   const itemsByKey = useMemo(() => new Map(items.map((item) => [item.key, item])), [items]);
   const keysBeforeLiveRow = useMemo(() => new Set(items.flatMap((item, index) => items[index + 1]?.type === "live-work-fold" ? [item.key] : [])), [items]);
+  const foldRowIds = useMemo(() => new Map([...foldRowKeys(items)].map(([key, rows]) => [key, rows.map(transcriptRowElementId).join(" ")])), [items]);
   const keysUnderLiveHeader = useMemo(() => new Set(items.flatMap((item, index) => item.type === "live-work-fold" && items[index - 1]?.type === "live-turn-header" ? [item.key] : [])), [items]);
   useForkPointReport(data.renderedThreadId, items, data.hasNewer, props.onForkPointChange);
   const userRows = useMemo(() => items.filter((item) =>
@@ -747,7 +748,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     if (!runningWork) return;
     // Lands the block where a held turn rests, a gap below the pinned prompt, so it is not behind the band.
     const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
-    controllerRef.current?.moveTo({ kind: "reading", key: runningWork.rowKey, offset: -line }, true);
+    controllerRef.current?.moveTo({ kind: "reading", key: runningWork.rowKey, offset: -stillRunningLine(line) }, true);
   }, [runningWork]);
 
   const fillPages = useRef(0);
@@ -902,7 +903,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
               ) : item.type === "narrative-row" || item.type === "tool-row" ? (
                 <TranscriptNarrativeRow row={item} threadId={data.renderedThreadId} expanded={isTranscriptGroupOpen(item, expandedGroups)} callExpanded={isCallExpanded(item, expandedGroups)} {...subagentDisclosureProps(item, expandedGroups)} entering={enteringGroups.has(transcriptGroupKey(item))} onToggle={toggleGroup} onSubagentSelect={props.onSubagentSelect} />
               ) : (
-                <TranscriptItemRenderer item={item} expanded={isWorkFoldOpen(item, expandedGroups)} onToggleGroup={toggleGroup} turnExpandRef={turnExpandRef} onBranch={props.onBranch} onSubagentSelect={props.onSubagentSelect} onScrollToMessage={scrollToMessage} currentTurnMessageIdByThread={data.currentTurnMessageIdByThread} threadId={data.renderedThreadId} showParentAgentProvenance={props.showParentAgentProvenance ?? true} />
+                <TranscriptItemRenderer item={item} expanded={isWorkFoldOpen(item, expandedGroups)} ownedRowIds={foldRowIds.get(item.key)} onToggleGroup={toggleGroup} turnExpandRef={turnExpandRef} onBranch={props.onBranch} onSubagentSelect={props.onSubagentSelect} onScrollToMessage={scrollToMessage} currentTurnMessageIdByThread={data.currentTurnMessageIdByThread} threadId={data.renderedThreadId} showParentAgentProvenance={props.showParentAgentProvenance ?? true} />
               )}
             </div>
             </div>
