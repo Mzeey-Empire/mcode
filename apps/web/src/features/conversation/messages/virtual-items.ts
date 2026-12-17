@@ -365,6 +365,8 @@ export type ChatVirtualItem =
       key: string;
       type: "live-turn-header";
       startTime: number | undefined;
+      /** Set once work has folded under this header, so it opens like the settled fold it becomes. */
+      foldable?: true;
     }
   | {
       key: string;
@@ -927,7 +929,7 @@ function sameNarrativeIndicatorItem(left: ChatVirtualItem, right: ChatVirtualIte
 }
 
 const VIRTUAL_ITEM_EQUALITY: Record<ChatVirtualItem["type"], (left: ChatVirtualItem, right: ChatVirtualItem) => boolean> = {
-  "live-turn-header": (left, right) => left.type === "live-turn-header" && right.type === "live-turn-header" && left.startTime === right.startTime,
+  "live-turn-header": (left, right) => left.type === "live-turn-header" && right.type === "live-turn-header" && left.startTime === right.startTime && left.foldable === right.foldable,
   message: sameMessageVirtualItem,
   "turn-changes": sameTurnChangesItem,
   "narrative-flow": sameNarrativeFlowItem,

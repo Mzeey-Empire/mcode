@@ -16,7 +16,8 @@ function showsAnswer(input: { segments: ThoughtSegment[]; toolCalls?: ToolCall[]
     messages: [], currentTurn, agentDisplayState: { phase: "streaming" }, agentStartTime: 1000,
     streamingText: input.streamingText ?? ANSWER, toolCalls: input.toolCalls ?? [], thoughtSegments: input.segments,
   });
-  const rows = expandTranscriptNarrative(items, {}, new Set(), currentTurn);
+  // Narration that began before streaming answer text folds under the header, so open it to count every row.
+  const rows = expandTranscriptNarrative(items, {}, new Set(["turn-header:live-work-fold:run"]), currentTurn);
   const count = (text: string) => text.split(ANSWER).length - 1;
   return {
     asResponse: rows.reduce((sum, row) => sum + (row.type === "message" ? count(row.message.content) : 0), 0),

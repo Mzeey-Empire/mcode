@@ -71,7 +71,7 @@ describe("transcript narrative rows", () => {
       const saved = input.persistedNarrativeByMessage?.answer;
       const persistedNarrativeByMessage = { answer: saved && { ...saved, tools: toolCalls.length ? saved.tools : [] } };
       const projected = createTranscriptItemProjector()({ ...input, toolCalls, persistedNarrativeByMessage });
-      const narrative = expandTranscriptNarrative(projected, persistedNarrativeByMessage, new Set(["live-work-fold:execution"]), input.currentTurn);
+      const narrative = expandTranscriptNarrative(projected, persistedNarrativeByMessage, new Set(["live-work-fold:execution", "turn-header:live-work-fold:execution"]), input.currentTurn);
       const rows = expandTranscriptToolGroups(narrative, new Set(narrative.map((row) => row.key)));
       // The final response is one row: its message when the saved answer owns the live key, narration otherwise.
       const thoughts = rows.flatMap((row) => row.type === "narrative-row" && row.item.type === "thought" ? [row.item.segment.text] : []);
@@ -635,15 +635,26 @@ describe("live work fold expansion", () => {
     expect(isWorkFoldOpen(fold, new Set())).toBe(false);
   });
 
-  it("keeps the finished chunk above a new assistant reply and leaves the live row empty", () => {
+  it("folds the finished chunk under the header once a reply streams, and shows it when the header opens", () => {
     const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 1, status: { label: "Checking tests", icon: "layers" } };
     const items = [fold, flow, { key: "answer", type: "message" as const, message: message("answer", "Reply") }, indicator];
-    const open = new Set([fold.key]);
+    const closed = expandTranscriptNarrative(items, {}, new Set());
+    // The rows are gone before the answer settles, so settling later changes only the header's label.
+    expect(closed.map((row) => row.type)).toEqual(["live-turn-header", "message", "live-work-fold"]);
+    expect(closed[0]).toMatchObject({ key: "turn-header:live-work-fold:run", foldable: true });
+    const open = new Set(["turn-header:live-work-fold:run"]);
     const rows = expandTranscriptNarrative(items, {}, open);
     expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "narrative-row", "message", "live-work-fold"]);
     expect(rows[3]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 0 });
-    expect(expandTranscriptNarrative(items, {}, new Set()).map((row) => row.type)).toEqual(["live-turn-header", "narrative-row", "message", "live-work-fold"]);
-    expect(isWorkFoldOpen(fold, open)).toBe(true);
+    expect(isWorkFoldOpen(rows[0] as ChatVirtualItem, open)).toBe(true);
+  });
+
+  it("keeps the header unopenable while no work has folded under it", () => {
+    const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 0, status: { label: "Thinking", icon: "layers" } };
+    const empty: ChatVirtualItem = { ...flow, toolCalls: [] };
+    const rows = expandTranscriptNarrative([fold, empty, { key: "answer", type: "message" as const, message: message("answer", "Reply") }, indicator], {}, new Set());
+    expect(rows[0]).toMatchObject({ type: "live-turn-header" });
+    expect(rows[0]).not.toHaveProperty("foldable");
   });
 
   it("keeps earlier chunks in normal groups and opens only the current chunk above the live row", () => {

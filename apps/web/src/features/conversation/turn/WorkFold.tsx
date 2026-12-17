@@ -38,8 +38,8 @@ export const WORK_HEADER_ROW_CLASS = "flex h-7 w-full items-center gap-1.5 text-
 export interface WorkFoldProps {
   /** Text from {@link workFoldLabel}, or a live step count. */
   label: string;
-  /** A running turn keeps this header mounted while its clock counts up. */
-  clock?: { startTime: number | undefined };
+  /** A running turn keeps this header mounted while its clock counts up. It opens like a settled fold once work has folded under it. */
+  clock?: { startTime: number | undefined; foldable?: boolean };
   /** Whether the turn's narrative rows are showing. */
   expanded: boolean;
   /** Opens or closes the turn's narrative rows. */
@@ -76,19 +76,20 @@ function WorkClock({ startTime }: { startTime: number | undefined }) {
 
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
 export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention, turnId }: WorkFoldProps) {
+  const opens = clock === undefined || clock.foldable === true;
   return (
     <button
       type="button"
       onClick={onToggle}
-      disabled={clock !== undefined}
-      aria-expanded={clock ? undefined : expanded}
+      disabled={!opens}
+      aria-expanded={opens ? expanded : undefined}
       className={cn(WORK_HEADER_ROW_CLASS, "outline-none transition-colors hover:text-ink focus-visible:text-ink")}
       data-testid="work-fold"
       data-turn-id={turnId}
     >
       <span className="shrink-0">{clock ? <WorkClock startTime={clock.startTime} /> : label}</span>
       <FoldAttention attention={attention} visible={!expanded || alwaysShowAttention === true} />
-      {!clock && <ChevronRight
+      {opens && <ChevronRight
         size={14}
         aria-hidden="true"
         className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")}

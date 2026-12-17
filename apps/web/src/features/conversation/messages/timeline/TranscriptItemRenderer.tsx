@@ -133,7 +133,7 @@ function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadI
   return (
     <WorkFold
       label={fold ? workFoldLabel(fold.outcome, fold.durationMs) : ""}
-      clock={item.type === "live-turn-header" ? { startTime: item.startTime } : undefined}
+      clock={item.type === "live-turn-header" ? { startTime: item.startTime, foldable: item.foldable === true } : undefined}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(item.key)}
       attention={attention}

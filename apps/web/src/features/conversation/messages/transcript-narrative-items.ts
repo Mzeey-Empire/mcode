@@ -230,7 +230,14 @@ function placeSettledHeader(items: readonly ChatVirtualItem[], currentTurn?: Cur
   return [...rest.slice(0, firstMessageIndex), header, ...(flow ? [flow] : []), ...rest.slice(firstMessageIndex)];
 }
 
-function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
+/**
+ * Joins a running turn's rows into one block. Once the answer text streams, the work above it folds under the
+ * header, so the reader's text does not move when the turn settles and only the header's label changes.
+ * The store cannot always tell at that moment that the text is the final answer: a tool may still close it as
+ * narration. The signal it has is the live response row, which is what the answer slot already shows, so the fold
+ * follows that row. If a tool then demotes the text, the work returns above it, as it was before the text began.
+ */
+function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: ReadonlySet<string>, currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
   const fold = items.find((item) => item.type === "live-work-fold");
   const indicator = items.find((item) => item.type === "narrative-indicator");
   if (!fold) return placeSettledHeader(items, currentTurn);
@@ -246,6 +253,10 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: Cur
     return item.type === "message" && item.message.role === "assistant"
       && item.message.content.trim().length > 0
       && !bodySegments.some((segment) => segment.text.trim() === item.message.content.trim());
+  });
+  const answerIsStreaming = hasReply || itemsAfterFlow.some((item) => {
+    return item.type === "message" && item.message.role === "assistant"
+      && item.message.content.trim().length > 0 && isLiveResponseRow(item, currentTurn);
   });
   const beforeBoundary = (startedAt: number | undefined): boolean => {
     if (hasReply) return true;
@@ -265,17 +276,23 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: Cur
     approvals: flow.approvals?.filter((receipt) => beforeBoundary(receipt.decidedAt) === earlier),
     streamingText: "",
   });
+  const headerKey = `turn-header:${fold.key}`;
+  const earlierWork = chunk(true);
+  // The streaming answer is not a row of its own, so only real rows make the header worth opening.
+  const foldable = answerIsStreaming && buildNarrativeItems({ ...earlierWork, committedAssistantBody: undefined })
+    .items.some((row) => row.type !== "hook" && row.type !== "delta");
+  const earlier = foldable && !expandedFolds.has(headerKey) ? { ...earlierWork, toolCalls: [], thoughtSegments: [], notices: [], approvals: [] } : earlierWork;
   const firstMessageIndex = items.findIndex((item) => item.type === "message" && item.message.role === "assistant"
     && item.message.thread_id === currentTurn?.threadId
     && currentTurn.messageIds?.includes(item.message.id));
   const headerIndex = firstMessageIndex < 0 ? items.indexOf(fold) : Math.min(firstMessageIndex, items.indexOf(fold));
   return items.flatMap((item, index): ChatVirtualItem[] => {
     const header: ChatVirtualItem[] = index === headerIndex
-      ? [{ type: "live-turn-header", key: `turn-header:${fold.key}`, startTime: fold.startTime }]
+      ? [{ type: "live-turn-header", key: headerKey, startTime: fold.startTime, ...(foldable ? { foldable: true as const } : {}) }]
       : [];
     if (item === fold) return header;
     if (header.length > 0) return [...header, item];
-    if (item === flow) return [chunk(true)];
+    if (item === flow) return [earlier];
     if (item !== indicator) return [item];
     return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status }, chunk(false)];
   });
@@ -311,7 +328,7 @@ export function expandTranscriptNarrative(
     messages: new Map(items.flatMap((item) => item.type === "message" ? [[item.message.id, item.message] as const] : [])),
   };
   const expanded: ExpandedTranscriptItem[] = [];
-  const merged = mergeLiveWorkBlock(items, currentTurn);
+  const merged = mergeLiveWorkBlock(items, expandedFolds, currentTurn);
   for (let index = 0; index < merged.length; index += 1) {
     const item = merged[index]!;
     const next = merged[index + 1];

@@ -415,7 +415,8 @@ function isCallExpanded(item: TranscriptNarrativeItem | TranscriptToolItem, expa
 }
 
 const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
-  "live-turn-header": "pt-2 pb-1",
+  // One slot, three row types: the live header, the settled fold and a no-fold turn's time line share a height so settling moves nothing.
+  "live-turn-header": "",
   "work-fold": "",
   "live-work-fold": "pt-2 pb-1",
   "fold-note": "pb-3",
@@ -426,8 +427,8 @@ const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
 
 function transcriptRowPadding(item: MessageListItem): string | undefined {
   if (item.type === "narrative-row") return narrativeRowMargin(item.index);
-  // Above its answer, a continuation's time takes a work fold's lead-in instead of the closing line's trailing space.
-  if (item.type === "turn-meta-line" && item.header) return "pt-2 pb-1";
+  // Above its answer, the time takes the work fold's padding, not the closing line's, so the header slot keeps one height.
+  if (item.type === "turn-meta-line" && item.header) return "";
   if (item.type === "tool-row") return undefined;
   return ROW_PADDING_BY_TYPE[item.type] ?? "py-2";
 }
@@ -448,7 +449,9 @@ function revealFoldHidingReadingAnchor(
   if (anchor?.type !== "narrative-row" && anchor?.type !== "tool-row") return;
   if (next.some((item) => item.key === position.key)) return;
   const previousKeys = new Set(previous.map((item) => item.key));
-  const fold = next.find((item) => item.type === "work-fold" && !previousKeys.has(item.key) && !expanded.has(item.key));
+  // A work fold appears when the turn settles; the live header turns foldable once the answer text starts.
+  const fold = next.find((item) => !expanded.has(item.key)
+    && ((item.type === "work-fold" && !previousKeys.has(item.key)) || (item.type === "live-turn-header" && item.foldable === true)));
   if (fold) open(fold.key);
 }
 

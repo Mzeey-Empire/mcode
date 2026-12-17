@@ -1566,20 +1566,26 @@ describe("MessageList thread switch", () => {
     const thoughts = Array.from({ length: 40 }, (_, index) => ({
       text: `Live thought ${index}`, startedAt: index * 1000, endedAt: index * 1000 + 500, isExplicitNonFinal: true,
     }));
-    messagesValue = [
-      { ...createMockMessage({ id: "prompt", thread_id: "thread-A", sequence: 0, content: "Request" }), role: "user" },
-      { ...createMockMessage({ id: "answer", thread_id: "thread-A", sequence: 1, content: "Answer" }), role: "assistant" },
-    ];
+    const prompt = { ...createMockMessage({ id: "prompt", thread_id: "thread-A", sequence: 0, content: "Request" }), role: "user" as const };
+    messagesValue = [prompt];
     runningThreadIdsValue = new Set(["thread-A"]);
     const toolCalls = [{ id: "read", toolName: "Read", toolInput: {}, output: "done", isError: false, isComplete: true, startedAt: 40_000, completedAt: 40_500 }];
-    recordOverridesByThread["thread-A"] = { runtimePhase: "running", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };
+    recordOverridesByThread["thread-A"] = { runtimePhase: "running", thoughtSegments: thoughts, toolCalls };
     const { container, rerender } = render(<MessageList />);
     await measureRows(container);
     const viewport = screen.getByTestId("transcript-viewport");
-    // Stay inside the work rows while keeping the fold header in the virtual window for the click.
+    // Before the answer starts the work rows are inline; stay inside them while keeping the header in the virtual window.
     readAt(viewport, 300);
     const before = recallScrollPosition("thread-A")?.rowAnchor;
     expect(before?.key).toMatch(/^narrative:/);
+
+    // The answer starting folds the work, so the fold opens for the reader who was inside it.
+    messagesValue = [prompt, { ...createMockMessage({ id: "answer", thread_id: "thread-A", sequence: 1, content: "Answer" }), role: "assistant" as const }];
+    recordOverridesByThread["thread-A"] = { runtimePhase: "running", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };
+    act(() => rerender(<MessageList />));
+    await measureRows(container);
+    expect(container.querySelector(`[data-transcript-key="${before?.key}"]`)).not.toBeNull();
+    expect(recallScrollPosition("thread-A")?.rowAnchor).toEqual(before);
 
     runningThreadIdsValue = new Set();
     recordOverridesByThread["thread-A"] = { runtimePhase: "idle", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };
