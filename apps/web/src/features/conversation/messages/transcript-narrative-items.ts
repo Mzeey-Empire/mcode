@@ -1,6 +1,7 @@
 import type { Message, ToolCall } from "@/transport/types";
 import { buildNarrativeItems } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
+import { ANSWERING_STATUS } from "../narrative/run-status";
 import type { NarrativeItem } from "../narrative/types";
 import { parallelPhase, type ParallelPhase } from "../narrative/parallel-calls";
 import { stepChildren, type StepChild } from "../narrative/step-children";
@@ -244,6 +245,24 @@ function hasWorkRows(items: readonly { type: string }[]): boolean {
 }
 
 /**
+ * The live row's status under a reply that has painted from a saved message of this turn. The streaming answer slot
+ * is empty then, so the status would read "Thinking" under text the reader can already see. It reads "Answering"
+ * until reasoning or a tool call starts after the reply was saved, which is the model working again. A reply
+ * that streams has no save time, and its own status already says "Answering".
+ */
+function statusUnderReply(
+  indicator: Extract<ChatVirtualItem, { type: "narrative-indicator" }>,
+  paintedReplies: readonly Extract<ChatVirtualItem, { type: "message" }>[],
+  flow: NarrativeFlowVirtualItem,
+): Pick<typeof indicator, "status" | "lastStep"> {
+  const savedAt = paintedReplies.reduce((latest, item) => Math.max(latest, Date.parse(item.message.timestamp) || 0), 0);
+  if (indicator.status.kind !== "thinking" || savedAt === 0) return indicator;
+  const startedLater = flow.thoughtSegments.some((segment) => segment.kind === "reasoning" && segment.startedAt > savedAt)
+    || flow.toolCalls.some((call) => call.parentToolCallId == null && (call.startedAt ?? 0) > savedAt);
+  return startedLater ? indicator : { status: ANSWERING_STATUS };
+}
+
+/**
  * Joins a running turn's rows into one block. Once the answer text streams, the work above it folds under the
  * header, so the reader's text does not move when the turn settles and only the header's label changes.
  * The store cannot always tell at that moment that the text is the final answer: a tool may still close it as
@@ -309,7 +328,8 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: Re
     // The count is the turn's top-level calls, the rule the settled footer uses, not the rows of this chunk: a Thinking row is not a step.
     const current = chunk(false);
     // The chevron follows the rows this row would open, not the turn's step count: steps folded under the header open there.
-    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status, stepCount: indicator.stepCount, lastStep: indicator.lastStep, canOpen: hasWorkRows(currentWorkItems(current)) }, current];
+    const { status, lastStep } = statusUnderReply(indicator, replies, flow);
+    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status, stepCount: indicator.stepCount, lastStep, canOpen: hasWorkRows(currentWorkItems(current)) }, current];
   });
 }
 

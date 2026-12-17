@@ -110,8 +110,8 @@ describe("a settled turn's duration", () => {
     useWorkspaceStore.setState({ activeThreadId: THREAD });
     publish(2_000);
     const view = render(rendered(item));
-    // The one change a reader sees is "Working for 0s" becoming "Worked for 7s".
-    expect(view.container.textContent).toMatch(/^Working for \d/);
+    // The one change a reader sees is "Working" becoming "Worked for 7s".
+    expect(view.container.textContent).toMatch(/^Working\b/);
     expect(view.container.textContent).not.toMatch(/^Worked\b/);
     clock.observe(status(9_000), 40_500);
     publish(9_000);
