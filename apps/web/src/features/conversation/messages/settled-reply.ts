@@ -73,6 +73,19 @@ export function newAnswerLanded(previous: readonly MessageListItem[], next: read
   return key !== undefined && key !== lastAnswerKey(previous);
 }
 
+/** Space between the pinned prompt band's bottom edge and the first row of a turn held under it. */
+export const HELD_TURN_GAP = 8;
+
+/**
+ * Where a held turn's first row rests, measured from the top inset's edge. The band hangs from the chrome's bottom
+ * edge, so its measured height plus a gap is the row's distance below the chrome, and the top inset's edge already
+ * sits `insetGap` of that below it. A turn that fits between this line and the bottom inset never reaches it, since
+ * following the end then keeps its start lower; only a turn too tall to fit is held here.
+ */
+export function heldTurnLine(bandHeight: number, insetGap: number): number {
+  return Math.max(0, bandHeight + HELD_TURN_GAP - insetGap);
+}
+
 /**
  * What following the end may do when the rows change. A turn that settles while the reader follows the end
  * keeps its reply's start in view: the rows that settling adds below it (the work it outlived, the footer) would
@@ -89,7 +102,7 @@ export function endCapForRows({ previous, next, following, previousTopOf, line }
   readonly following: boolean;
   /** Where a row of the previous layout started, from the top inset's edge. */
   readonly previousTopOf: (key: string) => number | undefined;
-  /** How far below the top inset's edge the reply's start rests: the bottom of the pinned prompt band. */
+  /** How far below the top inset's edge the reply's start rests, see {@link heldTurnLine}. */
   readonly line: number;
 }): EndCap | undefined | "keep" {
   if (hasLiveTurnRows(next)) return undefined;

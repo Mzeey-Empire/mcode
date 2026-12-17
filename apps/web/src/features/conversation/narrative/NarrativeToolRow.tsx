@@ -45,7 +45,8 @@ interface NarrativeToolRowProps {
   quiet?: boolean;
 }
 
-const ROW_CLASS = "-mx-2 flex h-6 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-sm px-2 text-left";
+// min-h, not h: a label alone wraps at a narrow width, and a fixed height would clip both its lines at the row's edges.
+const ROW_CLASS = "-mx-2 flex min-h-6 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-sm px-2 text-left";
 const SUMMARY_ROW_CLASS = `${ROW_CLASS} w-fit`;
 const CHILD_ROW_CLASS = `${ROW_CLASS} w-full`;
 

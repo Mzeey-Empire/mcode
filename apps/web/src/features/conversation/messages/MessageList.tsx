@@ -37,7 +37,7 @@ import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewpor
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
-import { endCapForRows, newAnswerLanded, startsNewTurn } from "./settled-reply";
+import { endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn } from "./settled-reply";
 import { promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
 import { usePlanStore } from "@/stores/planStore";
@@ -57,6 +57,15 @@ const END_IN_VIEW_SLACK = 8;
  * The line follows the bar's height, which shrinks to one line in a short transcript.
  */
 const stickyBoundary = (compact: boolean) => stickyUserMessageHeight(compact) - TRANSCRIPT_TOP_GAP;
+/**
+ * The pinned prompt band as laid out, which a held turn must rest below. The bar's estimate stands in while no band is up:
+ * a one-line prompt, a full bar and an opened message differ by tens of px, so a constant is right only for the case it was
+ * measured on.
+ */
+function promptBandHeight(root: HTMLElement | null, compact: boolean): number {
+  const band = root?.querySelector<HTMLElement>("[data-prompt-band]");
+  return band ? band.getBoundingClientRect().height : stickyUserMessageHeight(compact);
+}
 const NO_CHROME: ViewportInsets = { top: 0, bottom: 0 };
 /** How far above the header's bottom edge the transcript starts to show. */
 const HEADER_EDGE_FADE_PX = 12;
@@ -662,7 +671,10 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     // A reply held under the prompt band has had its moment once another turn begins below it. Only a hold the
     // cap made is released: a reader who scrolled away stays where they are.
     const followedIntoNewTurn = startsNewTurn(before, items) && view.followEndIfHeld();
-    capEndForRows(view, before, items, followedIntoNewTurn || positionRef.current.kind === "end", stickyBoundary(latest.current.shortTranscript));
+    capEndForRows(
+      view, before, items, followedIntoNewTurn || positionRef.current.kind === "end",
+      heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP),
+    );
     // A reader still off the tail is told an answer landed below, since the pill alone says nothing new.
     if (positionRef.current.kind !== "end" && newAnswerLanded(before, items)) setReplyBelow(true);
   }, [items]);
