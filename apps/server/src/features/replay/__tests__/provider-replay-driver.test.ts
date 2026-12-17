@@ -363,3 +363,85 @@ it("preserves normal playback scheduling without forcing per-line canonical drai
   expect(output).toEqual(["one", "two"]);
   expect(forcedDrains).toBe(0);
 });
+
+/** A root lane and a delegated child sharing one clock, like fixture 78c32fe8 (idle gaps of 10 s or more between lines). */
+function twoLaneDriver(id: string, rootEntries: ProviderRecordingEntry[], childEntries: ProviderRecordingEntry[], durationMs: number) {
+  const released: string[] = [];
+  const children: ReplayChild[] = [];
+  const driver: ProviderReplayDriver = new ProviderReplayDriver({
+    list: async () => [{ id, rootThread: "source", title: "Idle gap", durationMs }],
+    start: async (_id, pacing) => {
+      const threadId = "root-1";
+      const lane = (entries: ProviderRecordingEntry[]) => {
+        const child = new ReplayChild(entries, 0, "/source", "/replay", undefined, undefined, undefined, "claude", undefined, pacing);
+        child.stdout.on("data", (chunk) => {
+          const message = JSON.parse(String(chunk)) as { type: string; text?: string };
+          released.push(message.text ?? message.type);
+          driver.committed(threadId, 1, message.type === "result");
+          queueMicrotask(() => child.acknowledgeOutput());
+        });
+        children.push(child);
+        cleanup.push(() => child.kill("SIGTERM"));
+        return child;
+      };
+      lane(rootEntries); lane(childEntries);
+      const port = { threadIds: () => [threadId], fence: () => {}, drainMcp: async () => {} };
+      return { threadId, port: port as unknown as RecordedProcessPort };
+    },
+    retire: async () => {}, publish: () => {},
+  });
+  cleanup.push(() => driver.dispose());
+  return { driver, released, children };
+}
+
+const outLine = (seq: number, ms: number, lane: string, text: string): ProviderRecordingEntry =>
+  ({ kind: "out", seq, t: ms * 1000, lane, line: JSON.stringify({ type: "text", text }) });
+
+it("keeps the position advancing through an idle gap and releases the later lines on schedule", async () => {
+  vi.useFakeTimers();
+  const id = crypto.randomUUID();
+  const { driver, released } = twoLaneDriver(id, [
+    outLine(0, 1000, "root", "started"),
+    outLine(1, 21_000, "root", "background finished"),
+    { kind: "out", seq: 2, t: 21_500_000, lane: "root", line: '{"type":"result"}' },
+  ], [
+    outLine(3, 2000, "child", "child working"),
+    outLine(4, 6000, "child", "child done"),
+  ], 21_500);
+  try {
+    await driver.command(id, { type: "play" });
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(released).toEqual(["started", "child working", "child done"]);
+    // The last line anywhere was released at 6 s. The 14 s of silence after it still counts as playback time.
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(driver.status(id).offsetMs).toBeCloseTo(15_000, -2);
+    await vi.advanceTimersByTimeAsync(5900);
+    expect(released).not.toContain("background finished");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(released).toContain("background finished");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(released.at(-1)).toBe("result");
+    expect(driver.status(id).playing).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
+it("holds the position at a due line that is still waiting for adapter input, then resumes", async () => {
+  vi.useFakeTimers();
+  const id = crypto.randomUUID();
+  const { driver, released, children } = twoLaneDriver(id, [
+    outLine(0, 1000, "root", "started"),
+    { kind: "in", seq: 1, t: 3_000_000, lane: "root", line: '{"type":"user"}' },
+    outLine(2, 4000, "root", "after wake"),
+    { kind: "out", seq: 3, t: 5_000_000, lane: "root", line: '{"type":"result"}' },
+  ], [], 5000);
+  try {
+    await driver.command(id, { type: "play" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    // The server has not sent the wake input, so playback waits at the point where the recording received it.
+    expect(released).toEqual(["started"]);
+    expect(driver.status(id).offsetMs).toBe(3000);
+    children[0]!.stdin.write('{"type":"user"}\n');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(released).toEqual(["started", "after wake", "result"]);
+  } finally { vi.useRealTimers(); }
+});
