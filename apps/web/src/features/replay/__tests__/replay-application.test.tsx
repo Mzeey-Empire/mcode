@@ -589,6 +589,8 @@ describe("Retry after a replay stopped", () => {
     render(<ThreadTurnEndNotice threadId="root2" turnId="turn2" providerId="claude" notice={SIGTERM} />);
 
     expect(screen.getByText("Replay stopped again · 14:02:12")).toBeVisible();
+    // The open thread's notice is the one announcement: the repeat failure raises no toast beside it.
+    expect(useToastStore.getState().toasts).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText(/process terminated by signal SIGTERM/)).toBeVisible();
     cleanup();
@@ -599,11 +601,12 @@ describe("Retry after a replay stopped", () => {
 describe("Retry restarting a replay", () => {
   const stopped: ReplayStatus = { ...status, threadIds: ["root"], playing: false, error: "terminated", errorCause: "diverged" };
   const NOTICE = { style: "filled", icon: "failed", title: "Claude couldn't finish this turn", detail: "terminated", primary: { action: "retry", label: "Retry" } } as const;
+  const SENT_AT = "2026-10-11T14:02:00.000Z";
 
   async function setup(command?: () => Promise<ReplayStatus>) {
     resetThreadStoreForTests({ currentThreadId: "root" });
     useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
-    const prompt = createMockMessage({ id: "prompt", role: "user", thread_id: "root", content: "Write three short paragraphs", sequence: 1 });
+    const prompt = createMockMessage({ id: "prompt", role: "user", thread_id: "root", content: "Write three short paragraphs", sequence: 1, timestamp: SENT_AT });
     useThreadStore.setState({ records: patchThreadRecord(useThreadStore.getState().records, "root", () => ({ messages: [prompt] })) });
     const restart = deferred<ReplayStatus>();
     const client = createReplayClient(async (method) => method === "replay.command" ? (command ? command() : restart.promise) : [stopped]);
@@ -623,10 +626,10 @@ describe("Retry restarting a replay", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
     // The server retires the failed family first: the transcript empties while the old root is still the recording's.
     act(() => { client.handlePush("replay.status", { ...stopped, generation: 2, error: null, errorCause: undefined }); });
-    expect(restartOf("root")).toEqual({ prompt: "Write three short paragraphs" });
+    expect(restartOf("root")).toEqual({ prompt: "Write three short paragraphs", promptAt: SENT_AT });
 
     await finish({ ...status, rootThreadId: "root2", threadIds: ["root2"], generation: 2, error: null });
-    expect(restartOf("root2")).toEqual({ prompt: "Write three short paragraphs" });
+    expect(restartOf("root2")).toEqual({ prompt: "Write three short paragraphs", promptAt: SENT_AT });
 
     // A seek or another restart builds a third root, which is not this Retry's to describe.
     act(() => { client.handlePush("replay.status", { ...status, rootThreadId: "root3", threadIds: ["root3"], generation: 3 }); });
@@ -647,7 +650,7 @@ describe("Retry restarting a replay", () => {
     });
     await finish({ ...status, rootThreadId: "root2", threadIds: ["root2"], generation: 2, error: null });
     unwatch();
-    expect(seenOnArrival).toEqual([{ prompt: "Write three short paragraphs" }]);
+    expect(seenOnArrival).toEqual([{ prompt: "Write three short paragraphs", promptAt: SENT_AT }]);
     cleanup();
     dispose();
   });
@@ -662,6 +665,52 @@ describe("Retry restarting a replay", () => {
     // The next status the recording publishes no longer carries the refused restart.
     act(() => { client.handlePush("replay.status", { ...stopped, playing: true }); });
     expect(restartOf("root")).toBeUndefined();
+    cleanup();
+    dispose();
+  });
+
+  it("keeps Retry in the same place and focused from stopped to restarting and back", async () => {
+    let refuse!: (reason: Error) => void;
+    const refused = new Promise<ReplayStatus>((_, reject) => { refuse = reject; });
+    const { dispose } = await setup(() => refused);
+    const user = userEvent.setup();
+    const detailed = { ...NOTICE, details: "terminated\nturn abc" };
+    render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={detailed} />);
+    const container = screen.getByTestId("turn-end-notice");
+    const region = screen.getByRole("status");
+    const retry = screen.getByRole("button", { name: "Retry" });
+
+    await user.click(retry);
+
+    // Only the status text changes: the container, the region, Retry and the rest of the notice stay put.
+    expect(screen.getByTestId("turn-end-notice")).toBe(container);
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region).toHaveTextContent("Restarting replay…");
+    expect(region).toHaveTextContent("The input no longer matches the recording.");
+    expect(screen.getByRole("button", { name: "Details" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveFocus();
+
+    await act(async () => { refuse(new Error("Restart failed")); await new Promise((done) => setTimeout(done, 0)); });
+    await waitFor(() => expect(region).not.toHaveTextContent("Restarting replay…"));
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+    expect(retry).toBeEnabled();
+    expect(retry).toHaveFocus();
+    expect(region).toHaveTextContent("Replay stopped");
+    cleanup();
+    dispose();
+  });
+
+  it("announces the failure once, from the open thread's notice, and not from a transcript kept for another thread", async () => {
+    const { dispose } = await setup();
+    // "root" is the open thread; "retired" is a kept transcript the reader cannot see.
+    render(<><ThreadTurnEndNotice threadId="retired" turnId="turn0" providerId="claude" notice={NOTICE} /><ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={NOTICE} /></>);
+
+    expect(screen.getAllByRole("button", { name: "Retry", hidden: true })).toHaveLength(2);
+    const regions = screen.getAllByRole("status", { hidden: true });
+    expect(regions).toHaveLength(1);
+    expect(regions[0]).toHaveTextContent("Replay stopped");
     cleanup();
     dispose();
   });
