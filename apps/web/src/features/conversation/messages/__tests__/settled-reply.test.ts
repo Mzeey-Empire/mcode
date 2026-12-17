@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { endCapForRows, newAnswerLanded, settledTurnStart, startsNewTurn } from "../settled-reply";
+import { endCapForRows, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -16,6 +16,22 @@ const liveHeader = { key: "live", type: "live-work-fold", startTime: 0 } as Mess
 const stillRunning = (messageId: string) => ({ key: `still:${messageId}`, type: "still-running", messageId, members: [] }) as MessageListItem;
 
 const LINE = 74;
+
+describe("heldTurnLine", () => {
+  // Measured at 200% zoom: the compact band is 44px and the full one 90px, and the top inset's edge sits 16px below the chrome.
+  it.each([
+    { band: 44, line: 36 },
+    { band: 90, line: 82 },
+  ])("rests a turn under a $band px band 8px clear of it, not flush", ({ band, line }) => {
+    expect(heldTurnLine(band, 16)).toBe(line);
+    // Distance below the chrome is the inset gap plus the line; the band ends at its own height.
+    expect(16 + line - band).toBe(8);
+  });
+
+  it("never asks for a line above the top inset", () => {
+    expect(heldTurnLine(4, 16)).toBe(0);
+  });
+});
 
 describe("settledTurnStart", () => {
   it("starts the reply at its fold, not at the answer under it", () => {

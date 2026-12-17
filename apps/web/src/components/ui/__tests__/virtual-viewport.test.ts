@@ -246,6 +246,45 @@ describe("VirtualViewport additions", () => {
       expect(positions.at(-1)).toEqual({ kind: "end" });
     });
 
+    // 200% zoom: a 225px transcript with the 16px top inset and the 56px pill clearance. The band's bottom plus
+    // an 8px gap puts a held turn's first row 16px + line below the top, where line is 36 for the 44px compact band
+    // and 82 for the 90px full one, so the room left for the turn is 117px and 71px.
+    describe("in a 225px transcript with the jump pill's clearance", () => {
+      const turnRows = (count: number) => rows.slice(0, 5 + count);
+
+      function followTurn(line: number, turnLength: number): void {
+        view.destroy();
+        vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(225);
+        const container = document.createElement("div");
+        document.body.append(container);
+        positions = [];
+        view = new VirtualViewport(container, (next) => { hosts = next; }, (position) => positions.push(position), { ariaLabel: "Rows" });
+        view.setInsets({ top: 16, bottom: 56 });
+        view.setRows(turnRows(1));
+        view.moveTo({ kind: "end" });
+        view.capEnd({ key: "r5", top: line });
+        view.setRows(turnRows(turnLength));
+      }
+
+      it("shows a turn whole when it fits between the band and the pill clearance", () => {
+        followTurn(36, 2);
+
+        expect(positions.at(-1)).toEqual({ kind: "end" });
+      });
+
+      it("holds a turn too tall to fit with its start a gap below the band", () => {
+        followTurn(36, 4);
+
+        expect(positions.at(-1)).toEqual({ kind: "reading", key: "r5", offset: -36 });
+      });
+
+      it("holds a turn that fits under the compact band but not under the full one", () => {
+        followTurn(82, 2);
+
+        expect(positions.at(-1)).toEqual({ kind: "reading", key: "r5", offset: -82 });
+      });
+    });
+
     describe("after a hold", () => {
       beforeEach(() => {
         view.capEnd({ key: "r3", top: 10 });
