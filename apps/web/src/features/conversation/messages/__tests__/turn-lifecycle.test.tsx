@@ -173,9 +173,10 @@ describe("one lifecycle for the current turn", () => {
       <TranscriptItemRenderer item={item} currentTurnMessageIdByThread={{}} threadId={THREAD} showParentAgentProvenance={false} />
     );
     const view = render(rendered({ key: "turn-header:live", type: "live-turn-header", startTime: Date.now() }));
-    // Type and height live on the row, not the label, so compare rows; hover and focus styles belong to the button only.
+    // Type and height live on the row, not the label or the focus-ring wrapper around it, so compare rows;
+    // hover and focus styles belong to the running button only.
     const rowTypography = (label: HTMLElement) =>
-      (label.parentElement?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|rounded-sm|transition-colors|hover:|focus-visible:)/.test(token)).sort();
+      (label.closest("button, [data-testid='turn-meta-line']")?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|rounded-sm|transition-colors|group\/fold|hover:|focus-visible:)/.test(token)).sort();
     const runningRow = rowTypography(view.getByText(/^Working for /));
     view.rerender(rendered({ key: "turn-meta-line:settled", type: "turn-meta-line", messageId: "settled", durationMs: 3_000 }));
     expect(runningRow).toContain("text-body-small");
