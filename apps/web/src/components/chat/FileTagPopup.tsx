@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import type { MentionSuggestion } from "./useFileAutocomplete";
 import { ComposerOverlaySurface } from "./ComposerOverlaySurface";
 import { EntityIcon } from "./EntityToken";
-import { HighlightedText, mentionPositions } from "./match-highlight";
+import { HighlightedText, mentionPositions, type RowPositions } from "./match-highlight";
 import { Button } from "@/components/ui/button";
 
 const ITEM_HEIGHT = 36;
@@ -29,7 +29,7 @@ interface FileTagPopupProps {
   listRef: React.RefObject<HTMLDivElement | null>;
   /** Controlled selection index driven by useFileTagPopup state. */
   selectedIndex: number;
-  /** The text typed after "@"; the letters of each row that matched it are set in semibold. */
+  /** The text typed after "@"; the letters of each row's name, path or description that matched it are set in semibold. */
   query?: string;
   /** Viewport rect the popup opens above. The popup renders nothing until it is known. */
   anchorRect?: DOMRect | null;
@@ -59,8 +59,8 @@ function SuggestionRowIcon({ item, isFile, isDark }: { item: MentionSuggestion; 
   return <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-md ring-1 ring-inset", isDark ? "bg-hover text-muted ring-border" : "bg-hover/65 text-muted ring-border/60")}><EntityIcon kind={item.kind} filePath={isFile ? item.path : undefined} size={14} className="flex items-center justify-center" /></span>;
 }
 
-function AgentSuggestionRowText({ item, name, matchedLetters, isDark }: { item: Extract<MentionSuggestion, { kind: "agent" }>; name: string; matchedLetters: readonly number[]; isDark: boolean }) {
-  return <span className="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden"><span className={cn("min-w-0 shrink text-fade font-medium", isDark ? "text-ink" : "")}><HighlightedText text={name} positions={matchedLetters} /></span>{item.description ? <span className={cn("min-w-12 flex-1 text-fade", isDark ? "text-muted group-hover:text-muted group-aria-selected:text-muted" : "text-muted group-hover:text-ink/70 group-focus-visible:text-ink/70 group-aria-selected:text-ink/70")}>{item.description}</span> : null}</span>;
+function AgentSuggestionRowText({ item, name, matchedLetters, isDark }: { item: Extract<MentionSuggestion, { kind: "agent" }>; name: string; matchedLetters: RowPositions; isDark: boolean }) {
+  return <span className="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden"><span className={cn("min-w-0 shrink text-fade font-medium", isDark ? "text-ink" : "")}><HighlightedText text={name} positions={matchedLetters.name} /></span>{item.description ? <span className={cn("min-w-12 flex-1 text-fade", isDark ? "text-muted group-hover:text-muted group-aria-selected:text-muted" : "text-muted group-hover:text-ink/70 group-focus-visible:text-ink/70 group-aria-selected:text-ink/70")}><HighlightedText text={item.description} positions={matchedLetters.description} /></span> : null}</span>;
 }
 
 /** `matchedLetters` index the whole shown text, `dir` then `name`. */
@@ -83,11 +83,14 @@ export function useFileTagPopup({
   const selectedIndexRef = useRef(0);
   const selectedItemIdRef = useRef(items[0]?.id);
   const previousQueryRef = useRef(query);
+  // The query an arrow key last moved the highlight for; Enter only picks a spaced query's row once it is this one.
+  const arrowQueryRef = useRef<string | null>(null);
 
   // Preserve the active item while an open picker reconciles catalog changes.
   useEffect(() => {
     const queryChanged = previousQueryRef.current !== query;
     previousQueryRef.current = query;
+    if (queryChanged) arrowQueryRef.current = null;
     const retainedIndex = queryChanged
       ? -1
       : items.findIndex((item) => item.id === selectedItemIdRef.current);
@@ -97,37 +100,50 @@ export function useFileTagPopup({
     selectedItemIdRef.current = items[nextIndex]?.id;
   }, [items, query]);
 
+  const moveHighlight = useCallback(
+    (key: "ArrowDown" | "ArrowUp") => {
+      arrowQueryRef.current = query;
+      setSelectedIndex((prev) => {
+        const next = key === "ArrowDown" ? Math.min(prev + 1, items.length - 1) : Math.max(prev - 1, 0);
+        selectedIndexRef.current = next;
+        selectedItemIdRef.current = items[next]?.id;
+        return next;
+      });
+    },
+    [items, query],
+  );
+
+  /** Picks the highlighted row for Enter or Tab; false when Enter is left to the composer. */
+  const pickHighlighted = useCallback(
+    (key: "Enter" | "Tab"): boolean => {
+      // Once the query holds a space, a sentence may have run on past the menu: Enter then closes it and goes to the
+      // composer, unless the user chose a row with the arrow keys.
+      if (key === "Enter" && /\s/.test(query) && arrowQueryRef.current !== query) {
+        onDismiss();
+        return false;
+      }
+      // Read from ref so we get the value set by a preceding Arrow key in
+      // the same synchronous event batch, not the stale closure snapshot.
+      const selected = items[selectedIndexRef.current];
+      if (selected) onSelect(selected);
+      return true;
+    },
+    [items, onDismiss, onSelect, query],
+  );
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent): boolean => {
       if (!isOpen || items.length === 0) return false;
 
-      if (e.key === "ArrowDown") {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        setSelectedIndex((prev) => {
-          const next = Math.min(prev + 1, items.length - 1);
-          selectedIndexRef.current = next;
-          selectedItemIdRef.current = items[next]?.id;
-          return next;
-        });
-        return true;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setSelectedIndex((prev) => {
-          const next = Math.max(prev - 1, 0);
-          selectedIndexRef.current = next;
-          selectedItemIdRef.current = items[next]?.id;
-          return next;
-        });
+        moveHighlight(e.key);
         return true;
       }
       if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        // Read from ref so we get the value set by a preceding Arrow key in
-        // the same synchronous event batch, not the stale closure snapshot.
-        const selected = items[selectedIndexRef.current];
-        if (selected) onSelect(selected);
-        return true;
+        const picked = pickHighlighted(e.key);
+        if (picked) e.preventDefault();
+        return picked;
       }
       if (e.key === "Escape") {
         e.preventDefault();
@@ -136,7 +152,7 @@ export function useFileTagPopup({
       }
       return false;
     },
-    [isOpen, items, onSelect, onDismiss],
+    [isOpen, items.length, moveHighlight, onDismiss, pickHighlighted],
   );
 
   return { handleKeyDown, listRef, selectedIndex };
@@ -156,7 +172,7 @@ const SuggestionRow = memo(function SuggestionRow({
 }: {
   item: MentionSuggestion;
   selected: boolean;
-  matchedLetters: readonly number[];
+  matchedLetters: RowPositions;
   onSelect: (item: MentionSuggestion) => void;
   tone?: "default" | "dark";
 }) {
@@ -175,7 +191,7 @@ const SuggestionRow = memo(function SuggestionRow({
       className={getSuggestionRowClass(isDark, selected)}
     >
       <SuggestionRowIcon item={item} isFile={isFile} isDark={isDark} />
-      {item.kind === "agent" ? <AgentSuggestionRowText item={item} name={name} matchedLetters={matchedLetters} isDark={isDark} /> : <FileSuggestionRowText dir={dir} name={name} matchedLetters={matchedLetters} isDark={isDark} />}
+      {item.kind === "agent" ? <AgentSuggestionRowText item={item} name={name} matchedLetters={matchedLetters} isDark={isDark} /> : <FileSuggestionRowText dir={dir} name={name} matchedLetters={matchedLetters.name} isDark={isDark} />}
     </Button>
   );
 });

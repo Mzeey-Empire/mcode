@@ -33,6 +33,33 @@ describe("readMenuTrigger", () => {
       scope: "skills",
     });
   });
+
+  it("keeps a slash search going across spaces", () => {
+    expect(readMenuTrigger("n1", "please /review code")).toEqual({
+      anchor: { nodeKey: "n1", start: 7, key: "/" },
+      query: "review code",
+      scope: "all",
+    });
+    expect(readMenuTrigger("n1", "/review ")?.query).toBe("review ");
+  });
+
+  it("takes the last slash of the line as the search being typed", () => {
+    expect(readMenuTrigger("n1", "/review code /co")).toEqual({
+      anchor: { nodeKey: "n1", start: 13, key: "/" },
+      query: "co",
+      scope: "all",
+    });
+  });
+
+  it("starts no search from a slash followed by a space, and none runs past the line", () => {
+    expect(readMenuTrigger("n1", "10 / 2")).toBeNull();
+    expect(readMenuTrigger("n1", "/ ")).toBeNull();
+    expect(readMenuTrigger("n1", "/review\ncode")).toBeNull();
+  });
+
+  it("keeps a currency key to one word", () => {
+    expect(readMenuTrigger("n1", "$review code")).toBeNull();
+  });
 });
 
 describe("slashMenuReducer", () => {
@@ -52,6 +79,29 @@ describe("slashMenuReducer", () => {
     expect(reopened).toEqual({
       status: "open",
       trigger: { anchor: { nodeKey: "n1", start: 4, key: "/" }, query: "co", scope: "all" },
+    });
+  });
+
+  describe("a space after a word that lists nothing", () => {
+    const typed = (state: SlashMenuState, text: string, listsNothing: boolean) =>
+      slashMenuReducer(state, { type: "caretMoved", trigger: readMenuTrigger("n1", text), listsNothing });
+
+    it("closes the menu and keeps it closed while the search grows", () => {
+      const open = typed(CLOSED, "/zzz", true);
+      expect(open.status).toBe("open");
+
+      const closed = typed(open, "/zzz ", true);
+      expect(closed.status).toBe("closed");
+      expect(typed(closed, "/zzz yy", true).status).toBe("closed");
+    });
+
+    it("leaves the menu open after a space when the words still list rows", () => {
+      expect(typed(typed(CLOSED, "/review", false), "/review ", false).status).toBe("open");
+    });
+
+    it("opens again once the trigger has gone and a new one is typed", () => {
+      const closed = typed(typed(CLOSED, "/zzz", true), "/zzz ", true);
+      expect(typed(typed(closed, "", false), "/co", false).status).toBe("open");
     });
   });
 

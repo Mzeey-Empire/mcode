@@ -86,6 +86,55 @@ describe("useFileAutocomplete async lifecycle", () => {
     expect(files()).toEqual(["src/c.ts", "src/a.ts", "src/b.ts"]);
   });
 
+  describe("a search of several words", () => {
+    const paths = ["apps/web/src/components/chat/menu-trigger.ts", "apps/web/src/components/chat/mention-filter.ts", "src/other.ts"];
+    const files = (result: { current: { suggestions: { kind: string; path: string }[] } }) =>
+      result.current.suggestions.filter((row) => row.kind === "file").map((row) => row.path);
+
+    beforeEach(() => {
+      listWorkspaceFiles.mockResolvedValue({ paths, truncated: false });
+    });
+
+    it("stays open across spaces and finds a file by words of its path in any order", async () => {
+      const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1" }));
+      await act(async () => { await result.current.handleInputChange("@chat menu trigger", 18); });
+
+      expect(result.current.isOpen).toBe(true);
+      expect(result.current.query).toBe("chat menu trigger");
+      expect(files(result)).toEqual(["apps/web/src/components/chat/menu-trigger.ts"]);
+    });
+
+    it("closes on a space after a word nothing matches, and stays closed while the search grows", async () => {
+      const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1" }));
+      await act(async () => { await result.current.handleInputChange("@chat zzzz", 10); });
+      expect(result.current.isOpen).toBe(true);
+
+      await act(async () => { await result.current.handleInputChange("@chat zzzz ", 11); });
+      expect(result.current.isOpen).toBe(false);
+      await act(async () => { await result.current.handleInputChange("@chat zzzz yy", 13); });
+      expect(result.current.isOpen).toBe(false);
+    });
+
+    it("stays open after a space when the words still match files", async () => {
+      const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1" }));
+      await act(async () => { await result.current.handleInputChange("@chat", 5); });
+      await act(async () => { await result.current.handleInputChange("@chat ", 6); });
+
+      expect(result.current.isOpen).toBe(true);
+      expect(files(result)).toHaveLength(2);
+    });
+
+    it("starts no search from an at sign inside a word or before a space, and none runs past the line", async () => {
+      const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1" }));
+      await act(async () => { await result.current.handleInputChange("mail me@chat menu", 17); });
+      expect(result.current.isOpen).toBe(false);
+      await act(async () => { await result.current.handleInputChange("@ chat", 6); });
+      expect(result.current.isOpen).toBe(false);
+      await act(async () => { await result.current.handleInputChange("@chat\nmenu", 10); });
+      expect(result.current.isOpen).toBe(false);
+    });
+  });
+
   it("remembers a picked agent by provider and native id", async () => {
     const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1", providerId: "codex" }));
     await act(async () => { await result.current.handleInputChange("@rev", 4); });

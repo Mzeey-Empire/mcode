@@ -345,6 +345,16 @@ describe("SlashCommandTray matched letters", () => {
     expect(boldRuns(/github/)).toEqual(["git"]);
   });
 
+  it("bolds the description words a name did not answer, and each name word once", () => {
+    renderMatches([{ ...skill("ship"), description: "Review the diff before merge" }], "ship review");
+    expect(boldRuns(/ship/)).toEqual(["ship", "Review"]);
+  });
+
+  it("does not bold a description word again when the name answered it", () => {
+    renderMatches([{ ...skill("code-review"), description: "Review the code" }], "review");
+    expect(boldRuns(/code-review/)).toEqual(["review"]);
+  });
+
   it("bolds nothing for an empty query", () => {
     renderMatches([skill("verify-mcode-web")], "");
     expect(boldRuns(/verify/)).toEqual([]);

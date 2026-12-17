@@ -8,7 +8,7 @@ import { ComposerOverlaySurface } from "./ComposerOverlaySurface";
 import { shortenPathPrefixedName } from "./command-name";
 import { EntityIcon } from "./EntityToken";
 import { compileQuery } from "@/lib/fuzzy-match";
-import { HighlightedText, labelPositions } from "./match-highlight";
+import { HighlightedText, rowPositions, type RowPositions } from "./match-highlight";
 
 const TRAY_SURFACE_CLASS = "p-2";
 // Floating over the transcript it keeps the rail border, where `panel` alone matches the light canvas.
@@ -53,7 +53,7 @@ interface SlashCommandTrayProps {
   className?: string;
   /** Active workspace root used to identify local workspace skills. */
   workspacePath?: string;
-  /** The text typed after the trigger key; the letters of each name that matched it are set in semibold. */
+  /** The text typed after the trigger key; the letters of each name or description that matched it are set in semibold. */
   query?: string;
   /** Docks in the composer capsule, in the attachment tray's place. Otherwise it floats above its anchor. */
   docked?: boolean;
@@ -193,7 +193,7 @@ function SlashMenuContent({
   // so moving the selection does not match every row again.
   const matchedLetters = useMemo(() => {
     const compiled = compileQuery(query);
-    return items.map((cmd) => labelPositions(compiled, commandDisplayLabel(cmd)));
+    return items.map((cmd) => rowPositions(compiled, commandDisplayLabel(cmd), cmd.description));
   }, [items, query]);
   // Render priority (stale-while-revalidate) is encoded by PopupState: error, then the list (ready, or
   // staleRevalidating while cached items show during a fresh load), then the inline loader, then empty.
@@ -256,8 +256,8 @@ function CommandRow({
   id: string;
   index: number;
   selected: boolean;
-  /** Indices in the displayed label of the letters the query matched. */
-  matchedLetters: readonly number[];
+  /** Indices of the letters the query matched, in the displayed label and in the description. */
+  matchedLetters: RowPositions;
   onSelect: (cmd: Command) => void;
   tone?: "default" | "dark";
   origin?: "Local";
@@ -285,10 +285,10 @@ function CommandRow({
     >
       <CommandIdentityMark command={cmd} />
       <span className="max-w-[55%] shrink-0 text-fade text-body-small text-ink">
-        <HighlightedText text={commandDisplayLabel(cmd)} positions={matchedLetters} />
+        <HighlightedText text={commandDisplayLabel(cmd)} positions={matchedLetters.name} />
       </span>
       <span className="min-w-0 flex-1 text-fade text-compact text-muted">
-        {commandDescription(cmd)}
+        <HighlightedText text={commandDescription(cmd)} positions={matchedLetters.description} />
       </span>
       {origin && (
         <Badge

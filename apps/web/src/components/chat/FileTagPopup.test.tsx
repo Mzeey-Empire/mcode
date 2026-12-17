@@ -191,6 +191,56 @@ describe("useFileTagPopup", () => {
     expect(onDismiss).toHaveBeenCalled();
   });
 
+  describe("Enter after a query with a space", () => {
+    const press = (result: { current: ReturnType<typeof useFileTagPopup> }, key: string): boolean => {
+      let handled = false;
+      act(() => {
+        handled = result.current.handleKeyDown({ key, preventDefault: vi.fn() } as unknown as React.KeyboardEvent);
+      });
+      return handled;
+    };
+
+    it("closes the menu and is left to the composer until an arrow key moves the highlight", () => {
+      const onSelect = vi.fn();
+      const onDismiss = vi.fn();
+      const { result } = renderHook(() => useFileTagPopup({ ...defaultProps, query: "src b", onSelect, onDismiss }));
+
+      expect(press(result, "Enter")).toBe(false);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    });
+
+    it("picks the highlighted row once an arrow key moved it", () => {
+      const onSelect = vi.fn();
+      const { result } = renderHook(() => useFileTagPopup({ ...defaultProps, query: "src b", onSelect }));
+
+      press(result, "ArrowDown");
+      expect(press(result, "Enter")).toBe(true);
+      expect(onSelect).toHaveBeenCalledWith(items[1]);
+    });
+
+    it("asks for an arrow key again after the query changes", () => {
+      const onSelect = vi.fn();
+      const { result, rerender } = renderHook(
+        (props) => useFileTagPopup(props),
+        { initialProps: { ...defaultProps, query: "src b", onSelect } },
+      );
+      press(result, "ArrowDown");
+      rerender({ ...defaultProps, query: "src b ", onSelect });
+
+      expect(press(result, "Enter")).toBe(false);
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it("leaves Tab to pick without an arrow key", () => {
+      const onSelect = vi.fn();
+      const { result } = renderHook(() => useFileTagPopup({ ...defaultProps, query: "src b", onSelect }));
+
+      expect(press(result, "Tab")).toBe(true);
+      expect(onSelect).toHaveBeenCalledWith(items[0]);
+    });
+  });
+
   it("ignores all keys when isOpen is false", () => {
     const onSelect = vi.fn();
     const onDismiss = vi.fn();
@@ -334,6 +384,21 @@ describe("FileTagPopup", () => {
     it("bolds the folder letters when the query matched the path, but not the separator", () => {
       renderMatches([file("src/components/index.ts")], "components/index");
       expect(boldRuns(/index/)).toEqual(["components", "index"]);
+    });
+
+    it("bolds each word of a query where it matched, in the folder and the file name", () => {
+      renderMatches([file("apps/web/src/components/chat/menu-trigger.ts")], "chat menu trigger");
+      expect(boldRuns(/menu-trigger/)).toEqual(["chat", "menu", "trigger"]);
+    });
+
+    it("bolds the description words an agent's name did not answer", () => {
+      renderMatches(items.slice(0, 1), "plan implementation");
+      expect(boldRuns(/planner/)).toEqual(["plan", "implementation"]);
+    });
+
+    it("does not bold a description word again when the name answered it", () => {
+      renderMatches([{ ...(items[0] as Extract<MentionSuggestion, { kind: "agent" }>), description: "Plans the work" }], "plan");
+      expect(boldRuns(/planner/)).toEqual(["plan"]);
     });
 
     it("bolds an agent name's matched run", () => {

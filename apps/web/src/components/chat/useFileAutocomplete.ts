@@ -69,17 +69,19 @@ function scopeKey(workspaceId: string, threadId?: string): string {
   return threadId ? `${workspaceId}:${threadId}` : workspaceId;
 }
 
-/** Returns the active @ trigger before the Composer cursor. */
+/**
+ * Returns the active @ trigger before the Composer cursor. Its query runs on across spaces to the start of the line,
+ * so "@chat menu trigger" is one search by words of a path. The nearest "@" decides: one inside a word ("a@b") or
+ * followed by a space is no search.
+ */
 function findMentionTrigger(text: string, cursorPos: number): MentionTrigger | null {
   for (let index = cursorPos - 1; index >= 0; index -= 1) {
     const character = text[index];
-    if (character === "@") {
-      if (index === 0 || /\s/.test(text[index - 1])) {
-        return { start: index, query: text.slice(index + 1, cursorPos).toLowerCase() };
-      }
-      return null;
-    }
-    if (/\s/.test(character)) return null;
+    if (character === "\n") return null;
+    if (character !== "@") continue;
+    const query = text.slice(index + 1, cursorPos);
+    if ((index > 0 && !/\s/.test(text[index - 1])) || /^\s/.test(query)) return null;
+    return { start: index, query: query.toLowerCase() };
   }
   return null;
 }
@@ -161,6 +163,9 @@ export function useFileAutocomplete({
   const [fileList, setFileList] = useState<ScopedFileList>({ scopeKey: "", files: [] });
   const [query, setQuery] = useState("");
   const [triggerStart, setTriggerStart] = useState(-1);
+  // Where the "@" is whose search ended on a space with nothing listed. It stays closed while the user keeps typing that
+  // search, as the "/" menu does, and is forgotten once the trigger goes.
+  const spentTriggerStartRef = useRef(-1);
   const requestEpochRef = useRef(0);
   const refreshedAgentScopeRef = useRef<string | null>(null);
   const currentScopeKey = workspaceId ? scopeKey(workspaceId, threadId) : "";
@@ -286,6 +291,17 @@ export function useFileAutocomplete({
       const requestScope = workspaceId ? scopeKey(workspaceId, threadId) : "";
       const trigger = findMentionTrigger(text, cursorPos);
       if (!trigger) {
+        spentTriggerStartRef.current = -1;
+        dismiss();
+        return;
+      }
+      // A list still loading says nothing about the query, so only a loaded one can end a search.
+      if (
+        spentTriggerStartRef.current === trigger.start ||
+        (/\s$/.test(trigger.query) && allFiles.length > 0 &&
+          filterMentionSuggestions(allFiles, catalogAgents, catalogPlugins, trigger.query).length === 0)
+      ) {
+        spentTriggerStartRef.current = trigger.start;
         dismiss();
         return;
       }
@@ -315,7 +331,7 @@ export function useFileAutocomplete({
 
       setIsOpen(true);
     },
-    [allFiles, catalogKey, catalogRequest, dismiss, loadFiles, threadId, workspaceId],
+    [allFiles, catalogAgents, catalogKey, catalogPlugins, catalogRequest, dismiss, loadFiles, threadId, workspaceId],
   );
 
   const recentMentions = useRecentPicksStore((state) => state.mentions);

@@ -232,6 +232,11 @@ export interface UseSlashCommandReturn {
   /** Notify the hook that the caret no longer sits on a trigger. */
   onTriggerLost: () => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
+  /**
+   * Whether Enter picks the highlighted row. A one-word query always does. Once the query holds a space, the user
+   * must first have moved the highlight with an arrow key for it, so Enter at the end of a typed sentence is not a pick.
+   */
+  enterPicks: () => boolean;
   /** Moves the selection to a row, for pointer movement over the list. */
   onHighlight: (index: number) => void;
   onSelect: (cmd: Command, replaceText: (v: string) => void) => void;
@@ -264,7 +269,11 @@ function slashMenuAria(state: PopupState, listboxId: string, selectedIndex: numb
   };
 }
 
-/** Routes a Lexical navigation key to an open slash-command picker. */
+/**
+ * Routes a Lexical navigation key to an open slash-command picker. Tab picks the highlighted row. Enter does only
+ * while `enterPicks` says so; otherwise it closes the menu and is left for the composer, so a sentence that ran on
+ * past the menu is sent, not swallowed by whichever row sits first.
+ */
 export function handleSlashCommandTrayKey(
   key: string,
   items: readonly Command[],
@@ -272,7 +281,12 @@ export function handleSlashCommandTrayKey(
   onSelect: (command: Command) => void,
   onDismiss: () => void,
   onKeyDown: (event: React.KeyboardEvent) => void,
+  enterPicks: () => boolean,
 ): boolean {
+  if (key === "Enter" && !enterPicks()) {
+    onDismiss();
+    return false;
+  }
   if (key === "Enter" || key === "Tab") {
     const command = items[selectedIndex];
     if (command) {
@@ -323,6 +337,8 @@ export function useSlashCommand({
   // so onSelect can splice the replacement at the correct offset rather than
   // always appending to the end (which breaks mid-text trigger detection).
   const lastCursorRef = useRef<number | undefined>(undefined);
+  // Set by an arrow key, cleared with every reset of the highlight, so it always speaks for the highlight shown.
+  const highlightMovedByKeyRef = useRef(false);
 
   const catalogRequest = useMemo<ProviderCatalogRequest | null>(() => {
     const parsedProvider = ProviderIdSchema.safeParse(providerId ?? "claude");
@@ -459,8 +475,21 @@ export function useSlashCommand({
       }
       setSelectedIndex(0);
       selectedCommandIdentityRef.current = null;
+      highlightMovedByKeyRef.current = false;
     },
     [anchorRef, allCommands, catalogRequest, load, providerId, snapshot],
+  );
+
+  // Whether a query lists nothing. A catalog still loading or failed says nothing yet, so it never counts. Read only
+  // for a query that ends in a space, the one case that closes the menu on it.
+  const queryListsNothing = useCallback(
+    (trigger: MenuTrigger | null): boolean => (
+      trigger !== null &&
+      /\s$/.test(trigger.query) &&
+      snapshot !== null && !isLoading && !error &&
+      filterMenuCommands(reconciledOpenCommands, trigger, recentCommands).length === 0
+    ),
+    [error, isLoading, reconciledOpenCommands, recentCommands, snapshot],
   );
 
   const onInputChange = useCallback(
@@ -470,18 +499,20 @@ export function useSlashCommand({
       // the Composer's Lexical path which always notifies with the full text.
       const cursor = cursorPos ?? value.length;
       lastCursorRef.current = cursor;
-      applyMenuEvent({ type: "caretMoved", trigger: readMenuTrigger(PLAIN_INPUT_NODE_KEY, value.slice(0, cursor)) });
+      const trigger = readMenuTrigger(PLAIN_INPUT_NODE_KEY, value.slice(0, cursor));
+      applyMenuEvent({ type: "caretMoved", trigger, listsNothing: queryListsNothing(trigger) });
     },
-    [applyMenuEvent],
+    [applyMenuEvent, queryListsNothing],
   );
 
   const onEditorTrigger = useCallback(
     (textBeforeCaret: string, nodeKey: string) => {
       lastInputRef.current = textBeforeCaret;
       lastCursorRef.current = undefined;
-      applyMenuEvent({ type: "caretMoved", trigger: readMenuTrigger(nodeKey, textBeforeCaret) });
+      const trigger = readMenuTrigger(nodeKey, textBeforeCaret);
+      applyMenuEvent({ type: "caretMoved", trigger, listsNothing: queryListsNothing(trigger) });
     },
-    [applyMenuEvent],
+    [applyMenuEvent, queryListsNothing],
   );
 
   const onTriggerLost = useCallback(
@@ -504,6 +535,7 @@ export function useSlashCommand({
           selectedCommandIdentityRef.current = filtered[nextIndex]
             ? commandIdentity(filtered[nextIndex])
             : null;
+          highlightMovedByKeyRef.current = true;
           setSelectedIndex(nextIndex);
           break;
         }
@@ -514,6 +546,7 @@ export function useSlashCommand({
           selectedCommandIdentityRef.current = filtered[previousIndex]
             ? commandIdentity(filtered[previousIndex])
             : null;
+          highlightMovedByKeyRef.current = true;
           setSelectedIndex(previousIndex);
           break;
         }
@@ -525,6 +558,11 @@ export function useSlashCommand({
       }
     },
     [applyMenuEvent, displayedSelectedIndex, filtered, isOpen],
+  );
+
+  const enterPicks = useCallback(
+    () => !/\s/.test(menuFilter(latestMenuRef.current).query) || highlightMovedByKeyRef.current,
+    [],
   );
 
   const onHighlight = useCallback(
@@ -589,6 +627,7 @@ export function useSlashCommand({
     onEditorTrigger,
     onTriggerLost,
     onKeyDown,
+    enterPicks,
     onHighlight,
     onSelect,
     onDismiss,

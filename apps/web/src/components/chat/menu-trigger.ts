@@ -31,36 +31,50 @@ export type SlashMenuState =
   | { readonly status: "closed"; readonly dismissed: TriggerAnchor | null }
   | { readonly status: "open"; readonly trigger: MenuTrigger };
 
-/** What happened to the menu: the caret moved onto or off a trigger, Escape, a pick, or the editor losing focus. */
+/**
+ * What happened to the menu: the caret moved onto or off a trigger, Escape, a pick, or the editor losing focus.
+ * `listsNothing` says the trigger's query matches no row, which the owner knows and the reducer does not.
+ */
 export type SlashMenuEvent =
-  | { readonly type: "caretMoved"; readonly trigger: MenuTrigger | null }
+  | { readonly type: "caretMoved"; readonly trigger: MenuTrigger | null; readonly listsNothing?: boolean }
   | { readonly type: "escaped" }
   | { readonly type: "picked" }
   | { readonly type: "blurred" };
 
 const escapeForCharacterClass = (key: string) => key.replace(/[\\\]^-]/g, "\\$&");
 
-/** A trigger key at the start of the text or after whitespace, then the word typed so far, up to the caret. */
-const MENU_TRIGGER_RE = new RegExp(`(^|\\s)([${MENU_TRIGGER_KEYS.map(escapeForCharacterClass).join("")}])(\\S*)$`, "u");
+/** A trigger key at the start of the text or after whitespace; what follows it is checked by {@link readMenuTrigger}. */
+const MENU_TRIGGER_KEY_RE = new RegExp(`(^|\\s)([${MENU_TRIGGER_KEYS.map(escapeForCharacterClass).join("")}])`, "gu");
 
 function isMenuTriggerKey(key: string): key is MenuTriggerKey {
   return MENU_TRIGGER_KEYS.some((triggerKey) => triggerKey === key);
 }
 
-/** Reads a menu trigger from the text before the caret in the editor text node `nodeKey`. */
+/**
+ * Whether `query`, the text after `key` up to the caret, is a search. "/" searches on across spaces, since a command
+ * is often found by two words, but not from a space ("a / b" is not a search) and not past the line. A currency key
+ * stays one word, and "$5", "£20" and "₦1,000" are money, so a digit after it leaves plain text.
+ */
+function isSearch(key: MenuTriggerKey, query: string): boolean {
+  if (key === "/") return query === "" || (!/^\s/.test(query) && !query.includes("\n"));
+  return !/\s/.test(query) && !/^\d/.test(query);
+}
+
+/**
+ * Reads a menu trigger from the text before the caret in the editor text node `nodeKey`. Of several triggers on the
+ * line the last is the one being typed.
+ */
 export function readMenuTrigger(nodeKey: string, textBeforeCaret: string): MenuTrigger | null {
-  const match = MENU_TRIGGER_RE.exec(textBeforeCaret);
-  if (!match) return null;
-  const [, lead, key, query] = match;
-  if (!isMenuTriggerKey(key)) return null;
-  const scope = key === "/" ? "all" : "skills";
-  // "$5", "£20" and "₦1,000" are money, so a currency key followed by a digit stays plain text.
-  if (scope === "skills" && /^\d/.test(query)) return null;
-  return {
-    anchor: { nodeKey, start: match.index + lead.length, key },
-    query,
-    scope,
-  };
+  let trigger: MenuTrigger | null = null;
+  for (const match of textBeforeCaret.matchAll(MENU_TRIGGER_KEY_RE)) {
+    const key = match[2];
+    if (!isMenuTriggerKey(key)) continue;
+    const start = match.index + match[1].length;
+    const query = textBeforeCaret.slice(start + key.length);
+    if (!isSearch(key, query)) continue;
+    trigger = { anchor: { nodeKey, start, key }, query, scope: key === "/" ? "all" : "skills" };
+  }
+  return trigger;
 }
 
 /**
@@ -132,20 +146,23 @@ function closedClean(state: SlashMenuState): SlashMenuState {
   return state.status === "closed" && state.dismissed === null ? state : CLOSED;
 }
 
-function onCaretMoved(state: SlashMenuState, trigger: MenuTrigger | null): SlashMenuState {
+function onCaretMoved(state: SlashMenuState, trigger: MenuTrigger | null, listsNothing: boolean): SlashMenuState {
   if (!trigger) return closedClean(state);
   if (state.status === "closed" && state.dismissed && sameAnchor(state.dismissed, trigger.anchor)) return state;
+  // A space after a word nothing answers ends the search, and more words only narrow it, so the menu would only
+  // sit there empty. It stays closed like after Escape until the trigger goes.
+  if (listsNothing && /\s$/.test(trigger.query)) return { status: "closed", dismissed: trigger.anchor };
   return { status: "open", trigger };
 }
 
 /**
  * Applies a menu event. Escape remembers the trigger's anchor, so the menu stays closed while the user keeps typing
- * the same word; a trigger at another anchor, or the caret leaving every trigger, forgets it.
+ * the same search; a trigger at another anchor, or the caret leaving every trigger, forgets it.
  */
 export function slashMenuReducer(state: SlashMenuState, event: SlashMenuEvent): SlashMenuState {
   switch (event.type) {
     case "caretMoved":
-      return onCaretMoved(state, event.trigger);
+      return onCaretMoved(state, event.trigger, event.listsNothing === true);
     case "escaped":
       return state.status === "open" ? { status: "closed", dismissed: state.trigger.anchor } : state;
     case "picked":

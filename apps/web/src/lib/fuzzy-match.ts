@@ -605,6 +605,21 @@ export function fuzzyDescriptionScore(query: FuzzyQuery, description: string): n
 }
 
 /**
+ * The indices in `description` of the letters of each word of `query` that it holds as a word or the start of one,
+ * which is all {@link fuzzyDescriptionScore} counts. A word it does not hold adds none.
+ */
+export function descriptionPositions(query: FuzzyQuery, description: string): number[] {
+  const count = appendLetters(description, 0, description.length, 0);
+  const positions = new Set<number>();
+  for (const word of query.words) {
+    if (descriptionWordScore(word, count) === NO_MATCH) continue;
+    const at = findOccurrence(word.codes, 0, count);
+    for (let offset = 0; offset < word.codes.length; offset += 1) positions.add(origin[at + offset]);
+  }
+  return [...positions].sort((left, right) => left - right);
+}
+
+/**
  * The score of a row that has `names` and maybe a description. Each word takes its best name, or else the description,
  * so words may match different fields. The row ranks below rows whose names held every word as soon as one word
  * needed the description.
