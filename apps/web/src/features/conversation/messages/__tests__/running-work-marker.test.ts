@@ -52,6 +52,16 @@ describe("the running work marker", () => {
     expect(marker).toMatchObject({ count: 1, direction: "below" });
   });
 
+  it("points up when only a sliver of the block's foot shows below the pinned prompt", () => {
+    // The block's last 10px sit in the window, so it is out of view but its bottom edge is below the window's top.
+    const marker = runningWorkMarker({
+      items: [block("a1", [command("c1")])],
+      edgesOf: at({ "still-running:a1": { top: -66, bottom: 46 } }),
+      window: WINDOW,
+    });
+    expect(marker).toMatchObject({ count: 1, direction: "above" });
+  });
+
   it("goes away once every row has finished, even while a finished row waits to leave", () => {
     const marker = runningWorkMarker({
       items: [block("a1", [command("c1", 1_000), command("c2", 1_000)])],
