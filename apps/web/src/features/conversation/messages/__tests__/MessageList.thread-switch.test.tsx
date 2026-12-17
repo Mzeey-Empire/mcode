@@ -272,7 +272,7 @@ describe("MessageList thread switch", () => {
     });
   });
 
-  it("renders growing canonical child text before completion without duplicating its bubble", () => {
+  it("renders growing canonical child text in one bubble that settles in place", () => {
     const completedResponseId = "child-answer";
     const sharedResponseId = "canonical-turn-response:child-turn";
     activeThreadIdValue = "parent-thread";
@@ -291,8 +291,9 @@ describe("MessageList thread switch", () => {
     const { rerender } = render(<MessageList displayThreadId="child-thread" />);
     expect(screen.getAllByText("First chunk")).toHaveLength(1);
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
+    // The running answer is its response bubble from the first chunk, so completing it changes no element.
+    const bubble = document.querySelector('[data-message-role="assistant"]');
+    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
 
     recordOverridesByThread["child-thread"] = {
       messages: [],
@@ -306,8 +307,8 @@ describe("MessageList thread switch", () => {
     rerender(<MessageList displayThreadId="child-thread" />);
     expect(screen.getAllByText("First chunk, second chunk")).toHaveLength(1);
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
+    expect(document.querySelector('[data-message-role="assistant"]')).toBe(bubble);
+    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
 
     recordOverridesByThread["child-thread"] = {
       messages: [],
@@ -322,6 +323,7 @@ describe("MessageList thread switch", () => {
     expect(screen.getByText("First chunk, second chunk")).toBeInTheDocument();
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
     expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(1);
+    expect(document.querySelector('[data-message-role="assistant"]')).toBe(bubble);
     expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
   });
 

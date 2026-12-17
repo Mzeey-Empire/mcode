@@ -1,7 +1,9 @@
 import { createSubagentPresentation, type SubagentPresentation } from "@mcode/contracts/models/tool-call-record";
 import { isDelegateTaskToolName } from "@mcode/contracts/models/subagent-roster";
 import { isSubagentLaunch } from "@mcode/contracts/compat/tool-kind";
+import { isTaskListToolName } from "@mcode/contracts/models/task-list-tools";
 import type { ToolKind } from "@mcode/contracts/models/tool-kind";
+import { collapseSubagentCalls } from "./subagent-lifecycle";
 import type { ToolCall, ToolCallRecord } from "@/transport/types";
 import type { NarrativeItem, NarrativeCounts, StepThought, SubagentActivity, ThoughtSegment } from "./types";
 
@@ -73,6 +75,23 @@ export function buildToolCallHierarchy<T>(
   }
 
   return { topLevel, childrenByParent };
+}
+
+/** The calls the live narrative shows, grouped by parent, and whether a top-level one still holds the turn open. */
+export interface LiveToolCallView {
+  toolCalls: readonly ToolCall[];
+  hierarchy: ToolCallHierarchy<ToolCall>;
+  hasRunningTopLevelTool: boolean;
+}
+
+/**
+ * Subagent calls collapsed and task-list tools dropped, as the live rows see them. The live answer and the
+ * narrative rows both ask "is a tool running" through this one view, or the answer could show twice or not at all.
+ */
+export function liveToolCallView(calls: readonly ToolCall[]): LiveToolCallView {
+  const toolCalls = collapseSubagentCalls(calls).filter((toolCall) => !isTaskListToolName(toolCall.toolName));
+  const hierarchy = buildToolCallHierarchy(toolCalls, (toolCall) => toolCall.parentToolCallId, true);
+  return { toolCalls, hierarchy, hasRunningTopLevelTool: hierarchy.topLevel.some(isTurnWorkRunning) };
 }
 
 /** The calls and reasoning of one step, collected until a boundary row closes it. */

@@ -805,6 +805,20 @@ function useRevealedResponse(message: Message, revealKey: string, agentDisplaySt
   return (revealing || (arrivedAtMount && arriving)) && !stopped;
 }
 
+function rendersAsDelta(input: { textIsStreaming: boolean | undefined; isStreaming: boolean; phase: string | undefined; revealed: boolean }): boolean {
+  return input.textIsStreaming !== undefined || input.isStreaming || input.phase === "finalizing" || input.revealed;
+}
+
+/**
+ * A response that streamed in this element keeps its DeltaBlock once settled, so settling reconciles the
+ * markdown instead of remounting it. Rows that mount as history never latch and keep the plain path.
+ */
+function useKeepsDeltaBlock(renderDelta: boolean): boolean {
+  const [streamedHere, setStreamedHere] = useState(renderDelta);
+  if (renderDelta && !streamedHere) setStreamedHere(true);
+  return renderDelta || streamedHere;
+}
+
 /** Renders the assistant response text without metadata or action controls. */
 function AssistantResponseText({
   message,
@@ -821,15 +835,17 @@ function AssistantResponseText({
 }) {
   const revealKey = useResponseRevealKey(message);
   const revealed = useRevealedResponse(message, revealKey, agentDisplayState);
-  if (assistantContentEmpty) return null;
   const isStreaming = textIsStreaming ?? agentDisplayState?.phase === "streaming";
   // A settled message keeps showing its paragraphs until the reveal that started on the streaming row ends.
-  const renderDelta = textIsStreaming !== undefined || isStreaming || agentDisplayState?.phase === "finalizing" || revealed;
+  const renderDelta = rendersAsDelta({ textIsStreaming, isStreaming, phase: agentDisplayState?.phase, revealed });
+  const keepsDelta = useKeepsDeltaBlock(renderDelta);
+  if (assistantContentEmpty) return null;
   return (
     <div className={`pt-1 ${TURN_PROSE_CLASS}`} data-testid="assistant-response-text" data-selected-text-content data-selected-text-eligible={isAgentResponseComplete ? "true" : "false"}>
-      {renderDelta ? (
+      {keepsDelta ? (
         <DeltaBlock text={message.content} isStreaming={isStreaming} revealThreadId={message.thread_id} revealKey={revealKey}
-          textMayContinue={isTextStillArriving(textIsStreaming, agentDisplayState)} />
+          textMayContinue={isTextStillArriving(textIsStreaming, agentDisplayState)}
+          watchedArrival={renderDelta} {...(isStreaming ? {} : { chatHighlighting: true })} />
       ) : (
         <Suspense fallback={<p className="whitespace-pre-wrap">{stripPlanFences(message.content)}</p>}>
           <LazyMarkdownContent content={stripPlanFences(message.content)} isStreaming={false} threadId={message.thread_id} chatHighlighting />
