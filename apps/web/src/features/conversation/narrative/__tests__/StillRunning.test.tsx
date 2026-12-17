@@ -269,33 +269,37 @@ describe("StillRunning", () => {
   });
 
   describe("row order", () => {
-    const command = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt">> = {}): StillRunningMember =>
+    const command = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt" | "exit">> = {}): StillRunningMember =>
       ({ kind: "command", id, startedAt: START, label: id, ...extra });
     const names = () => screen.getAllByRole("group").map((tile) => tile.getAttribute("aria-label")?.split(",")[0]);
+    const done = () => ({ finishedAt: NOW.getTime() });
 
-    it("lists a running command above a finished one that arrived first", () => {
-      mountStill([command("first", { finishedAt: NOW.getTime() }), command("second"), command("third")]);
-      expect(names()).toEqual(["second", "third", "first"]);
+    it("keeps a finished row where it was, so the rows below it do not move up before it leaves", () => {
+      const { rerender } = mountStill([command("first"), command("second"), command("third")]);
+      expect(names()).toEqual(["first", "second", "third"]);
+      rerender([command("first", done()), command("second"), command("third")]);
+      expect(names()).toEqual(["first", "second", "third"]);
+      rerender([command("first", { ...done(), exit: "fade" }), command("second"), command("third")]);
+      expect(names()).toEqual(["first", "second", "third"]);
     });
 
-    it("keeps arrival order among running rows, and among finished ones", () => {
-      const done = { finishedAt: NOW.getTime() };
-      mountStill([command("a", done), command("b"), command("c", done), command("d")]);
-      expect(names()).toEqual(["b", "d", "a", "c"]);
-    });
-
-    it("lifts the commands above a finished agent while a command still runs, so a clipped view shows the running work", () => {
-      seed([entry("a", { title: "Alpha", ...finished })]);
-      mountStill([member("a", { finishedAt: NOW.getTime() }), command("serve")]);
-      const tile = screen.getByRole("group", { name: /^serve, Running, / });
-      expect(tile.closest(".order-first")).not.toBeNull();
-      expect(tileOf("Alpha")?.closest(".order-first")).toBeNull();
-    });
-
-    it("leaves the agents first while an agent still runs", () => {
+    it("keeps a finished agent above the command that still runs, through its hold, fade and close", () => {
       seed([entry("a", { title: "Alpha" })]);
-      mountStill([member("a"), command("serve", { finishedAt: NOW.getTime() })]);
-      expect(document.querySelector(".order-first")).toBeNull();
+      const { rerender } = mountStill([member("a"), command("serve")]);
+      const aboveServe = () => Boolean(tileOf("Alpha")!.compareDocumentPosition(screen.getByRole("group", { name: /^serve,/ })) & Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(aboveServe()).toBe(true);
+      act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+      for (const phase of [{}, { exit: "fade" as const }, { exit: "close" as const }]) {
+        rerender([member("a", { ...done(), ...phase }), command("serve")]);
+        expect(aboveServe()).toBe(true);
+        // A lift would be CSS order, which moves no DOM node, so the DOM order alone cannot show it.
+        expect(document.querySelector(".order-first")).toBeNull();
+      }
+    });
+
+    it("keeps arrival order among running and finished rows alike", () => {
+      mountStill([command("a", done()), command("b"), command("c", done()), command("d")]);
+      expect(names()).toEqual(["a", "b", "c", "d"]);
     });
   });
 
