@@ -20,11 +20,13 @@ export function noteRetryFocus(): void {
 /**
  * Moves focus to this Retry when it mounts, if the Retry before it held focus and nothing else has taken it
  * since. A destroyed focused element leaves focus on the body, so anything else holding it means the reader moved on.
- * A placeholder passes `final: false` so the handoff survives until the real notice returns.
+ * The thread switch also hides the outgoing transcript, and the browser moves focus off a hidden one a frame later,
+ * so focus still on a removed or inert element counts as free. A placeholder passes `final: false` so the handoff survives until the real notice returns.
  */
 export function useRetryFocusHandoff(button: RefObject<HTMLElement | null>, final: boolean): void {
   useEffect(() => {
-    const free = !document.activeElement || document.activeElement === document.body;
+    const held = document.activeElement;
+    const free = !held || held === document.body || !held.isConnected || held.closest("[inert]") !== null;
     if (Date.now() >= handoffUntil || !free || !button.current) return;
     button.current.focus();
     if (final) handoffUntil = 0;

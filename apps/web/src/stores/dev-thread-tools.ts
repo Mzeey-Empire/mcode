@@ -55,6 +55,11 @@ export function useReadOnlyThread(threadId: string | null | undefined): boolean 
   return useDevThreadTools((state) => threadId != null && state.threads.has(threadId));
 }
 
+/** The Retry restart under way on this thread, if any. */
+export function useThreadRestart(threadId: string | null | undefined): ReplayRestart | undefined {
+  return useDevThreadTools((state) => (threadId == null ? undefined : state.threads.get(threadId)?.restart));
+}
+
 /** Whether a development extension owns this project's mutations. */
 export function useReadOnlyProject(projectId: string): boolean {
   return useDevThreadTools((state) => state.projects.has(projectId));

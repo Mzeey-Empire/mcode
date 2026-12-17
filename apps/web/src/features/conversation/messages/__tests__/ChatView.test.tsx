@@ -455,6 +455,19 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
       expect(restarting.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
     });
 
+    it("shows the notice, not the loading shell, on a replacement thread that has not hydrated yet", async () => {
+      const replacement = makeThread({ id: "thread-2", title: "Thread 2" });
+      setupWorkspaceMock(defaultWorkspaceState({ activeThreadId: replacement.id, threads: [replacement] }));
+      chatViewThreadMockRef.current = defaultThreadState({ currentThreadId: "thread-1" });
+      useDevThreadTools.setState({ threads: new Map([["thread-2", tools({ prompt: "Write three short paragraphs" }).get("thread-1")!]]) });
+
+      await renderChatView();
+
+      expect(screen.queryByTestId("conversation-transition-shell")).not.toBeInTheDocument();
+      expect(screen.getByTestId("restarting-replay")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    });
+
     it("shows only the notice when the prompt was never loaded", async () => {
       useDevThreadTools.setState({ threads: tools({ prompt: null }) });
 

@@ -20,7 +20,7 @@ import { NoProjectMark } from "@/features/projects/icons/ProjectIcon";
 import { useIsNoProjectWorkspace } from "@/features/projects/state/workspace-selectors";
 import { selectNewThreadIsNoProject, useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useToastStore } from "@/stores/toastStore";
-import { DevThreadToolbar, useDevThreadTools, useReadOnlyProject, useReadOnlyThread } from "@/stores/dev-thread-tools";
+import { DevThreadToolbar, useReadOnlyProject, useReadOnlyThread, useThreadRestart } from "@/stores/dev-thread-tools";
 import { RestartingReplay } from "../../turn-ending/RestartingReplay";
 import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
@@ -697,7 +697,7 @@ function useChromeInsets(top: RefObject<HTMLElement | null>, bottom: RefObject<H
 
 /** The restart placeholder for a recording's Retry, shown only while the transcript has no message to draw. */
 function useRestartingReplay(threadId: string, messageCount: number): ReactNode {
-  const restart = useDevThreadTools((tools) => tools.threads.get(threadId)?.restart);
+  const restart = useThreadRestart(threadId);
   return restart && messageCount === 0 ? <RestartingReplay prompt={restart.prompt} /> : undefined;
 }
 

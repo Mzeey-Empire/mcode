@@ -331,13 +331,17 @@ export function installReplayClient(client: ReplayClient): () => void {
   const clocks = new Map<string, ReplayClock>();
   const previousRoots = new Map<string, string>();
   let followingRecording: string | undefined;
-  function followReplacement(fixtures: ReadonlyMap<string, ReplayStatus>): void {
+  function carryRetryCount(fixtures: ReadonlyMap<string, ReplayStatus>): void {
     for (const status of fixtures.values()) {
       const attempt = retrying.get(status.fixtureId);
       if (attempt !== undefined && previousRoots.has(status.fixtureId) && previousRoots.get(status.fixtureId) !== status.rootThreadId) {
         retries.set(status.rootThreadId, attempt);
       }
     }
+  }
+  // Runs after the threads' tools are published: the route must not reach a replacement root before its restart
+  // record does, or the empty thread renders its loading shell instead of the restarting notice for a frame.
+  function followReplacement(fixtures: ReadonlyMap<string, ReplayStatus>): void {
     const current = useWorkspaceStore.getState().activeThreadId;
     for (const status of fixtures.values()) {
       if (previousRoots.get(status.fixtureId) === current) followingRecording = status.fixtureId;
@@ -354,8 +358,7 @@ export function installReplayClient(client: ReplayClient): () => void {
       if (status.error && !shown.get(status.fixtureId)?.error) failedAt.set(status.fixtureId, Date.now());
     }
     useReplayStore.setState({ fixtures });
-    followReplacement(fixtures);
-    announceStatusErrors(fixtures);
+    carryRetryCount(fixtures);
     const threads = new Map<string, DevThreadTools>();
     const previous = useDevThreadTools.getState().threads;
     for (const status of fixtures.values()) {
@@ -373,6 +376,9 @@ export function installReplayClient(client: ReplayClient): () => void {
     if (threads.size !== previous.size || [...threads].some(([id, tools]) => previous.get(id) !== tools)) {
       useDevThreadTools.setState({ threads });
     }
+    followReplacement(fixtures);
+    // After the route has moved: a failure in the thread now open is shown in its transcript, not toasted.
+    announceStatusErrors(fixtures);
     syncProjects();
   });
   return () => {
