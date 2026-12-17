@@ -235,3 +235,44 @@ describe("VirtualViewport first paint", () => {
     view.destroy();
   });
 });
+
+describe("VirtualViewport row growth", () => {
+  let deliver: ResizeObserverCallback;
+
+  class ControlledObserver implements ResizeObserver {
+    constructor(callback: ResizeObserverCallback) { deliver = callback; }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.stubGlobal("ResizeObserver", ControlledObserver);
+    stubReducedMotion(false);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    document.body.append(document.createElement("div"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("moves the rows below a row that grew in the frame it was measured, so the two never overlap", () => {
+    let hosts: readonly VirtualHost[] = [];
+    const view = new VirtualViewport(document.body.firstElementChild as HTMLElement, (next) => { hosts = next; }, () => {}, { ariaLabel: "Rows" });
+    view.setRows(rows);
+    const growing = hosts.find((host) => host.id === "r0")!.element;
+    const below = hosts.find((host) => host.id === "r1")!.element;
+    expect(below.parentElement?.style.transform).toBe("translateY(40px)");
+
+    // A streaming answer wraps onto more lines: the observer reports the new height with no timer or frame in between.
+    deliver([{ target: growing, borderBoxSize: [{ blockSize: 100, inlineSize: 300 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+
+    expect(below.parentElement?.style.transform).toBe("translateY(100px)");
+    view.destroy();
+  });
+});
