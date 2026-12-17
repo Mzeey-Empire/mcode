@@ -27,6 +27,31 @@ describe("deriveRunStatus", () => {
     expect(deriveRunStatus({ ...idle, ...input })).toEqual(expected);
   });
 
+  describe("a pending approval", () => {
+    const waiting: ToolCall = { ...lint, status: "waiting" };
+    const read: ToolCall = { id: "read", toolName: "Read", toolInput: { file_path: "C:\\work\\notes.md" }, output: null, isError: false, isComplete: false };
+    const held = (tools: ToolCall[]) => deriveRunStatus({ ...idle, waitingFor: "approval", activeTool: tools.at(-1), activeTools: tools }).label;
+
+    it("names the step that waits, in the live row's words", () => {
+      expect(held([waiting])).toBe("Waiting for approval · Running bun run lint");
+      expect(held([{ ...waiting, toolInput: { command: "bun run lint", description: "Lint the web app" } }])).toBe("Waiting for approval · Lint the web app");
+    });
+
+    it("names the marked call when others run beside it, and none when it cannot tell which waits", () => {
+      expect(held([read, waiting])).toBe("Waiting for approval · Running bun run lint");
+      expect(held([{ ...read, id: "a" }, read])).toBe("Waiting for approval");
+    });
+
+    it("names the one running call when an integration holds the turn without marking it", () => {
+      expect(held([read])).toBe("Waiting for approval · Reading notes.md");
+    });
+
+    it("names nothing when no call runs, and never adds a step to a wait for answers", () => {
+      expect(held([])).toBe("Waiting for approval");
+      expect(deriveRunStatus({ ...idle, waitingFor: "answers", activeTool: lint, activeTools: [lint] }).label).toBe("Waiting for your answers");
+    });
+  });
+
   it("lets a higher row win when several states hold", () => {
     const everything: RunStatusInput = {
       stopPending: true, compacting: true, retry: { kind: "retrying", errorStatus: 502 }, waitingFor: "approval",

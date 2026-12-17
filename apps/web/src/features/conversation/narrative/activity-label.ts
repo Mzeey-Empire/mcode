@@ -173,6 +173,14 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
   if (tool.status === "queued") return "Command queued";
   if (tool.status === "waiting") return "Waiting for approval";
   if (tool.status === "denied") return "Command denied";
+  return stepActivityLabel(tool, thoughts);
+}
+
+/**
+ * What a call does, in the live row's words, whatever state it is in. A row that holds the turn on the user names
+ * the step it holds with this, so "Waiting for approval" says what waits.
+ */
+export function stepActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegment[] = []): string {
   const description = shortLabel(tool.toolInput.description);
   if (description) return description;
   const kind = toolKindOf(tool);
