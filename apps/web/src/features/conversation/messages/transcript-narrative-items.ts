@@ -7,7 +7,7 @@ import { stepChildren, type StepChild } from "../narrative/step-children";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
 import type { MessageListItem } from "./message-list-virtualization";
 import type { ToolCallTransition } from "./useToolCallTransitions";
-import { isAgentDisplayActive, liveFinalResponseItemKey, liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
+import { isAgentDisplayActive, liveAnswerShows, liveFinalResponseItemKey, liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
 const PERSISTED_NARRATIVE_VISIBLE_TOOL_LIMIT = 32;
 
@@ -249,6 +249,8 @@ function hasWorkRows(items: readonly { type: string }[]): boolean {
  * The store cannot always tell at that moment that the text is the final answer: a tool may still close it as
  * narration. The signal it has is the live response row, which is what the answer slot already shows, so the fold
  * follows that row. If a tool then demotes the text, the work returns above it, as it was before the text began.
+ * Until the row paints its first sentence the work, with the commentary the agent wrote beside it, stays in view:
+ * folding earlier would leave a blank gap before the answer.
  */
 function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: ReadonlySet<string>, currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
   const fold = items.find((item) => item.type === "live-work-fold");
@@ -262,15 +264,13 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: Re
   });
   const boundary = bodySegments.at(-1);
   const itemsAfterFlow = items.slice(items.indexOf(flow) + 1, items.indexOf(indicator));
-  const hasReply = itemsAfterFlow.some((item) => {
-    return item.type === "message" && item.message.role === "assistant"
-      && item.message.content.trim().length > 0
-      && !bodySegments.some((segment) => segment.text.trim() === item.message.content.trim());
+  const replies = itemsAfterFlow.filter((item): item is Extract<ChatVirtualItem, { type: "message" }> => {
+    return item.type === "message" && item.message.role === "assistant" && item.message.content.trim().length > 0
+      // The live row mounts with the first chunk but paints nothing yet, so it is not an answer the reader can see.
+      && (!isLiveResponseRow(item, currentTurn) || liveAnswerShows(item.message.content, item.textIsStreaming, item.agentDisplayState));
   });
-  const answerIsStreaming = hasReply || itemsAfterFlow.some((item) => {
-    return item.type === "message" && item.message.role === "assistant"
-      && item.message.content.trim().length > 0 && isLiveResponseRow(item, currentTurn);
-  });
+  const hasReply = replies.some((item) => !bodySegments.some((segment) => segment.text.trim() === item.message.content.trim()));
+  const answerIsStreaming = hasReply || replies.some((item) => isLiveResponseRow(item, currentTurn));
   const beforeBoundary = (startedAt: number | undefined): boolean => {
     if (hasReply) return true;
     if (!boundary || startedAt === undefined) return false;

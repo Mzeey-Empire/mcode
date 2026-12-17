@@ -666,6 +666,29 @@ describe("live work fold expansion", () => {
     expect(isWorkFoldOpen(rows[0] as ChatVirtualItem, open)).toBe(true);
   });
 
+  it("keeps the commentary in view until the answer paints its first sentence, for any provider", () => {
+    // A Codex turn: reasoning, then a commentary message, then a command that finished, then the final answer's first words.
+    const currentTurn = { threadId: "thread", executionId: "run", messageId: "answer", responseKey: "reply" };
+    const commentary = { id: "c1", text: "I'm requesting approval to run the command.", startedAt: 1210, endedAt: 1300, isExplicitNonFinal: true };
+    const command: ToolCall = { id: "cmd", toolName: "command_execution", kind: "shell", toolInput: {}, output: "ok", isError: false, isComplete: true, startedAt: 1310 };
+    const project = createTranscriptItemProjector();
+    const rows = (answer: string) => expandTranscriptNarrative(project({
+      messages: [], currentTurn, agentDisplayState: { phase: "streaming" }, agentStartTime: 1000, responseTextIsStreaming: true,
+      streamingText: commentary.text + answer, toolCalls: [command], thoughtSegments: [commentary],
+    }), {}, new Set(), currentTurn);
+    const commentaryShows = (list: ReturnType<typeof rows>) => list.some((row) => row.type === "narrative-row" && row.item.type === "thought");
+
+    // The answer row has mounted with its first words, but no sentence has committed, so nothing of it shows yet.
+    const arriving = rows("The file");
+    expect(commentaryShows(arriving)).toBe(true);
+    expect(arriving[0]).not.toHaveProperty("foldable");
+
+    // The first sentence paints; the work and its commentary fold under the header in the same render.
+    const painting = rows("The file contains CODEX REPLAY FIDELITY. Done");
+    expect(commentaryShows(painting)).toBe(false);
+    expect(painting[0]).toMatchObject({ type: "live-turn-header", foldable: true });
+  });
+
   it("keeps the header unopenable while no work has folded under it", () => {
     const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 0, status: { label: "Thinking", icon: "layers" } };
     const empty: ChatVirtualItem = { ...flow, toolCalls: [] };
