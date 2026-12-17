@@ -426,8 +426,11 @@ const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
   "still-running": "p-0",
 };
 
-function transcriptRowPadding(item: MessageListItem): string | undefined {
+function transcriptRowPadding(item: MessageListItem, beforeLiveRow: boolean): string | undefined {
   if (item.type === "narrative-row") return narrativeRowMargin(item.index);
+  // The live row's own top padding is the one gap above it, whichever phase it shows. A row with bottom padding of
+  // its own would add to that gap, so the gap before "Answering" would run wider than the one before "Thinking".
+  if (beforeLiveRow && (ROW_PADDING_BY_TYPE[item.type] ?? "py-2") === "py-2") return "pt-2 pb-0";
   if (item.type === "tool-row") return undefined;
   return ROW_PADDING_BY_TYPE[item.type] ?? "py-2";
 }
@@ -528,6 +531,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     toggleExpandedGroup(key, linkedKeys);
   }, [toggleExpandedGroup, touchParallelGroup]);
   const itemsByKey = useMemo(() => new Map(items.map((item) => [item.key, item])), [items]);
+  const keysBeforeLiveRow = useMemo(() => new Set(items.flatMap((item, index) => items[index + 1]?.type === "live-work-fold" ? [item.key] : [])), [items]);
   useForkPointReport(data.renderedThreadId, items, data.hasNewer, props.onForkPointChange);
   const userRows = useMemo(() => items.filter((item) =>
     item.type === "message" && item.message.role === "user" && !item.message.is_internal && !item.message.systemNotice,
@@ -751,10 +755,10 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       <SubagentPreviewScope guard={previewGuard} rootRef={rootRef}>
       <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
-          <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))}>
-            <div className="w-full overflow-x-clip" style={{ paddingRight: props.contentPaddingRight }}>
+          <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item, keysBeforeLiveRow.has(item.key)))}>
+            <div className="w-full overflow-x-clip [overflow-clip-margin:6px]" style={{ paddingRight: props.contentPaddingRight }}>
             <div
-              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip", highlightedKey === id && "animate-flash-highlight")}
+              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip [overflow-clip-margin:6px]", highlightedKey === id && "animate-flash-highlight")}
               onAnimationEnd={(event) => { if (event.target === event.currentTarget) setHighlightedKey(undefined); }}
             >
               {item.type === "leading-content" || item.type === "after-first-user-content" ? (

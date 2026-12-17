@@ -459,6 +459,37 @@ describe("MessageBubble user messages", () => {
     });
   });
 
+  describe("long prompts", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    /** jsdom has no layout, so the text box reports the heights a browser would measure. */
+    function textBoxHeights(heights: { scroll: number; client: number }) {
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => heights.scroll);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => heights.client);
+    }
+
+    it("offers no toggle for a prompt that fits its eight lines", async () => {
+      textBoxHeights({ scroll: 96, client: 96 });
+      const { findByTestId, queryByRole } = render(<MessageBubble message={makeMessage("Short prompt")} />);
+      await findByTestId("markdown-content");
+      expect(queryByRole("button", { name: "Show full message" })).toBeNull();
+    });
+
+    it("holds a prompt taller than eight lines behind Show full message and opens and closes it", async () => {
+      textBoxHeights({ scroll: 408, client: 192 });
+      const { findByRole, getByRole } = render(<MessageBubble message={makeMessage("line\n".repeat(17))} />);
+      const showFull = await findByRole("button", { name: "Show full message" });
+      expect(showFull).toHaveAttribute("aria-expanded", "false");
+
+      fireEvent.click(showFull);
+      const showLess = getByRole("button", { name: "Show less" });
+      expect(showLess).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.click(showLess);
+      expect(getByRole("button", { name: "Show full message" })).toBeInTheDocument();
+    });
+  });
+
   it("renders persisted selected-text comments as read-only annotation chips", async () => {
     const user = userEvent.setup();
     const message: Message = {
