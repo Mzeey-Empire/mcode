@@ -249,6 +249,25 @@ describe("elapsed labels", () => {
     dispose();
   });
 
+  it("catch up to the transport within a quarter second, not a whole one", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(wallStart);
+    useWorkspaceStore.setState({ activeThreadId: "child" });
+    const client = createReplayClient(async () => [{ ...status, offsetMs: 0, playing: true, speed: 1 }]);
+    const dispose = installReplayClient(client);
+    await client.connect();
+    const stamped = wallStart.getTime() - 43_000;
+    render(<><WorkFold label="" clock={{ startTime: stamped }} expanded={false} onToggle={() => {}} />
+      <CommandTile startedAt={new Date(stamped).toISOString()} /></>);
+    // The transport crosses 2s; a label that re-reads only once a second would still show 0s here.
+    act(() => client.handlePush("replay.status", { ...status, offsetMs: 2_000, playing: true, speed: 1 }));
+    act(() => vi.advanceTimersByTime(250));
+    expect(label()).toContain("Working for 2s");
+    expect(screen.getByRole("group", { name: /sleep 50, Running, 2s/ })).toBeInTheDocument();
+    cleanup();
+    dispose();
+  });
+
   it("keep counting wall time in a thread that is not a replay", () => {
     vi.useFakeTimers();
     vi.setSystemTime(wallStart);
