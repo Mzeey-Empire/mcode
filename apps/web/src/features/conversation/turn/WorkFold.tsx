@@ -7,7 +7,6 @@ import { useNow, useStamp } from "@/features/subagents/live-duration";
 import { cn } from "@/lib/utils";
 import { RunStatusIcon } from "../narrative/NarrativeIndicator";
 import { toolKindIcon, toolPresentation } from "@/components/chat/tool-renderers/constants";
-import { StackedLayersIcon, stackedLayersIconClassName } from "@/components/ui/StackedLayersIcon";
 import type { TurnAttention } from "./turn-attention";
 
 const ENDED_LABELS: Record<Exclude<TurnOutcome, "completed">, string> = {
@@ -119,8 +118,10 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
 export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label" | "attention" | "alwaysShowAttention"> {
   /** One sentence describing the current work. */
   status: RunStatus;
-  /** Finished steps in the current chunk. */
+  /** The turn's top-level steps so far, named beside the label in the footer's style. */
   stepCount: number;
+  /** Whether opening the row shows anything: the current chunk has rows of its own. Steps already folded under the header do not count. */
+  canOpen: boolean;
 }
 
 function LiveActivityIcon({ status }: { status: RunStatus }) {
@@ -132,29 +133,27 @@ function LiveActivityIcon({ status }: { status: RunStatus }) {
   return <ActivityIcon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />;
 }
 
-function LiveWorkContent({ status, stepCount, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "expanded">) {
+function LiveWorkContent({ status, stepCount, canOpen, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "canOpen" | "expanded">) {
   return <>
     <LiveActivityIcon status={status} />
     <span className="relative min-w-0 text-fade whitespace-nowrap">
       <span className="text-muted">{status.label}</span>
       {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
     </span>
-    {stepCount > 0 && <ChevronRight
+    {canOpen && <ChevronRight
       size={14}
       aria-hidden="true"
       className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "-rotate-90")}
     />}
-    {stepCount > 0 && <>
-      {" "}<span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted">
-        <StackedLayersIcon className={stackedLayersIconClassName(false)} data-steps-icon />
-        <span>{stepCount} {stepCount === 1 ? "step" : "steps"}</span>
-      </span>
-    </>}
+    {/* Beside the label, with the settled footer's spacing and type, so settling changes the words and not the place. */}
+    {stepCount > 0 && <>{" "}<span className="ml-2 shrink-0 whitespace-nowrap text-body-small text-muted" data-testid="live-step-count">
+      {stepCount} {stepCount === 1 ? "step" : "steps"}
+    </span></>}
   </>;
 }
 
 /** Current work and its chunk's disclosure share one row. */
-export function LiveWorkFold({ status, stepCount, expanded, onToggle }: LiveWorkFoldProps) {
+export function LiveWorkFold({ status, stepCount, canOpen, expanded, onToggle }: LiveWorkFoldProps) {
   const [pending, setPending] = useState<boolean>();
   const feedback = pending ?? expanded;
   const frame = useRef(0);
@@ -171,10 +170,10 @@ export function LiveWorkFold({ status, stepCount, expanded, onToggle }: LiveWork
       });
     });
   };
-  const content = <LiveWorkContent status={status} stepCount={stepCount} expanded={feedback} />;
+  const content = <LiveWorkContent status={status} stepCount={stepCount} canOpen={canOpen} expanded={feedback} />;
   // The preceding virtual row ends above this row's 8px padding; the rail meets the icon's top edge.
-  const className = cn("relative flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink focus-visible:text-primary", FOLD_FOCUS_RING_CLASS, expanded && stepCount > 0 && "before:pointer-events-none before:absolute before:-top-2 before:left-[7px] before:h-[17px] before:w-px before:bg-tree");
-  return stepCount > 0 ? (
+  const className = cn("relative flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink focus-visible:text-primary", FOLD_FOCUS_RING_CLASS, expanded && canOpen && "before:pointer-events-none before:absolute before:-top-2 before:left-[7px] before:h-[17px] before:w-px before:bg-tree");
+  return canOpen ? (
     <button type="button" data-testid="live-work-block" className={className} aria-expanded={feedback} onClick={toggle}>{content}</button>
   ) : (
     <div data-testid="live-work-block" className={className}>{content}</div>
