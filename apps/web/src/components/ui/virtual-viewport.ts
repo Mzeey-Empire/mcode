@@ -134,6 +134,8 @@ export class VirtualViewport {
   private animating = false;
   private pinnedAnchor: PinnedAnchor | undefined;
   private endCap: EndCap | undefined;
+  // Set while a cap, not the reader, is what stopped the view following the end.
+  private heldAtCap = false;
   private insets: ViewportInsets = { top: 0, bottom: 0 };
   private flow: { prefix: HTMLDivElement; host: HTMLDivElement; suffix: HTMLDivElement } | undefined;
   private flowFill = 0;
@@ -351,6 +353,7 @@ export class VirtualViewport {
   /** An explicit move, as `moveTo` makes it, so the anchor correction a content change needs must not undo it. */
   private land(position: ViewportPosition): void {
     this.endCap = undefined;
+    this.heldAtCap = false;
     this.context.cancelScroll();
     this.animating = false;
     this.position = position;
@@ -478,7 +481,19 @@ export class VirtualViewport {
     if (index === undefined) return;
     if (this.endScrollTop() <= this.context.sizeCache.getOffset(index) - cap.top) return;
     this.endCap = undefined;
+    this.heldAtCap = true;
     this.position = { kind: "reading", key: cap.key, offset: -cap.top };
+  }
+
+  /**
+   * Follows the end again when a cap, not the reader, stopped it, so the reply it held has had its moment and
+   * what arrived below comes into view. A reader who scrolled or moved since the hold is left where they are.
+   * Returns whether it followed.
+   */
+  followEndIfHeld(smooth = true): boolean {
+    if (!this.heldAtCap) return false;
+    this.moveTo({ kind: "end" }, smooth);
+    return true;
   }
 
   private applyPosition(correctAnchor = false): void {
@@ -563,6 +578,7 @@ export class VirtualViewport {
 
   private readonly interrupt = (): void => {
     this.endCap = undefined;
+    this.heldAtCap = false;
     this.context.cancelScroll();
     this.animating = false;
     // Input cannot move rows that fit the scroller, so the reader has not left the end. Taking the
@@ -593,6 +609,7 @@ export class VirtualViewport {
     const top = this.viewport.scrollTop;
     if (Math.abs(top - this.expectedScrollTop) < 1) return;
     this.endCap = undefined;
+    this.heldAtCap = false;
     // A taller window pulls scrollTop in, and that scroll can arrive before the resize observer
     // updates the cached height. The live height reads the clamp as still at the end.
     const atEnd = this.viewport.scrollHeight - this.viewport.clientHeight - top <= 2;
@@ -628,6 +645,7 @@ export class VirtualViewport {
   /** Restores an anchor, follows the end, or keeps a navigation target centered. */
   moveTo(position: ViewportPosition, smooth = false, options: MoveOptions = {}): void {
     this.endCap = undefined;
+    this.heldAtCap = false;
     this.context.cancelScroll();
     this.position = position;
     this.animating = smooth && !prefersReducedMotion();

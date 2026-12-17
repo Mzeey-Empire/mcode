@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MessageListOverlays } from "./MessageListOverlays";
 
-function renderOverlays(showJumpToLatest: boolean, onJumpToLatest = vi.fn(), contentPaddingRight?: string) {
+function renderOverlays(showJumpToLatest: boolean, onJumpToLatest = vi.fn(), contentPaddingRight?: string, newReplyBelow = false) {
   render(
     <MessageListOverlays
       messages={[]}
@@ -22,6 +22,7 @@ function renderOverlays(showJumpToLatest: boolean, onJumpToLatest = vi.fn(), con
       onJumpToUserMessage={vi.fn()}
       chromeInsets={{ top: 0, bottom: 0 }}
       showJumpToLatest={showJumpToLatest}
+      newReplyBelow={newReplyBelow}
       onJumpToLatest={onJumpToLatest}
     />,
   );
@@ -37,6 +38,13 @@ describe("Jump to latest pill", () => {
   it("returns the reader to the tail when clicked", () => {
     const onJumpToLatest = renderOverlays(true);
     fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(onJumpToLatest).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a new reply waits below when one landed while the reader was away, and still jumps", () => {
+    const onJumpToLatest = renderOverlays(true, vi.fn(), undefined, true);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New reply" }));
     expect(onJumpToLatest).toHaveBeenCalledTimes(1);
   });
 
