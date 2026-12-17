@@ -348,9 +348,12 @@ describe("projectCanonicalMessageList", () => {
       "work-fold:child-answer",
       "tools:native-read",
       "message:child-answer",
-      "turn-meta-line:child-answer",
       "message:protocol-notice",
     ]);
+    // The closing meta line is gone; the step summary now rides on the answer row.
+    expect(timeline.find((row) => row.type === "message" && row.message.id === "child-answer")).toMatchObject({
+      turnCounts: { steps: 1, subagents: 0 },
+    });
   });
 
   it("does not project an approval-review lifecycle for Full Access", () => {
