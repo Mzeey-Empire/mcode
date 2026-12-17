@@ -1,7 +1,7 @@
 import { memo, useMemo, useState, useCallback, useRef, useEffect, useSyncExternalStore, Suspense, type ReactNode } from "react";
 import type { Message } from "@/transport";
 import { ImageIcon, Copy, Check, Target, CornerDownRight } from "lucide-react";
-import { WarningIcon } from "@/components/ui/icon-map";
+import { ForkIcon, WarningIcon } from "@/components/ui/icon-map";
 import { cn } from "@/lib/utils";
 import { useToastStore } from "@/stores/toastStore";
 import { LazyMarkdownContent } from "@/components/chat/LazyMarkdownContent";
@@ -367,17 +367,6 @@ function CopyButton({ content, className = HOVER_COPY_CLASS }: { content: string
   );
 }
 
-/** The fork glyph from the finished-turn actions row in Paper. */
-function ForkIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M20.25 9.25V3.75H14.75" />
-      <path d="M9.25 3.75H3.75V9.25" />
-      <path d="M12 12V20.25M12 12L19.5 4.5M12 12L4.5 4.5" />
-    </svg>
-  );
-}
-
 function BranchButton({ onClick }: { onClick: () => void }) {
   return (
     <Tooltip>
@@ -389,7 +378,7 @@ function BranchButton({ onClick }: { onClick: () => void }) {
             className={RESTING_ACTION_CLASS}
             aria-label="Fork from this message"
           >
-            <ForkIcon />
+            <ForkIcon size={14} aria-hidden />
           </button>
         }
       />
