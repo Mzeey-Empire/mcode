@@ -155,7 +155,7 @@ function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: T
   );
 }
 
-/** Renders the settled turn's step counts, or a tool-free continuation's time above its answer. */
+/** Renders the settled turn's step counts, or the time of a turn with nothing to fold above its answer. */
 function TurnMetaLineTranscriptItemRenderer({ item }: TranscriptItemRendererProps) {
   const meta = item as Extract<ChatVirtualItem, { type: "turn-meta-line" }>;
   return <TurnMetaLine steps={meta.steps} subagents={meta.subagents} durationMs={meta.durationMs} header={meta.header === true} />;

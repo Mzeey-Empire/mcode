@@ -433,7 +433,7 @@ export type ChatVirtualItem =
       messageId: string;
       steps: number;
       subagents: number;
-      /** Elapsed work of a tool-free provider continuation, shown by the header variant. */
+      /** Elapsed work of a turn with nothing to fold, shown by the header variant; absent while the current turn's time is unknown. */
       durationMs?: number;
       /** Set on the header variant, which sits above the answer; absent on the closing step counts. */
       header?: true;
@@ -586,20 +586,20 @@ function terminalDisplayOutcome(state: AgentDisplayState): TurnOutcome | undefin
  * Mirrors the source the fold renders from (see `foldChildren`): live rows, else loaded records, else summary
  * counts. Live calls win because records load in bounded windows. Records still count when live state holds
  * only thoughts, because a stopped turn can retain its thoughts after its tools were saved.
- * Thoughts and hooks alone do not keep a settled fold.
+ * Thoughts and reasoning keep a settled fold; hooks alone do not.
  */
 function hasFoldableNarrative(message: Message, input: StableItemInput, summary: TurnSummary): boolean {
   const live = isCurrentResponse(message, input) ? input.currentTurnLiveNarrative : undefined;
-  if (live === "rows") return true;
+  if (live === "rows" || live === "thoughts") return true;
   const records = input.persistedNarrativeByMessage?.[message.id];
   if (records) return hasFoldRows(records, message.content);
   if (live === "empty") return false;
-  return summary.counts.steps > 0;
+  return summary.counts.steps > 0 || summary.counts.thoughts > 0;
 }
 
 function hasFoldRows(records: NonNullable<PersistedNarrativeRecords>, messageContent: string): boolean {
   return buildPersistedNarrativeItems({ ...records, messageContent })
-    .some((item) => item.type === "tool-group" || item.type === "subagent");
+    .some((item) => item.type === "tool-group" || item.type === "subagent" || item.type === "thought" || item.type === "reasoning");
 }
 
 function foldAttentionCalls(message: Message, input: StableItemInput): readonly AttentionCall[] {
@@ -634,12 +634,18 @@ function turnMetaLineItem(message: Message, summary: TurnSummary): ChatVirtualIt
     : undefined;
 }
 
-/** A tool-free continuation has no fold to carry its time, so its time opens the turn in the fold's place. */
-function continuationTimeHeaderItem(message: Message, summary: TurnSummary, input: StableItemInput): ChatVirtualItem | undefined {
+/**
+ * A turn with nothing to fold, such as an answer with no reasoning or narration, has no fold to carry its time,
+ * so its time opens the turn in the fold's place. The current turn keeps the live header's key so the row
+ * keeps its slot when the clock settles; it has no chevron because it opens nothing.
+ */
+function timeHeaderItem(message: Message, summary: TurnSummary, input: StableItemInput): ChatVirtualItem | undefined {
   const { durationMs } = summary;
-  return input.providerContinuationMessageIds?.has(message.id) && summary.counts.steps === 0 && durationMs !== null
-    ? { key: `turn-meta-line:${message.id}`, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, durationMs, header: true }
-    : undefined;
+  const current = input.currentTurn?.messageIds !== undefined && belongsToCurrentTurn(message, input);
+  // The current turn's server time can land after the turn settles; its header stays meanwhile, as "Worked", so the live header never vanishes.
+  if (summary.counts.steps !== 0 || (durationMs === null && !current)) return undefined;
+  const key = current ? `turn-header:live-work-fold:${liveTurnPrefix(input.currentTurn)}` : `turn-meta-line:${message.id}`;
+  return { key, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, ...(durationMs === null ? {} : { durationMs }), header: true };
 }
 
 /** Work that outlived a settled answer shows after it and scrolls with the chat, so it does not move while the answer streams. */
@@ -677,7 +683,7 @@ function fileEvidenceNoticeItem(message: Message, ending: TurnEnding | undefined
  * move one: what opens the turn, what happened during it, the answer, then what closes it.
  */
 interface TurnRows {
-  /** The work fold, or a tool-free continuation's time line, above everything else of the turn. */
+  /** The work fold, or the time line of a turn with nothing to fold, above everything else of the turn. */
   header?: ChatVirtualItem;
   /** Notices that happened during the turn and have no fold to sit in. */
   notices: readonly ChatVirtualItem[];
@@ -698,7 +704,7 @@ function turnHeaderRows(message: Message, input: StableItemInput, summary: TurnS
   const fold = summary && ending?.view.foldLabel !== null ? workFoldItem(message, input, summary, notices) : undefined;
   if (fold) return { header: fold, notices: [] };
   // Without a fold there are no rows for the notices to sit among.
-  return { header: summary && continuationTimeHeaderItem(message, summary, input), notices: notices.map((notice) => messageVirtualItem(notice, input)) };
+  return { header: summary && ending?.view.foldLabel !== null ? timeHeaderItem(message, summary, input) : undefined, notices: notices.map((notice) => messageVirtualItem(notice, input)) };
 }
 
 function stableItemsForMessage(message: Message, input: StableItemInput): ChatVirtualItem[] {
