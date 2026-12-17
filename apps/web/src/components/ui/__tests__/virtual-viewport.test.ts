@@ -395,7 +395,7 @@ describe("VirtualViewport end floor", () => {
   // below the inset's edge: a sliver of its tail with its text hidden above.
   it("lifts the end until the cut answer's bottom edge sits on the line, and still follows the end", () => {
     mount(answerRows(120));
-    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
     view.setRows(answerRows(120));
 
     expect(view.viewport.scrollTop).toBe(124);
@@ -405,7 +405,7 @@ describe("VirtualViewport end floor", () => {
 
   it("leaves the end alone when more of the answer than a sliver would be lifted away", () => {
     mount(answerRows(120));
-    view.floorEnd({ key: "answer", top: 36, reach: 30 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 30 }]);
     view.setRows(answerRows(120));
 
     expect(view.viewport.scrollTop).toBe(87);
@@ -413,7 +413,7 @@ describe("VirtualViewport end floor", () => {
 
   it("follows the end again once the rows below grow past the lifted rest", () => {
     mount(answerRows(120));
-    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
     view.setRows([...answerRows(120), { id: "more", height: 80 }]);
 
     expect(view.viewport.scrollTop).toBe(167);
@@ -423,7 +423,7 @@ describe("VirtualViewport end floor", () => {
   // the next rows to lift it again: the reader would watch the transcript dip and return.
   it("keeps the lifted rest while the rows below the answer shrink past the sliver reach", () => {
     mount(answerRows(120));
-    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
     view.setRows(answerRows(120));
     expect(view.viewport.scrollTop).toBe(124);
 
@@ -438,7 +438,7 @@ describe("VirtualViewport end floor", () => {
 
   it("does not lift a rest it never lifted when the rows below shrink", () => {
     mount(answerRows(120));
-    view.floorEnd({ key: "answer", top: 36, reach: 30 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 30 }]);
     view.setRows(answerRows(120));
     view.setRows([{ id: "prompt", height: 40 }, { id: "answer", height: 120 }, { id: "work", height: 20 }, { id: "reply", height: 20 }]);
 
@@ -447,7 +447,7 @@ describe("VirtualViewport end floor", () => {
 
   it("judges the sliver afresh once the reader has left the end and come back", () => {
     mount(answerRows(120));
-    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
     view.setRows(answerRows(120));
     view.moveTo({ kind: "reading", key: "prompt", offset: 0 });
     view.setRows([{ id: "prompt", height: 40 }, { id: "answer", height: 120 }, { id: "work", height: 10 }, { id: "reply", height: 10 }]);
@@ -458,17 +458,32 @@ describe("VirtualViewport end floor", () => {
 
   it("lifts nothing for rows that fit the transcript", () => {
     mount([{ id: "prompt", height: 20 }, { id: "answer", height: 40 }, { id: "work", height: 40 }]);
-    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
     view.setRows([{ id: "prompt", height: 20 }, { id: "answer", height: 40 }, { id: "work", height: 40 }]);
 
     expect(view.viewport.scrollTop).toBe(0);
   });
 
+  it("rests at the highest lift when several floors ask, and at the floor that still asks once another gives up", () => {
+    mount(answerRows(120));
+    // Row "work" lifted alone would rest at 110; the answer's floor asks for 124.
+    view.floorEnd([{ key: "work", top: 90, reach: 72 }, { key: "answer", top: 36, reach: 72 }]);
+    view.setRows(answerRows(120));
+    expect(view.viewport.scrollTop).toBe(124);
+  });
+
+  it("rests at the floor that asks when another has too much of its row showing to lift", () => {
+    mount(answerRows(120));
+    view.floorEnd([{ key: "work", top: 90, reach: 72 }, { key: "answer", top: 36, reach: 30 }]);
+    view.setRows(answerRows(120));
+    expect(view.viewport.scrollTop).toBe(110);
+  });
+
   it("stops lifting once the floor is cleared", () => {
     mount(answerRows(120));
-    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
     view.setRows(answerRows(120));
-    view.floorEnd(undefined);
+    view.floorEnd([]);
     view.setRows(answerRows(120));
 
     expect(view.viewport.scrollTop).toBe(87);
