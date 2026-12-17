@@ -12,7 +12,8 @@ export interface ClampedUserTextProps {
 }
 
 /**
- * Holds a sent prompt to about eight lines, with a toggle for the rest. The toggle shows only when text is
+ * Holds a sent prompt to eight whole lines, with a toggle for the rest. The cap is a multiple of the line height,
+ * so the last line stays readable and the toggle alone says more exists. The toggle shows only when text is
  * hidden, so a short prompt looks the same as before. The height is measured, so a window resize that
  * reflows the text adds or removes the toggle.
  */
@@ -35,13 +36,12 @@ export function ClampedUserText({ children }: ClampedUserTextProps) {
     return () => observer.disconnect();
   }, [expanded]);
 
-  const clamped = !expanded && overflows;
   return (
     <>
       <div
         ref={boxRef}
         data-testid="user-message-text"
-        className={cn(!expanded && CLAMP_MAX_HEIGHT_CLASS, !expanded && "overflow-hidden", clamped && "[mask-image:linear-gradient(to_bottom,black_calc(100%-4.8rem),transparent)]")}
+        className={cn(!expanded && CLAMP_MAX_HEIGHT_CLASS, !expanded && "overflow-hidden")}
       >
         <div ref={contentRef}>{children}</div>
       </div>
