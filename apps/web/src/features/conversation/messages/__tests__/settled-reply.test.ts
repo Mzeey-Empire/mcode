@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, endFloors, hasLeavingWork, holdsRestThroughSettle, runningBlockFloor, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
+import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, endFloors, hasLeavingWork, holdsRestNearTop, runningBlockFloor, shouldHoldEndRest, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledAtTail, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -194,16 +194,61 @@ describe("hasLeavingWork", () => {
   });
 });
 
-describe("holdsRestThroughSettle", () => {
+describe("settledAtTail", () => {
+  const live = [user("u1"), liveHeader];
+  const settled = [user("u1"), fold("a1"), answer("a1"), stillRunning("a1")];
+
+  // The view's hold must not depend on whether the reply's start is still in view (the cap's question): at a narrow
+  // window the start is already under the band when the turn settles, and the fold collapse still drops the view.
+  it("names the turn that settled under a follower, whatever the cap decides about its start", () => {
+    expect(settledAtTail(live, settled, true)).toEqual({ replyKey: "fold:a1" });
+    expect(endCapForRows({ previous: live, next: settled, following: true, previousTopOf: () => -40, line: LINE })).toBe("keep");
+  });
+
+  it("names nothing for a reader who is not following, a turn still at work, or rows that did not settle anything", () => {
+    expect(settledAtTail(live, settled, false)).toBeUndefined();
+    expect(settledAtTail(settled, live, true)).toBeUndefined();
+    expect(settledAtTail(settled, settled, true)).toBeUndefined();
+  });
+});
+
+describe("shouldHoldEndRest", () => {
+  const live = [user("u1"), liveHeader];
+  const settled = [user("u1"), fold("a1"), answer("a1"), stillRunning("a1")];
+  const near = { scrollTop: 50, viewportHeight: 500, hasFloors: false } as const;
+
+  // At 760x500 the settle dropped 97 to 37 because the reply's start was already under the band, so only the cap's
+  // test for that start decided whether the view held.
+  it("holds through a settle near the top, whether or not the reply's start is still in view", () => {
+    expect(shouldHoldEndRest({ ...near, previous: live, next: settled, following: true })).toBe(true);
+  });
+
+  // A live turn replaces its status row with its first text; the rows get shorter before they grow, and the view fell 8px.
+  it("holds while a live turn's rows change near the top", () => {
+    expect(shouldHoldEndRest({ ...near, previous: live, next: [user("u1"), liveHeader, answer("a1", true)], following: true })).toBe(true);
+  });
+
+  it("leaves a long transcript to scroll with the change", () => {
+    expect(shouldHoldEndRest({ ...near, scrollTop: 4_000, previous: live, next: settled, following: true })).toBe(false);
+    expect(shouldHoldEndRest({ ...near, scrollTop: 4_000, previous: live, next: live, following: true })).toBe(false);
+  });
+
+  it("holds nothing when the rows neither belong to a live turn nor settled one", () => {
+    expect(shouldHoldEndRest({ ...near, previous: settled, next: settled, following: true })).toBe(false);
+    expect(shouldHoldEndRest({ ...near, previous: live, next: settled, following: false })).toBe(false);
+  });
+});
+
+describe("holdsRestNearTop", () => {
   // Near the top the view has no room to take the fold collapse up by scrolling, so it would drop and rise again.
   it("holds near the top of the transcript, where scrolling cannot take the collapse up", () => {
-    expect(holdsRestThroughSettle(97, 500)).toBe(true);
-    expect(holdsRestThroughSettle(197, 300)).toBe(true);
+    expect(holdsRestNearTop(97, 500)).toBe(true);
+    expect(holdsRestNearTop(197, 300)).toBe(true);
   });
 
   // Deeper in, the view scrolls with the collapse and the reply stays put; a hold would leave blank space under it.
   it("lets a long transcript scroll, so the reply stays where it is on screen", () => {
-    expect(holdsRestThroughSettle(4_000, 500)).toBe(false);
+    expect(holdsRestNearTop(4_000, 500)).toBe(false);
   });
 });
 
