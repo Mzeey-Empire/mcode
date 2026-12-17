@@ -97,6 +97,32 @@ describe("projectCanonicalMessageList", () => {
     expect(reads).toBeLessThanOrEqual(PRIVATE_RECORD_COUNT * MAX_READS_PER_PRIVATE_RECORD);
   });
 
+  it("opens a provider-started turn with its notice even when the answer carries an earlier sequence", () => {
+    const state = createAgentModelState();
+    state.turns[TURN_ID] = turn("Completed", "2026-08-18T12:00:05.000Z");
+    const systemNotice = { kind: "provider-turn" as const, presentation: "timeline" as const };
+    const notice = message({ id: "z-notice", content: "Claude continued after a background task finished", sequence: 9, systemNotice });
+    // The answer was numbered before the notice arrived, so the sequences put it first.
+    const answer = message({ id: "a-answer", role: "assistant", content: "Done", sequence: 4 });
+    state.items.notice = item("notice", "message", { projection: "message", message: notice }, STARTED_AT);
+    state.items.answer = item("answer", "message", { projection: "message", message: answer }, "2026-08-18T12:00:01.000Z");
+    const projection = projectCanonicalMessageList({ threadId: THREAD_ID, state, messages: [], toolCalls: [], thoughtSegments: [] });
+    expect(projection?.messages.map((entry) => entry.id)).toEqual(["z-notice", "a-answer"]);
+  });
+
+  it("keeps a steer after the answer of its turn", () => {
+    const state = createAgentModelState();
+    state.turns[TURN_ID] = turn("Completed", "2026-08-18T12:00:05.000Z");
+    const prompt = message({ sequence: 1 });
+    const answer = message({ id: "answer", role: "assistant", content: "Done", sequence: 2 });
+    const steer = message({ id: "steer", content: "Also check the tests", sequence: 3 });
+    state.items.prompt = item("prompt", "message", { projection: "message", message: prompt }, STARTED_AT);
+    state.items.answer = item("answer", "message", { projection: "message", message: answer }, "2026-08-18T12:00:01.000Z");
+    state.items.steer = item("steer", "message", { projection: "message", message: steer }, "2026-08-18T12:00:02.000Z");
+    const projection = projectCanonicalMessageList({ threadId: THREAD_ID, state, messages: [], toolCalls: [], thoughtSegments: [] });
+    expect(projection?.messages.map((entry) => entry.id)).toEqual(["child-prompt", "answer", "steer"]);
+  });
+
   it("still ends child reasoning when a later private provider record arrives", () => {
     const state = createAgentModelState();
     state.turns[TURN_ID] = turn("Running");
