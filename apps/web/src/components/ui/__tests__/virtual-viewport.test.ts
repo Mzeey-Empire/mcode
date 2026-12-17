@@ -190,6 +190,58 @@ describe("VirtualViewport additions", () => {
   it("reports the scroller's visible height", () => {
     expect(view.clientHeight).toBe(200);
   });
+
+  describe("end cap", () => {
+    let positions: ViewportPosition[];
+
+    beforeEach(() => {
+      view.destroy();
+      const container = document.createElement("div");
+      document.body.append(container);
+      positions = [];
+      view = new VirtualViewport(container, (next) => { hosts = next; }, (position) => positions.push(position), { ariaLabel: "Rows" });
+      view.setRows(rows.slice(0, 5));
+      view.moveTo({ kind: "end" });
+    });
+
+    it("stops following and holds the capped row once rows added below push the end past its start", () => {
+      view.capEnd({ key: "r3", top: 10 });
+      view.setRows(rows.slice(0, 10));
+
+      expect(positions.at(-1)).toEqual({ kind: "reading", key: "r3", offset: -10 });
+    });
+
+    it("keeps following the end while it stays short of the cap", () => {
+      view.capEnd({ key: "r3", top: 10 });
+      view.setRows(rows.slice(0, 6));
+
+      expect(positions.at(-1)).toEqual({ kind: "end" });
+    });
+
+    it("lets rows that arrive after the hold extend below it without moving the reader", () => {
+      view.capEnd({ key: "r3", top: 10 });
+      view.setRows(rows.slice(0, 10));
+      view.setRows(rows.slice(0, 20));
+
+      expect(positions.at(-1)).toEqual({ kind: "reading", key: "r3", offset: -10 });
+    });
+
+    it("drops the cap when the reader moves, so reaching the end follows it again", () => {
+      view.capEnd({ key: "r3", top: 10 });
+      view.moveTo({ kind: "end" });
+      view.setRows(rows.slice(0, 10));
+
+      expect(positions.at(-1)).toEqual({ kind: "end" });
+    });
+
+    it("drops the cap when it is cleared", () => {
+      view.capEnd({ key: "r3", top: 10 });
+      view.capEnd(undefined);
+      view.setRows(rows.slice(0, 10));
+
+      expect(positions.at(-1)).toEqual({ kind: "end" });
+    });
+  });
 });
 
 describe("VirtualViewport first paint", () => {
