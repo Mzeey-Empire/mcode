@@ -9,7 +9,7 @@ import type { ThoughtSegment } from "./types";
 export type RunStatus = {
   label: string;
   icon: "layers" | "spinner" | "dot";
-  kind?: ToolKind | "tool" | "thinking";
+  kind?: ToolKind | "tool" | "thinking" | "answering";
   /** The one tool every running call is, whose own icon can differ from its kind's, as task_status does. */
   tool?: ToolIdentity;
 };
@@ -77,7 +77,7 @@ const RUN_STATUS_RULES: readonly RunStatusRule[] = [
   },
   { icon: "layers", kind: () => "subagent", label: (input) => (input.subagentsRunning ? "Waiting on subagents" : undefined) },
   { icon: "layers", label: (input) => (input.planning ? "Planning" : undefined) },
-  { icon: "layers", label: (input) => (input.answering ? "Answering" : undefined) },
+  { icon: "layers", kind: () => "answering", label: (input) => (input.answering ? "Answering" : undefined) },
 ];
 
 /**

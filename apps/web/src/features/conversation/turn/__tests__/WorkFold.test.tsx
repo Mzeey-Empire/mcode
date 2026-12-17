@@ -200,4 +200,13 @@ describe("LiveWorkFold", () => {
     expect(icon).not.toBeNull();
     expect(icon?.nextElementSibling).toHaveTextContent(label);
   });
+
+  it("shows a writing icon, not the tool wrench, while the reply streams", () => {
+    const status = deriveRunStatus({ stopPending: false, compacting: false, subagentsRunning: false, answering: true });
+    const { getByTestId } = render(<LiveWorkFold status={status} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const row = getByTestId("live-work-block");
+    expect(row).toHaveTextContent("Answering");
+    expect(row.querySelector("svg.lucide-pen-line")).not.toBeNull();
+    expect(row.querySelector("svg.lucide-wrench")).toBeNull();
+  });
 });

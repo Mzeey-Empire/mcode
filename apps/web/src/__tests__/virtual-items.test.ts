@@ -944,7 +944,7 @@ describe("buildVirtualItems (combined)", () => {
     const background = makeToolCall({ id: "a1", toolName: "Agent", isComplete: false, background: true });
     const answering = buildVolatileItems([background], STREAMING_AGENT, 1000, "It runs in the background.");
     expect(answering.some(isLiveResponse)).toBe(true);
-    expect(findIndicator(answering)?.status).toEqual({ label: "Answering", icon: "layers" });
+    expect(findIndicator(answering)?.status).toEqual({ label: "Answering", icon: "layers", kind: "answering" });
     const thinking = buildVolatileItems([background], STREAMING_AGENT, 1000, undefined);
     expect(findIndicator(thinking)?.status).toEqual({ label: "Thinking", icon: "layers", kind: "thinking" });
   });
@@ -957,7 +957,7 @@ describe("buildVirtualItems (combined)", () => {
 
     const answering = buildVolatileItems([], STREAMING_AGENT, 1000, undefined, undefined, [{ ...narration, isExplicitNonFinal: false }]);
     expect(answering.some(isLiveResponse)).toBe(true);
-    expect(findIndicator(answering)?.status).toEqual({ label: "Answering", icon: "layers" });
+    expect(findIndicator(answering)?.status).toEqual({ label: "Answering", icon: "layers", kind: "answering" });
   });
 
   it("indicator lets a retry signal outrank a running tool", () => {
