@@ -62,7 +62,7 @@ describe("Tool Call Matching", () => {
     send({ type: "toolUse", threadId: "thread-1", toolCallId: "bash", toolName: "Bash", toolInput: { command: "bun run lint" }, status: "running", phase: "queued" });
     expect(getTestThreadToolCalls("thread-1")[0]).toMatchObject({ toolInput: { command: "bun run lint" }, status: "queued" });
     send({ type: "toolResult", threadId: "thread-1", toolCallId: "bash", output: "ok", isError: false });
-    expect(runningActivityLabel(running())).toBe("Running ToolSearch");
+    expect(runningActivityLabel(running())).toBe("Loading tools");
     send({ type: "toolResult", threadId: "thread-1", toolCallId: "search", output: "ok", isError: false });
     expect(running()).toEqual([]);
     expect(getTestThreadToolCalls("thread-1")).toHaveLength(2);

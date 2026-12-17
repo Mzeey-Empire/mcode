@@ -11,6 +11,20 @@ describe("tool activity label", () => {
     expect(toolActivityLabel(tool({ toolName, toolInput: { command: "bun run\n  lint", description: "Lint the web app" } }))).toBe("Lint the web app");
   });
 
+  it("gives well-known tools a verb and keeps unknown ones as words", () => {
+    expect(toolActivityLabel(tool({ toolName: "ToolSearch" }))).toBe("Loading tools");
+    expect(toolActivityLabel(tool({ toolName: "mcp__acme__ToolSearch" }))).toBe("Loading tools");
+    expect(toolActivityLabel(tool({ toolName: "FrobnicateWidgets" }))).toBe("Running FrobnicateWidgets");
+    // A tool with a wording of its own keeps it.
+    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_get", kind: "read" }))).toBe("Reading a thread");
+  });
+
+  it("names a Codex command, or says it waits for approval", () => {
+    const codex = { toolName: "command_execution", kind: "shell" as const, subject: { command: "pwsh -Command \"Set-Content a.txt hi\"" } };
+    expect(toolActivityLabel(tool({ ...codex, status: "running" }))).toBe("Running Set-Content a.txt hi");
+    expect(toolActivityLabel(tool({ ...codex, status: "waiting" }))).toBe("Waiting for approval");
+  });
+
   it("falls back when a shell call has no command", () => {
     expect(toolActivityLabel(tool({ toolName: "Bash" }))).toBe("Running command");
   });
@@ -44,7 +58,7 @@ describe("tool activity label", () => {
   it("names a running tool of any provider, Mcode's own and a plain MCP tool included, instead of falling back to Working", () => {
     expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_target_list", toolInput: {} }))).toBe("Listing targets");
     expect(toolActivityLabel(tool({ toolName: "mcp__github__create_issue", toolInput: {} }))).toBe("Running mcp__github__create_issue");
-    expect(toolActivityLabel(tool({ toolName: "ToolSearch", toolInput: { query: "select:x" } }))).toBe("Running ToolSearch");
+    expect(toolActivityLabel(tool({ toolName: "ToolSearch", toolInput: { query: "select:x" } }))).toBe("Loading tools");
   });
 
   it("bounds labels with a hard cut and removes control characters", () => {
