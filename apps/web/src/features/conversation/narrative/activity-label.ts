@@ -4,6 +4,7 @@ import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import { isMcodeTool, toolPresentation, type ToolIdentity } from "@/components/chat/tool-renderers/constants";
 import { stripPlanFences } from "@/lib/plan-fences";
 import { extractNarrativeCommand } from "./extract-narrative-command";
+import { extractToolInputDetail } from "./tool-detail";
 import { isReasoningSegment } from "./narrative-thought-classification";
 import type { ThoughtSegment } from "./types";
 
@@ -182,6 +183,19 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
   const kind = toolKindOf(tool);
   if (kind === "shell") return shellActivityWithReasoning(tool, thoughts);
   return fileActivity(tool, kind) ?? toolPhase(tool);
+}
+
+/**
+ * What a finished call did, for the live row while the model thinks again: the step's own label and object, such
+ * as "Read replay-approval.txt". Quick tools settle between the status line's frames, so this is the only place
+ * the reader sees them name themselves.
+ */
+export function finishedStepLabel(tool: ToolCall): string | undefined {
+  const { verb, label } = toolPresentation(tool);
+  // A call with no verb of its own has nothing a detail could complete, so it keeps its bare name.
+  if (!verb) return shortLabel(label);
+  const detail = toolKindOf(tool) === "shell" ? commandSummary(extractNarrativeCommand(tool).trim()) : extractToolInputDetail(tool);
+  return shortLabel(detail ? `${verb} ${detail}` : label);
 }
 
 const NAMED_TOOL_LIMIT = 3;

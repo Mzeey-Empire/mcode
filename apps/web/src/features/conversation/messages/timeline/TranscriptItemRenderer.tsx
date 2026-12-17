@@ -158,6 +158,7 @@ function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: T
     <LiveWorkFold
       status={fold.status ?? { label: "Thinking", icon: "layers" }}
       stepCount={fold.stepCount ?? 0}
+      lastStep={fold.lastStep}
       canOpen={fold.canOpen === true}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(fold.key)}

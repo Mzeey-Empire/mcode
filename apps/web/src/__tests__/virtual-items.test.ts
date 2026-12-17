@@ -944,6 +944,20 @@ describe("buildVirtualItems (combined)", () => {
     expect(indicator?.stepCount).toBe(2);
   });
 
+  it("names the latest finished step on the live row only while the model is thinking again", () => {
+    const read = makeToolCall({ id: "tc-1", toolName: "Read", toolInput: { file_path: "C:\\work\\replay-approval.txt" }, isComplete: true });
+    const lastStep = (toolCalls: ToolCall[]) => findIndicator(buildVolatileItems(toolCalls, STREAMING_AGENT, 1000, undefined))?.lastStep;
+    expect(lastStep([read])).toBe("Read replay-approval.txt");
+    // The newest finished call wins, however many ran before it.
+    expect(lastStep([makeToolCall({ id: "tc-0", toolName: "Write", toolInput: { file_path: "a.txt" }, isComplete: true }), read])).toBe("Read replay-approval.txt");
+    // A running call has its own live label, so the finished one is not repeated beside it.
+    expect(lastStep([read, makeToolCall({ id: "tc-2", toolName: "Write", toolInput: { file_path: "b.txt" } })])).toBeUndefined();
+    expect(lastStep([makeToolCall({ id: "tc-4", toolName: "Bash", toolInput: { command: "bun run lint" }, isComplete: true })])).toBe("Ran bun run lint");
+    // A launched subagent is not a step the reader can follow in the row's words.
+    expect(lastStep([makeToolCall({ id: "tc-3", toolName: "Agent", isComplete: true })])).toBeUndefined();
+    expect(lastStep([])).toBeUndefined();
+  });
+
   it("indicator waits on subagents only while an Agent call is in flight and nothing else runs", () => {
     const status = (toolCalls: ToolCall[]) => findIndicator(buildVolatileItems(toolCalls, STREAMING_AGENT, 1000, undefined))?.status;
     const done = makeToolCall({ id: "a1", toolName: "Agent", isComplete: true });

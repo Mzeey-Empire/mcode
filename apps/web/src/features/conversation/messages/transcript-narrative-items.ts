@@ -309,7 +309,7 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: Re
     // The count is the turn's top-level calls, the rule the settled footer uses, not the rows of this chunk: a Thinking row is not a step.
     const current = chunk(false);
     // The chevron follows the rows this row would open, not the turn's step count: steps folded under the header open there.
-    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status, stepCount: indicator.stepCount, canOpen: hasWorkRows(currentWorkItems(current)) }, current];
+    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status, stepCount: indicator.stepCount, lastStep: indicator.lastStep, canOpen: hasWorkRows(currentWorkItems(current)) }, current];
   });
 }
 

@@ -11,6 +11,7 @@ import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narra
 import { currentActivityHeading } from "../narrative/activity-label";
 import { streamingAnswerShows } from "../narrative/streaming-blocks";
 import { isTurnWorkRunning, liveToolCallView } from "../narrative/narrative-builder-helpers";
+import { finishedStepLabel } from "../narrative/activity-label";
 import { deriveRunStatus, descendantsRunStatus, type RunHoldingSignals, type RunStatus } from "../narrative/run-status";
 import { isRoutineProviderNotice } from "../notices/provider-notices";
 import { isHiddenPlanAnswer } from "@/lib/plan-fences";
@@ -428,6 +429,8 @@ export type ChatVirtualItem =
       /** Live status and counts are joined when the transcript expands its work rows. */
       status?: RunStatus;
       stepCount?: number;
+      /** The latest finished step, named while the model thinks again. */
+      lastStep?: string;
       /** Whether the current chunk has rows to open. A row with nothing under it shows no chevron. */
       canOpen?: boolean;
       /** Epoch ms when the turn started; the header's one clock counts from it. */
@@ -456,6 +459,8 @@ export type ChatVirtualItem =
        * turn is live, so the settled footer replaces it in one render.
        */
       stepCount: number;
+      /** The latest finished step, named while the model thinks again. */
+      lastStep?: string;
       status: RunStatus;
     }
   | {
@@ -869,7 +874,12 @@ function narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts, answering
     answering,
     summaryHeading: currentActivityHeading(thoughts),
   });
-  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: liveToolCallView(toolCalls).hierarchy.topLevel.length, status };
+  // Quick tools settle between the live row's frames, so while the model thinks again the row names the step that just finished.
+  const finished = status.kind === "thinking"
+    ? topLevelTools.filter((toolCall) => toolCall.isComplete && toolCall.status !== "denied" && !isSubagentLaunch(toolCall)).at(-1)
+    : undefined;
+  const lastStep = finished && finishedStepLabel(finished);
+  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: liveToolCallView(toolCalls).hierarchy.topLevel.length, ...(lastStep ? { lastStep } : {}), status };
 }
 
 function descendantsOnlyIndicatorItem(descendants: NonNullable<RunHoldingSignals["descendants"]>): ChatVirtualItem {
@@ -956,7 +966,7 @@ function sameTurnEndNoticeItem(left: ChatVirtualItem, right: ChatVirtualItem): b
 }
 
 function sameNarrativeIndicatorItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "narrative-indicator" && right.type === "narrative-indicator" && [left.status.label === right.status.label, left.status.icon === right.status.icon, left.status.kind === right.status.kind, left.status.tool?.toolName === right.status.tool?.toolName, left.stepCount === right.stepCount].every(Boolean);
+  return left.type === "narrative-indicator" && right.type === "narrative-indicator" && [left.status.label === right.status.label, left.status.icon === right.status.icon, left.status.kind === right.status.kind, left.status.tool?.toolName === right.status.tool?.toolName, left.stepCount === right.stepCount, left.lastStep === right.lastStep].every(Boolean);
 }
 
 const VIRTUAL_ITEM_EQUALITY: Record<ChatVirtualItem["type"], (left: ChatVirtualItem, right: ChatVirtualItem) => boolean> = {
