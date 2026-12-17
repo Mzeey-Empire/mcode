@@ -81,12 +81,15 @@ function FoldAttention({ attention, visible }: { attention: TurnAttention | unde
   return <>{" "}<AttentionWords attention={attention} /></>;
 }
 
-/** The live "Working for" clock, also held by a replayed settled header until the transport reports its end. */
+/**
+ * The live "Working for" clock, also held by a replayed settled header until the transport reports its end.
+ * It names no time until a whole second has passed, like a tool's clock, so a turn's first moments never read "0s".
+ */
 export function WorkClock({ startTime }: { startTime: number | undefined }) {
   const now = useNow(true);
   const stamp = useStamp();
   const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - stamp(startTime)) / 1000));
-  return <>Working for {formatDuration(seconds)}</>;
+  return seconds >= 1 ? <>Working for {formatDuration(seconds)}</> : <>Working</>;
 }
 
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
