@@ -38,6 +38,8 @@ export interface ThoughtSegment {
   isExplicitNonFinal?: boolean;
   /** True once an assistant-message boundary ended this row as narration, so later text never reopens it. */
   closedByBoundary?: boolean;
+  /** True once a tool call ended this row, so unflagged text after the tool starts a new row instead of reopening it. */
+  closedByTool?: boolean;
   /** Narration is visible prose; reasoning is the model's collapsed thinking. Absent means narration. */
   kind?: ThoughtSegmentKind;
 }

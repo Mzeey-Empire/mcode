@@ -206,6 +206,33 @@ describe("answer settling", () => {
     expect(view.container.textContent).not.toContain("Let me read the file.");
   });
 
+  it("keeps narration above a tool and the post-tool text as the answer when the provider sends no boundaries", async () => {
+    const view = render(<Transcript />);
+    send({ type: "turnStarted", threadId: THREAD });
+    act(() => useThreadStore.getState().applyThreadRuntimeSnapshot({ threadId: THREAD, turnExecutionId: EXECUTION, phase: "running" }));
+    send(textDelta("Let me read the file. "));
+    send(textDelta("It is short."));
+    await frame(1000);
+    // OpenCode and Copilot send neither a boundary nor a final-response flag around the tool.
+    send({ type: "toolUse", threadId: THREAD, toolCallId: "read-1", toolName: "Read", toolInput: { file_path: "a.ts" } });
+    send({ type: "toolResult", threadId: THREAD, toolCallId: "read-1", output: "ok", isError: false });
+    send(textDelta("## Result\n\nIt works.\n\nNothing else changed."));
+    await frame(1000);
+
+    expect(view.container.textContent?.split("Let me read the file.").length).toBe(2);
+    const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
+    expect(response.textContent).toContain("It works.");
+    expect(response.textContent).not.toContain("Let me read the file.");
+    expect(response.querySelector("h2")?.textContent).toBe("Result");
+    const before = answerText(view.container);
+
+    settle("## Result\n\nIt works.\n\nNothing else changed.");
+    await frame(2000);
+    expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
+    expect(answerText(view.container).length).toBeGreaterThanOrEqual(before.length);
+    expect(response.querySelector("h2")?.textContent).toBe("Result");
+  });
+
   it("shows Codex commentary as narration and its final answer as the response", async () => {
     const view = render(<Transcript />);
     send({ type: "turnStarted", threadId: THREAD });
