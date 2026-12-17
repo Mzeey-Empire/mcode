@@ -122,6 +122,12 @@ describe("filterMentionSuggestions", () => {
     expect(filterMentionSuggestions(files, [agent("planner")], [plugin("github")], "zzqx")).toEqual([]);
   });
 
+  it("finds the theme files for \"the\" but not a file that holds those letters inside a word", () => {
+    const files = ["src/other.ts", "src/hooks/useTheme.ts", "src/theme/index.ts", "src/hooks/thread.ts"];
+    expect(paths(filterMentionSuggestions(files, [], [], "the")).sort()).toEqual(["src/hooks/useTheme.ts", "src/theme/index.ts"]);
+    expect(paths(filterMentionSuggestions(files, [], [], "ther"))).toContain("src/other.ts");
+  });
+
   describe("with recent picks", () => {
     it("lists a file picked lately first among equally good matches, even one a bounded list would cut", () => {
       const files = Array.from({ length: 150 }, (_, index) => `src/chat-${index}.ts`);
@@ -138,12 +144,12 @@ describe("filterMentionSuggestions", () => {
     });
 
     it("lists an agent or plugin picked lately first within its group, and its group by its best row", () => {
-      const agents = [agent("reviewer"), agent("planner"), agent("explorer")];
-      const files = ["src/fer.ts"];
-      expect(paths(filterMentionSuggestions(files, agents, [plugin("github")], "er")))
-        .toEqual(["src/fer.ts", "/agents/planner", "/agents/reviewer", "/agents/explorer"]);
-      expect(paths(filterMentionSuggestions(files, agents, [plugin("github")], "er", ["agent:explorer"])))
-        .toEqual(["/agents/explorer", "/agents/planner", "/agents/reviewer", "src/fer.ts"]);
+      const agents = [agent("interviewer"), agent("reviewer"), agent("previewer")];
+      const files = ["src/xview.ts"];
+      expect(paths(filterMentionSuggestions(files, agents, [plugin("github")], "view")))
+        .toEqual(["src/xview.ts", "/agents/reviewer", "/agents/previewer", "/agents/interviewer"]);
+      expect(paths(filterMentionSuggestions(files, agents, [plugin("github")], "view", ["agent:interviewer"])))
+        .toEqual(["/agents/interviewer", "/agents/reviewer", "/agents/previewer", "src/xview.ts"]);
     });
 
     it("lists the picks first with no query, within the caps, and the group of the latest pick first", () => {

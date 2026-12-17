@@ -62,6 +62,19 @@ describe("fuzzyScore", () => {
     expect(rank("ufa", ["useFileAutocomplete", "usage"])).toEqual(["useFileAutocomplete"]);
   });
 
+  it("finds a word of 1 to 3 letters only where a word of the text starts, and 4 letters anywhere in a word", () => {
+    // "a" is in nearly every name; only the names with a word that starts with it answer.
+    expect(rank("a", ["adhd", "brainstorm", "code-analysis", "poteto-mode"])).toEqual(["adhd", "code-analysis"]);
+    expect(rank("the", ["other", "theme", "tidy-home-email"])).toEqual(["theme", "tidy-home-email"]);
+    expect(rank("ther", ["other", "poteto-mode"])).toEqual(["other"]);
+  });
+
+  it("does not find a short word by skipping the letters of a word that starts with it", () => {
+    // "the" runs on into "thread" only by skipping its r, which three letters cannot justify; four letters can.
+    expect(rank("the", ["thread", "thr-ead"])).toEqual([]);
+    expect(rank("thed", ["thread"])).toEqual(["thread"]);
+  });
+
   it("finds nothing for letters that are not in the text, or only scattered through it", () => {
     expect(rank("zzqx", ["verify-mcode-web", "workflows", "poteto-mode"])).toEqual([]);
     // Every letter is there, in order, but the first is not a word start and the rest are far apart.
@@ -99,8 +112,8 @@ describe("fuzzyScore with several words", () => {
   });
 
   it("ranks by the weakest word, then by the sum of the words", () => {
-    // "pull" is a whole word in both; "rev" starts a word in one and is inside a word in the other.
-    expect(rank("pull rev", ["pull-prevent", "pull-review"])).toEqual(["pull-review", "pull-prevent"]);
+    // "pull" is a whole word in both; "view" starts a word in one and is inside a word in the other.
+    expect(rank("pull view", ["pull-preview", "pull-viewer"])).toEqual(["pull-viewer", "pull-preview"]);
     // The same weakest word, so the stronger other word decides.
     expect(rank("rev xyz", ["xyz-rev", "xyzzy-rev"])).toEqual(["xyz-rev", "xyzzy-rev"]);
     // One strong and one weak word lose to two fair ones: the weakest word comes first.
@@ -188,6 +201,19 @@ describe("fuzzyScorePath", () => {
     expect(fuzzyScorePath(query("slashcmdtray"), "src/components/chat/SlashCommandTray.tsx")).not.toBe(NO_MATCH);
     expect(fuzzyScorePath(query("chat/menu"), "src/components/chat/menu-trigger.ts")).not.toBe(NO_MATCH);
     expect(fuzzyScorePath(query("gitignore"), ".gitignore")).not.toBe(NO_MATCH);
+  });
+
+  it("finds a word of 1 to 3 letters only where a file name, a folder or a word of them starts", () => {
+    const typed = query("the");
+    for (const path of ["src/theme/index.ts", "src/hooks/useTheme.ts", "src/theme.ts"]) {
+      expect(fuzzyScorePath(typed, path)).not.toBe(NO_MATCH);
+    }
+    for (const path of ["src/lib/other.ts", "src/hooks/thread.ts", "src/__tests__/helpers/x.ts"]) {
+      expect(fuzzyScorePath(typed, path)).toBe(NO_MATCH);
+    }
+    // The same letters in one file name still read as initials.
+    expect(fuzzyScorePath(query("bpr"), "src/babysit-pr.ts")).not.toBe(NO_MATCH);
+    expect(fuzzyScorePath(query("ther"), "src/lib/other.ts")).not.toBe(NO_MATCH);
   });
 
   it("finds nothing for letters the path does not have", () => {

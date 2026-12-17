@@ -5,8 +5,10 @@
  *
  * A field is matched in tiers, strongest first, and a match is scored by its tier, then by how short the field is:
  * the whole field is the query, the query is whole words of the field, the field starts with it, a word of the field
- * starts with it, it appears inside the field, or its letters fall on word starts and run on from them ("vmw" for
- * verify-mcode-web, "wkflw" for workflows). Scattered letters are not a match.
+ * starts with it, it appears inside a word of the field, or its letters fall on word starts and run on from them
+ * ("vmw" for verify-mcode-web, "wkflw" for workflows). Scattered letters are not a match. A word of 1 to 3 letters
+ * matches only where a field or one of its words starts: it is never found inside a word, and its initials skip no
+ * letters and all but the last fall on word starts.
  *
  * A typo is the last resort: a query of 4 or more letters that is one edit away (two for 7 or more) from a whole
  * field, a word of it, or the start of it ("poteot" for poteto-mode). It ranks below every tier above, except that
@@ -86,6 +88,9 @@ const TIER_WORD = 8;
 const TIER_PREFIX = 7;
 const TIER_WORD_PREFIX = 6;
 const TIER_SUBSTRING = 5;
+// A word of fewer letters matches only where a word starts: "a" or "the" inside a word ("other"), or as the start of
+// "thread" with its r skipped, are coincidences of common letters that would list nearly every name.
+const MIN_MID_WORD_LETTERS = 4;
 // Typo tiers: one edit from a whole field or word sits above initials; every other typo sits below them.
 const TIER_TYPO_WORD = 4;
 const TIER_INITIALS = 3;
@@ -269,13 +274,21 @@ function findOccurrence(codes: Uint16Array, from: number, to: number): number {
 
 /**
  * The best score for a query letter at `column` of the row at `base`, given the row at `above`: run on from the letter
- * just before, skip up to {@link MAX_SKIP} letters, or, on a word start, jump from the best letter anywhere before it
+ * just before, skip up to `maxSkip` letters, or, on a word start, jump from the best letter anywhere before it
  * (`jumpFrom`, scoring `jump`). Records the letter it came from in dpPrev. NEG when none can.
  */
-function bestStep(base: number, above: number, column: number, startPoints: number, jump: number, jumpFrom: number): number {
+function bestStep(
+  base: number,
+  above: number,
+  column: number,
+  startPoints: number,
+  jump: number,
+  jumpFrom: number,
+  maxSkip: number,
+): number {
   let best = NEG;
   let via = -1;
-  for (let skipped = 0; skipped <= MAX_SKIP && column - 1 - skipped >= 0; skipped += 1) {
+  for (let skipped = 0; skipped <= maxSkip && column - 1 - skipped >= 0; skipped += 1) {
     const previous = dpScore[above + column - 1 - skipped];
     if (previous === NEG) continue;
     const value = previous + MATCH_POINTS + startPoints + (skipped === 0 ? ADJACENT_POINTS : -skipped);
@@ -304,6 +317,15 @@ function fillFirstRow(codes: Uint16Array, from: number, width: number): boolean 
   return reachable;
 }
 
+/**
+ * Whether query letter `row` may sit at `column`. Only the last letter of a short word may run on from a word start
+ * ("bpr" for babysit-pr); "th" then "e" is no initials.
+ */
+function fitsAt(codes: Uint16Array, row: number, from: number, column: number): boolean {
+  if (column < row || folded[from + column] !== codes[row]) return false;
+  return wordStart[from + column] === 1 || codes.length >= MIN_MID_WORD_LETTERS || row === codes.length - 1;
+}
+
 /** Fills row `row` of the initials table from the one above it. False when no letter of the query can come here. */
 function fillRow(codes: Uint16Array, row: number, from: number, width: number): boolean {
   const base = row * width;
@@ -311,12 +333,14 @@ function fillRow(codes: Uint16Array, row: number, from: number, width: number): 
   let bestAbove = NEG;
   let bestAboveAt = -1;
   let reachable = false;
+  // A short word skips no letters: "the" must not find "thread" by skipping its r.
+  const maxSkip = codes.length < MIN_MID_WORD_LETTERS ? 0 : MAX_SKIP;
   for (let column = 0; column < width; column += 1) {
     let best = NEG;
     dpPrev[base + column] = -1;
-    if (column >= row && folded[from + column] === codes[row]) {
+    if (fitsAt(codes, row, from, column)) {
       const startPoints = wordStart[from + column] === 1 ? START_POINTS : 0;
-      best = bestStep(base, above, column, startPoints, bestAbove, bestAboveAt);
+      best = bestStep(base, above, column, startPoints, bestAbove, bestAboveAt, maxSkip);
     }
     dpScore[base + column] = best;
     reachable ||= best !== NEG;
@@ -472,6 +496,16 @@ function typoTier(query: FuzzyWord, from: number, to: number): Typo {
   return bestWordTypo(query, from, to, measureTypo(query, from, to - from, true));
 }
 
+/** The score of the strongest occurrence of the query in scratch letters [from, to), or NO_MATCH. */
+function occurrenceScore(codes: Uint16Array, from: number, to: number, fieldLength: number, penalty: number): number {
+  const at = findOccurrence(codes, from, to);
+  if (at < 0) return NO_MATCH;
+  const tier = occurrenceTier(at, at + codes.length, from, to);
+  // The strongest occurrence is mid-word, so a short word has none at a word start to fall back on.
+  if (tier === TIER_SUBSTRING && codes.length < MIN_MID_WORD_LETTERS) return NO_MATCH;
+  return tierScore(tier, fieldLength) - penalty;
+}
+
 /**
  * Scores scratch letters [from, to) of a field `fieldLength` characters long, or NO_MATCH. `floor` only lets the
  * initials and typo searches be skipped when they cannot beat it; callers still take the maximum.
@@ -488,8 +522,8 @@ function scoreRange(
   const codes = query.codes;
   const roomy = to - from >= codes.length;
   if (roomy) {
-    const at = findOccurrence(codes, from, to);
-    if (at >= 0) return tierScore(occurrenceTier(at, at + codes.length, from, to), fieldLength) - penalty;
+    const found = occurrenceScore(codes, from, to, fieldLength, penalty);
+    if (found !== NO_MATCH) return found;
   }
   let typo = 0;
   if (typos && tierScore(TIER_TYPO_WORD, 0) - penalty > floor) {
@@ -685,7 +719,12 @@ function scorePathWord(word: FuzzyWord, path: string, read: PathLetters, floor: 
   const { nameStart, stemEnd, nameFrom, stemTo, count } = read;
   let best = scoreRange(word, nameFrom, stemTo, stemEnd - nameStart, 0, floor, false);
   if (stemTo < count) best = Math.max(best, scoreRange(word, nameFrom, count, path.length - nameStart, 0, Math.max(floor, best), false));
-  if (nameFrom > 0) best = Math.max(best, scoreRange(word, 0, count, path.length, PATH_PENALTY, Math.max(floor, best), false));
+  if (nameFrom > 0) {
+    // Folders answer a short word only where one of their words starts: its initials would otherwise pick a letter
+    // from each of several folders, which a query of so few letters cannot tell from chance.
+    const bar = word.codes.length < MIN_MID_WORD_LETTERS ? Math.max(floor, best, SKIP_INITIALS) : Math.max(floor, best);
+    best = Math.max(best, scoreRange(word, 0, count, path.length, PATH_PENALTY, bar, false));
+  }
   return best;
 }
 
