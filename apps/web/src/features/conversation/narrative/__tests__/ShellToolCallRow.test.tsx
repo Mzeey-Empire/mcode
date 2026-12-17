@@ -42,7 +42,7 @@ describe("ShellToolCallRow automatic expansion", () => {
       { ...call, id: "allowed", isComplete: true },
       { ...call, id: "denied", status: "denied", isComplete: true },
     ] }} />);
-    expect(screen.getByRole("button")).toHaveTextContent(/^Ran 1 command · 1 denied$/);
+    expect(screen.getByRole("button")).toHaveTextContent(/^Ran a command · 1 denied$/);
   });
 
   it("does not construct a completed transcript before disclosure", async () => {
