@@ -30,6 +30,12 @@ function commandDisplayLabel(command: Command): string {
   return `/${command.name}`;
 }
 
+/** The line under a row's name: what the entry says it does, or a hint at what picking it does. */
+function commandDescription(command: Command): string {
+  if (command.description) return command.description;
+  return command.capabilityKind === "plugin" ? `Use @${command.name}` : `Run /${command.name}`;
+}
+
 /** Props for the {@link SlashCommandTray} component. */
 interface SlashCommandTrayProps {
   /** Typed render state from {@link useSlashCommand}; the tray switches on `state.kind`. */
@@ -268,7 +274,7 @@ function CommandRow({
       aria-label={[
         commandDisplayLabel(cmd),
         cmd.capabilityKind === "plugin" ? "Plugin" : undefined,
-        cmd.description,
+        commandDescription(cmd),
         origin,
       ].filter(Boolean).join(" ")}
       // Keep editor focus on press; select on click, which assistive-tech activation sends without a mousedown.
@@ -282,7 +288,7 @@ function CommandRow({
         <HighlightedText text={commandDisplayLabel(cmd)} positions={matchedLetters} />
       </span>
       <span className="min-w-0 flex-1 text-fade text-compact text-muted">
-        {cmd.description}
+        {commandDescription(cmd)}
       </span>
       {origin && (
         <Badge

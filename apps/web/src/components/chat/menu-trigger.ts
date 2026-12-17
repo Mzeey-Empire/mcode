@@ -1,4 +1,13 @@
-import { compileQuery, FUZZY_FIELD_PENALTY, fuzzyScore, NO_MATCH, rankGroups, type FuzzyQuery, type Scored } from "@/lib/fuzzy-match";
+import {
+  compileQuery,
+  FUZZY_FIELD_PENALTY,
+  fuzzyRowScore,
+  NO_MATCH,
+  rankGroups,
+  type FuzzyField,
+  type FuzzyQuery,
+  type Scored,
+} from "@/lib/fuzzy-match";
 
 /**
  * Keys that open the command menu at the start of a word. `/` lists everything; a currency key is the shorter path
@@ -53,23 +62,28 @@ export function readMenuTrigger(nodeKey: string, textBeforeCaret: string): MenuT
 }
 
 /**
- * What a command's name scores for `query`: the part the tray shows (after the last ":" of a plugin skill) first, then
- * the full name, so "creator" finds "anthropic-skills:skill-creator" by the name the user sees.
+ * What a command scores for `query`: its name as the tray shows it (after the last ":" of a plugin skill) first, then
+ * the full name, so "creator" finds "anthropic-skills:skill-creator" by the name the user sees, then its description.
  */
-function scoreCommandName(query: FuzzyQuery, name: string): number {
-  const colon = name.lastIndexOf(":");
-  if (colon < 0) return fuzzyScore(query, name);
-  return Math.max(fuzzyScore(query, name.slice(colon + 1)), fuzzyScore(query, name, FUZZY_FIELD_PENALTY));
+function scoreCommand(query: FuzzyQuery, command: { readonly name: string; readonly description?: string }): number {
+  const colon = command.name.lastIndexOf(":");
+  const names: FuzzyField[] = colon < 0
+    ? [{ text: command.name }]
+    : [{ text: command.name.slice(colon + 1) }, { text: command.name, penalty: FUZZY_FIELD_PENALTY }];
+  return fuzzyRowScore(query, names, command.description);
 }
 
 /**
- * The entries a trigger lists, and for a currency key only skills and plugins. A typed query keeps the entries it
- * fuzzy-matches, best first inside each namespace, the namespace with the best entry first; no query keeps the
- * order given.
+ * The entries a trigger lists, and for a currency key only skills and plugins. A typed query of one or several words
+ * keeps the entries it fuzzy-matches by name or description, best first inside each namespace, the namespace with the
+ * best entry first; no query keeps the order given. `recent` lists the names picked lately, newest first.
  */
-export function filterMenuCommands<T extends { readonly name: string; readonly namespace: string }>(
+export function filterMenuCommands<
+  T extends { readonly name: string; readonly namespace: string; readonly description?: string },
+>(
   commands: readonly T[],
   { query, scope }: Pick<MenuTrigger, "query" | "scope">,
+  _recent: readonly string[] = [],
 ): T[] {
   const inScope = commands.filter((command) => (
     scope === "all" || command.namespace === "skill" || command.namespace === "plugin"
@@ -78,7 +92,7 @@ export function filterMenuCommands<T extends { readonly name: string; readonly n
   if (compiled === null) return inScope;
   const namespaces = new Map<string, Scored<T>[]>();
   for (const command of inScope) {
-    const score = scoreCommandName(compiled, command.name);
+    const score = scoreCommand(compiled, command);
     if (score === NO_MATCH) continue;
     const rows = namespaces.get(command.namespace);
     if (rows) rows.push({ item: command, score });

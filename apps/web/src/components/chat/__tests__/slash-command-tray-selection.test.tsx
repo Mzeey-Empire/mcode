@@ -265,6 +265,29 @@ describe("SlashCommandTray selection indicator", () => {
   });
 });
 
+describe("SlashCommandTray descriptions", () => {
+  it("shows what a row says it does, or a hint at what picking it does when it says nothing", () => {
+    const items: Command[] = [
+      { id: "skill:a", name: "alpha", description: "", namespace: "skill", capabilityKind: "skill", nativeId: "alpha" },
+      { id: "plugin:b", name: "beta", description: "", namespace: "plugin", capabilityKind: "plugin", nativeId: "beta" },
+      { id: "skill:c", name: "gamma", description: "Does gamma things", namespace: "skill", capabilityKind: "skill", nativeId: "gamma" },
+    ];
+    render(
+      <SlashCommandTray
+        state={{ kind: "ready", items }}
+        selectedIndex={0}
+        anchorRect={makeAnchorRect()}
+        onSelect={() => {}}
+        onDismiss={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+    expect(screen.getByRole("option", { name: /alpha/ })).toHaveTextContent("Run /alpha");
+    expect(screen.getByRole("option", { name: /@beta/ })).toHaveTextContent("Use @beta");
+    expect(screen.getByRole("option", { name: /gamma/ })).toHaveTextContent("Does gamma things");
+  });
+});
+
 describe("SlashCommandTray matched letters", () => {
   const skill = (name: string): Command => ({
     id: `skill:${name}`,

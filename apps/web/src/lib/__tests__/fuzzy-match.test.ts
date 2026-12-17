@@ -3,8 +3,10 @@ import {
   compileQuery,
   fuzzyDescriptionScore,
   fuzzyMatch,
+  fuzzyRowScore,
   fuzzyScore,
   fuzzyScorePath,
+  fuzzyTypoScorePath,
   NO_MATCH,
   rankGroups,
   typoPathCandidates,
@@ -74,6 +76,39 @@ describe("fuzzyScore", () => {
   it("has no query for text that is only separators", () => {
     expect(compileQuery(" -_:./")).toBeNull();
     expect(compileQuery("")).toBeNull();
+  });
+});
+
+describe("fuzzyScore with several words", () => {
+  it("matches words in any order, and needs every one of them", () => {
+    expect(rank("review code", ["code-review", "review-pr", "code-format"])).toEqual(["code-review"]);
+    expect(rank("code review", ["code-review", "review-pr", "code-format"])).toEqual(["code-review"]);
+    expect(rank("code zzqx", ["code-review"])).toEqual([]);
+  });
+
+  it("reads a separator inside a word as part of it, as for one word", () => {
+    expect(fuzzyScore(query("code-review"), "code-review")).toBe(fuzzyScore(query("codereview"), "code-review"));
+    expect(rank("code-review", ["review-code", "code-review"])).toEqual(["code-review"]);
+  });
+
+  it("counts a repeated word once", () => {
+    expect(fuzzyScore(query("Code code"), "code-review")).toBe(fuzzyScore(query("code"), "code-review"));
+  });
+
+  it("ranks by the weakest word, then by the sum of the words", () => {
+    // "pull" is a whole word in both; "rev" starts a word in one and is inside a word in the other.
+    expect(rank("pull rev", ["pull-prevent", "pull-review"])).toEqual(["pull-review", "pull-prevent"]);
+    // The same weakest word, so the stronger other word decides.
+    expect(rank("rev xyz", ["xyz-rev", "xyzzy-rev"])).toEqual(["xyz-rev", "xyzzy-rev"]);
+    // One strong and one weak word lose to two fair ones: the weakest word comes first.
+    expect(rank("plan mode", ["plan-xmodex", "planning-modes"])).toEqual(["planning-modes", "plan-xmodex"]);
+  });
+
+  it("applies the typo and initials limits to each word alone", () => {
+    expect(rank("verify dekstop", ["verify-mcode-desktop", "verify-mcode-web"])).toEqual(["verify-mcode-desktop"]);
+    // Three letters take no typo, even beside a longer word.
+    expect(rank("tsd review", ["tdd-review", "tsd-review"])).toEqual(["tsd-review"]);
+    expect(rank("vmw review", ["verify-mcode-web-review", "verify-review"])).toEqual(["verify-mcode-web-review"]);
   });
 });
 
@@ -155,6 +190,42 @@ describe("fuzzyScorePath", () => {
   it("finds nothing for letters the path does not have", () => {
     expect(fuzzyScorePath(query("zzqx"), "src/components/chat/menu-trigger.ts")).toBe(NO_MATCH);
   });
+
+  it("matches several words in the folders and the name, in any order, and needs all of them", () => {
+    const path = "src/components/chat/menu-trigger.ts";
+    for (const typed of ["chat menu trigger", "trigger menu chat", "trigger chat", "components trigger"]) {
+      expect(fuzzyScorePath(query(typed), path)).not.toBe(NO_MATCH);
+    }
+    expect(fuzzyScorePath(query("chat menu zzqx"), path)).toBe(NO_MATCH);
+    expect(fuzzyScorePath(query("chat menu pull"), path)).toBe(NO_MATCH);
+  });
+
+  it("ranks the path whose name holds the words above one that only has them in its folders", () => {
+    const typed = query("menu trigger");
+    expect(fuzzyScorePath(typed, "src/chat/menu-trigger.ts")).toBeGreaterThan(fuzzyScorePath(typed, "src/menu/trigger/index.ts"));
+  });
+});
+
+describe("typo paths with several words", () => {
+  const paths = [
+    "src/components/chat/menu-trigger.ts",
+    "src/components/chat/mention-filter.ts",
+    "src/components/palette/CommandPalette.ts",
+    "README.md",
+  ];
+
+  it("offers only the paths that can hold every word once one of them is a typo", () => {
+    expect(typoPathCandidates(query("chat menton filter"), paths)).toEqual([1]);
+    // Nothing in this query is long enough for a typo.
+    expect(typoPathCandidates(query("chat ui"), paths)).toEqual([]);
+  });
+
+  it("scores a path that has a misspelt word and no match without it", () => {
+    const typed = query("chat menton filter");
+    expect(fuzzyTypoScorePath(typed, paths[1])).not.toBe(NO_MATCH);
+    expect(fuzzyTypoScorePath(typed, paths[0])).toBe(NO_MATCH);
+    expect(fuzzyTypoScorePath(query("chat triger menu"), paths[0])).not.toBe(NO_MATCH);
+  });
 });
 
 describe("typoPathCandidates", () => {
@@ -179,6 +250,12 @@ describe("fuzzyMatch", () => {
     expect(fuzzyMatch(query("ufa"), "useFileAutocomplete")?.positions).toEqual([0, 3, 7]);
   });
 
+  it("marks the letters of every word that matched, in order, and none of those that did not", () => {
+    expect(fuzzyMatch(query("trigger menu"), "menu-trigger")?.positions).toEqual([0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11]);
+    expect(fuzzyMatch(query("menu pull"), "menu-trigger")?.positions).toEqual([0, 1, 2, 3]);
+    expect(fuzzyMatch(query("pull zzqx"), "menu-trigger")).toBeNull();
+  });
+
   it("scores like fuzzyScore and returns null where there is no match", () => {
     expect(fuzzyMatch(query("mode"), "poteto-mode")?.score).toBe(fuzzyScore(query("mode"), "poteto-mode"));
     expect(fuzzyMatch(query("zzqx"), "poteto-mode")).toBeNull();
@@ -186,11 +263,57 @@ describe("fuzzyMatch", () => {
 });
 
 describe("fuzzyDescriptionScore", () => {
-  it("finds a description that contains the query, below every name match", () => {
-    const compiled = query("pullrequest");
-    expect(fuzzyDescriptionScore(compiled, "Reviews a pull request")).toBeGreaterThan(NO_MATCH);
-    expect(fuzzyDescriptionScore(compiled, "Reviews a pull request")).toBeLessThan(fuzzyScore(query("vmw"), "verify-mcode-web"));
-    expect(fuzzyDescriptionScore(compiled, "Lints code")).toBe(NO_MATCH);
+  it("finds whole words and the start of a word, in any order, and nothing else", () => {
+    const description = "Reviews pull requests and lints changed code";
+    expect(fuzzyDescriptionScore(query("pull"), description)).not.toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("review"), description)).not.toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("code pull"), description)).not.toBe(NO_MATCH);
+    // Inside a word, scattered, misspelt, or missing one of the words.
+    expect(fuzzyDescriptionScore(query("ints"), description)).toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("pll"), description)).toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("lnits"), description)).toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("pull deploy"), description)).toBe(NO_MATCH);
+  });
+
+  it("ignores query words under three letters, which prose is full of", () => {
+    expect(fuzzyDescriptionScore(query("an"), "Reviews an app")).toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("app"), "Reviews an app")).not.toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("app an"), "Reviews an app")).toBe(NO_MATCH);
+  });
+
+  it("scores a whole word above the start of one", () => {
+    expect(fuzzyDescriptionScore(query("pull"), "Opens a pull")).toBeGreaterThan(fuzzyDescriptionScore(query("pull"), "Opens pulling"));
+  });
+});
+
+describe("fuzzyRowScore", () => {
+  const names = [{ text: "code-review" }];
+
+  it("lets each word match a different field, so a name and a description answer one query", () => {
+    expect(fuzzyRowScore(query("review lint"), names, "Runs the linter")).not.toBe(NO_MATCH);
+    expect(fuzzyRowScore(query("review zzqx"), names, "Runs the linter")).toBe(NO_MATCH);
+    expect(fuzzyRowScore(query("lint"), names)).toBe(NO_MATCH);
+  });
+
+  it("ranks a row whose names held every word above one that needed its description, even by a typo", () => {
+    const named = fuzzyRowScore(query("review"), [{ text: "pull-reviewer" }], "Something else");
+    const byTypo = fuzzyRowScore(query("reivew"), [{ text: "review" }], "Something else");
+    const byDescription = fuzzyRowScore(query("review"), [{ text: "lint" }], "Please review the diff");
+    expect(byDescription).not.toBe(NO_MATCH);
+    expect(named).toBeGreaterThan(byDescription);
+    expect(byTypo).toBeGreaterThan(byDescription);
+  });
+
+  it("ranks a description that answers one word of two above one that answers both", () => {
+    const one = fuzzyRowScore(query("code lint"), [{ text: "code-format" }], "Runs the linter and lint rules");
+    const both = fuzzyRowScore(query("code lint"), [{ text: "format" }], "Formats code and runs lint rules");
+    expect(one).toBeGreaterThan(both);
+  });
+
+  it("takes the best of a row's names, minus the penalty of a weaker one", () => {
+    const full = [{ text: "creator" }, { text: "anthropic:skill-creator", penalty: 500 }];
+    expect(fuzzyRowScore(query("anthropic creator"), full)).not.toBe(NO_MATCH);
+    expect(fuzzyRowScore(query("creator"), full)).toBeGreaterThan(fuzzyRowScore(query("anthropic"), full));
   });
 });
 

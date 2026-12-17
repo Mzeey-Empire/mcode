@@ -23,6 +23,7 @@ export type ComposerCommandAction = ComposerCapabilityAction;
 export interface Command {
   id: string;
   name: string;
+  /** What the entry says it does; empty when it says nothing, so the menu searches only what its author wrote. */
   description: string;
   namespace: SlashCommandNamespace;
   capabilityKind: ProviderCapabilityKind | "mcode";
@@ -103,7 +104,7 @@ function toCommand(entry: ProviderCapabilityEntry): Command | null {
   const base = {
     id: `${entry.identity.providerId}:${entry.identity.kind}:${entry.identity.nativeId}`,
     name: entry.name,
-    description: entry.description || `Run /${entry.name}`,
+    description: entry.description,
     capabilityKind: entry.kind,
     nativeId: entry.identity.nativeId,
     identity: entry.identity,
@@ -111,7 +112,6 @@ function toCommand(entry: ProviderCapabilityEntry): Command | null {
   if (entry.kind === "plugin") {
     return {
       ...base,
-      description: entry.description || `Use @${entry.name}`,
       namespace: "plugin",
       mentionPath: entry.mentionPath,
     };

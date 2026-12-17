@@ -65,6 +65,46 @@ describe("filterMentionSuggestions", () => {
     expect(paths(rows)).toEqual(["plugin://pulley", "/agents/alpha"]);
   });
 
+  it("finds a file by words in its folders and name, in any order", () => {
+    const files = [
+      "src/components/chat/menu-trigger.ts",
+      "src/components/chat/mention-filter.ts",
+      "src/components/palette/CommandPalette.logic.ts",
+      "src/lib/menu.ts",
+    ];
+    expect(paths(filterMentionSuggestions(files, [], [], "chat menu trigger"))).toEqual(["src/components/chat/menu-trigger.ts"]);
+    expect(paths(filterMentionSuggestions(files, [], [], "trigger menu chat"))).toEqual(["src/components/chat/menu-trigger.ts"]);
+    expect(paths(filterMentionSuggestions(files, [], [], "logic palette command"))).toEqual(["src/components/palette/CommandPalette.logic.ts"]);
+    expect(paths(filterMentionSuggestions(files, [], [], "chat menu zzqx"))).toEqual([]);
+  });
+
+  it("keeps every file that has all the words, however many files match one of them", () => {
+    // Far more files hold "chat" than the list's cap, and only the last one also holds "trigger".
+    const files = Array.from({ length: 250 }, (_, index) => `src/chat/file-${index}.ts`);
+    files.push("src/chat/trigger.ts");
+    expect(paths(filterMentionSuggestions(files, [], [], "chat trigger"))).toEqual(["src/chat/trigger.ts"]);
+  });
+
+  it("finds a file by several words when one is misspelt", () => {
+    const files = ["src/components/chat/menu-trigger.ts", "src/components/chat/mention-filter.ts", "src/lib/fuzzy-match.ts"];
+    expect(paths(filterMentionSuggestions(files, [], [], "chat triger menu"))).toEqual(["src/components/chat/menu-trigger.ts"]);
+    expect(paths(filterMentionSuggestions(files, [], [], "filter chat menton"))).toEqual(["src/components/chat/mention-filter.ts"]);
+    expect(paths(filterMentionSuggestions(files, [], [], "chat triger zzqx"))).toEqual([]);
+  });
+
+  it("finds an agent or plugin by words of its name and description together", () => {
+    const rows = filterMentionSuggestions(
+      [],
+      [agent("planner", "Breaks a goal into steps"), agent("explorer", "Searches the codebase")],
+      [plugin("github", "Pull requests and issues")],
+      "github issues",
+    );
+    expect(paths(rows)).toEqual(["plugin://github"]);
+    expect(paths(filterMentionSuggestions([], [agent("planner", "Breaks a goal into steps")], [], "steps goal"))).toEqual(["/agents/planner"]);
+    expect(paths(filterMentionSuggestions([], [agent("planner", "Breaks a goal into steps")], [], "goa"))).toEqual(["/agents/planner"]);
+    expect(paths(filterMentionSuggestions([], [agent("planner", "Breaks a goal into steps")], [], "oal"))).toEqual([]);
+  });
+
   it("finds an agent, a plugin and a file by a misspelt name", () => {
     const files = ["src/components/chat/useFileAutocomplete.ts", "src/lib/fuzzy-match.ts"];
     expect(paths(filterMentionSuggestions(files, [agent("explorer")], [plugin("github")], "explroer"))).toEqual(["/agents/explorer"]);

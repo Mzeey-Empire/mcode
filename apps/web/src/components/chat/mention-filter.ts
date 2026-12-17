@@ -1,13 +1,14 @@
 import {
   compileQuery,
-  fuzzyDescriptionScore,
   FUZZY_STRONG_PATH_SCORE,
-  fuzzyScore,
+  fuzzyRowScore,
   fuzzyScorePath,
   fuzzyTypoScorePath,
   NO_MATCH,
+  pathLetterMasks,
   rankGroups,
   typoPathCandidates,
+  weakestWordScore,
   type FuzzyQuery,
   type Scored,
 } from "@/lib/fuzzy-match";
@@ -19,11 +20,10 @@ function fileSuggestion(path: string): MentionSuggestion {
   return { id: `file:${path}`, kind: "file", group: "Files", label: path, path };
 }
 
-/** An agent or plugin scores by its name, and only when the name misses by its description, as the weakest match. */
+/** An agent or plugin scores by its name, and for a word the name misses by its description, as the weakest match. */
 function scoreNamed(query: FuzzyQuery, suggestion: MentionSuggestion): number {
-  const byName = fuzzyScore(query, suggestion.label);
-  if (byName !== NO_MATCH || !("description" in suggestion) || !suggestion.description) return byName;
-  return fuzzyDescriptionScore(query, suggestion.description);
+  const description = "description" in suggestion ? suggestion.description : undefined;
+  return fuzzyRowScore(query, [{ text: suggestion.label }], description);
 }
 
 function scoreNamedGroup(query: FuzzyQuery, suggestions: readonly MentionSuggestion[]): Scored<MentionSuggestion>[] {
@@ -61,13 +61,14 @@ function insertTop(top: TopPaths, path: string, score: number, limit: number): v
  */
 function scoreFiles(query: FuzzyQuery, files: readonly string[], limit: number): Scored<MentionSuggestion>[] {
   const top: TopPaths = { paths: [], scores: [] };
-  for (const path of files) {
-    const score = fuzzyScorePath(query, path);
-    if (score !== NO_MATCH) insertTop(top, path, score, limit);
+  const letters = pathLetterMasks(files);
+  for (let at = 0; at < files.length; at += 1) {
+    const score = fuzzyScorePath(query, files[at], letters[at]);
+    if (score !== NO_MATCH) insertTop(top, files[at], score, limit);
   }
   // A second round for typos, only when no file name or folder holds the query: a misspelt name still finds its file,
   // and a query that is already right never pays for it. Few names have the letters, so few are read.
-  if (query.edits > 0 && (top.paths.length === 0 || top.scores[0] < FUZZY_STRONG_PATH_SCORE)) {
+  if (query.typos && (top.paths.length === 0 || weakestWordScore(top.scores[0]) < FUZZY_STRONG_PATH_SCORE)) {
     for (const at of typoPathCandidates(query, files)) {
       const score = fuzzyTypoScorePath(query, files[at]);
       if (score === NO_MATCH) continue;
@@ -86,14 +87,16 @@ function scoreFiles(query: FuzzyQuery, files: readonly string[], limit: number):
 
 /**
  * Lists the @ picker rows for `query`: agents and plugins, then files. A typed query fuzzy-matches names, so
- * separators, case, initials and skipped letters do not matter. Rows stay in their group and the group with the best
- * row comes first; with no query the groups keep their caps and order.
+ * separators, case, initials and skipped letters do not matter, and each of several words may match a different part
+ * of a row. Rows stay in their group and the group with the best row comes first; with no query the groups keep their
+ * caps and order. `recent` lists the ids of the rows picked lately, newest first.
  */
 export function filterMentionSuggestions(
   files: readonly string[],
   agents: readonly MentionSuggestion[],
   plugins: readonly MentionSuggestion[],
   query: string,
+  _recent: readonly string[] = [],
 ): MentionSuggestion[] {
   const compiled = compileQuery(query);
   if (compiled === null) {

@@ -806,6 +806,25 @@ describe("popup state machine", () => {
     expect(result.current.items.map((item) => item.name)).toContain("review");
   });
 
+  it("finds a skill by a word of its description, but never by the hint the tray shows for a skill without one", async () => {
+    const getProviderCatalog = catalogMock([
+      { name: "gh-stack", description: "Manages stacked pull requests" },
+      { name: "plain-skill", description: "" },
+    ]);
+    vi.mocked(getTransport).mockReturnValue({ getProviderCatalog } as never);
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude" }));
+    await act(async () => {});
+
+    await act(async () => { result.current.onInputChange("/stacked"); });
+    expect(result.current.items.map((item) => item.name)).toEqual(["gh-stack"]);
+    expect(result.current.items[0].description).toBe("Manages stacked pull requests");
+
+    await act(async () => { result.current.onInputChange("/run"); });
+    expect(result.current.items.map((item) => item.name)).not.toContain("plain-skill");
+    await act(async () => { result.current.onInputChange("/"); });
+    expect(result.current.items.find((item) => item.name === "plain-skill")?.description).toBe("");
+  });
+
   it("groups prompt additions and removals while the Codex picker remains open", async () => {
     const request = { providerId: "codex" as const };
     const getProviderCatalog = vi.fn()

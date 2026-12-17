@@ -11,6 +11,11 @@
  * A typo is the last resort: a query of 4 or more letters that is one edit away (two for 7 or more) from a whole
  * field, a word of it, or the start of it ("poteot" for poteto-mode). It ranks below every tier above, except that
  * one edit from a whole field or word ranks above initials.
+ *
+ * A query of several words (split on whitespace, in any order) matches a row when every word matches it, and each
+ * word may match a different field. Typos and initials apply to each word alone, by its own length. A row that needed
+ * its description for a word ranks below every row whose names and paths held all the words; a description only ever
+ * matches whole words or the start of a word, never a typo or initials.
  */
 
 /** A match: how well it scored (higher is better) and the indices in the original text of the letters that matched. */
@@ -19,14 +24,27 @@ export interface FuzzyMatch {
   readonly positions: readonly number[];
 }
 
-/** A query with case and separators removed, ready to match many texts. */
-export interface FuzzyQuery {
+/** One word of a query with case and separators removed, ready to match many texts. */
+export interface FuzzyWord {
   readonly codes: Uint16Array;
-  /** The edits a typo may take: 0 for a short query, which then has no typo matches. */
+  /** The edits a typo may take: 0 for a short word, which then has no typo matches. */
   readonly edits: number;
-  /** One bit per letter code (modulo 32) in the query, and in {@link repeated} per letter it has twice or more. */
+  /** One bit per letter code (modulo 32) in the word, and in {@link repeated} per letter it has twice or more. */
   readonly letters: number;
   readonly repeated: number;
+}
+
+/** A query ready to match many texts: its distinct words, which a row must all match, in any order. */
+export interface FuzzyQuery {
+  readonly words: readonly FuzzyWord[];
+  /** Whether a word may match as a typo, which a menu only searches for once nothing else answered. */
+  readonly typos: boolean;
+}
+
+/** A name a row can be matched by, and what matching it loses (see {@link FUZZY_FIELD_PENALTY}). */
+export interface FuzzyField {
+  readonly text: string;
+  readonly penalty?: number;
 }
 
 /** What {@link fuzzyScore} and its siblings return for a text that does not match. */
@@ -35,8 +53,16 @@ export const NO_MATCH = -1;
 /** What a secondary field's score loses (half a tier): below the primary's tier, above the tier under it. */
 export const FUZZY_FIELD_PENALTY = 500;
 
-/** The score of a description that contains the query: below every match on a name. */
-const DESCRIPTION_SCORE = 500;
+// A description scores under every name match, which starts at half a tier, so a row that needed its description for a
+// word always has a weaker word than a row whose names held them all. A word of the description ranks above the start
+// of one.
+const DESCRIPTION_WORD_SCORE = 200;
+const DESCRIPTION_PREFIX_SCORE = 100;
+// Shorter query words are common letters of ordinary prose: "a" or "of" would match nearly every description.
+const MIN_DESCRIPTION_LETTERS = 3;
+// A row's score packs the weakest word's score over the sum of the words' scores. A word scores under 2^14 and the sum
+// stays under 2^20 for any query a person types, so the parts never overlap.
+const WORD_SPAN = 2 ** 20;
 const PATH_PENALTY = 1500;
 const TIER_STEP = 1000;
 // Shorter fields win inside a tier. Capped under half a tier so a length difference never outweighs the penalties.
@@ -108,8 +134,7 @@ function fold(code: number): number {
   return code < 128 ? ASCII_FOLD[code] : String.fromCharCode(code).toLowerCase().charCodeAt(0);
 }
 
-/** Removes case and separators from `query`; null when nothing is left, which a menu treats as no filter. */
-export function compileQuery(query: string): FuzzyQuery | null {
+function compileWord(query: string): FuzzyWord | null {
   const codes = new Uint16Array(query.length);
   let length = 0;
   let letters = 0;
@@ -126,6 +151,28 @@ export function compileQuery(query: string): FuzzyQuery | null {
   if (length === 0) return null;
   const edits = length < MIN_TYPO_LENGTH ? 0 : length < TWO_EDITS_LENGTH ? 1 : 2;
   return { codes: codes.subarray(0, length), edits, letters, repeated };
+}
+
+function sameLetters(left: FuzzyWord, right: FuzzyWord): boolean {
+  return left.codes.length === right.codes.length && left.codes.every((code, index) => code === right.codes[index]);
+}
+
+const WHITESPACE = /\s+/u;
+
+/**
+ * Splits `query` into words at whitespace and removes case and separators inside each, so "code-review" is one word.
+ * A word that says what an earlier one did ("Code code") is dropped. Null when no letters are left, which a menu
+ * treats as no filter.
+ */
+export function compileQuery(query: string): FuzzyQuery | null {
+  const words: FuzzyWord[] = [];
+  for (const token of query.split(WHITESPACE)) {
+    const word = compileWord(token);
+    if (word && !words.some((held) => sameLetters(held, word))) words.push(word);
+  }
+  // The longest word first: it is the likeliest to be missing from a text, and a text is dropped at its first miss.
+  words.sort((left, right) => right.codes.length - left.codes.length);
+  return words.length === 0 ? null : { words, typos: words.some((word) => word.edits > 0) };
 }
 
 /** The index in `path` where its file name starts. */
@@ -345,7 +392,7 @@ function fillEditRow(codes: Uint16Array, from: number, row: number, last: number
 }
 
 /** Reads the last row of the typo table: the edits to all the text, or with `withPrefix` to its best proper prefix. */
-function readTypo(query: FuzzyQuery, from: number, length: number, withPrefix: boolean, last: number): Typo {
+function readTypo(query: FuzzyWord, from: number, length: number, withPrefix: boolean, last: number): Typo {
   const rows = query.codes.length;
   const limit = query.edits;
   const final = (rows % 3) * (last + 2);
@@ -370,7 +417,7 @@ function readTypo(query: FuzzyQuery, from: number, length: number, withPrefix: b
  * those up to the query's limit. The table is cut to a band of that limit around its diagonal and a row with nothing
  * inside the limit ends the search, so a text that is not near the query costs a few cells.
  */
-function measureTypo(query: FuzzyQuery, from: number, length: number, withPrefix: boolean): Typo {
+function measureTypo(query: FuzzyWord, from: number, length: number, withPrefix: boolean): Typo {
   const rows = query.codes.length;
   const limit = query.edits;
   const last = Math.min(length, rows + limit);
@@ -385,7 +432,7 @@ function measureTypo(query: FuzzyQuery, from: number, length: number, withPrefix
 }
 
 /** The strongest typo of the query in a word of scratch letters [from, to), if it beats `found`. */
-function bestWordTypo(query: FuzzyQuery, from: number, to: number, found: Typo): Typo {
+function bestWordTypo(query: FuzzyWord, from: number, to: number, found: Typo): Typo {
   let best = found;
   let end = from;
   while (end < to && best.tier < TIER_TYPO_WORD) {
@@ -403,7 +450,7 @@ function bestWordTypo(query: FuzzyQuery, from: number, to: number, found: Typo):
  * The best typo of the query in scratch letters [from, to): all of the text, its start, then each word of it. The
  * words stop at the strongest tier.
  */
-function typoTier(query: FuzzyQuery, from: number, to: number): Typo {
+function typoTier(query: FuzzyWord, from: number, to: number): Typo {
   if (query.edits === 0 || to - from < query.codes.length - query.edits) return NO_TYPO;
   return bestWordTypo(query, from, to, measureTypo(query, from, to - from, true));
 }
@@ -413,7 +460,7 @@ function typoTier(query: FuzzyQuery, from: number, to: number): Typo {
  * initials and typo searches be skipped when they cannot beat it; callers still take the maximum.
  */
 function scoreRange(
-  query: FuzzyQuery,
+  query: FuzzyWord,
   from: number,
   to: number,
   fieldLength: number,
@@ -439,90 +486,305 @@ function scoreRange(
   return typo > 0 ? tierScore(typo, fieldLength) - penalty : NO_MATCH;
 }
 
-/** The score of `text` for `query` (higher is better), minus `penalty`, or {@link NO_MATCH}. */
-export function fuzzyScore(query: FuzzyQuery, text: string, penalty = 0): number {
-  const count = appendLetters(text, 0, text.length, 0);
-  return scoreRange(query, 0, count, text.length, penalty, NO_MATCH, true);
+/** A row's score for words that scored `weakest` at worst and `total` together. */
+function rowScore(weakest: number, total: number): number {
+  return weakest * WORD_SPAN + total;
 }
 
-/** The score of a description that contains the query, or {@link NO_MATCH}: below every name match. */
-export function fuzzyDescriptionScore(query: FuzzyQuery, description: string): number {
-  const count = appendLetters(description, 0, description.length, 0);
-  return count >= query.codes.length && findOccurrence(query.codes, 0, count) >= 0 ? DESCRIPTION_SCORE : NO_MATCH;
+/** The score of the weakest word of a row that {@link fuzzyScore} and its siblings scored. */
+export function weakestWordScore(score: number): number {
+  return Math.floor(score / WORD_SPAN);
 }
 
 /**
- * The score of a workspace path: the best of its file name without extension, its file name, and the whole path, in
- * that order of rank, so "usefileautocomplete" ranks useFileAutocomplete.ts before its test and before a path that
- * only has the letters in its folders. It never matches a typo, which costs several times a plain match for every
- * path: a menu asks {@link typoPathCandidates} and {@link fuzzyTypoScorePath} once nothing else answered.
+ * The score of `text` for `query` (higher is better), minus `penalty` per word, or {@link NO_MATCH}. Every word must
+ * match the text. A score only compares with scores of the same query.
  */
-export function fuzzyScorePath(query: FuzzyQuery, path: string): number {
-  const codes = query.codes;
-  // Every field is part of the path, so a path without the letters in order has no match at all. Most paths fail here,
-  // and this look is cheaper than reading the path's words.
+export function fuzzyScore(query: FuzzyQuery, text: string, penalty = 0): number {
+  const count = appendLetters(text, 0, text.length, 0);
+  let weakest = Infinity;
+  let total = 0;
+  for (const word of query.words) {
+    const score = scoreRange(word, 0, count, text.length, penalty, NO_MATCH, true);
+    if (score === NO_MATCH) return NO_MATCH;
+    weakest = Math.min(weakest, score);
+    total += score;
+  }
+  return rowScore(weakest, total);
+}
+
+/**
+ * Whether the description holds the word as a whole word of its own or the start of one. Anything inside a word is no
+ * match, and neither is a typo or initials: prose has too many words for those to say anything. Reads the description
+ * from the scratch letters [0, count).
+ */
+function descriptionWordScore(word: FuzzyWord, count: number): number {
+  const length = word.codes.length;
+  if (length < MIN_DESCRIPTION_LETTERS || length > count) return NO_MATCH;
+  const at = findOccurrence(word.codes, 0, count);
+  if (at < 0) return NO_MATCH;
+  const tier = occurrenceTier(at, at + length, 0, count);
+  if (tier === TIER_SUBSTRING) return NO_MATCH;
+  return tier >= TIER_WORD ? DESCRIPTION_WORD_SCORE : DESCRIPTION_PREFIX_SCORE;
+}
+
+/** The score of a description that holds every word of the query, or {@link NO_MATCH}: below every match on a name. */
+export function fuzzyDescriptionScore(query: FuzzyQuery, description: string): number {
+  const count = appendLetters(description, 0, description.length, 0);
+  let weakest = Infinity;
+  let total = 0;
+  for (const word of query.words) {
+    const score = descriptionWordScore(word, count);
+    if (score === NO_MATCH) return NO_MATCH;
+    weakest = Math.min(weakest, score);
+    total += score;
+  }
+  return rowScore(weakest, total);
+}
+
+/**
+ * The score of a row that has `names` and maybe a description. Each word takes its best name, or else the description,
+ * so words may match different fields. The row ranks below rows whose names held every word as soon as one word
+ * needed the description.
+ */
+export function fuzzyRowScore(query: FuzzyQuery, names: readonly FuzzyField[], description?: string): number {
+  let weakest = Infinity;
+  let total = 0;
+  for (const word of query.words) {
+    let score = NO_MATCH;
+    for (const name of names) {
+      const count = appendLetters(name.text, 0, name.text.length, 0);
+      score = Math.max(score, scoreRange(word, 0, count, name.text.length, name.penalty ?? 0, score, true));
+    }
+    if (score === NO_MATCH && description) {
+      score = descriptionWordScore(word, appendLetters(description, 0, description.length, 0));
+    }
+    if (score === NO_MATCH) return NO_MATCH;
+    weakest = Math.min(weakest, score);
+    total += score;
+  }
+  return rowScore(weakest, total);
+}
+
+/** Whether the word's letters are in `path` in order, with anything between them. */
+function hasLettersInOrder(codes: Uint16Array, path: string): boolean {
   let cursor = 0;
   for (let index = 0; index < codes.length; index += 1) {
     while (cursor < path.length && fold(path.charCodeAt(cursor)) !== codes[index]) cursor += 1;
-    if (cursor === path.length) return NO_MATCH;
+    if (cursor === path.length) return false;
     cursor += 1;
   }
+  return true;
+}
+
+/** Where the pieces of a path sit in the scratch letters: folders [0, nameFrom), name [nameFrom, stemTo), extension. */
+interface PathLetters {
+  nameStart: number;
+  stemEnd: number;
+  nameFrom: number;
+  stemTo: number;
+  count: number;
+}
+
+const PATH_LETTERS: PathLetters = { nameStart: 0, stemEnd: 0, nameFrom: 0, stemTo: 0, count: 0 };
+
+/** Reads a path into the scratch once for every word of the query, and says where its pieces are. */
+function readPath(path: string): PathLetters {
   const nameStart = fileNameStart(path);
   const stemEnd = fileStemEnd(path, nameStart);
   const nameFrom = appendLetters(path, 0, nameStart, 0);
   const stemTo = appendLetters(path, nameStart, stemEnd, nameFrom);
-  const count = appendLetters(path, stemEnd, path.length, stemTo);
-  let best = scoreRange(query, nameFrom, stemTo, stemEnd - nameStart, 0, NO_MATCH, false);
-  if (stemTo < count) best = Math.max(best, scoreRange(query, nameFrom, count, path.length - nameStart, 0, best, false));
-  if (nameFrom > 0) best = Math.max(best, scoreRange(query, 0, count, path.length, PATH_PENALTY, best, false));
+  PATH_LETTERS.nameStart = nameStart;
+  PATH_LETTERS.stemEnd = stemEnd;
+  PATH_LETTERS.nameFrom = nameFrom;
+  PATH_LETTERS.stemTo = stemTo;
+  PATH_LETTERS.count = appendLetters(path, stemEnd, path.length, stemTo);
+  return PATH_LETTERS;
+}
+
+/**
+ * The best score of one word in the path read by {@link readPath}: its file name without extension, its name, its path.
+ * A `floor` spares the initials search, which costs most, wherever it could not beat it.
+ */
+function scorePathWord(word: FuzzyWord, path: string, read: PathLetters, floor: number): number {
+  const { nameStart, stemEnd, nameFrom, stemTo, count } = read;
+  let best = scoreRange(word, nameFrom, stemTo, stemEnd - nameStart, 0, floor, false);
+  if (stemTo < count) best = Math.max(best, scoreRange(word, nameFrom, count, path.length - nameStart, 0, Math.max(floor, best), false));
+  if (nameFrom > 0) best = Math.max(best, scoreRange(word, 0, count, path.length, PATH_PENALTY, Math.max(floor, best), false));
   return best;
 }
 
-function popCount(bits: number): number {
-  let count = 0;
-  for (let rest = bits; rest !== 0; rest &= rest - 1) count += 1;
-  return count;
-}
-
-// The letters each file name of a list has, and has twice or more, as FuzzyQuery.letters bits. Keyed by the list, so a
-// keystroke does not read every name again and a list nobody holds is not kept alive.
-const nameMasks = new WeakMap<readonly string[], { present: Uint32Array; repeated: Uint32Array }>();
+// A floor that lets a word's plain match in a path be found without its initials: they are what the first pass pays for.
+const SKIP_INITIALS = tierScore(TIER_INITIALS, 0);
 
 /**
- * The indices of the paths whose file name has the query's letters, bar the edits a typo may take: the only paths
- * that can hold a typo of it. Reads each name once per list of paths, then a query costs one table pass. The list is
- * remembered by identity, so the caller passes one it does not change afterwards and a new one for new paths.
+ * The score of a workspace path: for each word the best of its file name without extension, its file name, and the
+ * whole path, in that order of rank, so "usefileautocomplete" ranks useFileAutocomplete.ts before its test and before
+ * a path that only has the letters in its folders. Words may match in different places, in any order. It never
+ * matches a typo, which costs several times a plain match for every path: a menu asks {@link typoPathCandidates} and
+ * {@link fuzzyTypoScorePath} once nothing else answered. `letters` is the path's entry in {@link pathLetterMasks}, which
+ * rejects most paths before their letters are read.
+ */
+export function fuzzyScorePath(query: FuzzyQuery, path: string, letters = ALL_LETTERS): number {
+  const words = query.words;
+  // Every field is part of the path, so a path without a word's letters in order has no match at all. Most paths fail
+  // here, and this look is cheaper than reading the path's words.
+  for (let index = 0; index < words.length; index += 1) {
+    if ((words[index].letters & ~letters) !== 0) return NO_MATCH;
+  }
+  for (let index = 0; index < words.length; index += 1) {
+    if (!hasLettersInOrder(words[index].codes, path)) return NO_MATCH;
+  }
+  const read = readPath(path);
+  let weakest = Infinity;
+  let total = 0;
+  for (let index = 0; index < words.length; index += 1) {
+    const score = scorePathWord(words[index], path, read, NO_MATCH);
+    if (score === NO_MATCH) return NO_MATCH;
+    weakest = Math.min(weakest, score);
+    total += score;
+  }
+  return rowScore(weakest, total);
+}
+
+function popCount(bits: number): number {
+  const pairs = bits - ((bits >>> 1) & 0x55555555);
+  const nibbles = (pairs & 0x33333333) + ((pairs >>> 2) & 0x33333333);
+  return Math.imul((nibbles + (nibbles >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+}
+
+const ALL_LETTERS = -1;
+
+const pathMasks = new WeakMap<readonly string[], Uint32Array>();
+
+/**
+ * The letters each path of a list has, as {@link FuzzyWord.letters} bits: a word whose letters the path lacks cannot
+ * match it. Read once per list, which the caller passes unchanged until its paths change, as for {@link typoPathCandidates}.
+ */
+export function pathLetterMasks(paths: readonly string[]): Uint32Array {
+  let masks = pathMasks.get(paths);
+  if (masks) return masks;
+  masks = new Uint32Array(paths.length);
+  for (let at = 0; at < paths.length; at += 1) {
+    const path = paths[at];
+    let bits = 0;
+    for (let index = 0; index < path.length; index += 1) bits |= 1 << (fold(path.charCodeAt(index)) & 31);
+    masks[at] = bits;
+  }
+  pathMasks.set(paths, masks);
+  return masks;
+}
+
+// The letters each file name of a list has, and has twice or more, as FuzzyWord.letters bits. Keyed by the list, so a
+// keystroke does not read every name again and a list nobody holds is not kept alive.
+type NameMasks = { present: Uint32Array; repeated: Uint32Array };
+const nameMasks = new WeakMap<readonly string[], NameMasks>();
+
+function nameMasksOf(paths: readonly string[]): NameMasks {
+  let masks = nameMasks.get(paths);
+  if (masks) return masks;
+  masks = { present: new Uint32Array(paths.length), repeated: new Uint32Array(paths.length) };
+  for (let at = 0; at < paths.length; at += 1) {
+    for (let index = fileNameStart(paths[at]); index < paths[at].length; index += 1) {
+      const bit = 1 << (fold(paths[at].charCodeAt(index)) & 31);
+      masks.repeated[at] |= masks.present[at] & bit;
+      masks.present[at] |= bit;
+    }
+  }
+  nameMasks.set(paths, masks);
+  return masks;
+}
+
+/** Whether the file name at `at` has the word's letters, bar the edits a typo may take. */
+function mayBeTypo(word: FuzzyWord, masks: NameMasks, at: number): boolean {
+  if (word.edits === 0) return false;
+  // A letter the word has and the name lacks, or has once where the word has it twice, takes an edit.
+  const missing = popCount(word.letters & ~masks.present[at]) + popCount(word.repeated & ~masks.repeated[at]);
+  return missing <= word.edits;
+}
+
+/**
+ * The indices of the paths that can hold the query once typos count: a file name has the letters of a word, bar the
+ * edits a typo may take, and the other words are in the path somewhere. Reads each name once per list of paths, then a
+ * query costs one table pass. The list is remembered by identity, so the caller passes one it does not change
+ * afterwards and a new one for new paths.
  */
 export function typoPathCandidates(query: FuzzyQuery, paths: readonly string[]): number[] {
   const candidates: number[] = [];
-  if (query.edits === 0) return candidates;
-  let masks = nameMasks.get(paths);
-  if (!masks) {
-    masks = { present: new Uint32Array(paths.length), repeated: new Uint32Array(paths.length) };
-    for (let at = 0; at < paths.length; at += 1) {
-      for (let index = fileNameStart(paths[at]); index < paths[at].length; index += 1) {
-        const bit = 1 << (fold(paths[at].charCodeAt(index)) & 31);
-        masks.repeated[at] |= masks.present[at] & bit;
-        masks.present[at] |= bit;
-      }
-    }
-    nameMasks.set(paths, masks);
-  }
+  if (!query.typos) return candidates;
+  const masks = nameMasksOf(paths);
+  const letters = pathLetterMasks(paths);
   for (let at = 0; at < paths.length; at += 1) {
-    // A letter the query has and the name lacks, or has once where the query has it twice, takes an edit.
-    const missing = popCount(query.letters & ~masks.present[at]) + popCount(query.repeated & ~masks.repeated[at]);
-    if (missing <= query.edits) candidates.push(at);
+    if (lettersFit(query.words, masks, letters[at], at) && inOrderOrTypo(query.words, masks, paths[at], at)) candidates.push(at);
   }
   return candidates;
 }
 
-/** The score of a path's file name without extension as a typo of the query, or {@link NO_MATCH}. */
+/** Whether a word may be a typo of the file name at `at`, and the path has the letters of every other word. */
+function lettersFit(words: readonly FuzzyWord[], masks: NameMasks, pathLetters: number, at: number): boolean {
+  let typo = false;
+  for (let index = 0; index < words.length; index += 1) {
+    if (mayBeTypo(words[index], masks, at)) typo = true;
+    else if ((words[index].letters & ~pathLetters) !== 0) return false;
+  }
+  return typo;
+}
+
+/** Whether every word is in the path in order, or may be a typo of its file name. */
+function inOrderOrTypo(words: readonly FuzzyWord[], masks: NameMasks, path: string, at: number): boolean {
+  for (let index = 0; index < words.length; index += 1) {
+    if (!mayBeTypo(words[index], masks, at) && !hasLettersInOrder(words[index].codes, path)) return false;
+  }
+  return true;
+}
+
+/**
+ * The score of a path when a word may also be a typo of its file name without extension, or {@link NO_MATCH}. Only
+ * the file name is read for a typo: the letters of the folders are no part of it.
+ */
 export function fuzzyTypoScorePath(query: FuzzyQuery, path: string): number {
-  // Only the file name is read: the letters of the folders are no part of a typo.
+  if (query.words.length === 1) {
+    // A lone word's plain matches were all scored by the first pass, so only its typo is new: read just the name.
+    const nameStart = fileNameStart(path);
+    const stemEnd = fileStemEnd(path, nameStart);
+    const typo = typoTier(query.words[0], 0, appendLetters(path, nameStart, stemEnd, 0)).tier;
+    if (typo === 0) return NO_MATCH;
+    const score = tierScore(typo, stemEnd - nameStart);
+    return rowScore(score, score);
+  }
+  const words = query.words;
+  // A word whose letters are not in the path in order can only be a typo of the name. Most candidates fail on one, and
+  // the name alone says so, before the rest of the path is read.
   const nameStart = fileNameStart(path);
   const stemEnd = fileStemEnd(path, nameStart);
-  const typo = typoTier(query, 0, appendLetters(path, nameStart, stemEnd, 0));
-  return typo.tier > 0 ? tierScore(typo.tier, stemEnd - nameStart) : NO_MATCH;
+  const stemLetters = appendLetters(path, nameStart, stemEnd, 0);
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    if (!hasLettersInOrder(word.codes, path) && typoTier(word, 0, stemLetters).tier === 0) return NO_MATCH;
+  }
+  const read = readPath(path);
+  let weakest = Infinity;
+  let total = 0;
+  for (let index = 0; index < words.length; index += 1) {
+    const score = scoreWordOrTypo(words[index], path, read);
+    if (score === NO_MATCH) return NO_MATCH;
+    weakest = Math.min(weakest, score);
+    total += score;
+  }
+  return rowScore(weakest, total);
+}
+
+/** A word's score in a path where it may be a typo of the file name: its plain match, unless the typo is stronger. */
+function scoreWordOrTypo(word: FuzzyWord, path: string, read: PathLetters): number {
+  // A word whose letters are not in the path in order has no plain match to look for, which is most of the work.
+  const plain = hasLettersInOrder(word.codes, path);
+  let score = plain ? scorePathWord(word, path, read, SKIP_INITIALS) : NO_MATCH;
+  if (word.edits > 0 && score < tierScore(TIER_TYPO_WORD, 0)) {
+    const typo = typoTier(word, read.nameFrom, read.stemTo).tier;
+    if (typo > 0) score = Math.max(score, tierScore(typo, read.stemEnd - read.nameStart));
+  }
+  // The first pass stopped at a word that failed, so a word that only has initials is still unscored.
+  return score === NO_MATCH && plain ? scorePathWord(word, path, read, NO_MATCH) : score;
 }
 
 /** The scratch letters [from, to) that line up with the query's letters, in order (the longest common subsequence). */
@@ -551,12 +813,9 @@ function alignedLetters(codes: Uint16Array, from: number, to: number): number[] 
   return letters.reverse();
 }
 
-/** The match of `query` in `text` with the indices of its letters, or null; for a typo, the letters its span shares. */
-export function fuzzyMatch(query: FuzzyQuery, text: string): FuzzyMatch | null {
-  const codes = query.codes;
-  const count = appendLetters(text, 0, text.length, 0);
-  const score = scoreRange(query, 0, count, text.length, 0, NO_MATCH, true);
-  if (score === NO_MATCH) return null;
+/** The indices in the text of the letters that scratch letters [0, count) matched for `word`, which scored `score`. */
+function matchedLetters(word: FuzzyWord, count: number, score: number): number[] {
+  const codes = word.codes;
   // The score names the tier that matched; the search for its letters runs again to say which they were.
   const tier = Math.floor(score / TIER_STEP);
   const positions: number[] = [];
@@ -570,10 +829,32 @@ export function fuzzyMatch(query: FuzzyQuery, text: string): FuzzyMatch | null {
       column = dpPrev[row * count + column];
     }
   } else {
-    const typo = typoTier(query, 0, count);
+    const typo = typoTier(word, 0, count);
     for (const letter of alignedLetters(codes, typo.from, typo.to)) positions.push(origin[letter]);
   }
-  return { score, positions };
+  return positions;
+}
+
+/**
+ * The match of `query` in `text` with the indices of its letters, or null; for a typo, the letters its span shares.
+ * Of several words, those that match this text count, so a row's name is bold for the words it answered and its
+ * description or folders answer the rest; null when none does.
+ */
+export function fuzzyMatch(query: FuzzyQuery, text: string): FuzzyMatch | null {
+  const count = appendLetters(text, 0, text.length, 0);
+  let weakest = Infinity;
+  let total = 0;
+  const positions: number[] = [];
+  for (const word of query.words) {
+    const score = scoreRange(word, 0, count, text.length, 0, NO_MATCH, true);
+    if (score === NO_MATCH) continue;
+    weakest = Math.min(weakest, score);
+    total += score;
+    positions.push(...matchedLetters(word, count, score));
+  }
+  if (positions.length === 0) return null;
+  const letters = query.words.length === 1 ? positions : [...new Set(positions)].sort((left, right) => left - right);
+  return { score: rowScore(weakest, total), positions: letters };
 }
 
 /** A row and its score, in the order the menu received it. */

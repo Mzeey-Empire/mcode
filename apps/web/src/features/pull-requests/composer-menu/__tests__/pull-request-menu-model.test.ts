@@ -72,6 +72,19 @@ describe("pullRequestMenuView", () => {
     expect(numbers("")).toEqual([1, 2, 3, 4]);
   });
 
+  it("finds a title by several words in any order, and needs every word", () => {
+    const links = [
+      createMockThreadPullRequest({ number: 1, repository: "acme/app", title: "Shut down the discovery menu on exit" }),
+      createMockThreadPullRequest({ number: 2, repository: "acme/app", title: "Replay recorded traffic" }),
+    ];
+    const numbers = (query: string) => linkedMenuItems(links, "acme/app", query).map((item) => item.number);
+    expect(numbers("discovery shutdown")).toEqual([1]);
+    expect(numbers("shutdown discovery")).toEqual([1]);
+    expect(numbers("traffic recorded replay")).toEqual([2]);
+    expect(numbers("discovery replay")).toEqual([]);
+    expect(numbers("replay recorded trafic")).toEqual([2]);
+  });
+
   it("puts repository results after the links, open first, and drops a pull request the thread already links", () => {
     const result = view("", {
       kind: "ready",

@@ -134,6 +134,64 @@ describe("filterMenuCommands", () => {
     expect(find("anthropic")).toEqual(["anthropic-skills:docx", "anthropic-skills:skill-creator"]);
   });
 
+  describe("with descriptions and several words", () => {
+    const described = [
+      { name: "code-review", namespace: "skill", description: "Review the changes since a fixed point" },
+      { name: "gh-stack", namespace: "skill", description: "Manages stacked PRs; rebase, push and merge them" },
+      { name: "review-pr", namespace: "skill", description: "Reads a pull request" },
+      { name: "plan", namespace: "mcode", description: "Explore the work and propose a plan" },
+      { name: "html-wireframe", namespace: "skill", description: "Low-fidelity wireframes for layout" },
+    ];
+    const find = (query: string, rows: readonly { name: string; namespace: string; description?: string }[] = described) =>
+      filterMenuCommands(rows, { query, scope: "all" }).map((command) => command.name);
+
+    it("finds a command by a word of its description, below the names that match", () => {
+      expect(find("rebase")).toEqual(["gh-stack"]);
+      // review-pr and code-review hold "review" in their names; none of the others do.
+      expect(find("review")).toEqual(["review-pr", "code-review"]);
+      expect(find("changes")).toEqual(["code-review"]);
+    });
+
+    it("lists a description match after every name match of its namespace", () => {
+      const rows = [
+        { name: "alpha", namespace: "skill", description: "Does the testing" },
+        { name: "tester", namespace: "skill", description: "Nothing" },
+        { name: "retest", namespace: "skill" },
+        { name: "typo-tset", namespace: "skill" },
+      ];
+      // "typo-tset" is one swap from "test": a typo of a name still ranks above a description holding the word itself.
+      expect(find("test", rows)).toEqual(["tester", "retest", "typo-tset", "alpha"]);
+    });
+
+    it("keeps a group together when its only match is a description, and lists it by its best row", () => {
+      const rows = [
+        { name: "alpha", namespace: "mcode", description: "Plans the work" },
+        { name: "plan-b", namespace: "skill", description: "Unrelated" },
+        { name: "beta", namespace: "skill", description: "A plan too" },
+      ];
+      expect(find("plan", rows)).toEqual(["plan-b", "beta", "alpha"]);
+    });
+
+    it("finds a command whose name and description hold different words of the query", () => {
+      expect(find("review code")).toEqual(["code-review"]);
+      expect(find("code review")).toEqual(["code-review"]);
+      expect(find("stack rebase")).toEqual(["gh-stack"]);
+      expect(find("wireframe fidelity")).toEqual(["html-wireframe"]);
+      expect(find("stack zzqx")).toEqual([]);
+    });
+
+    it("never matches inside a description word, a typo, initials, or a word under three letters", () => {
+      expect(find("ebase")).toEqual([]);
+      expect(find("rebsae")).toEqual([]);
+      expect(find("mrp")).toEqual([]);
+      expect(find("wo")).toEqual([]);
+    });
+
+    it("only reads a description when the command has one", () => {
+      expect(find("explore", [{ name: "plan", namespace: "mcode" }])).toEqual([]);
+    });
+  });
+
   it("drops command rows for a currency key", () => {
     expect(filterMenuCommands(commands, { query: "", scope: "skills" }).map((command) => command.name))
       .toEqual(["review-pr", "github-review"]);
