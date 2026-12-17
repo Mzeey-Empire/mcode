@@ -427,6 +427,8 @@ export type ChatVirtualItem =
       /** Live status and counts are joined when the transcript expands its work rows. */
       status?: RunStatus;
       stepCount?: number;
+      /** Whether the current chunk has rows to open. A row with nothing under it shows no chevron. */
+      canOpen?: boolean;
       /** Epoch ms when the turn started; the header's one clock counts from it. */
       startTime: number | undefined;
     }

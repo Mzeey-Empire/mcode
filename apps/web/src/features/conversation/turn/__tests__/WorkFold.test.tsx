@@ -111,7 +111,7 @@ describe("LiveWorkFold", () => {
       const [expanded, setExpanded] = useState(false);
       return <LiveWorkFold
         status={{ label: "Thinking", icon: "layers" }}
-        stepCount={3}
+        stepCount={3} canOpen
         expanded={expanded}
         onToggle={() => setExpanded((value) => !value)}
       />;
@@ -135,7 +135,7 @@ describe("LiveWorkFold", () => {
 
   it("puts the count and live sentence in one toggle and paints feedback before mounting steps", () => {
     const onToggle = vi.fn();
-    const { getByRole, getAllByTestId, getByTestId, rerender } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
+    const { getByRole, getAllByTestId, getByTestId, rerender } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} canOpen expanded={false} onToggle={onToggle} />);
     expect(getAllByTestId("live-work-block")).toHaveLength(1);
     const button = getByRole("button", { name: "Checking the tests 25 steps" });
     expect(getByTestId("live-work-block")).toHaveTextContent("Checking the tests");
@@ -147,7 +147,7 @@ describe("LiveWorkFold", () => {
     expect(onToggle).toHaveBeenCalledTimes(0);
     act(() => { vi.advanceTimersToNextFrame(); });
     expect(onToggle).toHaveBeenCalledTimes(1);
-    rerender(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded onToggle={onToggle} />);
+    rerender(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} canOpen expanded onToggle={onToggle} />);
     fireEvent.click(button);
     expect(button).toHaveAttribute("aria-expanded", "false");
     act(() => { vi.advanceTimersToNextFrame(); });
@@ -157,12 +157,12 @@ describe("LiveWorkFold", () => {
   });
 
   it("names only the step count and the live activity", () => {
-    const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={vi.fn()} />);
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} canOpen expanded={false} onToggle={vi.fn()} />);
     expect(getByRole("button", { name: "Running tests 25 steps" })).toBeInTheDocument();
   });
 
   it("shows only live activity with no count or chevron when no steps have finished", () => {
-    const { getByTestId, queryByRole, queryByText } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const { getByTestId, queryByRole, queryByText } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={0} canOpen={false} expanded={false} onToggle={vi.fn()} />);
     const row = getByTestId("live-work-block");
     expect(row).toHaveTextContent("Thinking");
     expect(queryByText(/steps?/)).not.toBeInTheDocument();
@@ -172,29 +172,45 @@ describe("LiveWorkFold", () => {
     expect(row.querySelector("svg")).not.toBeNull();
   });
 
-  it("places the activity and chevron before the trailing step count", () => {
-    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={3} expanded={false} onToggle={vi.fn()} />);
+  it("puts the step count beside the label in the settled footer's type, and not at the row's far edge", () => {
+    const { getByRole, getByTestId } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={3} canOpen expanded={false} onToggle={vi.fn()} />);
     const button = getByRole("button", { name: "Thinking 3 steps" });
     const chevron = button.querySelector("svg.lucide-chevron-right");
     expect(button.firstElementChild?.matches("svg.lucide-brain")).toBe(true);
     expect(chevron?.previousElementSibling).toHaveTextContent("Thinking");
-    expect(chevron?.nextElementSibling).toBe(button.lastElementChild);
-    expect(button.lastElementChild?.firstElementChild).toHaveAttribute("data-steps-icon");
-    expect(button.lastElementChild).toHaveTextContent("3 steps");
+    expect(chevron?.nextElementSibling).toBe(getByTestId("live-step-count"));
+    expect(getByTestId("live-step-count")).toHaveTextContent("3 steps");
+    // The settled footer's count is plain text of its own style, so the live one carries no glyph and no auto margin.
+    expect(button.querySelector("[data-steps-icon]")).toBeNull();
+    expect(getByTestId("live-step-count").className).not.toMatch(/ml-auto/);
+    expect(getByTestId("live-step-count").className).toMatch(/text-body-small/);
+  });
+
+  it.each(["Answering", "Working"])("shows the count but no chevron or button when the row has nothing to open (%s)", (label) => {
+    const { getByTestId, queryByRole } = render(<LiveWorkFold status={{ label, icon: "layers" }} stepCount={2} canOpen={false} expanded={false} onToggle={vi.fn()} />);
+    const row = getByTestId("live-work-block");
+    expect(row).toHaveTextContent(`${label} 2 steps`);
+    expect(row.querySelector("svg.lucide-chevron-right")).toBeNull();
+    expect(queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("shows a chevron whenever the row can open, even before any step has finished", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={0} canOpen expanded={false} onToggle={vi.fn()} />);
+    expect(getByRole("button").querySelector("svg.lucide-chevron-right")).not.toBeNull();
   });
 
   it.each([
     ["Bash", "Running bun run lint", "lucide-terminal"],
     ["Edit", "Editing app.ts", "lucide-pencil"],
-    ["mcp__mcode__task_status", "Working", "lucide-list-checks"],
-    ["mcp__mcode__task_cancel", "Working", "lucide-circle-slash"],
+    ["mcp__mcode__task_status", "Checking a task", "lucide-list-checks"],
+    ["mcp__mcode__task_cancel", "Cancelling a task", "lucide-circle-slash"],
     [undefined, "Thinking", "lucide-brain"],
   ])("shows the activity icon for %s beside its live label", (toolName, label, iconClass) => {
     const status = deriveRunStatus({
       stopPending: false, compacting: false, subagentsRunning: false, answering: false,
       activeTool: toolName ? { id: "tool", toolName, toolInput: { command: "bun run lint", file_path: "app.ts" }, output: null, isError: false, isComplete: false } : undefined,
     });
-    const { getByTestId } = render(<LiveWorkFold status={status} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const { getByTestId } = render(<LiveWorkFold status={status} stepCount={0} canOpen={false} expanded={false} onToggle={vi.fn()} />);
     const row = getByTestId("live-work-block");
     const icon = row.querySelector(`svg.${iconClass}`);
     expect(icon).not.toBeNull();
@@ -203,7 +219,7 @@ describe("LiveWorkFold", () => {
 
   it("shows a writing icon, not the tool wrench, while the reply streams", () => {
     const status = deriveRunStatus({ stopPending: false, compacting: false, subagentsRunning: false, answering: true });
-    const { getByTestId } = render(<LiveWorkFold status={status} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const { getByTestId } = render(<LiveWorkFold status={status} stepCount={0} canOpen={false} expanded={false} onToggle={vi.fn()} />);
     const row = getByTestId("live-work-block");
     expect(row).toHaveTextContent("Answering");
     expect(row.querySelector("svg.lucide-pen-line")).not.toBeNull();

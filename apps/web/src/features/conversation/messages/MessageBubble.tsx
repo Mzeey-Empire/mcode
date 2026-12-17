@@ -848,7 +848,7 @@ function AssistantResponseText({
   const keepsDelta = useKeepsDeltaBlock(renderDelta);
   if (assistantContentEmpty) return null;
   return (
-    <div className={`pt-1 ${TURN_PROSE_CLASS}`} data-testid="assistant-response-text" data-selected-text-content data-selected-text-eligible={isAgentResponseComplete ? "true" : "false"}>
+    <div className={`pt-1 has-[[data-reveal-empty]]:hidden ${TURN_PROSE_CLASS}`} data-testid="assistant-response-text" data-selected-text-content data-selected-text-eligible={isAgentResponseComplete ? "true" : "false"}>
       {keepsDelta ? (
         <DeltaBlock text={message.content} isStreaming={isStreaming} revealThreadId={message.thread_id} revealKey={revealKey}
           textMayContinue={isTextStillArriving(textIsStreaming, agentDisplayState)}

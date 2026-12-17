@@ -71,12 +71,83 @@ function fileActivity(tool: ToolCall, kind: ToolKind): string | undefined {
   return file ? shortLabel(`${verb} ${file}`) : undefined;
 }
 
+const SHELL_PROGRAMS = new Set(["pwsh", "powershell", "bash", "sh", "zsh", "fish", "cmd", "nu"]);
+/** The flags that hand a shell its script, so the script is the meaningful part of the command. */
+const SCRIPT_FLAG = /^(?:-command|-c|-lc|-ic|\/c)$/i;
+const PATH_BUDGET = 40;
+
+/** Splits off the first word, which may be quoted. */
+function firstWord(text: string): { word: string; rest: string } {
+  const quote = text[0] === '"' || text[0] === "'" ? text[0] : undefined;
+  if (quote) {
+    const close = text.indexOf(quote, 1);
+    const end = close < 0 ? text.length : close;
+    return { word: text.slice(1, end), rest: text.slice(end + 1).trimStart() };
+  }
+  const word = /^\S*/.exec(text)?.[0] ?? "";
+  return { word, rest: text.slice(word.length).trimStart() };
+}
+
+/**
+ * Keeps the start and the end of a long absolute path, because the file name is what the reader looks for.
+ * A short path, or one already relative, is left alone.
+ */
+function shortenPath(path: string): string {
+  if (path.length <= PATH_BUDGET) return path;
+  const parts = path.split(/[\\/]/);
+  const file = parts.at(-1) ?? "";
+  const head = parts[0] ? `${parts[0]}/` : "/";
+  // Whole trailing folders while they fit, so the end never starts mid-word.
+  let tail = file;
+  for (let index = parts.length - 2; index > 0; index -= 1) {
+    const next = `${parts[index]}/${tail}`;
+    if (head.length + 2 + next.length > PATH_BUDGET) break;
+    tail = next;
+  }
+  return tail.length + head.length + 2 > PATH_BUDGET ? `…${path.slice(-(PATH_BUDGET - 1))}` : `${head}…/${tail}`;
+}
+
+function withShortPaths(text: string): string {
+  return text.replace(/(?<![\w.~\\/-])(?:[A-Za-z]:[\\/]|\/)[^\s"'`]+/g, shortenPath);
+}
+
+/** The script a shell was asked to run, without the program path and flags that wrap it. */
+function wrappedScript(args: string): string | undefined {
+  let rest = args;
+  while (rest) {
+    const { word, rest: next } = firstWord(rest);
+    if (SCRIPT_FLAG.test(word)) {
+      const quote = next[0] === '"' || next[0] === "'" ? next[0] : undefined;
+      const script = quote ? next.slice(1, next.endsWith(quote) && next.length > 1 ? -1 : undefined) : next;
+      return script.replace(/\\"/g, '"');
+    }
+    rest = next;
+  }
+  return undefined;
+}
+
+/**
+ * One short line for a command: the program's own name, not its path, and the first statement of a shell's script,
+ * with long absolute paths cut in the middle. The full command stays in the step's disclosure.
+ */
+function commandSummary(command: string): string {
+  const { word, rest } = firstWord(command.trim());
+  const program = (word.split(/[\\/]/).at(-1) ?? word).replace(/\.(?:exe|cmd|bat|com)$/i, "");
+  if (SHELL_PROGRAMS.has(program.toLowerCase())) {
+    const script = wrappedScript(rest)?.split(/\s*(?:;|&&|\|\||\r?\n)\s*/).find((statement) => statement.trim().length > 0);
+    if (script) return withShortPaths(script.trim());
+  }
+  const args = withShortPaths(rest);
+  return args ? `${program} ${args}` : program;
+}
+
 /**
  * Live recovered calls carry only the server's `_summary`, so the fallback shares the shell row's extraction.
  */
 function shellActivity(tool: ToolCall): string {
-  const command = shortLabel(extractNarrativeCommand(tool));
-  return shortLabel(command && `Running ${command}`) ?? "Running command";
+  const command = extractNarrativeCommand(tool);
+  const summary = command.trim() ? shortLabel(commandSummary(command)) : undefined;
+  return shortLabel(summary && `Running ${summary}`) ?? "Running command";
 }
 
 function shellActivityWithReasoning(tool: ToolCall, thoughts: readonly ThoughtSegment[]): string {
@@ -88,6 +159,14 @@ function shellActivityWithReasoning(tool: ToolCall, thoughts: readonly ThoughtSe
   return shellActivity(tool);
 }
 
+/** The kind's present-tense phase, or the tool's own name when it has none, so a running tool is never anonymous. */
+function toolPhase(tool: ToolCall): string {
+  const presentation = toolPresentation(tool);
+  if (presentation.phase) return presentation.phase;
+  // Without a verb the label is just the tool's name.
+  return (!presentation.verb && shortLabel(`Running ${presentation.label}`)) || "Working";
+}
+
 /** Status line label for one running tool call. */
 export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegment[] = []): string {
   if (tool.status === "queued") return "Command queued";
@@ -97,9 +176,7 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
   if (description) return description;
   const kind = toolKindOf(tool);
   if (kind === "shell") return shellActivityWithReasoning(tool, thoughts);
-  return fileActivity(tool, kind)
-    ?? toolPresentation(tool).phase
-    ?? "Working";
+  return fileActivity(tool, kind) ?? toolPhase(tool);
 }
 
 /** One live sentence for simultaneous calls instead of several live rows. */
