@@ -49,7 +49,8 @@ export const WS_CHANNELS = {
   "visualPreview.request": VisualPreviewRequestSchema(),
   "thread.resumeScheduled": ThreadResumeScheduledSchema(),
   "thread.attention": ThreadAttentionSchema(),
-  "backgroundCommand.changed": z.object({ threadId: z.string().min(1).max(256) }).strict(),
+  /** A replayed thread's push carries its replay generation, which the client must accept or it never reloads. */
+  "backgroundCommand.changed": z.object({ threadId: z.string().min(1).max(256), replay: ReplayGenerationSchema().optional() }).strict(),
   /** Invalidates the owning parent's unified subagent roster. */
   "subagents.changed": z.object({
     threadId: z.string().min(1), epoch: z.string().min(1), revision: z.number().int().nonnegative(),
