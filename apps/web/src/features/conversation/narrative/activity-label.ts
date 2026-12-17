@@ -186,7 +186,7 @@ const NAMED_TOOL_LIMIT = 3;
  * Snake case reads as words, so Codex item types such as command_execution do not show as identifiers.
  */
 function toolDisplayName(tool: ToolCall): string {
-  return (tool.toolName.split("__").at(-1) || tool.toolName).replaceAll("_", " ");
+  return (tool.toolName.split("__").at(-1) || tool.toolName).replace(/_/g, " ");
 }
 
 /** Names the distinct running tools, such as "Running Bash, ToolSearch"; the rest collapse into a count. */
