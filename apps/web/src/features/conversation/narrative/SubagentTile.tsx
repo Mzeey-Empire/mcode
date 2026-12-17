@@ -57,7 +57,8 @@ function accessibleName(entry: SubagentRosterEntry, time: string | null): string
 export function Avatar({ entry }: { readonly entry: SubagentRosterEntry }) {
   return (
     <span className="relative flex size-6 shrink-0 items-center justify-center">
-      <ProviderIcon provider={entry.provider} size={24} />
+      {/* 20px inside the 24px box: Claude's spark fills its whole box, while the terminal mark on a command tile draws about 20px of its own. */}
+      <ProviderIcon provider={entry.provider} size={20} />
       <span className="absolute -right-1.5 -bottom-1.5 flex size-4 items-center justify-center rounded-full bg-(--tile-fill) transition-colors duration-(--duration-fast) motion-reduce:transition-none">
         <SubagentStatusMark status={entry.status} badge />
       </span>
