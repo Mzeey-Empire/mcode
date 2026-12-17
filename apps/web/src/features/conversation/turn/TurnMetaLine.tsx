@@ -1,3 +1,4 @@
+import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import { WORK_HEADER_ROW_CLASS, workFoldLabel } from "./WorkFold";
 
 /** Props for {@link TurnMetaLine}. */
@@ -10,12 +11,14 @@ export interface TurnMetaLineProps {
   durationMs?: number;
   /** The variant above the answer: it carries the time of a turn with nothing to fold, never counts. */
   header?: boolean;
+  /** How the turn ended, for the header's label: a stopped answer reads "Stopped after 4s", not "Worked". */
+  outcome?: TurnOutcome;
 }
 
 /** Formats "7 steps · 1 sub-agent", omitting zero counts, or "Worked for 3s" for the header variant. */
-export function turnMetaLabel({ steps, subagents, durationMs, header }: TurnMetaLineProps): string {
+export function turnMetaLabel({ steps, subagents, durationMs, header, outcome }: TurnMetaLineProps): string {
   // A header without a time yet reads "Worked", as a fold does until its time arrives.
-  if (header) return workFoldLabel("completed", durationMs ?? null);
+  if (header) return workFoldLabel(outcome ?? "completed", durationMs ?? null);
   const labels: string[] = [];
   if (durationMs !== undefined) labels.push(workFoldLabel("completed", durationMs));
   if (steps > 0) labels.push(`${steps} ${steps === 1 ? "step" : "steps"}`);

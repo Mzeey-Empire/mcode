@@ -1387,6 +1387,13 @@ describe("settled work fold attention", () => {
     expect(items[1]).toMatchObject({ messageId: "a1", durationMs: 4_000, header: true });
   });
 
+  it.each(["cancelled", "interrupted", "errored"] as const)("carries a %s outcome on the answer-only header", (outcome) => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: { tools: [], thoughts: [], approvals: [], hooks: [] },
+    }, { a1: { counts: { steps: 0, thoughts: 0, subagents: 0 }, durationMs: 4_000, outcome } });
+    expect(items[1]).toMatchObject({ header: true, outcome });
+  });
+
   it("keeps a settled fold when the live turn has thoughts but no tool calls", () => {
     const project = createTranscriptItemProjector();
     const items = project({

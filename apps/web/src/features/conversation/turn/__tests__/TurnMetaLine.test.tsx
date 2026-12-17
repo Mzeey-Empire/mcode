@@ -24,6 +24,17 @@ describe("TurnMetaLine", () => {
     const { getByTestId } = render(<TurnMetaLine steps={3} subagents={1} durationMs={3_000} header />);
     expect(getByTestId("turn-meta-line").textContent).toBe("Worked for 3s");
   });
+  it.each([
+    ["cancelled", 4_000, "Stopped after 4s"],
+    ["interrupted", 4_000, "Interrupted after 4s"],
+    ["errored", 4_000, "Failed after 4s"],
+    ["cancelled", undefined, "Stopped"],
+    ["interrupted", undefined, "Interrupted"],
+    ["errored", undefined, "Failed"],
+  ] as const)("names a %s header turn as %s", (outcome, durationMs, label) => {
+    const { getByTestId } = render(<TurnMetaLine steps={0} subagents={0} durationMs={durationMs} header outcome={outcome} />);
+    expect(getByTestId("turn-meta-line").textContent).toBe(label);
+  });
   it("shows only the counts", () => {
     const { getByTestId } = render(<TurnMetaLine steps={4} subagents={1} />);
     expect(getByTestId("turn-meta-line").textContent).toBe("4 steps · 1 sub-agent");

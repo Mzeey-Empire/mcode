@@ -437,6 +437,8 @@ export type ChatVirtualItem =
       durationMs?: number;
       /** Set on the header variant, which sits above the answer; absent on the closing step counts. */
       header?: true;
+      /** How the turn ended, for the header's label; absent reads as completed. */
+      outcome?: TurnOutcome;
     }
   | {
       key: string;
@@ -645,7 +647,7 @@ function timeHeaderItem(message: Message, summary: TurnSummary, input: StableIte
   // The current turn's server time can land after the turn settles; its header stays meanwhile, as "Worked", so the live header never vanishes.
   if (summary.counts.steps !== 0 || (durationMs === null && !current)) return undefined;
   const key = current ? `turn-header:live-work-fold:${liveTurnPrefix(input.currentTurn)}` : `turn-meta-line:${message.id}`;
-  return { key, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, ...(durationMs === null ? {} : { durationMs }), header: true };
+  return { key, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, ...(durationMs === null ? {} : { durationMs }), header: true, ...(summary.outcome ? { outcome: summary.outcome } : {}) };
 }
 
 /** Work that outlived a settled answer shows after it and scrolls with the chat, so it does not move while the answer streams. */
@@ -914,7 +916,7 @@ function sameLiveWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): bo
 }
 
 function sameTurnMetaLineItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs && left.header === right.header;
+  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs && left.header === right.header && left.outcome === right.outcome;
 }
 
 function sameStillRunningItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
