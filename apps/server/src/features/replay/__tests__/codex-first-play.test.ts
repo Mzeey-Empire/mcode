@@ -113,6 +113,26 @@ it("plays a Codex recording with an approval to its end on the first play of a f
   expect(driver.status(CODEX_APPROVAL)).toMatchObject({ playing: false, offsetMs: durationMs });
 });
 
+it("keeps playing when the goal is read again while the recording waits for the approval reply", async () => {
+  vi.useFakeTimers();
+  const { driver, durationMs, delivered, received, answered, send, liveThreadId } = await startCodexRecording();
+  await driver.command(CODEX_APPROVAL, { type: "play" });
+  // The first read lands before the adapter's own rate-limits read, as on a fresh server.
+  await vi.advanceTimersByTimeAsync(1100);
+  send({ jsonrpc: "2.0", id: 98, method: "thread/goal/get", params: { threadId: liveThreadId() } });
+  // The next recorded input is now the approval reply, which is not a request. A second goal read that
+  // arrives there used to fail the write and end the replayed app-server.
+  while (!received.some((message) => message.method === "item/commandExecution/requestApproval")) await vi.advanceTimersByTimeAsync(50);
+  expect(answered).toEqual([]);
+  send({ jsonrpc: "2.0", id: 99, method: "thread/goal/get", params: { threadId: liveThreadId() } });
+  await vi.advanceTimersByTimeAsync(durationMs + 2000);
+  expect(received.find((message) => message.id === 98)?.error).toBeDefined();
+  expect(received.find((message) => message.id === 99)?.error).toBeDefined();
+  expect(answered).toEqual([{ requestId: "card", choiceId: "allow" }]);
+  expect(received.filter((message) => message.id !== 98 && message.id !== 99)).toHaveLength(delivered.length);
+  expect(driver.status(CODEX_APPROVAL)).toMatchObject({ playing: false, offsetMs: durationMs });
+});
+
 it("keeps playing when a client asks for the thread goal before the recording reaches that request", async () => {
   vi.useFakeTimers();
   const { driver, durationMs, delivered, received, answered, send, liveThreadId } = await startCodexRecording();
