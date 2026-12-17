@@ -49,6 +49,27 @@ describe("Codex replay JSON-RPC", () => {
     } finally { child.kill("SIGTERM"); }
   });
 
+  it("refuses a client read that lands while the recording waits for a reply, or after its last input, without ending the process", async () => {
+    const child = new ReplayChild([
+      { kind: "in", seq: 0, t: 0, lane: "root", line: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "account/rateLimits/read", params: {} }) },
+      { kind: "out", seq: 1, t: 0, lane: "root", line: '{"id":1,"result":{"rateLimits":null}}' },
+      // The next recorded input answers a server request, so it is not an adapter request.
+      { kind: "in", seq: 2, t: 1, lane: "root", line: JSON.stringify({ jsonrpc: "2.0", id: 0, result: { decision: "accept" } }) },
+    ], 0, "/a", "/b", undefined, undefined, undefined, "codex");
+    const rpc = new CodexRpcClient(child.stdin, child.stdout);
+    const goal = () => rpc.sendRequest("thread/goal/get", { threadId: "t" }).catch((error: unknown) => error);
+    try {
+      await rpc.sendRequest("account/rateLimits/read", {});
+      const whileWaiting = await goal();
+      expect(whileWaiting).toBeInstanceOf(CodexRpcResponseError);
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 0, result: { decision: "accept" } }) + "\n");
+      const afterLastInput = await goal();
+      expect(afterLastInput).toBeInstanceOf(CodexRpcResponseError);
+      expect((afterLastInput as Error).message).toContain("thread/goal/get");
+      expect(child.exitCode).toBeNull();
+      expect(child.signalCode).toBeNull();
+    } finally { rpc.dispose(); child.kill("SIGTERM"); }
+  });
   it("ignores locally regenerated turn instructions while comparing the model prompt and effort", () => {
     const ids = new CodexRpcCorrelator();
     const expected = { id: 1, method: "turn/start", params: { threadId: "thread", model: "model", effort: "low", input: [{ type: "text", text: "Run the fixture" }] } };

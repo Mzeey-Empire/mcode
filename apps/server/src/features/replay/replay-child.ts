@@ -10,10 +10,17 @@ import type { ReplayPacing } from "./replay-pacing.js";
 type WireMessage = Record<string, unknown>;
 type McpEntry = Extract<ProviderRecordingEntry, { kind: "mcp" }>;
 
+/** A client request the recording does not hold at this point; the lane refuses it and keeps playing. */
 class CodexReplayDivergence extends Error {
-  constructor(readonly requestId: string | number, method: string, paths: string[]) {
-    super(`Replay diverged from the recording at ${method}: ${paths.join(", ")}`);
+  constructor(readonly requestId: string | number, where: string, paths: string[]) {
+    super(`Replay diverged from the recording at ${where}: ${paths.join(", ")}`);
   }
+}
+
+/** Only a client request can be refused with an error reply; any other unexpected input ends the lane. */
+function divergence(received: WireMessage, where: string, paths = [String(received.method)]): Error {
+  if (typeof received.method === "string" && isRpcId(received.id)) return new CodexReplayDivergence(received.id, where, paths);
+  return new Error("Replay input diverged from the recorded Codex request");
 }
 
 function differingPaths(expected: unknown, actual: unknown, path = ""): string[] {
@@ -120,7 +127,9 @@ export class CodexRpcCorrelator {
   }
 
   /** Binds only adapter-issued requests after their full payload has matched. */
-  accept(recorded: string, actual: string, recordedRoot: string, runtimeRoot: string): void {
+  accept(recorded: string | undefined, actual: string, recordedRoot: string, runtimeRoot: string): void {
+    // Every recorded input is spent, so any further request is one the recording never made.
+    if (recorded === undefined) throw divergence(JSON.parse(actual) as WireMessage, "the end of the recorded input");
     const expected = remapPaths(JSON.parse(recorded), recordedRoot, runtimeRoot) as WireMessage;
     const received = JSON.parse(actual) as WireMessage;
     const request = typeof expected.method === "string";
@@ -138,8 +147,9 @@ export class CodexRpcCorrelator {
     };
     const paths = differingPaths(comparable(expected), comparable(received));
     if (paths.length > 0) {
-      if (request && isRpcId(received.id)) throw new CodexReplayDivergence(received.id, String(expected.method), paths);
-      throw new Error("Replay input diverged from the recorded Codex request");
+      // Judge the received message, not the recorded one: a client read can land while the lane waits for a
+      // recorded reply to a server request, and refusing that read must not end the process.
+      throw divergence(received, request ? String(expected.method) : "a recorded client reply", paths);
     }
     if (request && isRpcId(id) && isRpcId(received.id)) this.ids.set(id, received.id);
   }
@@ -246,10 +256,11 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
       this.pendingInput = this.pendingInput.slice(newline + 1);
       if (!line) continue;
       const expected = this.inputs[this.accepted];
-      if (!expected) throw new Error("Replay input diverged from the recorded request");
       const actual = this.nativeIdentities ? JSON.stringify(this.nativeIdentities.input(JSON.parse(line))) : line;
       try {
-        this.correlator.accept(expected.line, actual, this.recordedRoot, this.runtimeRoot);
+        if (this.correlator instanceof CodexRpcCorrelator) this.correlator.accept(expected?.line, actual, this.recordedRoot, this.runtimeRoot);
+        else if (expected) this.correlator.accept(expected.line, actual, this.recordedRoot, this.runtimeRoot);
+        else throw new Error("Replay input diverged from the recorded request");
       } catch (error) {
         if (!(error instanceof CodexReplayDivergence)) throw error;
         // The request failed, so it consumed no recorded input and the lane still waits for that input.
