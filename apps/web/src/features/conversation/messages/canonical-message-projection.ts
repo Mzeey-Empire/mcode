@@ -191,7 +191,27 @@ function projectedMessages(items: readonly AgentItem[]): Message[] {
 function mergedMessages(messages: readonly Message[], projected: readonly Message[]): Message[] {
   const messagesById = new Map(messages.map((message) => [message.id, message]));
   for (const message of projected) messagesById.set(message.id, message);
-  return [...messagesById.values()].sort((left, right) => left.sequence - right.sequence || left.id.localeCompare(right.id));
+  const sorted = [...messagesById.values()].sort((left, right) => left.sequence - right.sequence || left.id.localeCompare(right.id));
+  return openedTurnsFirst(sorted, projected);
+}
+
+/**
+ * A turn the provider started by itself opens with its notice, and the canonical turn records the notice before
+ * the answer. The sequence numbers of the two can disagree, because the answer can be numbered locally before the
+ * notice arrives, so the turn's own order wins. A steer is a user message too, but it belongs after the answer.
+ */
+function openedTurnsFirst(sorted: Message[], projected: readonly Message[]): Message[] {
+  const answer = projected.find((message) => message.role === "assistant");
+  if (!answer) return sorted;
+  const ordered = [...sorted];
+  for (const notice of projected.filter((message) => message.systemNotice?.kind === "provider-turn")) {
+    const noticeAt = ordered.findIndex((message) => message.id === notice.id);
+    const answerAt = ordered.findIndex((message) => message.id === answer.id);
+    if (noticeAt < 0 || answerAt < 0 || noticeAt < answerAt) continue;
+    ordered.splice(noticeAt, 1);
+    ordered.splice(answerAt, 0, notice);
+  }
+  return ordered;
 }
 
 function projectedResponse(messages: readonly Message[], projected: readonly Message[]) {
