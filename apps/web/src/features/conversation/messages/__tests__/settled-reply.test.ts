@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, endFloors, hasLeavingWork, runningBlockFloor, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
+import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, endFloors, hasLeavingWork, holdsRestThroughSettle, runningBlockFloor, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -172,7 +172,7 @@ describe("newAnswerLanded", () => {
 });
 
 describe("hasLeavingWork", () => {
-  const group = (...exits: ("fade" | "close" | undefined)[]) => ({
+  const group = (...exits: ("fade" | "close" | "cut" | undefined)[]) => ({
     key: "still:a1", type: "still-running", messageId: "a1",
     members: exits.map((exit, index) => ({ kind: "agent", id: `call:${index}`, startedAt: "2026-10-10T10:00:00.000Z", ...(exit ? { exit } : {}) })),
   }) as MessageListItem;
@@ -182,9 +182,28 @@ describe("hasLeavingWork", () => {
     expect(hasLeavingWork([answer("a1"), group("close")])).toBe(true);
   });
 
+  // A cut tile is gone in the frame it is set, so no shrink follows for the view to ride out.
+  it("is false for a tile that was cut", () => {
+    expect(hasLeavingWork([answer("a1"), group("cut")])).toBe(false);
+    expect(hasLeavingWork([answer("a1"), group("cut", "fade")])).toBe(true);
+  });
+
   it("is false while every tile stays, and when no group is listed", () => {
     expect(hasLeavingWork([answer("a1"), group(undefined, undefined)])).toBe(false);
     expect(hasLeavingWork([user("u1"), answer("a1")])).toBe(false);
+  });
+});
+
+describe("holdsRestThroughSettle", () => {
+  // Near the top the view has no room to take the fold collapse up by scrolling, so it would drop and rise again.
+  it("holds near the top of the transcript, where scrolling cannot take the collapse up", () => {
+    expect(holdsRestThroughSettle(97, 500)).toBe(true);
+    expect(holdsRestThroughSettle(197, 300)).toBe(true);
+  });
+
+  // Deeper in, the view scrolls with the collapse and the reply stays put; a hold would leave blank space under it.
+  it("lets a long transcript scroll, so the reply stays where it is on screen", () => {
+    expect(holdsRestThroughSettle(4_000, 500)).toBe(false);
   });
 });
 
