@@ -12,6 +12,7 @@ export class ReplayPacing {
   releasedOffset = 0;
   awaitingOutput = false;
   private outputOwner?: object;
+  private readonly lanes = new Map<object, () => number | undefined>();
 
   /** Ignore discovery and idle time before the recorded create-and-send action. */
   origin(microseconds: number): void { this.originMicroseconds = microseconds; }
@@ -53,6 +54,26 @@ export class ReplayPacing {
     this.set(false);
     this.stepping = true;
     this.changed();
+  }
+
+  /** Let a lane report the recorded time of its next unreleased line, so the transport can wait for it. */
+  track(owner: object, next: () => number | undefined): () => void {
+    this.lanes.set(owner, next);
+    return () => { this.lanes.delete(owner); };
+  }
+
+  /**
+   * Recording offset of the earliest line no lane has released yet, or Infinity when none remain.
+   * While playing, the transport must not pass a line that is due but held (a gate, an in-flight tool
+   * call), but an idle gap before the next line is ordinary recorded time and the transport crosses it.
+   */
+  pendingOffset(): number {
+    let earliest = Infinity;
+    for (const next of this.lanes.values()) {
+      const t = next();
+      if (t !== undefined) earliest = Math.min(earliest, (t - this.originMicroseconds) / 1000);
+    }
+    return earliest;
   }
 
   /** Remember source time even while the transport clock is pinned to a seek target. */

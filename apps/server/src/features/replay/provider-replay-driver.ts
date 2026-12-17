@@ -40,7 +40,7 @@ export class ProviderReplayDriver {
   /** Return recording offsets while the application's timeline continues using wall time. */
   status(id: string): ReplayStatus {
     const run = this.run(id);
-    const offsetMs = run.pacing.playing ? Math.min(run.pacing.now(), run.pacing.releasedOffset) : run.pacing.now();
+    const offsetMs = run.pacing.playing ? Math.min(run.pacing.now(), run.pacing.pendingOffset()) : run.pacing.now();
     return { ...run.status, offsetMs: Math.max(0, Math.min(run.status.durationMs, offsetMs)), playing: run.pacing.playing,
       eventCount: run.rootSettled && run.pacing.now() >= run.status.durationMs ? run.status.cursor : run.status.cursor + 1,
       speed: run.pacing.speed, threadIds: run.port?.threadIds() ?? [] };
