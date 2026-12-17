@@ -88,9 +88,9 @@ describe("GeneralSection", () => {
   it("names no app after Auto before the app list loads", () => {
     mockApps.value = [];
     renderSection("");
-    expect(
-      screen.getByTestId("settings-default-open-in-trigger"),
-    ).toHaveTextContent(/^Auto$/);
+    const trigger = screen.getByTestId("settings-default-open-in-trigger");
+    expect(trigger).toHaveTextContent("Auto");
+    expect(trigger).not.toHaveTextContent("·");
   });
 
   it("picks the theme from its window previews", () => {

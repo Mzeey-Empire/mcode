@@ -10,8 +10,7 @@ import { useSettingsStore, type SettingsPatch } from "@/stores/settingsStore";
 import { Keycaps } from "../Keycaps";
 import type { SettingRowProps } from "../setting-def";
 import { SettingRowFrame } from "../Setting";
-import type { SettingsPickOption } from "../SettingsSelectPicker";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SettingsSelectPicker, type SettingsPickOption } from "../SettingsSelectPicker";
 
 const MODIFIER_KEY = isMac ? "⌘" : "Ctrl";
 
@@ -60,20 +59,15 @@ export function linkChoiceRow(kind: LinkKind, click: LinkClickKind): ComponentTy
     const keys = click === "click" ? ["Click"] : [MODIFIER_KEY, "Click"];
     return (
       <SettingRowFrame def={def} variant={variant} label={variant === "page" ? <Keycaps keys={keys} /> : undefined} className="min-h-13">
-        <Select
+        <SettingsSelectPicker
           value={value}
-          onValueChange={(next) => {
+          onChange={(next) => {
             if (next === "panel" || next === "browser" || next === "system") void update(patchOf(kind, click, next));
           }}
-          items={choicesOf(kind, inAppBrowser)}
-        >
-          <SelectTrigger size="compact" aria-label={def.label} data-testid={`settings-links-${kind}-${click}`} className="w-auto rounded-full border-0 bg-transparent shadow-none">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {choicesOf(kind, inAppBrowser).map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
+          options={choicesOf(kind, inAppBrowser)}
+          aria-label={def.label}
+          data-testid={`settings-links-${kind}-${click}`}
+        />
       </SettingRowFrame>
     );
   };
