@@ -199,7 +199,7 @@ describe("buildStableItems", () => {
     expect(items.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
-  it("folds a settled turn's work above its answer and closes it with a meta line", () => {
+  it("folds a settled turn's work above its answer and reports its steps in the answer's action row", () => {
     const messages: Message[] = [
       makeMessage({ id: "u1", role: "user", content: "hi" }),
       makeMessage({ id: "a1", role: "assistant", content: "hello" }),
@@ -211,7 +211,7 @@ describe("buildStableItems", () => {
         approvals: [], hooks: [makeHookRecord({ message_id: "a1", phase: "stop", sort_order: 2 })],
       },
     });
-    expect(items.map((i) => i.type)).toEqual(["message", "work-fold", "message", "turn-meta-line"]);
+    expect(items.map((i) => i.type)).toEqual(["message", "work-fold", "message"]);
     expect(items[1]).toEqual({
       key: "work-fold:a1",
       type: "work-fold",
@@ -220,7 +220,7 @@ describe("buildStableItems", () => {
       outcome: undefined,
       durationMs: 1_000,
     });
-    expect(items[3]).toEqual({ key: "turn-meta-line:a1", type: "turn-meta-line", messageId: "a1", steps: 1, subagents: 0 });
+    expect(items[2]).toMatchObject({ type: "message", turnCounts: { steps: 1, subagents: 0 } });
   });
 
   it("does not fold a turn whose only records are hooks", () => {
@@ -239,7 +239,7 @@ describe("buildStableItems", () => {
     expect(items.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
-  it("builds the fold and meta line from the canonical summary", () => {
+  it("builds the fold and the answer's step counts from the canonical summary", () => {
     const messages: Message[] = [
       makeMessage({ id: "u1", role: "user", content: "hi" }),
       { ...makeMessage({ id: "a1", role: "assistant", content: "hello" }), outcome: "cancelled" } as Message,
@@ -252,9 +252,9 @@ describe("buildStableItems", () => {
       },
     });
 
-    expect(items.map((i) => i.type)).toEqual(["message", "work-fold", "message", "turn-meta-line"]);
+    expect(items.map((i) => i.type)).toEqual(["message", "work-fold", "message"]);
     expect(items[1]).toMatchObject({ outcome: "cancelled", durationMs: 18_000, approvalNote: "Manual approval selected." });
-    expect(items[3]).toMatchObject({ steps: 7, subagents: 1 });
+    expect(items[2]).toMatchObject({ turnCounts: { steps: 7, subagents: 1 } });
   });
 
   describe("turn endings", () => {
@@ -268,13 +268,13 @@ describe("buildStableItems", () => {
     const build = (messages: Message[], endings: ReturnType<typeof endingsFor>) =>
       buildStableItems(messages, undefined, undefined, undefined, undefined, summary, undefined, undefined, undefined, endings);
 
-    it("closes a failed turn with its notice after the meta line", () => {
+    it("closes a failed turn with its notice after the answer", () => {
       const items = build(
         [makeMessage({ id: "u1", role: "user" }), makeMessage({ id: "a1", role: "assistant" })],
         endingsFor("a1", "Failed after 5s"),
       );
 
-      expect(items.map((item) => item.key)).toEqual(["u1", "work-fold:a1", "a1", "turn-meta-line:a1", "turn-end-notice:a1"]);
+      expect(items.map((item) => item.key)).toEqual(["u1", "work-fold:a1", "a1", "turn-end-notice:a1"]);
       expect(items.at(-1)).toEqual({ key: "turn-end-notice:a1", type: "turn-end-notice", messageId: "a1", turnId: "turn-1", providerId: "codex", notice: failed });
     });
 
@@ -284,7 +284,7 @@ describe("buildStableItems", () => {
         endingsFor("a1", null),
       );
 
-      expect(items.map((item) => item.key)).toEqual(["u1", "a1", "turn-meta-line:a1", "turn-end-notice:a1"]);
+      expect(items.map((item) => item.key)).toEqual(["u1", "a1", "turn-end-notice:a1"]);
     });
 
     it("puts the notice under the prompt when the turn has no reply", () => {
@@ -299,11 +299,22 @@ describe("buildStableItems", () => {
     const evidenceNotice = (items: ReturnType<typeof buildStableItems>) =>
       items.find((item) => item.key.startsWith("turn-file-evidence:"));
 
-    it("says changed files are being checked under the prompt of an ended turn with no reply", () => {
-      const items = withEvidence([makeMessage({ id: "u1", role: "user" })], endingsFor("u1", null), { state: "tracking" });
+    it("shows no row while changed files are still being tracked, so it cannot linger under a finished turn", () => {
+      const noReply = withEvidence([makeMessage({ id: "u1", role: "user" })], endingsFor("u1", null), { state: "tracking" });
+      expect(noReply.map((item) => item.key)).toEqual(["u1", "turn-end-notice:u1"]);
 
-      expect(items.map((item) => item.key)).toEqual(["u1", "turn-end-notice:u1", "turn-file-evidence:u1"]);
-      expect(evidenceNotice(items)).toMatchObject({ type: "turn-end-notice", notice: { title: "Checking changed files", delayed: true } });
+      const answered = withEvidence(
+        [makeMessage({ id: "u1", role: "user" }), makeMessage({ id: "a1", role: "assistant" })],
+        endingsFor("a1", "Failed after 5s"),
+        { state: "tracking" },
+      );
+      expect(evidenceNotice(answered)).toBeUndefined();
+    });
+
+    it("shows the result row once tracked files resolve to a report", () => {
+      const items = withEvidence([makeMessage({ id: "u1", role: "user" })], endingsFor("u1", null), { state: "recorded", filesChanged: ["src/a.ts"] });
+
+      expect(evidenceNotice(items)).toMatchObject({ type: "turn-end-notice", notice: { title: "Changed 1 file" } });
     });
 
     it("names why changed files are unavailable and how many the agent reported", () => {
@@ -1288,7 +1299,7 @@ describe("delegated task status", () => {
     expect(findIndicator(items)?.status.label).toBe("Waiting for approval");
   });
 
-  it("places the waiting line below the settled turn's meta line, not between the answer and it", () => {
+  it("places the waiting line below the settled turn's answer", () => {
     const stable = buildStableItems(
       [makeMessage({ id: "u1", role: "user", content: "hi" }), makeMessage({ id: "a1", role: "assistant", content: "hello" })],
       undefined, undefined, undefined,
@@ -1298,9 +1309,9 @@ describe("delegated task status", () => {
       [], COMPLETED_AGENT, 1, undefined, [], [], undefined, undefined, undefined,
       { stopPending: false, compacting: false, descendants: "running" },
     );
-    expect(stable.map((item) => item.type)).toEqual(["message", "work-fold", "message", "turn-meta-line"]);
+    expect(stable.map((item) => item.type)).toEqual(["message", "work-fold", "message"]);
     expect(buildVirtualItems(stable, volatile, true, "a1").map((item) => item.type))
-      .toEqual(["message", "work-fold", "message", "turn-meta-line", "narrative-indicator"]);
+      .toEqual(["message", "work-fold", "message", "narrative-indicator"]);
   });
 
   it("drops the delegated-only line immediately when the last task settles", () => {
@@ -1384,14 +1395,14 @@ describe("settled work fold attention", () => {
       a1: { tools: [], thoughts: [], approvals: [], hooks: [] },
     }, { a1: { counts: { steps: 0, thoughts: 0, subagents: 0 }, durationMs: 4_000, outcome: "completed" } });
     expect(items.map((item) => item.type)).toEqual(["message", "turn-meta-line", "message"]);
-    expect(items[1]).toMatchObject({ messageId: "a1", durationMs: 4_000, header: true });
+    expect(items[1]).toMatchObject({ messageId: "a1", durationMs: 4_000 });
   });
 
   it.each(["cancelled", "interrupted", "errored"] as const)("carries a %s outcome on the answer-only header", (outcome) => {
     const items = buildStableItems(messages, undefined, undefined, undefined, {
       a1: { tools: [], thoughts: [], approvals: [], hooks: [] },
     }, { a1: { counts: { steps: 0, thoughts: 0, subagents: 0 }, durationMs: 4_000, outcome } });
-    expect(items[1]).toMatchObject({ header: true, outcome });
+    expect(items[1]).toMatchObject({ type: "turn-meta-line", outcome });
   });
 
   it("keeps a settled fold when the live turn has thoughts but no tool calls", () => {

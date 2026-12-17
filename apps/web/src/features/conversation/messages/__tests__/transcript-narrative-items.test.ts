@@ -244,7 +244,7 @@ describe("transcript narrative rows", () => {
       committedAssistantBody: "Done", persistedNarrativeByMessage: records,
     });
     const open = expandTranscriptNarrative(projected, records, new Set(["work-fold:answer"]), turn);
-    expect(open.map(rowLabel)).toEqual(["work-fold", "tool-group", "message", "turn-meta-line"]);
+    expect(open.map(rowLabel)).toEqual(["work-fold", "tool-group", "message"]);
   });
 
   it("keeps a settled turn's live tools when only part of its records has loaded", () => {
@@ -344,9 +344,9 @@ describe("context compaction notice", () => {
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
     expect(expandTranscriptNarrative(projected, records, new Set()).map(transcriptLabel))
-      .toEqual(["Refactor", "work-fold", "Done", "turn-meta-line"]);
+      .toEqual(["Refactor", "work-fold", "Done"]);
     expect(expandTranscriptNarrative(projected, records, new Set(["work-fold:answer"])).map(transcriptLabel))
-      .toEqual(["Refactor", "work-fold", "tool-group", "notice", "tool-group", "Done", "turn-meta-line"]);
+      .toEqual(["Refactor", "work-fold", "tool-group", "notice", "tool-group", "Done"]);
   });
 
   it("keeps the compaction in place when the running turn settles", () => {
@@ -413,7 +413,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("prompt", "user", "Draw it", 1), visual(2), turnMessage("answer", "assistant", "Done", 3)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer"]);
   });
 
   it("keeps two visuals of one turn in the order they were published", () => {
@@ -421,7 +421,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("prompt", "user", "Draw it", 1), visual(2), visual(3), turnMessage("answer", "assistant", "Done", 4)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "visual-3", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "visual-3", "answer"]);
   });
 
   it("shows a running turn's visual below its live rows and above its streaming reply", () => {
@@ -465,9 +465,9 @@ describe("html visual placement", () => {
       toolCalls: [liveTool], committedAssistantBody: "Done", persistedNarrativeByMessage: records,
     });
     const closed = expandTranscriptNarrative(projected, records, new Set(), turn);
-    expect(closed.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer", "turn-meta-line:answer"]);
+    expect(closed.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer"]);
     const open = expandTranscriptNarrative(projected, records, new Set(["work-fold:answer"]), turn);
-    expect(open.map((item) => item.type)).toEqual(["message", "work-fold", "narrative-row", "message", "message", "turn-meta-line"]);
+    expect(open.map((item) => item.type)).toEqual(["message", "work-fold", "narrative-row", "message", "message"]);
   });
 
   it("keeps a visual published after the last answer on its own row when no turn runs", () => {
@@ -483,7 +483,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("plan-answer", "user", `${PLAN_ANSWER_MESSAGE_PREFIX} yes`, 1), visual(2), turnMessage("answer", "assistant", "Done", 3)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["work-fold:answer", "visual-2", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["work-fold:answer", "visual-2", "answer"]);
   });
 
   it("leaves a settled visual out of the slot above its answer when the answer places it, without a saved placement", () => {
@@ -491,7 +491,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("prompt", "user", "Draw it", 1), visual(2), turnMessage("answer", "assistant", "See:\n\n![Chart](visual:visual-2)", 3)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "answer"]);
   });
 
   it("shows a settled visual above its answer when the answer has no marker for it", () => {
@@ -499,7 +499,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("prompt", "user", "Draw it", 1), visual(2), turnMessage("answer", "assistant", "Done", 3)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer"]);
   });
 
   it("shows a settled visual above its answer when the answer only quotes its marker as code", () => {
@@ -507,7 +507,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("prompt", "user", "Draw it", 1), visual(2), turnMessage("answer", "assistant", "The id is `visual:visual-2`.", 3)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer"]);
   });
 
   it("does not show a running turn's inline visual above its streaming reply", () => {
@@ -524,7 +524,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("prompt", "user", "Draw it", 1), visual(2), turnMessage("answer", "assistant", "Paste:\n\n```md\n![Chart](visual:visual-2)\n```", 3)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer"]);
   });
 
   it("shows a settled visual above its answer when the answer only links to it", () => {
@@ -532,7 +532,7 @@ describe("html visual placement", () => {
       messages: [turnMessage("prompt", "user", "Draw it", 1), visual(2), turnMessage("answer", "assistant", "See [Chart](visual:visual-2).", 3)],
       agentStartTime: undefined, streamingText: undefined, toolCalls: [], persistedNarrativeByMessage: records,
     });
-    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer", "turn-meta-line:answer"]);
+    expect(projected.map((item) => item.key)).toEqual(["prompt", "work-fold:answer", "visual-2", "answer"]);
   });
 
   it("shows a visual once, at its marker, when the reply after a steer places it", () => {
@@ -620,7 +620,22 @@ describe("live work fold expansion", () => {
     });
     const rows = expandTranscriptNarrative(projected, {}, new Set());
     expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "live-work-fold"]);
-    expect(rows[1]).toMatchObject({ stepCount: 1, status: { label } });
+    // The count is calls, not rows: three commands in one "Running 3 commands" row are three steps, as they are once settled.
+    expect(rows[1]).toMatchObject({ stepCount: count, status: { label } });
+  });
+
+  it("counts the turn's calls, not its Thinking rows, so the number does not shrink when the turn settles", () => {
+    const projected = createTranscriptItemProjector()({
+      messages: [], currentTurn: { threadId: "thread", executionId: "run" },
+      agentDisplayState: { phase: "streaming" }, agentStartTime: 1000, streamingText: undefined,
+      thoughtSegments: [{ text: "**Planning the write**", kind: "reasoning", startedAt: 1100, endedAt: 1150 }],
+      toolCalls: [
+        { id: "write", toolName: "Write", toolInput: {}, output: "ok", isError: false, isComplete: true, startedAt: 1200 },
+        { id: "read", toolName: "Read", toolInput: {}, output: "ok", isError: false, isComplete: true, startedAt: 1300 },
+      ],
+    });
+    const rows = expandTranscriptNarrative(projected, {}, new Set());
+    expect(rows.find((row) => row.type === "live-work-fold")).toMatchObject({ stepCount: 2 });
   });
 
   const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
@@ -645,7 +660,7 @@ describe("live work fold expansion", () => {
     const open = new Set(["turn-header:live-work-fold:run"]);
     const rows = expandTranscriptNarrative(items, {}, open);
     expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "narrative-row", "message", "live-work-fold"]);
-    expect(rows[3]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 0 });
+    expect(rows[3]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 1 });
     expect(isWorkFoldOpen(rows[0] as ChatVirtualItem, open)).toBe(true);
   });
 
@@ -672,7 +687,8 @@ describe("live work fold expansion", () => {
     const closed = expandTranscriptNarrative(items, {}, new Set());
     expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "live-work-fold"]);
     const currentFold = closed[3]!;
-    expect(currentFold).toMatchObject({ stepCount: 1 });
+    // The turn's three calls, not the one row the current chunk shows.
+    expect(currentFold).toMatchObject({ stepCount: 3 });
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
     expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "live-work-fold"]);
     expect(opened[1]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
@@ -697,11 +713,12 @@ describe("live work fold expansion", () => {
     ]);
     expect(advanced.filter((row) => row.type === "live-work-fold")).toHaveLength(1);
     expect(advanced.some((row) => row.type === "narrative-row" && row.inLiveWork)).toBe(false);
-    expect(advanced.at(-1)).toMatchObject({ stepCount: 0 });
+    // Prose starting a new chunk leaves no rows to disclose, but the turn's calls still count.
+    expect(advanced.at(-1)).toMatchObject({ stepCount: 3 });
     expect(advanced.at(-1)?.key).not.toBe(currentFold.key);
   });
 
-  it("counts only the one disclosed running step after prose, leaving earlier agents and their children in place", () => {
+  it("counts the turn's calls after prose while disclosing only the running step, leaving earlier agents and their children in place", () => {
     const call = (id: string, startedAt: number, parentToolCallId?: string): ToolCall => ({
       id, startedAt, parentToolCallId, toolName: id === "agent" ? "Agent" : "Bash",
       toolInput: {}, output: "", isError: false, isComplete: id === "earlier",
@@ -721,16 +738,16 @@ describe("live work fold expansion", () => {
     const items = [fold, chunked, indicator];
     const closed = expandTranscriptNarrative(items, {}, new Set());
     const currentFold = closed.at(-1)!;
-    expect(currentFold).toMatchObject({ type: "live-work-fold", stepCount: 1 });
+    expect(currentFold).toMatchObject({ type: "live-work-fold", stepCount: 5 });
     expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "subagent", "thought", "live-work-fold"]);
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
     const disclosed = opened.filter((row) => row.type === "narrative-row" && row.inLiveWork);
     expect(disclosed).toHaveLength(1);
     expect(disclosed[0]).toMatchObject({ item: { type: "tool-group", group: { calls: [{ id: "running" }] } } });
-    expect(opened.at(-1)).toMatchObject({ stepCount: 1 });
+    expect(opened.at(-1)).toMatchObject({ stepCount: 5 });
   });
 
-  it("counts several calls in one disclosed row as one step", () => {
+  it("discloses several calls in one row", () => {
     const grouped: ChatVirtualItem = {
       ...flow,
       toolCalls: [
@@ -739,7 +756,7 @@ describe("live work fold expansion", () => {
       ],
     };
     const closed = expandTranscriptNarrative([fold, grouped], {}, new Set());
-    expect(closed).toMatchObject([{ type: "live-work-fold", stepCount: 1 }]);
+    expect(closed).toMatchObject([{ type: "live-work-fold" }]);
     const opened = expandTranscriptNarrative([fold, grouped], {}, new Set([fold.key]));
     expect(opened.map(rowLabel)).toEqual(["tool-group", "live-work-fold"]);
     expect(opened[0]).toMatchObject({ item: { group: { calls: [{ id: "read-1" }, { id: "running" }] } } });
@@ -753,10 +770,10 @@ describe("live work fold expansion", () => {
     const rows = expandTranscriptNarrative([fold, current], {}, new Set([fold.key]));
     expect(rows.map(rowLabel)).toEqual(["tool-group", "live-work-fold"]);
     expect(rows[0]).toMatchObject({ inLiveWork: true, item: { group: { calls: [{ id: "read-1" }] } } });
-    expect(rows[1]).toMatchObject({ stepCount: 1 });
+    expect(rows[1]).toMatchObject({ type: "live-work-fold" });
   });
 
-  it("includes running calls but leaves unfinished reasoning out of the count and expanded work", () => {
+  it("includes running calls but leaves unfinished reasoning out of the expanded work", () => {
     const running: ChatVirtualItem = {
       ...flow,
       toolCalls: [{ id: "running", toolName: "Bash", toolInput: {}, output: "", isError: false, isComplete: false, startedAt: 1200 }],
@@ -765,7 +782,7 @@ describe("live work fold expansion", () => {
     const rows = expandTranscriptNarrative([fold, running], {}, new Set([fold.key]));
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ inLiveWork: true, item: { group: { calls: [{ id: "running" }] } } });
-    expect(rows[1]).toMatchObject({ type: "live-work-fold", stepCount: 1 });
+    expect(rows[1]).toMatchObject({ type: "live-work-fold" });
   });
 
   it("shows a just-started turn as a header with no rows", () => {
