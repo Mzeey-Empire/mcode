@@ -147,15 +147,16 @@ function LiveWorkContent({ status, stepCount, lastStep, canOpen, expanded }: Pic
       <span className="text-muted">{status.label}</span>
       {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
     </span>
+    {/* Beside the label, with the settled footer's spacing and type, so settling changes the words and not the place. */}
+    {stepCount > 0 && <>{" "}<span className="ml-2 shrink-0 whitespace-nowrap text-body-small text-muted" data-testid="live-step-count">
+      {stepCount} {stepCount === 1 ? "step" : "steps"}
+    </span>{lastStep && <>{" "}<span className="-ml-1 min-w-0 text-fade whitespace-nowrap text-body-small text-muted" data-testid="live-last-step">{"· "}{lastStep}</span></>}</>}
+    {/* Last, as on every other disclosure row, so it reads as the toggle for the whole row and not a divider between two labels. */}
     {canOpen && <ChevronRight
       size={14}
       aria-hidden="true"
       className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "-rotate-90")}
     />}
-    {/* Beside the label, with the settled footer's spacing and type, so settling changes the words and not the place. */}
-    {stepCount > 0 && <>{" "}<span className="ml-2 shrink-0 whitespace-nowrap text-body-small text-muted" data-testid="live-step-count">
-      {stepCount} {stepCount === 1 ? "step" : "steps"}
-    </span>{lastStep && <>{" "}<span className="-ml-1 min-w-0 text-fade whitespace-nowrap text-body-small text-muted" data-testid="live-last-step">{"· "}{lastStep}</span></>}</>}
   </>;
 }
 

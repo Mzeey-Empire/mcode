@@ -2,7 +2,7 @@ import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import type { ToolIdentity } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall } from "@/transport/types";
 import { statusPhrase } from "../turn-ending/provider-retry";
-import { runningActivityKind, runningActivityLabel, runningActivityTool, stepActivityLabel, toolActivityLabel } from "./activity-label";
+import { pendingStepLabel, runningActivityKind, runningActivityLabel, runningActivityTool, toolActivityLabel } from "./activity-label";
 import type { ThoughtSegment } from "./types";
 
 /** Single source for the status line label and icon. `dot` marks a turn held on the user, with no step count or clock. */
@@ -76,7 +76,9 @@ function waitingLabel(input: RunStatusInput): string | undefined {
   if (input.waitingFor !== "approval") return label;
   const tools = runningTools(input);
   const pending = tools.find((tool) => tool.status === "waiting") ?? (tools.length === 1 ? tools[0] : undefined);
-  return pending ? `${label} · ${stepActivityLabel(pending, input.thoughts)}` : label;
+  const step = pending && pendingStepLabel(pending);
+  // One state, not two: the step is named in its not-yet-started form after a colon, never as "Running".
+  return step ? `${label}: ${step}` : label;
 }
 
 /** Precedence order is the product decision; the first rule with a label wins, else the default row. */

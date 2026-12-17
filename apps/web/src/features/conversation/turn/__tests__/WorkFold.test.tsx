@@ -183,10 +183,8 @@ describe("LiveWorkFold", () => {
   it("puts the step count beside the label in the settled footer's type, and not at the row's far edge", () => {
     const { getByRole, getByTestId } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={3} canOpen expanded={false} onToggle={vi.fn()} />);
     const button = getByRole("button", { name: "Thinking 3 steps" });
-    const chevron = button.querySelector("svg.lucide-chevron-right");
     expect(button.firstElementChild?.matches("svg.lucide-brain")).toBe(true);
-    expect(chevron?.previousElementSibling).toHaveTextContent("Thinking");
-    expect(chevron?.nextElementSibling).toBe(getByTestId("live-step-count"));
+    expect(getByTestId("live-step-count").previousElementSibling).toHaveTextContent("Thinking");
     expect(getByTestId("live-step-count")).toHaveTextContent("3 steps");
     // The settled footer's count is plain text of its own style, so the live one carries no glyph and no auto margin.
     expect(button.querySelector("[data-steps-icon]")).toBeNull();
@@ -211,6 +209,12 @@ describe("LiveWorkFold", () => {
     expect(row).toHaveTextContent(`${label} 2 steps`);
     expect(row.querySelector("svg.lucide-chevron-right")).toBeNull();
     expect(queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("ends the row with its chevron, so it reads as the toggle for the label and the steps and not a divider between them", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={3} lastStep="Listed targets" canOpen expanded={false} onToggle={vi.fn()} />);
+    const button = getByRole("button");
+    expect(button.lastElementChild?.matches("svg.lucide-chevron-right")).toBe(true);
   });
 
   it("shows a chevron whenever the row can open, even before any step has finished", () => {
