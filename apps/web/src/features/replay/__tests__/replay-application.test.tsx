@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockMessage, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import { REPLAY_WORKSPACE_ID, type ReplayStatus } from "@mcode/contracts/models/replay";
@@ -279,6 +280,24 @@ describe("elapsed labels", () => {
     act(() => vi.advanceTimersByTime(2_000));
     expect(label()).toContain("Working for 46s");
     expect(screen.getByRole("group", { name: /sleep 50, Running, 46s/ })).toBeInTheDocument();
+  });
+});
+
+describe("recording picker at a narrow width", () => {
+  it("refreshes recordings from the overflow menu, so the selector keeps the row", async () => {
+    useWorkspaceStore.setState({ workspaces: [], threads: [], activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: null });
+    const list = vi.fn(async () => [status]);
+    const client = createReplayClient(list);
+    const dispose = installReplayClient(client);
+    render(<ReplayRecordingPicker />);
+    await act(() => client.connect());
+    list.mockClear();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More recording actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Refresh recordings" }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    cleanup();
+    dispose();
   });
 });
 

@@ -120,8 +120,8 @@ function promptTextClass(compact: boolean, open: boolean, clamped: boolean): str
 /**
  * Sticky chip that keeps the current turn's prompt visible while users read
  * long assistant output below it in the transcript. The chip owns a full-width band, so no
- * transcript line shows beside or under the card; text leaves through a soft edge below it, tall enough that
- * a partly hidden line is never legible.
+ * transcript line shows beside or under the card; text leaves through a soft edge below it that stays solid
+ * for the first 16px, so a line the band cuts through shows no part of a glyph.
  * The band only paints: it takes no pointer events, so wheel and clicks on its empty part reach the
  * transcript underneath, and only the card takes input.
  */
@@ -166,9 +166,10 @@ export function StickyUserMessage({
       className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] top-0 z-(--layer-sticky) bg-background px-4 pb-2 pt-1 sm:px-[var(--chat-gutter,--spacing(8))]"
       data-testid="sticky-user-message"
     >
-      {/* Taller than one answer line (28px) and opaque at its top, so a line cut by the band fades in from nothing as it scrolls clear, never as a sliced line.
-          The compact edge is shorter to spare a short transcript, and its opaque top covers most of a line. */}
-      <div aria-hidden className={cn("pointer-events-none absolute inset-x-0 top-full bg-gradient-to-b from-background from-30% via-background/60 via-65% to-transparent", compact ? "h-6" : "h-8")} />
+      {/* Solid for 16px, the part of a 28px answer line where its glyphs sit when the band cuts it, then a ramp to clear.
+          A cut line therefore shows nothing, and a whole line arrives faint and gains weight as it scrolls clear, never as a sliced glyph.
+          The compact edge is shorter to spare a short transcript, so its ramp is steeper. */}
+      <div aria-hidden className={cn("pointer-events-none absolute inset-x-0 top-full bg-gradient-to-b from-background from-[16px] to-transparent", compact ? "h-6" : "h-8")} />
       <div className="w-full" style={{ paddingRight: contentPaddingRight }}>
       <div className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0")}>
         <div className={cn("pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink", compact && "flex items-center")}>

@@ -11,6 +11,8 @@ import type { ReplayClient } from "./replay-client";
 import { ReplayTransportBar } from "./ReplayTransportBar";
 import { ReplayClock } from "./replay-clock";
 import { Button } from "@/components/ui/button";
+import { MoreHorizontal } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatReplayTime } from "./replay-state";
 import { ProviderIcon } from "@/components/ui/provider-icon";
@@ -72,13 +74,23 @@ export function ReplayRecordingPicker() {
     }
     setBusy(false);
   };
-  return <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+  const refresh = () => { void client.connect(); };
+  return <div className="@container/picker flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
     <Select value={selectedId} onValueChange={setSelected}>
       <SelectTrigger size="compact" aria-label="Recording" className="min-w-0 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
       <RecordingOptions recordings={recordings} />
     </Select>
     <RecordingPickerAction started={Boolean(status?.threadIds.length)} busy={busy} disabled={!selectedId} onClick={() => { void play(); }} />
-    <Button variant="ghost" size="compact" onClick={() => { void client.connect(); }}>Refresh recordings</Button>
+    {/* Below this width the selector would shrink to a few letters beside two labelled buttons, so the secondary action moves into a menu. */}
+    <span className="hidden @min-[32rem]/picker:contents">
+      <Button variant="ghost" size="compact" onClick={refresh}>Refresh recordings</Button>
+    </span>
+    <span className="@min-[32rem]/picker:hidden">
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-compact" aria-label="More recording actions"><MoreHorizontal aria-hidden /></Button>} />
+        <DropdownMenuContent align="end"><DropdownMenuItem label="Refresh recordings" onClick={refresh} /></DropdownMenuContent>
+      </DropdownMenu>
+    </span>
     {status?.error && <span role="alert" className="w-full text-body-small text-error">{status.error}</span>}
   </div>;
 }
