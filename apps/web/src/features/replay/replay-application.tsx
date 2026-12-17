@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { useEffect, useRef, useState } from "react";
 import { REPLAY_WORKSPACE_ID, type ReplayStatus } from "@mcode/contracts/models/replay";
-import { useDevThreadTools, type DevThreadFailure, type DevThreadTools } from "@/stores/dev-thread-tools";
+import { useDevThreadTools, type DevThreadFailure, type DevThreadTools, type ReplayRestart } from "@/stores/dev-thread-tools";
 import { useThreadStore } from "@/stores/threadStore";
 import { patchThreadRecord } from "@/stores/thread-record";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -230,6 +230,13 @@ function reloadFamily(threadIds: string[]): void {
   // lets an answer and roster arrive first, making a running turn look settled between those replies.
 }
 
+function sameTools(existing: DevThreadTools, status: ReplayStatus, failure: DevThreadFailure, restart: ReplayRestart | undefined): boolean {
+  return existing.generation === status.generation && existing.playing === status.playing
+    && (status.playing || existing.position === status.offsetMs)
+    && existing.failure.cause === failure.cause && existing.failure.retries === failure.retries
+    && existing.failure.failedAt === failure.failedAt && existing.restart === restart;
+}
+
 /**
  * The thread's tools, reusing the published ones while nothing a subscriber reads has changed. While playing,
  * labels re-read the clock each second; paused, a seek must publish so they re-read it.
@@ -241,12 +248,9 @@ function threadTools(
   clock: ReplayClock,
   failure: DevThreadFailure,
   retryTurn: () => Promise<unknown>,
+  restart: ReplayRestart | undefined,
 ): DevThreadTools {
-  const unchanged = existing?.generation === status.generation && existing.playing === status.playing
-    && (status.playing || existing.position === status.offsetMs)
-    && existing.failure.cause === failure.cause && existing.failure.retries === failure.retries
-    && existing.failure.failedAt === failure.failedAt;
-  if (existing && unchanged) return existing;
+  if (existing && sameTools(existing, status, failure, restart)) return existing;
   return {
     sidebarVisible: id === status.rootThreadId,
     generation: status.generation, playing: status.playing, position: status.offsetMs,
@@ -254,6 +258,7 @@ function threadTools(
     Toolbar: ReplayThreadBar,
     retryTurn,
     failure,
+    restart,
   };
 }
 
@@ -292,9 +297,27 @@ export function installReplayClient(client: ReplayClient): () => void {
   // recording's root thread, so the count moves to the replacement when it appears.
   const retries = new Map<string, number>();
   const retrying = new Map<string, number>();
+  // A Retry restart empties the transcript: the server retires the failed threads and starts a fresh root that has
+  // no message until the new run's first one. The restart is published on the recording's threads so the view can
+  // keep the prompt on screen and say what is happening. It ends with the first root that is not the failed one's
+  // or its replacement.
+  const restarts = new Map<string, { view: ReplayRestart; failed: string; replacement: string | null }>();
   function retryTurn(fixtureId: string, threadId: string): Promise<unknown> {
     retrying.set(fixtureId, (retries.get(threadId) ?? 0) + 1);
-    return client.command(fixtureId, { type: "restart" }).finally(() => retrying.delete(fixtureId));
+    const root = client.state.getStatuses().find((status) => status.fixtureId === fixtureId)?.rootThreadId;
+    const prompt = useThreadStore.getState().records.get(threadId)?.messages.find((message) => message.role === "user")?.content ?? null;
+    if (root) restarts.set(fixtureId, { view: { prompt }, failed: root, replacement: null });
+    return client.command(fixtureId, { type: "restart" })
+      .then((result) => { if (!result) restarts.delete(fixtureId); return result; })
+      .finally(() => retrying.delete(fixtureId));
+  }
+  function restartFor(status: ReplayStatus): ReplayRestart | undefined {
+    const restart = restarts.get(status.fixtureId);
+    if (!restart) return undefined;
+    if (status.rootThreadId !== restart.failed) restart.replacement ??= status.rootThreadId;
+    if (status.rootThreadId === restart.failed || status.rootThreadId === restart.replacement) return restart.view;
+    restarts.delete(status.fixtureId);
+    return undefined;
   }
   function announceStatusErrors(fixtures: ReadonlyMap<string, ReplayStatus>): void {
     const active = useWorkspaceStore.getState().activeThreadId;
@@ -342,8 +365,9 @@ export function installReplayClient(client: ReplayClient): () => void {
       const failure = (id: string): DevThreadFailure => ({
         cause: status.errorCause ?? null, retries: retries.get(id) ?? 0, failedAt: failedAt.get(status.fixtureId) ?? null,
       });
+      const restart = restartFor(status);
       for (const id of status.threadIds) {
-        threads.set(id, threadTools(previous.get(id), id, status, clock, failure(id), () => retryTurn(status.fixtureId, id)));
+        threads.set(id, threadTools(previous.get(id), id, status, clock, failure(id), () => retryTurn(status.fixtureId, id), restart));
       }
     }
     if (threads.size !== previous.size || [...threads].some(([id, tools]) => previous.get(id) !== tools)) {

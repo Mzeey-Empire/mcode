@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { CircleAlert, CirclePause, FileDiff, Square, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { CopyButton } from "@/components/ui/copy-button";
 import { cn } from "@/lib/utils";
 import type { FilledNotice, QuietNotice, TurnEndAction, TurnEndNoticeView } from "./turn-ending-notice";
+import { useRetryFocusHandoff } from "./retry-focus";
 
 /** Handlers for the actions this build supports. A notice renders only actions with a handler. */
 export type TurnEndActionHandlers = Partial<Record<TurnEndAction, () => void>>;
@@ -37,13 +38,25 @@ export function TurnEndNotice({ notice, actions = {}, pending = false, error = n
   );
 }
 
-/** Stands in for a failed turn's notice while Retry is under way, so the click is answered at once. */
-export function RetryingTurnEndNotice() {
+/**
+ * Stands in for a recording's failed-turn notice while Retry restarts it, so the click is answered at once. It
+ * keeps the notice's shape, with Retry present but disabled, so the layout does not jump when the run's own
+ * notice returns. Retry stays focusable: a disabled button would drop the reader's place.
+ */
+export function RestartingTurnEndNotice() {
+  const retry = useRef<HTMLButtonElement>(null);
+  useRetryFocusHandoff(retry, false);
   return (
     <div data-testid="turn-end-notice">
-      <div role="status" className="flex items-center gap-3 py-1 pr-2.5 text-muted">
-        <Spinner size={16} />
-        <p className="text-body-small">Retrying…</p>
+      <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2.5 rounded-xl bg-panel py-2.5 pr-2.5 pl-3.5">
+        <Spinner size={16} className="shrink-0 text-muted" />
+        <div className="flex min-w-0 flex-auto flex-col gap-0.5">
+          <p className="text-body-small font-medium text-ink">Restarting replay…</p>
+        </div>
+        <Button ref={retry} type="button" variant="subtle" shape="round" disabled focusableWhenDisabled
+          className="h-7 px-3 text-body-small font-medium aria-disabled:pointer-events-none aria-disabled:opacity-50">
+          Retry
+        </Button>
       </div>
     </div>
   );
@@ -88,8 +101,11 @@ function FilledTurnEndNotice({ notice, actions, pending }: { notice: FilledNotic
 function TurnEndPrimaryAction({ notice, actions, pending }: { notice: FilledNotice; actions: TurnEndActionHandlers; pending: boolean }) {
   const { primary } = notice;
   const onPrimary = primary && actions[primary.action];
+  const button = useRef<HTMLButtonElement>(null);
+  // A Retry that restarts a recording replaces this notice's thread, so the notice that follows takes the focus.
+  useRetryFocusHandoff(button, true);
   return primary && onPrimary ? (
-    <Button type="button" variant="subtle" shape="round" className="h-7 px-3 text-body-small font-medium" disabled={pending} onClick={onPrimary}>
+    <Button ref={button} data-turn-end-primary="" type="button" variant="subtle" shape="round" className="h-7 px-3 text-body-small font-medium" disabled={pending} onClick={onPrimary}>
       {primary.label}
     </Button>
   ) : null;

@@ -24,6 +24,14 @@ export interface DevThreadTools {
   readonly retryTurn: () => Promise<unknown>;
   /** What the owner knows about how this thread's run ended, for the notice under a failed turn. */
   readonly failure: DevThreadFailure;
+  /** Set while a Retry restart leaves this thread's transcript empty, so the view can keep the prompt and say so. */
+  readonly restart?: ReplayRestart;
+}
+
+/** A Retry restart under way: the server replaces the recording's threads, and the new one is empty until its first message. */
+export interface ReplayRestart {
+  /** The recording's first user message, read before the restart cleared it. Null when none was loaded. */
+  readonly prompt: string | null;
 }
 
 /** How a recorded thread's run ended, and how many Retry restarts led to it. */
