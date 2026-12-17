@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
-import { ReplayTransportBar, scrubberInlineFor } from "../ReplayTransportBar";
+import { ReplayTransportBar, compactTransportFor, scrubberInlineFor } from "../ReplayTransportBar";
 
 const initial: ReplayStatus = {
   fixtureId: "fixture", title: "Recording", rootThreadId: "root",
@@ -46,6 +46,42 @@ describe("replay transport layout", () => {
     };
     expect(at(480)).toBe("inline");
     expect(at(320)).toBe("below");
+  });
+
+  it("moves Restart and the speed into the menu where that keeps the scrubber on the row", () => {
+    // 200% zoom on a 1200x800 window leaves the main column about 372px wide.
+    expect(compactTransportFor(372)).toBe(true);
+    expect(compactTransportFor(480)).toBe(false);
+    expect(compactTransportFor(1200)).toBe(false);
+    // Too narrow even without them: keep every control and wrap rather than hide them for nothing.
+    expect(compactTransportFor(300)).toBe(false);
+    expect(compactTransportFor(0)).toBe(false);
+  });
+
+  it("keeps Restart and the speed on the bar at a comfortable width and offers them in the menu at zoom width", async () => {
+    const at = (width: number) => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 40));
+      return mount();
+    };
+    at(480);
+    expect(screen.getByRole("button", { name: "Restart" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Playback speed" })).toBeInTheDocument();
+    cleanup();
+
+    const { commands } = at(372);
+    expect(screen.getByRole("slider", { name: "Seek replay" }).closest("[data-scrubber]")?.getAttribute("data-scrubber")).toBe("inline");
+    expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Playback speed" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More replay controls" }));
+    expect(await screen.findByRole("menuitemradio", { name: /^1x/ })).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("menuitemradio", { name: "2x" }));
+    await painted();
+    expect(commands).toEqual([{ type: "setSpeed", speed: 2 }]);
+    await user.click(screen.getByRole("button", { name: "More replay controls" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Restart/ }));
+    await painted();
+    expect(commands).toEqual([{ type: "setSpeed", speed: 2 }, { type: "restart" }]);
   });
 });
 
