@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Pause, Play, Repeat2, RotateCcw, SkipBack, SkipForward, MoreHorizontal } from "lucide-react";
 import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
 import { Button } from "@/components/ui/button";
@@ -10,21 +10,6 @@ import { formatReplayTime } from "./replay-state";
 
 type Boundary = NonNullable<ReplayStatus["loop"]>["a"];
 const SPEEDS = [0.5, 1, 1.5, 2, 4, 8];
-
-function usePlaybackOffset(status: ReplayStatus): number {
-  const [clock, setClock] = useState({ status, offsetMs: status.offsetMs });
-  useEffect(() => {
-    if (!status.playing) return;
-    const receivedAt = performance.now();
-    const tick = window.setInterval(() => {
-      const end = status.loop?.b.offsetMs ?? status.durationMs;
-      const offsetMs = Math.min(end, status.offsetMs + (performance.now() - receivedAt) * status.speed);
-      setClock({ status, offsetMs });
-    }, 100);
-    return () => window.clearInterval(tick);
-  }, [status]);
-  return clock.status === status ? clock.offsetMs : status.offsetMs;
-}
 
 function useLoopControls(status: ReplayStatus, send: (command: ReplayCommand) => void) {
   const [markers, setMarkers] = useState<{ a: Boundary | null; b: Boundary | null }>({ a: null, b: null });
@@ -89,12 +74,11 @@ export function ReplayTransportBar({ status, command }: {
   readonly command: (command: ReplayCommand) => void;
 }) {
   const [preview, setPreview] = useState<{ offsetMs: number; generation: number; committedAt: ReplayStatus | null } | null>(null);
-  const elapsed = usePlaybackOffset(status);
   // A committed seek holds its preview only while the status it was committed against is current,
   // so a failed rebuild (same generation, error status) falls back to the authoritative position.
   const previewActive = preview !== null && preview.generation === status.generation
     && (preview.committedAt === null || preview.committedAt === status);
-  const offset = previewActive ? preview.offsetMs : elapsed;
+  const offset = previewActive ? preview.offsetMs : status.offsetMs;
   const atStart = stepCommand(status, -1) === null;
   const atEnd = status.cursor >= status.eventCount;
   const send = (next: ReplayCommand) => {
