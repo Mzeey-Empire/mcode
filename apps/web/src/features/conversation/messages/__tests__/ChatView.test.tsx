@@ -436,9 +436,9 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
   });
 
   describe("while a recording's Retry restarts it", () => {
-    const tools = (restart: { prompt: string | null }) => new Map([["thread-1", {
+    const tools = (restart: { prompt: string | null; promptAt?: string | null }) => new Map([["thread-1", {
       sidebarVisible: true, generation: 2, playing: false, position: 0, now: () => 0, stamp: (wallMs: number) => wallMs, reached: () => true,
-      Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 1, failedAt: null }, restart,
+      Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 1, failedAt: null }, restart: { promptAt: null, ...restart },
     }]]);
     beforeEach(() => {
       onTestFinished(() => act(() => useDevThreadTools.setState({ threads: new Map() })));
@@ -453,6 +453,16 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
       const restarting = within(screen.getByTestId("restarting-replay"));
       expect(restarting.getByRole("status")).toHaveTextContent("Restarting replay…");
       expect(restarting.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
+    });
+
+    it("keeps the prompt's time line, so the prompt card does not change height when the real row returns", async () => {
+      const promptAt = "2026-10-11T14:02:07.000Z";
+      useDevThreadTools.setState({ threads: tools({ prompt: "Write three short paragraphs", promptAt }) });
+
+      await renderChatView();
+
+      const sent = new Date(promptAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      expect(within(screen.getByTestId("restarting-replay")).getByText(sent)).toBeVisible();
     });
 
     it("shows the notice, not the loading shell, on a replacement thread that has not hydrated yet", async () => {
