@@ -382,25 +382,19 @@ export class VirtualViewport {
     }
   }
 
-  private measurePending = false;
-
   private measure(entries: readonly ResizeObserverEntry[]): void {
     let changed = false;
     for (const entry of entries) {
       if (entry.target === this.viewport ? this.updateViewportHeight() : this.updateHeight(entry)) changed = true;
     }
-    if (!changed || this.disposed || this.measurePending) return;
-    // Applying sizes inside the observer callback resizes observed rows and
-    // re-triggers delivery in the same frame ("ResizeObserver loop" errors).
-    // Deferring to rAF matches the browser's own deferral without the warning.
-    this.measurePending = true;
-    requestAnimationFrame(() => {
-      this.measurePending = false;
-      if (this.disposed) return;
-      this.context.rebuildSizeCache();
-      this.context.updateContentSize(this.context.sizeCache.getTotalSize());
-      this.applyPosition(true);
-    });
+    if (!changed || this.disposed) return;
+    // Observer callbacks run after layout and before paint, so rows are moved here, not in a later frame.
+    // Deferring to rAF painted one frame with every row below a growing one still at its old offset: a
+    // streaming answer drew over the status row beneath it. Moving rows only changes transforms and the
+    // scroll height, never a host's own size, so this does not re-trigger the observer in the same delivery;
+    // a scroller that gains or loses its scrollbar would, which is why chat reserves a stable gutter.
+    this.context.rebuildSizeCache();
+    this.applyPosition(true);
   }
 
   /**
