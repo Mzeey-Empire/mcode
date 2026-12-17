@@ -221,11 +221,18 @@ describe("answer settling", () => {
     await frame(1000);
     const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
     expect(response.textContent).toContain("The fix is in place.");
+    const paragraph = response.querySelector("p");
+    expect(paragraph).not.toBeNull();
 
+    // The final boundary gives the answer a thread id and chat highlighting; that must not rebuild its paragraphs.
     send(boundary(true));
+    await frame(50);
+    expect(response.querySelector("p")).toBe(paragraph);
     settle("The fix is in place.");
+    expect(response.querySelector("p")).toBe(paragraph);
     await frame(2000);
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
+    expect(response.querySelector("p")).toBe(paragraph);
     expect(answerText(view.container)).toBe("The fix is in place.");
   });
 });
