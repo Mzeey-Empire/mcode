@@ -121,6 +121,8 @@ export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label" | "attent
   status: RunStatus;
   /** The turn's top-level steps so far, named beside the label in the footer's style. */
   stepCount: number;
+  /** The latest finished step, shown after the count while the model thinks again. Truncates before the label does. */
+  lastStep?: string;
   /** Whether opening the row shows anything: the current chunk has rows of its own. Steps already folded under the header do not count. */
   canOpen: boolean;
 }
@@ -134,7 +136,7 @@ function LiveActivityIcon({ status }: { status: RunStatus }) {
   return <ActivityIcon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />;
 }
 
-function LiveWorkContent({ status, stepCount, canOpen, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "canOpen" | "expanded">) {
+function LiveWorkContent({ status, stepCount, lastStep, canOpen, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "lastStep" | "canOpen" | "expanded">) {
   return <>
     <LiveActivityIcon status={status} />
     <span className="relative min-w-0 text-fade whitespace-nowrap">
@@ -149,12 +151,12 @@ function LiveWorkContent({ status, stepCount, canOpen, expanded }: Pick<LiveWork
     {/* Beside the label, with the settled footer's spacing and type, so settling changes the words and not the place. */}
     {stepCount > 0 && <>{" "}<span className="ml-2 shrink-0 whitespace-nowrap text-body-small text-muted" data-testid="live-step-count">
       {stepCount} {stepCount === 1 ? "step" : "steps"}
-    </span></>}
+    </span>{lastStep && <>{" "}<span className="-ml-1 min-w-0 text-fade whitespace-nowrap text-body-small text-muted" data-testid="live-last-step">{"· "}{lastStep}</span></>}</>}
   </>;
 }
 
 /** Current work and its chunk's disclosure share one row. */
-export function LiveWorkFold({ status, stepCount, canOpen, expanded, onToggle }: LiveWorkFoldProps) {
+export function LiveWorkFold({ status, stepCount, lastStep, canOpen, expanded, onToggle }: LiveWorkFoldProps) {
   const [pending, setPending] = useState<boolean>();
   const feedback = pending ?? expanded;
   const frame = useRef(0);
@@ -171,7 +173,7 @@ export function LiveWorkFold({ status, stepCount, canOpen, expanded, onToggle }:
       });
     });
   };
-  const content = <LiveWorkContent status={status} stepCount={stepCount} canOpen={canOpen} expanded={feedback} />;
+  const content = <LiveWorkContent status={status} stepCount={stepCount} lastStep={lastStep} canOpen={canOpen} expanded={feedback} />;
   // The preceding virtual row ends above this row's 8px padding; the rail meets the icon's top edge.
   const className = cn("relative flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink focus-visible:text-primary", FOLD_FOCUS_RING_CLASS, expanded && canOpen && "before:pointer-events-none before:absolute before:-top-2 before:left-[7px] before:h-[17px] before:w-px before:bg-tree");
   return canOpen ? (

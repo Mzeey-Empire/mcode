@@ -191,6 +191,17 @@ describe("LiveWorkFold", () => {
     expect(getByTestId("live-step-count").className).toMatch(/text-body-small/);
   });
 
+  it("names the latest finished step after the count, and truncates it before the label", () => {
+    const { getByRole, getByTestId, rerender } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={2} lastStep="Read replay-approval.txt" canOpen expanded={false} onToggle={vi.fn()} />);
+    expect(getByRole("button", { name: /^Thinking 2 steps\s+·\s+Read replay-approval\.txt$/ })).toBeInTheDocument();
+    expect(getByTestId("live-step-count").nextElementSibling).toBe(getByTestId("live-last-step"));
+    // Only this span may give way, so a long command never pushes the label or the count out of the row.
+    expect(getByTestId("live-last-step").className).toMatch(/min-w-0/);
+    expect(getByTestId("live-step-count").className).toMatch(/shrink-0/);
+    rerender(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={2} canOpen expanded={false} onToggle={vi.fn()} />);
+    expect(getByRole("button", { name: "Thinking 2 steps" })).toBeInTheDocument();
+  });
+
   it.each(["Answering", "Working"])("shows the count but no chevron or button when the row has nothing to open (%s)", (label) => {
     const { getByTestId, queryByRole } = render(<LiveWorkFold status={{ label, icon: "layers" }} stepCount={2} canOpen={false} expanded={false} onToggle={vi.fn()} />);
     const row = getByTestId("live-work-block");
