@@ -37,7 +37,7 @@ import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewpor
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
-import { endCapForRows } from "./settled-reply";
+import { endCapForRows, newAnswerLanded, startsNewTurn } from "./settled-reply";
 import { snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
 import { usePlanStore } from "@/stores/planStore";
@@ -401,6 +401,10 @@ function loadHistoryAtBoundary(viewport: HTMLElement, data: MessageListData, dir
   return true;
 }
 
+function isEndInView(position: TranscriptPosition, view: TranscriptViewport | null): boolean {
+  return position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK);
+}
+
 /** Applies what following the end may do now that the rows changed, see {@link endCapForRows}. */
 function capEndForRows(view: TranscriptViewport, previous: readonly MessageListItem[], next: readonly MessageListItem[], position: TranscriptPosition, line: number): void {
   const cap = endCapForRows({ previous, next, following: position.kind === "end", previousTopOf: (key) => view.rowTop(key), line });
@@ -529,6 +533,8 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const turnExpandRef = useRef(new Map<string, boolean>());
   const [hosts, setHosts] = useState<readonly TranscriptHost[]>([]);
   const [endInView, setEndInView] = useState(true);
+  // An answer landed at the tail while the reader was off it. Cleared once the end is back in view.
+  const [replyBelow, setReplyBelow] = useState(false);
   const [stickyVisible, setStickyVisible] = useState(false);
   const [shortTranscript, setShortTranscript] = useState(false);
   const [stickyKey, setStickyKey] = useState<string>();
@@ -579,7 +585,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     // A disclosure holds its row in place, so the reader can stop following the end while the
     // last row stays in view. The pill appears only once rows actually sit below the edge, so a
     // reader scrolled up in a finished thread always has a way back to the end.
-    setEndInView(position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK));
+    const endVisible = isEndInView(position, view);
+    setEndInView(endVisible);
+    if (endVisible) setReplyBelow(false);
     if (!view) return;
     const current = latest.current;
     const boundary = stickyBoundary(current.shortTranscript);
@@ -650,7 +658,13 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     previousItems.current = items;
     const view = controllerRef.current;
     // Rows installed for the first time land on a saved position, not on a settle.
-    if (view && restored.current) capEndForRows(view, before, items, positionRef.current, stickyBoundary(latest.current.shortTranscript));
+    if (!view || !restored.current) return;
+    // A reply held under the prompt band has had its moment once another turn begins below it. Only a hold the
+    // cap made is released: a reader who scrolled away stays where they are.
+    if (startsNewTurn(before, items)) view.followEndIfHeld();
+    capEndForRows(view, before, items, positionRef.current, stickyBoundary(latest.current.shortTranscript));
+    // A reader still off the tail is told an answer landed below, since the pill alone says nothing new.
+    if (positionRef.current.kind !== "end" && newAnswerLanded(before, items)) setReplyBelow(true);
   }, [items]);
 
   useLayoutEffect(() => {
@@ -859,6 +873,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         viewportRef={viewportRef} renderedThreadId={data.renderedThreadId} stickyPreview={stickyPreview}
         isStickyVisible={stickyVisible} compactSticky={shortTranscript} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
         showJumpToLatest={!endInView}
+        newReplyBelow={replyBelow}
         onJumpToLatest={() => controllerRef.current?.moveTo({ kind: "end" }, true)}
       />
     </div>

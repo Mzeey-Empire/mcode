@@ -34,6 +34,38 @@ export function settledReplyStartKey(items: readonly MessageListItem[]): string 
   return items[start].key;
 }
 
+function isContinuationNotice(item: MessageListItem): boolean {
+  return item.type === "message" && (item.message.systemNotice?.kind === "provider-turn" || item.message.systemNotice?.kind === "delegated-task");
+}
+
+/**
+ * Whether the rows that arrived below the old ones begin another turn: a live block, or the notice that
+ * a wake-up or provider continuation puts in the transcript. A reader held on a settled reply moves on then.
+ */
+export function startsNewTurn(previous: readonly MessageListItem[], next: readonly MessageListItem[]): boolean {
+  const known = new Set(previous.map((item) => item.key));
+  const added = next.filter((item) => !known.has(item.key));
+  return hasLiveTurnRows(added) || added.some(isContinuationNotice);
+}
+
+function lastAnswerKey(items: readonly MessageListItem[]): string | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.type === "message" && item.message.role === "assistant") return item.key;
+  }
+  return undefined;
+}
+
+/**
+ * Whether an answer landed at the tail since the previous rows. Older history paging in above changes
+ * neither the last answer nor this, and a first load (no previous rows) is not an arrival.
+ */
+export function newAnswerLanded(previous: readonly MessageListItem[], next: readonly MessageListItem[]): boolean {
+  if (previous.length === 0) return false;
+  const key = lastAnswerKey(next);
+  return key !== undefined && key !== lastAnswerKey(previous);
+}
+
 /**
  * What following the end may do when the rows change. A turn that settles while the reader follows the end
  * keeps its reply's start in view: the rows that settling adds below it (the work it outlived, the footer) would

@@ -52,6 +52,8 @@ interface MessageListOverlaysProps {
   /** Header and composer chrome the overlays sit inside of. */
   readonly chromeInsets: ViewportInsets;
   readonly showJumpToLatest: boolean;
+  /** An answer landed below the reader, so the pill says so. */
+  readonly newReplyBelow?: boolean;
   readonly onJumpToLatest: () => void;
 }
 
@@ -75,6 +77,7 @@ export function MessageListOverlays({
   onJumpToUserMessage,
   chromeInsets,
   showJumpToLatest,
+  newReplyBelow,
   onJumpToLatest,
 }: MessageListOverlaysProps) {
   const messageIds = useMemo(() => messages.map((message) => message.id), [messages]);
@@ -139,7 +142,7 @@ export function MessageListOverlays({
           {/* A hidden-overflow box with a stable gutter reserves the transcript scrollbar's width, and
               its vertical padding leaves room for the pill's shadow. */}
           <div className="absolute inset-x-0 bottom-2.5 flex justify-center overflow-y-hidden py-6 [scrollbar-gutter:stable]">
-            <JumpToLatestPill onJumpToLatest={onJumpToLatest} />
+            <JumpToLatestPill onJumpToLatest={onJumpToLatest} newReply={newReplyBelow} />
           </div>
         </div>
         </>

@@ -234,6 +234,41 @@ describe("VirtualViewport additions", () => {
       expect(positions.at(-1)).toEqual({ kind: "end" });
     });
 
+    describe("after a hold", () => {
+      beforeEach(() => {
+        view.capEnd({ key: "r3", top: 10 });
+        view.setRows(rows.slice(0, 10));
+      });
+
+      it("follows the end again when asked, so rows that arrived below the held reply come into view", () => {
+        expect(view.followEndIfHeld(false)).toBe(true);
+        view.setRows(rows.slice(0, 14));
+
+        expect(positions.at(-1)).toEqual({ kind: "end" });
+      });
+
+      it("leaves a reader who scrolled away after the hold where they are", () => {
+        view.viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+        view.viewport.scrollTop = 40;
+        view.viewport.dispatchEvent(new Event("scroll"));
+
+        expect(view.followEndIfHeld(false)).toBe(false);
+        view.setRows(rows.slice(0, 14));
+
+        expect(positions.at(-1)).toMatchObject({ kind: "reading", key: "r1" });
+      });
+
+      it("has nothing to release once the reader moved the view themselves", () => {
+        view.moveTo({ kind: "reading", key: "r1", offset: 0 });
+
+        expect(view.followEndIfHeld(false)).toBe(false);
+      });
+    });
+
+    it("has no hold to release while the view still follows the end", () => {
+      expect(view.followEndIfHeld(false)).toBe(false);
+    });
+
     it("drops the cap when it is cleared", () => {
       view.capEnd({ key: "r3", top: 10 });
       view.capEnd(undefined);
