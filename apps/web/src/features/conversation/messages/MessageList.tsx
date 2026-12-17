@@ -20,7 +20,8 @@ import { findSelectedTextCommentContent, lastVisibleRangeRect, reconstructCanoni
 import { isMessageListPerformanceBuild, measureMessageListPerformance } from "@/performance/message-list-performance";
 import { TranscriptItemRenderer } from "./timeline/TranscriptItemRenderer";
 import { WorkFoldNote } from "../turn/WorkFold";
-import { MessageListOverlays } from "./MessageListOverlays";
+import { JUMP_TO_LATEST_CLEARANCE, MessageListOverlays } from "./MessageListOverlays";
+import { UnseenTailWatch, type TailMark } from "./unseen-tail";
 import type { SelectedTextCommentEditorScope } from "./selection/SelectedTextCommentControls";
 import { findViewportMessageAnchor } from "./message-list-scroll";
 import { useMessageListData, type MessageListData } from "./useMessageListData";
@@ -455,6 +456,18 @@ function revealFoldHidingReadingAnchor(
   if (fold) open(fold.key);
 }
 
+function endInView(position: TranscriptPosition, view: TranscriptViewport | null): boolean {
+  return position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK);
+}
+
+/** The newest row's key and measured height, or undefined while it has no measure. */
+function measureTail(view: TranscriptViewport | null, key: string | undefined): TailMark | undefined {
+  if (!view || key === undefined) return undefined;
+  const top = view.rowTop(key);
+  const bottom = view.rowBottom(key);
+  return top === undefined || bottom === undefined ? undefined : { key, height: bottom - top };
+}
+
 function withoutKeys(keys: ReadonlySet<string>, removed: ReadonlySet<string>): ReadonlySet<string> {
   return removed.size === 0 ? keys : new Set([...keys].filter((key) => !removed.has(key)));
 }
@@ -508,7 +521,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const controllerRef = useRef<TranscriptViewport | null>(null);
   const turnExpandRef = useRef(new Map<string, boolean>());
   const [hosts, setHosts] = useState<readonly TranscriptHost[]>([]);
-  const [endInView, setEndInView] = useState(true);
+  // False while rows sit below the viewport that the reader has not seen.
+  const [caughtUp, setCaughtUp] = useState(true);
+  const [unseenTail] = useState(() => new UnseenTailWatch(END_IN_VIEW_SLACK));
   const [stickyVisible, setStickyVisible] = useState(false);
   const [stickyKey, setStickyKey] = useState<string>();
   const [highlightedKey, setHighlightedKey] = useState<string>();
@@ -550,13 +565,17 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const installedRows = useRef<{ readonly view: TranscriptViewport; readonly rows: readonly VirtualRow[] } | null>(null);
 
   const syncPosition = useCallback((position: TranscriptPosition) => {
+    const wasFollowing = positionRef.current.kind === "end";
     positionRef.current = position;
     const view = controllerRef.current;
-    // A disclosure holds its row in place, so the reader can stop following the end while the
-    // last row stays in view. The pill appears only once rows actually sit below the edge.
-    setEndInView(position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK));
-    if (!view) return;
     const current = latest.current;
+    const tail = measureTail(view, current.items.at(-1)?.key);
+    // A disclosure holds its row in place, so the reader can stop following the end while the
+    // last row stays in view.
+    const atEnd = endInView(position, view);
+    // The pill promises unread content. A settled answer pushed down by a disclosure above is not that.
+    setCaughtUp(unseenTail.caughtUp(tail, atEnd, wasFollowing));
+    if (!view) return;
     const userRow = findReadingUserRow(view, current.userRows, STICKY_BOUNDARY);
     setStickyKey(userRow?.key);
     const bottom = userRow ? view.rowBottom(userRow.key) : undefined;
@@ -571,7 +590,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       position.kind === "reading" ? { key: position.key, offset: position.offset } : view.getReadingAnchor(),
       withoutKeys(current.expandedGroups, autoOpenedFolds.current),
     );
-  }, []);
+  }, [unseenTail]);
 
   useLayoutEffect(() => {
     if (!containerRef.current) return;
@@ -591,7 +610,12 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const chrome = props.chromeInsets ?? NO_CHROME;
   // Runs before the rows effect so the first restore already lands clear of the chrome.
   useLayoutEffect(() => {
-    controllerRef.current?.setInsets({ top: chrome.top + TRANSCRIPT_TOP_GAP, bottom: chrome.bottom });
+    const view = controllerRef.current;
+    if (!view) return;
+    view.setInsets({ top: chrome.top + TRANSCRIPT_TOP_GAP, bottom: chrome.bottom + JUMP_TO_LATEST_CLEARANCE });
+    // Focus scrolling keeps a control clear of the header and the pinned prompt band that cover the top of the scroller.
+    view.viewport.style.scrollPaddingTop = `${chrome.top + STICKY_USER_MESSAGE_ESTIMATED_HEIGHT}px`;
+    view.viewport.style.scrollPaddingBottom = `${chrome.bottom + JUMP_TO_LATEST_CLEARANCE}px`;
   }, [chrome.top, chrome.bottom]);
 
   useLayoutEffect(() => {
@@ -775,7 +799,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         selectedTextCommentEditor={props.selectedTextCommentEditor} selectedTextCommentEditorScope={props.selectedTextCommentEditorScope}
         viewportRef={viewportRef} renderedThreadId={data.renderedThreadId} stickyPreview={stickyPreview}
         isStickyVisible={stickyVisible} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
-        showJumpToLatest={!endInView}
+        showJumpToLatest={!caughtUp}
         onJumpToLatest={() => controllerRef.current?.moveTo({ kind: "end" }, true)}
       />
     </div>
