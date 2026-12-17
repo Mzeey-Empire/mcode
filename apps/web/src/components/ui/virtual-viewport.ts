@@ -155,6 +155,8 @@ export class VirtualViewport {
   private pinnedAnchor: PinnedAnchor | undefined;
   private endCap: EndCap | undefined;
   private endFloor: EndFloor | undefined;
+  // The row whose floor lifted the end on the last pass, so a rest that held keeps holding while rows below it shrink.
+  private floorHeld: string | undefined;
   // Set while a cap, not the reader, is what stopped the view following the end.
   private heldAtCap = false;
   private insets: ViewportInsets = { top: 0, bottom: 0 };
@@ -524,21 +526,33 @@ export class VirtualViewport {
    * reader moves: it only shapes where the end rests, so reaching the end again lands in the same place.
    */
   floorEnd(floor: EndFloor | undefined): void {
+    if (floor?.key !== this.endFloor?.key) this.floorHeld = undefined;
     this.endFloor = floor;
   }
 
-  /** Where the end rests: the end of the rows, or the floor's row edge when only a sliver of that row's tail would show. */
+  /**
+   * Where the end rests: the end of the rows, or the floor's row edge when only a sliver of that row's tail would show.
+   * A rest the floor has lifted stays lifted while the rows below shrink, such as a finished tile closing up. Judged
+   * afresh on every pass, that shrink would push the lift past `reach` and drop the view to the natural end, only for
+   * the rows that replace the tile to push it back: the reader would see the transcript dip and return.
+   */
   private restingEndScrollTop(): number {
     const end = this.endScrollTop();
     const floor = this.endFloor;
     const index = floor ? this.rowIndexes.get(floor.key) : undefined;
     // A page whose rows fit has nothing scrolled under the chrome to lift.
-    if (!floor || index === undefined || end <= 0) return end;
+    if (!floor || index === undefined || end <= 0) {
+      this.floorHeld = undefined;
+      return end;
+    }
     const cache = this.context.sizeCache;
     const start = cache.getOffset(index);
     const lifted = start + cache.getSize(index) - floor.top;
     const lift = lifted - end;
-    return start - end < floor.top && lift > 0 && lift <= floor.reach ? lifted : end;
+    const sliver = start - end < floor.top && lift <= floor.reach;
+    const lifts = lift > 0 && (sliver || this.floorHeld === floor.key);
+    this.floorHeld = lifts ? floor.key : undefined;
+    return lifts ? lifted : end;
   }
 
   /** The first time the end lies past the cap, following stops and the capped row becomes the reading row. */
@@ -566,6 +580,8 @@ export class VirtualViewport {
 
   private applyPosition(correctAnchor = false): void {
     if (this.disposed || !this.viewport) return;
+    // The floor shapes only a view that follows the end; a reader who leaves it starts afresh on return.
+    if (this.position.kind !== "end") this.floorHeld = undefined;
     this.fitFlowFill();
     this.holdEndAtCap();
     const anchor = correctAnchor ? this.readingAnchorHost() : undefined;
