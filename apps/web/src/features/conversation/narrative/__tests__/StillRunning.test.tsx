@@ -173,11 +173,21 @@ describe("StillRunning", () => {
     expect(tileOf("Alpha")).toBe(row);
   });
 
-  it("keeps Still running while any row still runs beside a finished one", () => {
+  it("heads a group that mixes a finished row with a running one Background tasks, for an agent and a command alike", () => {
     seed([entry("a", { title: "Alpha", ...finished }), entry("b", { title: "Beta" })]);
-    mountStill([member("a", { finishedAt: NOW.getTime() }), member("b")]);
+    const running = { kind: "command", id: "build", startedAt: START, label: "bun run build" } as const;
+    const { rerender } = mountStill([member("a", { finishedAt: NOW.getTime() }), member("b")]);
+    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
+    expect(screen.queryByText("Still running")).toBeNull();
+
+    rerender([member("a", { finishedAt: NOW.getTime() }), running]);
+    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
+
+    rerender([member("b"), { ...running, finishedAt: NOW.getTime() }]);
+    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
+
+    rerender([member("b"), running]);
     expect(screen.getByRole("region", { name: "Still running" })).toBeInTheDocument();
-    expect(screen.queryByText("Background tasks")).toBeNull();
   });
 
   it("heads a finished command Background tasks too", () => {

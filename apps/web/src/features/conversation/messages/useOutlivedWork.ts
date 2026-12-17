@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { delegatedTaskRosterEntryId } from "@mcode/contracts/models/subagent-roster";
 import type { Message, ToolCall } from "@/transport/types";
 import { commandsOf, useBackgroundCommandLoad } from "@/features/background-commands/backgroundCommandStore";
 import { useSubagentRoster } from "@/features/subagents/state/subagentRosterStore";
@@ -66,24 +65,6 @@ function liveWork(input: OutlivedWorkInput, entries: Parameters<typeof liveAgent
   return live;
 }
 
-/** Wake statuses that say the child's work ended. `needs_input` and `setup_blocked` mean it still waits. */
-const ENDED_NOTICE_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "cancelled", "interrupted", "denied"]);
-
-/**
- * Roster entry ids of delegated children whose result already reached the transcript as a wake-up. The wake is
- * the first thing a reader sees of the end, because the roster refresh follows it by a push and a fetch.
- */
-function reportedEntryIds(messages: readonly Message[]): ReadonlySet<string> {
-  const reported = new Set<string>();
-  for (const message of messages) {
-    if (message.systemNotice?.kind !== "delegated-task") continue;
-    for (const task of message.systemNotice.delegatedTasks ?? []) {
-      if (ENDED_NOTICE_STATUSES.has(task.status)) reported.add(delegatedTaskRosterEntryId(task.taskId));
-    }
-  }
-  return reported;
-}
-
 function sameLiveWork(a: LiveWork, b: LiveWork): boolean {
   return a.size === b.size && [...a].every(([key, located]) => {
     const other = b.get(key);
@@ -119,9 +100,6 @@ function scheduleExit(timers: Timers, key: string, patch: Patch, hold: number): 
     at(hold + FADE_MS + CLOSE_MS, () => { timers.delete(key); patch(key, null); }),
   ]);
 }
-
-const isReported = (held: Retained, reported: ReadonlySet<string>): boolean =>
-  held.member.kind === "agent" && reported.has(held.member.id);
 
 /**
  * Holds work that just left `live` and releases work that came back. It runs during render, so the member is never
@@ -161,9 +139,8 @@ function groupByMessage(live: LiveWork, retained: ReadonlyMap<string, Retained>,
 /**
  * The work each settled answer outlived: its subagents that still run or wait on the user, and its background commands
  * that still run. A member that finishes stays listed, marked finished, for the hold, then fades and closes up
- * before it is dropped, so the transcript moves it out of Still running and into the log only after that. A child
- * whose result already shows as a wake-up skips the hold, because the Finished beat would sit beside its result.
- * Members keep the order they arrived in, so a row never moves when another one joins. The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
+ * before it is dropped, so the transcript moves it out of Still running and into the log only after that. Agents and
+ * commands share that beat, so no row vanishes ahead of another that finished the same way. Members keep the order they arrived in, so a row never moves when another one joins. The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
  */
 export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
   const roster = useSubagentRoster(input.threadId ?? undefined);
@@ -181,8 +158,6 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
     setRetained((current) => holdEnded(current, previous, live, Date.now()));
   }
   const timers = useRef<Timers>(new Map());
-  const hurried = useRef<Set<string>>(new Set());
-  const reported = useMemo(() => reportedEntryIds(input.messages), [input.messages]);
 
   useLayoutEffect(() => {
     const patch: Patch = (key, change) => setRetained((current) => {
@@ -193,17 +168,12 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
       return next;
     });
     for (const key of [...timers.current.keys()]) {
-      if (!retained.has(key)) { clearTimers(timers.current, key); hurried.current.delete(key); }
+      if (!retained.has(key)) clearTimers(timers.current, key);
     }
-    for (const [key, held] of retained) {
-      const quick = isReported(held, reported);
-      // A result that lands during the hold cuts it short, unless the tile already started to leave.
-      if (timers.current.has(key) && !(quick && !hurried.current.has(key) && held.exit === undefined)) continue;
-      clearTimers(timers.current, key);
-      if (quick) hurried.current.add(key);
-      scheduleExit(timers.current, key, patch, quick ? 0 : FINISHED_HOLD_MS);
+    for (const key of retained.keys()) {
+      if (!timers.current.has(key)) scheduleExit(timers.current, key, patch, FINISHED_HOLD_MS);
     }
-  }, [retained, reported]);
+  }, [retained]);
 
   useEffect(() => {
     const pending = timers.current;
