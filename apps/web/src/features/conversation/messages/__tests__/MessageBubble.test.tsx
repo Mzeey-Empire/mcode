@@ -424,8 +424,28 @@ describe("MessageBubble user messages", () => {
     // The glyph has no text of its own, so the only visible words come from the tooltip.
     const tip = await view.findByText("Fork from this message");
     expect(tip).toBeInTheDocument();
-    // Above the row, so it covers neither Copy nor the step counts that share it.
-    expect(tip.closest("[data-slot='tooltip-content']")).toHaveAttribute("data-side", "top");
+    // Beside the row's far end, so it covers neither the answer above, the continuation below, nor Copy and the step counts.
+    expect(tip.closest("[data-slot='tooltip-content']")).toHaveAttribute("data-side", "right");
+  });
+
+  it("places the fork tooltip past the right end of the footer row, not beside the glyph", async () => {
+    const user = userEvent.setup();
+    const message = { ...makeMessage("Final answer"), role: "assistant" as const };
+    const view = render(<TooltipProvider><MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} /></TooltipProvider>);
+    // jsdom has no viewport, so every side would collide and flip.
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1000);
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(800);
+    const row = view.getByTestId("agent-message-actions");
+    const box = (left: number, right: number) => ({ x: left, y: 100, left, right, top: 100, bottom: 124, width: right - left, height: 24, toJSON: () => ({}) });
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(box(0, 600));
+    vi.spyOn(row.lastElementChild!, "getBoundingClientRect").mockReturnValue(box(180, 320));
+    await user.hover(view.getByRole("button", { name: "Fork from this message" }));
+    const tip = (await view.findByText("Fork from this message")).closest("[data-slot='tooltip-content']")!;
+    // Base UI reports the room right of the anchor: past the last control (320) leaves about 670px of the 1000px viewport,
+    // where an anchor on the glyph at the row's start would leave over 900px.
+    const room = Number.parseFloat((tip.parentElement as HTMLElement).style.getPropertyValue("--available-width"));
+    expect(tip).toHaveAttribute("data-side", "right");
+    expect(room).toBeLessThan(700);
   });
 
   it("hides a legacy ladder handoff anchor instead of printing its raw document", () => {
