@@ -144,6 +144,9 @@ export interface TurnSummary {
   counts: NarrativeCounts;
   /** Elapsed structured-activity time, or null when no complete boundary exists. */
   durationMs: number | null;
+  /** Wall-clock bounds behind `durationMs`, so a replay can read them on the transport's clock. */
+  startedAt?: number;
+  endedAt?: number;
   /** Explicit terminal outcome. Omitted for legacy rows with no durable outcome. */
   outcome?: TurnOutcome | null;
   /** Exact execution identity used by the existing retry command. */

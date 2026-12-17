@@ -7,6 +7,7 @@ import { TurnMetaLine } from "../../turn/TurnMetaLine";
 import { LiveWorkFold, WorkFold, workFoldLabel } from "../../turn/WorkFold";
 import { NO_ATTENTION, turnAttention, type AttentionCall, type TurnAttention } from "../../turn/turn-attention";
 import { rosterOf, useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
+import { useSpanDurationMs } from "@/features/subagents/live-duration";
 import { TurnEndNotice } from "../../turn-ending/TurnEndNotice";
 import { ThreadTurnEndNotice } from "../../turn-ending/ThreadTurnEndNotice";
 import { MessageBubble } from "../MessageBubble";
@@ -130,9 +131,10 @@ function useFoldAttention(calls: readonly AttentionCall[] | undefined, threadId:
 function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId }: TranscriptItemRendererProps) {
   const fold = item.type === "work-fold" ? item : undefined;
   const attention = useFoldAttention(fold?.attentionCalls, threadId, fold?.messageId);
+  const foldDurationMs = useSpanDurationMs(fold?.durationMs, fold?.startedAt, fold?.endedAt);
   return (
     <WorkFold
-      label={fold ? workFoldLabel(fold.outcome, fold.durationMs) : ""}
+      label={fold ? workFoldLabel(fold.outcome, foldDurationMs ?? null) : ""}
       clock={item.type === "live-turn-header" ? { startTime: item.startTime, foldable: item.foldable === true } : undefined}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(item.key)}
@@ -158,7 +160,8 @@ function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: T
 /** Renders the settled turn's step counts, or the time of a turn with nothing to fold above its answer. */
 function TurnMetaLineTranscriptItemRenderer({ item }: TranscriptItemRendererProps) {
   const meta = item as Extract<ChatVirtualItem, { type: "turn-meta-line" }>;
-  return <TurnMetaLine steps={meta.steps} subagents={meta.subagents} durationMs={meta.durationMs} header={meta.header === true} outcome={meta.outcome} />;
+  const durationMs = useSpanDurationMs(meta.durationMs, meta.startedAt, meta.endedAt) ?? undefined;
+  return <TurnMetaLine steps={meta.steps} subagents={meta.subagents} durationMs={durationMs} header={meta.header === true} outcome={meta.outcome} />;
 }
 
 /** Renders the work that outlived a settled answer. */

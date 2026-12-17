@@ -997,14 +997,14 @@ function DelegatedWakeContinuation({ message }: { readonly message: Message }) {
   const tasks = message.systemNotice?.delegatedTasks ?? [];
   const ended = tasks.length === 0 || tasks.some((task) => task.status !== "needs_input" && task.status !== "setup_blocked");
   const what = ended ? "finished" : "needs your answer";
-  return <NarrativeToolRow icon={CornerDownRight} label={`${provider ? providerLabel(provider) : "The agent"} continued after a delegated task ${what}`} />;
+  return <NarrativeToolRow icon={CornerDownRight} quiet label={`${provider ? providerLabel(provider) : "The agent"} continued after a delegated task ${what}`} />;
 }
 
 /** A user-role message Mcode sent itself, which must not read as the user's own words. */
 function serverUserNotice(message: Message): ReactNode {
   if (message.role !== "user") return null;
   // A tool-style row, not a hairline note: the line opens the turn the provider started, like the first call of its work.
-  if (message.systemNotice?.kind === "provider-turn") return <NarrativeToolRow icon={CornerDownRight} label={message.content} />;
+  if (message.systemNotice?.kind === "provider-turn") return <NarrativeToolRow icon={CornerDownRight} quiet label={message.content} />;
   if (message.systemNotice?.kind === "delegated-task") {
     // Delegated results already live on the subagent tiles; keep their wake prompt out of the user transcript.
     return <>
