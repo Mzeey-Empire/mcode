@@ -12,6 +12,19 @@ export interface VisibleWindow {
   readonly bottom: number;
 }
 
+/**
+ * The visible window, measured from the top inset's edge. `bandCover` is how far down the pinned prompt band paints
+ * solid, or undefined while no band is up. What the band covers is not in view, so a block it hides reads as off screen.
+ */
+export function runningWorkWindow({ bandCover, insetGap, visibleHeight }: {
+  readonly bandCover: number | undefined;
+  /** How far the first row rests below the top inset's edge, which the band's cover already includes. */
+  readonly insetGap: number;
+  readonly visibleHeight: number;
+}): VisibleWindow {
+  return { top: bandCover === undefined ? 0 : Math.max(0, bandCover - insetGap), bottom: visibleHeight };
+}
+
 /** What the marker says and where it leads. */
 export interface RunningWorkMarker {
   /** Members of Still running that have not finished, across every turn. */

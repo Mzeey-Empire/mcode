@@ -39,8 +39,8 @@ import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
 import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn, stillRunningLine } from "./settled-reply";
-import { runningWorkMarker, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
-import { promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
+import { runningWorkMarker, runningWorkWindow, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
+import { promptBandCover, promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
 import { usePlanStore } from "@/stores/planStore";
 import type { Message } from "@/transport";
@@ -67,6 +67,11 @@ const stickyBoundary = (compact: boolean) => stickyUserMessageHeight(compact) - 
 function promptBandHeight(root: HTMLElement | null, compact: boolean): number {
   const band = root?.querySelector<HTMLElement>("[data-prompt-band]");
   return band ? band.getBoundingClientRect().height : stickyUserMessageHeight(compact);
+}
+/** How far down the pinned prompt band hides the transcript: the band and the strip under it that keeps a cut row whole. */
+function promptBandCoverage(root: HTMLElement | null, compact: boolean): number {
+  const band = root?.querySelector<HTMLElement>("[data-prompt-band]");
+  return band ? promptBandCover(band) : stickyUserMessageHeight(compact);
 }
 const NO_CHROME: ViewportInsets = { top: 0, bottom: 0 };
 /** How far above the header's bottom edge the transcript starts to show. */
@@ -734,8 +739,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         const bottom = view.rowBottom(key);
         return top === undefined || bottom === undefined ? undefined : { top, bottom };
       },
-      // Rows pass under the pinned prompt band, so what it covers is not in view.
-      window: { top: bandUp ? Math.max(0, promptBandHeight(rootRef.current, compact) - TRANSCRIPT_TOP_GAP) : 0, bottom: view.visibleHeight() },
+      // Rows pass under the pinned prompt band, so what it covers is not in view. That is the band and the solid strip
+      // under it that hides a cut row whole: a Still running block resting there is blank on screen.
+      window: runningWorkWindow({ bandCover: bandUp ? promptBandCoverage(rootRef.current, compact) : undefined, insetGap: TRANSCRIPT_TOP_GAP, visibleHeight: view.visibleHeight() }),
     });
     setRunningWork((previous) => sameRunningWorkMarker(previous, next) ? previous : next);
   }, []);
