@@ -159,9 +159,14 @@ function shellActivityWithReasoning(tool: ToolCall, thoughts: readonly ThoughtSe
   return shellActivity(tool);
 }
 
+/** Well-known tools that no kind covers, so their live label is a verb instead of the identifier the provider uses. */
+const NAMED_TOOL_PHASES: Readonly<Record<string, string>> = { ToolSearch: "Loading tools", Skill: "Loading a skill" };
+
 /** The kind's present-tense phase, or the tool's own name when it has none, so a running tool is never anonymous. */
 function toolPhase(tool: ToolCall): string {
   const presentation = toolPresentation(tool);
+  const named = NAMED_TOOL_PHASES[toolDisplayName(tool)];
+  if (named && !presentation.phase) return named;
   if (presentation.phase) return presentation.phase;
   // Without a verb the label is just the tool's name.
   return (!presentation.verb && shortLabel(`Running ${presentation.label}`)) || "Working";
