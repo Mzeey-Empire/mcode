@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, hasLeavingWork, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
+import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, endFloors, hasLeavingWork, runningBlockFloor, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -14,6 +14,11 @@ const answer = (id: string, streaming = false) => ({
 const fold = (messageId: string) => ({ key: `fold:${messageId}`, type: "work-fold", messageId, messageContent: "", durationMs: 1000 }) as MessageListItem;
 const liveHeader = { key: "live", type: "live-work-fold", startTime: 0 } as MessageListItem;
 const stillRunning = (messageId: string) => ({ key: `still:${messageId}`, type: "still-running", messageId, members: [] }) as MessageListItem;
+
+const runningBlock = (messageId: string, finishedAt?: number) => ({
+  key: `still:${messageId}`, type: "still-running", messageId,
+  members: [{ kind: "command", id: "sleep", startedAt: "2026-01-01T00:00:00.000Z", label: "sleep 50", finishedAt }],
+}) as MessageListItem;
 
 const LINE = 74;
 
@@ -180,6 +185,33 @@ describe("hasLeavingWork", () => {
   it("is false while every tile stays, and when no group is listed", () => {
     expect(hasLeavingWork([answer("a1"), group(undefined, undefined)])).toBe(false);
     expect(hasLeavingWork([user("u1"), answer("a1")])).toBe(false);
+  });
+});
+
+describe("runningBlockFloor", () => {
+  const first = [user("u1"), fold("a1"), answer("a1")];
+  const wake = [notice("n1", "delegated-task"), fold("a2"), answer("a2")];
+
+  // At 200% zoom the short turn rests low, which parks the block under the band and leaves an empty band above the notice.
+  it("lifts the running block's bottom edge to the held line, so the notice opens right under the band", () => {
+    const floor = runningBlockFloor([...first, runningBlock("a1"), ...wake], LINE);
+    expect(floor).toEqual(expect.objectContaining({ key: "still:a1", top: LINE }));
+  });
+
+  it("does not hold a block whose work has all finished", () => {
+    expect(runningBlockFloor([...first, runningBlock("a1", 5), ...wake], LINE)).toBeUndefined();
+    expect(runningBlockFloor([...first, stillRunning("a1"), ...wake], LINE)).toBeUndefined();
+  });
+
+  it("holds only the block that sits before the newest continuation notice", () => {
+    expect(runningBlockFloor([...first, ...wake, runningBlock("a2")], LINE)).toBeUndefined();
+    expect(runningBlockFloor([...first, runningBlock("a1"), user("u2"), liveHeader], LINE)).toBeUndefined();
+  });
+
+  it("works with the answer's own floor, which keeps lifting a sliver of the answer's tail", () => {
+    const items = [...first, runningBlock("a1"), ...wake];
+    expect(endFloors(items, LINE).map((floor) => floor.key)).toEqual(["a1", "still:a1"]);
+    expect(endFloors([...first, ...wake], LINE).map((floor) => floor.key)).toEqual(["a1"]);
   });
 });
 

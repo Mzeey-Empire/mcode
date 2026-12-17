@@ -140,6 +140,41 @@ export function hasLeavingWork(items: readonly MessageListItem[]): boolean {
 }
 
 /**
+ * How far below the held line the end may leave a running Still running block's bottom edge and still lift it clear.
+ * The band's solid strip hides one piece whole, and a block with less than 40px beyond it counts as out of view (the
+ * "task running" marker stands in for it). A block that shows more than that is left where it falls, since it is read.
+ */
+const RUNNING_BLOCK_REACH = 96;
+
+/**
+ * Where following the end must not rest while work still runs in a Still running block that a continuation notice
+ * follows. The turn is short, so it rests low and the block lands under the pinned prompt band, hidden by it and by the
+ * strip that keeps a cut tile whole. What reads is an empty band between the prompt and the notice, with the marker
+ * pointing at what is hidden. The floor lifts the block's bottom edge to the held line instead, so the notice opens
+ * right under the band as it does when no work runs. The block keeps its place in the transcript; scrolling up shows it.
+ */
+export function runningBlockFloor(items: readonly MessageListItem[], line: number): EndFloor | undefined {
+  let opener = -1;
+  items.forEach((item, index) => {
+    const prompt = item.type === "message" && item.message.role === "user" && !item.message.is_internal && !item.message.systemNotice;
+    if (prompt || isContinuationNotice(item)) opener = index;
+  });
+  if (opener < 0 || !isContinuationNotice(items[opener])) return undefined;
+  for (let index = opener - 1; index >= 0 && isAnswerFooterRow(items[index]); index -= 1) {
+    const row = items[index];
+    if (row.type === "still-running" && row.members.some((member) => member.finishedAt === undefined)) {
+      return { key: row.key, top: line, reach: RUNNING_BLOCK_REACH };
+    }
+  }
+  return undefined;
+}
+
+/** Every floor under following the end for these rows, see {@link answerTailFloor} and {@link runningBlockFloor}. */
+export function endFloors(items: readonly MessageListItem[], line: number): EndFloor[] {
+  return [answerTailFloor(items, line), runningBlockFloor(items, line)].filter((floor) => floor !== undefined);
+}
+
+/**
  * What following the end may do when the rows change. A turn that settles while the reader follows the end
  * keeps its reply's start in view: the rows that settling adds below it (the work it outlived, the footer) would
  * otherwise scroll the answer off the top before it is read. A reply already read past its start, as a long

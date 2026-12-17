@@ -235,8 +235,8 @@ describe("elapsed labels", () => {
     const stamped = wallStart.getTime() - 43_000;
     render(<><WorkFold label="" clock={{ startTime: stamped }} expanded={false} onToggle={() => {}} />
       <CommandTile startedAt={new Date(stamped).toISOString()} /></>);
-    // Under a whole second the clock names no time, so a replay's first moments never read "0s".
-    expect(label()).toBe("Working");
+    // The clock holds one form from the start, so a replay's first moments read "0s" instead of changing width at 1s.
+    expect(label()).toBe("Working for 0s");
     push(1_000, true);
     act(() => vi.advanceTimersByTime(1_000));
     expect(label()).toContain("Working for 1s");
