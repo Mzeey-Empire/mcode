@@ -218,19 +218,22 @@ describe("replayFailureNotice", () => {
     expect(`${notice.title} ${notice.detail}`).not.toMatch(/SIGTERM/);
   });
 
-  it("marks a failure that follows a Retry, with the time it happened", () => {
+  it("marks a failure that follows a Retry on the detail line, so the title never changes width", () => {
     const first = replayFailureNotice(SIGTERM, { cause: "diverged", retries: 1, failedAt: at(14, 2, 7) }) as FilledNotice;
     const second = replayFailureNotice(SIGTERM, { cause: "diverged", retries: 2, failedAt: at(14, 2, 19) }) as FilledNotice;
-    expect(first.title).toBe("Replay stopped again · 14:02:07");
-    expect(second.title).toBe("Replay stopped again · retry 2 · 14:02:19");
-    expect(first.title).not.toBe(second.title);
+    const cause = "The input no longer matches the recording. Retry restarts it, or choose another recording.";
+    expect(first.title).toBe("Replay stopped again");
+    expect(second.title).toBe("Replay stopped again");
+    expect(first.detail).toBe(`14:02:07 · ${cause}`);
+    expect(second.detail).toBe(`Retry 2 · 14:02:19 · ${cause}`);
+    expect(first.detail).not.toBe(second.detail);
   });
 
   it("keeps a failure of unknown cause's own words, and still marks the repeat", () => {
     expect(replayFailureNotice(SIGTERM, { cause: null, retries: 0, failedAt: at(9, 5, 1) })).toBe(SIGTERM);
     const again = replayFailureNotice(SIGTERM, { cause: null, retries: 1, failedAt: at(9, 5, 1) }) as FilledNotice;
-    expect(again.title).toBe("Claude couldn't finish this turn again · 09:05:01");
-    expect(again.detail).toBe(SIGTERM.detail);
+    expect(again.title).toBe("Claude couldn't finish this turn again");
+    expect(again.detail).toBe(`09:05:01 · ${SIGTERM.detail}`);
   });
 
   it("leaves quiet and interrupted notices alone", () => {

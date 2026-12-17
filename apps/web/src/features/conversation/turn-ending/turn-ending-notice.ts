@@ -129,25 +129,25 @@ function clockTime(epochMs: number): string {
 
 /**
  * A failed turn's notice told from a recording's side. A divergence says why playback stopped in plain words
- * and keeps the process error behind Details. A turn that failed after a Retry says so, with the time, so a
- * repeat of the same failure is not mistaken for a Retry that did nothing.
+ * and keeps the process error behind Details. A turn that failed after a Retry says so, with the retry count and
+ * time at the head of the detail line, so a repeat of the same failure is not mistaken for a Retry that did
+ * nothing. The title stays the same across retries, so it does not reflow or reword.
  */
 export function replayFailureNotice(notice: TurnEndNoticeView, replay: ReplayFailureContext): TurnEndNoticeView {
   if (notice.style !== "filled" || notice.icon !== "failed") return notice;
   const diverged = replay.cause === "diverged";
   if (!diverged && replay.retries === 0) return notice;
   const base = diverged ? "Replay stopped" : notice.title;
-  return {
-    ...notice,
-    title: replay.retries > 0 ? repeatTitle(base, replay) : base,
-    ...(diverged ? { detail: "The input no longer matches the recording. Retry restarts it, or choose another recording." } : {}),
-  };
+  const cause = diverged ? "The input no longer matches the recording. Retry restarts it, or choose another recording." : notice.detail;
+  const detail = replay.retries > 0 ? [repeatLead(replay), cause].filter((part) => part).join(" · ") : cause;
+  return { ...notice, title: replay.retries > 0 ? `${base} again` : base, ...(detail ? { detail } : {}) };
 }
 
-function repeatTitle(base: string, replay: ReplayFailureContext): string {
-  const retry = replay.retries > 1 ? `retry ${replay.retries}` : null;
+/** "Retry 2 · 21:55:37", or the time alone after the first Retry. */
+function repeatLead(replay: ReplayFailureContext): string {
+  const retry = replay.retries > 1 ? `Retry ${replay.retries}` : null;
   const time = replay.failedAt === null ? null : clockTime(replay.failedAt);
-  return [`${base} again`, retry, time].filter((part) => part !== null).join(" · ");
+  return [retry, time].filter((part) => part !== null).join(" · ");
 }
 
 const HIDDEN: TurnEndingView = { foldLabel: null, notice: null };
