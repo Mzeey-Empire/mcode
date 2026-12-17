@@ -102,6 +102,17 @@ function StickyControls({ beside, canToggle, open, onToggle, onJumpToMessage }: 
   );
 }
 
+/**
+ * Sub-pixel rounding lets scrollHeight read a pixel over clientHeight on a prompt that fits. A real overflow
+ * hides a whole line, 20px, so this much slack never hides one.
+ */
+const OVERFLOW_TOLERANCE_PX = 2;
+
+/** Whether the prompt's text runs past the height the bar holds it to, so only part of it shows. */
+export function promptOverflows(scrollHeight: number, clientHeight: number): boolean {
+  return scrollHeight - clientHeight > OVERFLOW_TOLERANCE_PX;
+}
+
 /** A compact bar never grows: its one line is a pointer, and the jump control opens the full message. */
 function promptDisclosure(compact: boolean, expanded: boolean, overflows: boolean) {
   const open = expanded && !compact;
@@ -154,10 +165,19 @@ export function StickyUserMessage({
   useLayoutEffect(() => {
     const text = textRef.current;
     if (!visible || expanded || !text) return;
-    const measure = () => setOverflows(text.scrollHeight > text.clientHeight);
+    let measuredWidth: number | undefined;
+    const measure = (entry?: ResizeObserverEntry) => {
+      // What the prompt wraps at is the width of its text, and only a new width or a new prompt can change whether it
+      // overflows. Showing or hiding Show full message moves the text's height, not its width, so re-deciding on that
+      // alone would let the bar grow and shrink under the reader.
+      const width = entry?.contentRect.width;
+      if (width !== undefined && width === measuredWidth) return;
+      measuredWidth = width;
+      setOverflows(promptOverflows(text.scrollHeight, text.clientHeight));
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver((entries) => measure(entries[0]));
     observer.observe(text);
     return () => observer.disconnect();
   }, [visible, expanded, preview]);
