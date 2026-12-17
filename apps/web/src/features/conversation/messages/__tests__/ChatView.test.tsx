@@ -1,4 +1,5 @@
 import { createMockMessage, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { useDevThreadTools } from "@/stores/dev-thread-tools";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -2624,6 +2625,22 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
       await renderChatView();
 
       expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName("What should we work on?");
+    });
+
+    it("offers no new thread in a project a development tool owns, such as Replays", async () => {
+      const replays = createMockWorkspace({ id: "ws-replays", name: "Replays" });
+      useDevThreadTools.setState({ projects: new Set([replays.id]) });
+      try {
+        setupNewThreadCanvas({ workspaces: [replays], activeWorkspaceId: replays.id });
+
+        await renderChatView();
+
+        expect(screen.getByText("No thread open")).toBeInTheDocument();
+        expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+        expect(screen.queryByTestId("composer")).toBeNull();
+      } finally {
+        act(() => useDevThreadTools.setState({ projects: new Set() }));
+      }
     });
   });
 
