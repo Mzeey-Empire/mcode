@@ -307,6 +307,30 @@ describe("FileTagPopup", () => {
     expect(screen.getAllByText("src/")).toHaveLength(2);
   });
 
+  it("heads a Recent group before the usual groups, and arrow keys walk it like any rows", () => {
+    const recentFirst: MentionSuggestion[] = [{ ...items[2], group: "Recent" }, items[0], items[1]];
+    render(
+      <FileTagPopup
+        items={recentFirst}
+        isOpen={true}
+        anchorRect={ANCHOR_RECT}
+        onSelect={onSelect}
+        listRef={mockListRef}
+        selectedIndex={1}
+      />,
+    );
+
+    const headings = [...document.querySelectorAll("[data-group-header]")].map((heading) => heading.textContent);
+    expect(headings).toEqual(["Recent", "Agents", "Files"]);
+    expect(screen.getAllByRole("option").map((option) => option.getAttribute("aria-selected"))).toEqual(["false", "true", "false"]);
+
+    const { result } = renderHook(() => useFileTagPopup({ items: recentFirst, query: "", isOpen: true, onSelect, onDismiss: vi.fn() }));
+    act(() => {
+      result.current.handleKeyDown({ key: "ArrowDown", preventDefault: vi.fn() } as unknown as React.KeyboardEvent);
+    });
+    expect(result.current.selectedIndex).toBe(1);
+  });
+
   it("renders agent suggestions with a non-robot glyph", () => {
     render(
       <FileTagPopup

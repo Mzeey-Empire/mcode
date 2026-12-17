@@ -189,6 +189,33 @@ describe("SlashCommandTray selection indicator", () => {
     expect(selected).toEqual(["bar"]);
   });
 
+  it("sets a Recent block off from rows of its own namespace with the usual separator", () => {
+    const mcode = (name: string, recent?: true): Command => ({
+      id: `mcode:${name}`,
+      name,
+      description: `${name} command`,
+      namespace: "mcode",
+      capabilityKind: "mcode",
+      nativeId: name,
+      ...(recent ? { recent } : {}),
+    });
+    render(
+      <SlashCommandTray
+        state={{ kind: "ready", items: [mcode("plan", true), mcode("goal"), mcode("ultra")] }}
+        selectedIndex={0}
+        anchorRect={makeAnchorRect()}
+        onSelect={() => {}}
+        onDismiss={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+
+    const separators = document.querySelectorAll("div[aria-hidden='true']");
+    expect(separators).toHaveLength(1);
+    expect(separators[0].previousElementSibling).toBe(screen.getByRole("option", { name: /plan/ }));
+    expect(separators[0].nextElementSibling).toBe(screen.getByRole("option", { name: /goal/ }));
+  });
+
   it("renders long skill lists as ordinary rows", () => {
     renderLongPopup();
     expect(screen.getByRole("option", { name: /skill-00/ })).toBeInTheDocument();

@@ -10,7 +10,7 @@ import {
   fuzzyTypoScorePath,
   NO_MATCH,
   rankGroups,
-  recentFirst,
+  recentBlock,
   recentRanks,
   typoPathCandidates,
   withRecentRank,
@@ -418,11 +418,11 @@ describe("recent picks", () => {
     expect(many.has("id-40")).toBe(false);
   });
 
-  it("lists picked rows first without a query, even from beyond the limit, and nothing changes without picks", () => {
-    const rows = ["a", "b", "c", "d", "e"];
-    const ids = (picks: readonly string[]) => recentFirst(rows, 3, recentRanks(picks), (row) => row).map((row) => row.item);
-    expect(ids([])).toEqual(["a", "b", "c"]);
-    expect(ids(["e", "b"])).toEqual(["e", "b", "a"]);
-    expect(ids(["gone"])).toEqual(["a", "b", "c"]);
+  it("takes the five newest picks that are still listed, skipping gone ids and repeats", () => {
+    const listed = new Set(["a", "b", "c", "d", "e", "f", "g"]);
+    const find = (id: string) => (listed.has(id) ? id : undefined);
+    expect(recentBlock(["gone", "b", "a", "b", "g", "f", "e", "d", "c"], find)).toEqual(["b", "a", "g", "f", "e"]);
+    expect(recentBlock(["gone"], find)).toEqual([]);
+    expect(recentBlock([], find)).toEqual([]);
   });
 });

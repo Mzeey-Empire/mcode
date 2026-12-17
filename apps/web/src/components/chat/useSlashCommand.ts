@@ -37,6 +37,8 @@ export interface Command {
   source?: SkillSource;
   /** For mcode-namespace commands, the action string dispatched on selection. */
   action?: ComposerCommandAction;
+  /** Set on the rows an empty menu lists first because they were picked lately; the tray sets that block off. */
+  recent?: true;
 }
 
 /**

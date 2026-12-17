@@ -20,7 +20,7 @@ export type MentionSuggestion =
   | {
       id: string;
       kind: "agent";
-      group: "Agents";
+      group: "Agents" | "Recent";
       label: string;
       name: string;
       path: string;
@@ -30,14 +30,14 @@ export type MentionSuggestion =
   | {
       id: string;
       kind: "file";
-      group: "Files";
+      group: "Files" | "Recent";
       label: string;
       path: string;
     }
   | {
       id: string;
       kind: "plugin";
-      group: "Plugins";
+      group: "Plugins" | "Recent";
       label: string;
       name: string;
       path: string;

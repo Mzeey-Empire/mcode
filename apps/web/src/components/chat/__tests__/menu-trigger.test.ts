@@ -283,15 +283,28 @@ describe("filterMenuCommands", () => {
       expect(names(rows, "code review", ["review-the-code-base"])).toEqual(["review-the-code-base", "code-review", "review"]);
     });
 
-    it("lists picks first inside their namespace with no query, and the latest pick's namespace first", () => {
+    it("lists the picks first as their own block with no query, and leaves the namespaces as they were", () => {
       const rows = [
         { name: "plan", namespace: "mcode" },
+        { name: "goal", namespace: "mcode" },
         { name: "compact", namespace: "command" },
         { name: "alpha", namespace: "skill" },
         { name: "workflows", namespace: "skill" },
         { name: "github", namespace: "plugin" },
       ];
-      expect(names(rows, "", ["workflows", "compact"])).toEqual(["workflows", "alpha", "compact", "plan", "github"]);
+      expect(names(rows, "", ["workflows", "compact"])).toEqual(["workflows", "compact", "plan", "goal", "alpha", "github"]);
+    });
+
+    it("marks the block, lists the five newest picks only, and shows no row twice", () => {
+      const rows = ["a", "b", "c", "d", "e", "f", "g"].map((name) => ({ name, namespace: "skill" }));
+      const listed = filterMenuCommands(rows, { query: "", scope: "all" }, ["g", "gone", "f", "e", "d", "c", "b"]);
+      expect(listed.map((row) => row.name)).toEqual(["g", "f", "e", "d", "c", "a", "b"]);
+      expect(listed.map((row) => (row as { recent?: boolean }).recent === true)).toEqual([true, true, true, true, true, false, false]);
+    });
+
+    it("keeps a typed query free of the block", () => {
+      const listed = filterMenuCommands([{ name: "plan", namespace: "mcode" }], { query: "pl", scope: "all" }, ["plan"]);
+      expect(listed.map((row) => (row as { recent?: boolean }).recent)).toEqual([undefined]);
     });
 
     it("leaves the order given when no pick is listed any more", () => {

@@ -7,7 +7,7 @@ import {
   NO_MATCH,
   pathLetterMasks,
   rankGroups,
-  recentFirst,
+  recentBlock,
   recentRanks,
   typoPathCandidates,
   withRecentRank,
@@ -21,6 +21,56 @@ const FILE_ID_PREFIX = "file:";
 
 function fileSuggestion(path: string): MentionSuggestion {
   return { id: `${FILE_ID_PREFIX}${path}`, kind: "file", group: "Files", label: path, path };
+}
+
+const EMPTY_QUERY_CAPS = { agents: 20, plugins: 20, files: 80 } as const;
+
+/**
+ * The empty-query rows: up to five rows picked lately, newest first, as a "Recent" group, then agents, plugins and
+ * files as they always were, each cut to its cap and without the rows already in the block.
+ */
+function emptyQueryRows(
+  files: readonly string[],
+  agents: readonly MentionSuggestion[],
+  plugins: readonly MentionSuggestion[],
+  recent: readonly string[],
+): MentionSuggestion[] {
+  const usual = [
+    ...agents.slice(0, EMPTY_QUERY_CAPS.agents),
+    ...plugins.slice(0, EMPTY_QUERY_CAPS.plugins),
+    ...files.slice(0, EMPTY_QUERY_CAPS.files).map(fileSuggestion),
+  ];
+  if (recent.length === 0) return usual;
+  const block = recentBlock(recent, recentFinder(files, agents, plugins, recent));
+  if (block.length === 0) return usual;
+  const shown = new Set(block.map((row) => row.id));
+  return [...block.map((row) => ({ ...row, group: "Recent" as const })), ...usual.filter((row) => !shown.has(row.id))];
+}
+
+/** Resolves a picked id to its row if it is still listed. Files are found in one pass over the workspace. */
+function recentFinder(
+  files: readonly string[],
+  agents: readonly MentionSuggestion[],
+  plugins: readonly MentionSuggestion[],
+  recent: readonly string[],
+): (id: string) => MentionSuggestion | undefined {
+  const wanted = new Set<string>();
+  for (const id of recent) if (id.startsWith(FILE_ID_PREFIX)) wanted.add(id.slice(FILE_ID_PREFIX.length));
+  const listed = new Set<string>();
+  if (wanted.size > 0) {
+    for (const path of files) {
+      if (!wanted.has(path)) continue;
+      listed.add(path);
+      if (listed.size === wanted.size) break;
+    }
+  }
+  const named = new Map<string, MentionSuggestion>();
+  for (const row of [...agents, ...plugins]) if (!named.has(row.id)) named.set(row.id, row);
+  return (id) => {
+    if (!id.startsWith(FILE_ID_PREFIX)) return named.get(id);
+    const path = id.slice(FILE_ID_PREFIX.length);
+    return listed.has(path) ? fileSuggestion(path) : undefined;
+  };
 }
 
 function scoreNamed(query: FuzzyQuery, suggestion: MentionSuggestion): number {
@@ -109,9 +159,9 @@ function scoreFiles(
  * Lists the @ picker rows for `query`: agents and plugins, then files. A typed query fuzzy-matches names, so
  * separators, case, initials and skipped letters do not matter, and each of several words may match a different part
  * of a row. Rows stay in their group and the group with the best row comes first, and of equally good rows the one
- * picked lately comes first. With no query the groups keep their caps and order, except that the rows picked lately
- * come first in their group, the group holding the latest pick first. `recent` lists the ids of the rows picked
- * lately, newest first.
+ * picked lately comes first. With no query the groups keep their caps and order, after a "Recent" group of up to five
+ * rows picked lately, so one pick never pushes a whole group down. `recent` lists the ids of the rows picked lately,
+ * newest first.
  */
 export function filterMentionSuggestions(
   files: readonly string[],
@@ -120,16 +170,10 @@ export function filterMentionSuggestions(
   query: string,
   recent: readonly string[] = [],
 ): MentionSuggestion[] {
+  const compiled = compileQuery(query);
+  if (compiled === null) return emptyQueryRows(files, agents, plugins, recent);
   const ranks = recentRanks(recent);
   const picked = fileRanks(ranks);
-  const compiled = compileQuery(query);
-  if (compiled === null) {
-    return rankGroups([
-      recentFirst(agents, 20, ranks, (suggestion) => suggestion.id),
-      recentFirst(plugins, 20, ranks, (suggestion) => suggestion.id),
-      recentFirst(files, 80, picked, (path) => path).map(({ item, score }) => ({ item: fileSuggestion(item), score })),
-    ]);
-  }
   return rankGroups([
     scoreNamedGroup(compiled, agents, ranks),
     scoreNamedGroup(compiled, plugins, ranks),

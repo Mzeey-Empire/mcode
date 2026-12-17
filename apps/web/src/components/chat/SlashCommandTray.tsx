@@ -214,7 +214,7 @@ function SlashMenuContent({
           <SlidingHighlight follow="aria-selected" />
           {items.map((cmd, index) => (
             <Fragment key={cmd.id}>
-              {index > 0 && items[index - 1].namespace !== cmd.namespace && (
+              {index > 0 && (items[index - 1].namespace !== cmd.namespace || items[index - 1].recent !== cmd.recent) && (
                 <div aria-hidden="true" className="mx-2 my-1 h-px bg-border" />
               )}
               <CommandRow

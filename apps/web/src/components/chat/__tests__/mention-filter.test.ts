@@ -151,7 +151,7 @@ describe("filterMentionSuggestions", () => {
         .toEqual(["/agents/interviewer", "/agents/reviewer", "/agents/previewer", "src/xview.ts"]);
     });
 
-    it("lists the picks first with no query, within the caps, and the group of the latest pick first", () => {
+    it("lists up to five picks first as a Recent group with no query, then the usual groups without them", () => {
       const files = Array.from({ length: 200 }, (_, index) => `src/file-${index}.ts`);
       const agents = Array.from({ length: 25 }, (_, index) => agent(`agent-${index}`));
       const rows = filterMentionSuggestions(files, agents, [plugin("github"), plugin("sentry")], "", [
@@ -159,16 +159,31 @@ describe("filterMentionSuggestions", () => {
         "agent:agent-22",
         "plugin:sentry",
         "file:src/deleted.ts",
+        "file:src/file-3.ts",
       ]);
       expect(rows.map((row) => row.group)).toEqual([
-        ...Array<string>(80).fill("Files"),
+        ...Array<string>(4).fill("Recent"),
         ...Array<string>(20).fill("Agents"),
         "Plugins",
-        "Plugins",
+        ...Array<string>(79).fill("Files"),
       ]);
-      expect(paths(rows).slice(0, 2)).toEqual(["src/file-150.ts", "src/file-0.ts"]);
-      expect(paths(rows)).toContain("/agents/agent-22");
-      expect(paths(rows).slice(100)).toEqual(["plugin://sentry", "plugin://github"]);
+      expect(paths(rows).slice(0, 4)).toEqual(["src/file-150.ts", "/agents/agent-22", "plugin://sentry", "src/file-3.ts"]);
+      expect(paths(rows).slice(4, 6)).toEqual(["/agents/agent-0", "/agents/agent-1"]);
+      expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
+    });
+
+    it("keeps the usual groups as they were when no pick is listed any more", () => {
+      const agents = [agent("reviewer")];
+      expect(filterMentionSuggestions(["src/a.ts"], agents, [], "", ["file:src/gone.ts", "agent:deleted"]))
+        .toEqual(filterMentionSuggestions(["src/a.ts"], agents, [], ""));
+    });
+
+    it("stops the block at five rows, newest first", () => {
+      const files = ["a", "b", "c", "d", "e", "f", "g"].map((name) => `src/${name}.ts`);
+      const newestFirst = [...files].reverse();
+      const rows = filterMentionSuggestions(files, [], [], "", newestFirst.map((path) => `file:${path}`));
+      expect(rows.filter((row) => row.group === "Recent").map((row) => row.path)).toEqual(newestFirst.slice(0, 5));
+      expect(rows).toHaveLength(7);
     });
   });
 });

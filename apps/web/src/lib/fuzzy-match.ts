@@ -971,27 +971,23 @@ export interface Scored<T> {
   readonly score: number;
 }
 
+/** How many recent picks an empty query lists in a block of their own. */
+export const RECENT_BLOCK_LIMIT = 5;
+
 /**
- * The first `limit` rows of a menu with no query, the rows with a rank in `ranks` first, newest pick first, scored by
- * that rank so {@link rankGroups} puts the group holding the latest pick first. A picked row beyond the first `limit`
- * rows still shows, and takes one of the `limit` places. Without ranks it is the first `limit` rows.
+ * The rows for the first {@link RECENT_BLOCK_LIMIT} ids of `recent` that `find` still resolves, newest first. An id
+ * that no longer resolves (a deleted file, an uninstalled plugin) is skipped and the next older pick takes its place.
  */
-export function recentFirst<T>(
-  rows: readonly T[],
-  limit: number,
-  ranks: ReadonlyMap<string, number>,
-  keyOf: (row: T) => string,
-): Scored<T>[] {
-  if (ranks.size === 0) return rows.slice(0, limit).map((item) => ({ item, score: 0 }));
-  const picked: Scored<T>[] = [];
-  const others: Scored<T>[] = [];
-  for (const item of rows) {
-    const rank = ranks.get(keyOf(item));
-    if (rank !== undefined) picked.push({ item, score: rank });
-    else if (others.length < limit) others.push({ item, score: 0 });
+export function recentBlock<T>(recent: readonly string[], find: (id: string) => T | undefined): T[] {
+  const block: T[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < recent.length && index < RECENT_PICK_LIMIT && block.length < RECENT_BLOCK_LIMIT; index += 1) {
+    if (seen.has(recent[index])) continue;
+    seen.add(recent[index]);
+    const row = find(recent[index]);
+    if (row !== undefined) block.push(row);
   }
-  picked.sort((left, right) => right.score - left.score);
-  return [...picked, ...others].slice(0, limit);
+  return block;
 }
 
 /**

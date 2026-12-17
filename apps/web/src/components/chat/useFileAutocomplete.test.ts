@@ -86,6 +86,23 @@ describe("useFileAutocomplete async lifecycle", () => {
     expect(files()).toEqual(["src/c.ts", "src/a.ts", "src/b.ts"]);
   });
 
+  it("lists a picked file first in a Recent group on an empty @, and once only", async () => {
+    listWorkspaceFiles.mockResolvedValue({ paths: ["src/a.ts", "src/b.ts", "src/c.ts"], truncated: false });
+    const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1", providerId: "codex" }));
+    await act(async () => { await result.current.handleInputChange("@", 1); });
+    const unpicked = result.current.suggestions.map((row) => row.id);
+    expect(result.current.suggestions.some((row) => row.group === "Recent")).toBe(false);
+
+    const picked = result.current.suggestions.find((row) => row.path === "src/b.ts");
+    if (!picked) throw new Error("src/b.ts is not listed");
+    act(() => { result.current.selectSuggestion(picked); });
+    await act(async () => { await result.current.handleInputChange("@", 1); });
+
+    const rows = result.current.suggestions;
+    expect(rows.map((row) => [row.group, row.id]).slice(0, 2)).toEqual([["Recent", "file:src/b.ts"], ["Agents", "agent:codex:reviewer"]]);
+    expect(rows.map((row) => row.id).sort()).toEqual([...unpicked].sort());
+  });
+
   describe("a search of several words", () => {
     const paths = ["apps/web/src/components/chat/menu-trigger.ts", "apps/web/src/components/chat/mention-filter.ts", "src/other.ts"];
     const files = (result: { current: { suggestions: { kind: string; path: string }[] } }) =>

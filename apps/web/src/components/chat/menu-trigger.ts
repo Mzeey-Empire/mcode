@@ -4,6 +4,7 @@ import {
   fuzzyRowScore,
   NO_MATCH,
   rankGroups,
+  recentBlock,
   recentRanks,
   withRecentRank,
   type FuzzyField,
@@ -89,11 +90,16 @@ function scoreCommand(query: FuzzyQuery, command: { readonly name: string; reado
  * The entries a trigger lists, and for a currency key only skills and plugins. A typed query of one or several words
  * keeps the entries it fuzzy-matches by name or description, best first inside each namespace, the namespace with the
  * best entry first. Of equally good entries the one picked lately comes first. With no query the order given stays,
- * except that the entries picked lately come first inside their namespace and the namespace holding the latest pick
- * first. `recent` lists the names picked lately, newest first.
+ * after a block of up to five entries picked lately, newest first, marked `recent` and left out of the rest, so a
+ * pick never pushes a whole namespace down. `recent` lists the names picked lately, newest first.
  */
 export function filterMenuCommands<
-  T extends { readonly name: string; readonly namespace: string; readonly description?: string },
+  T extends {
+    readonly name: string;
+    readonly namespace: string;
+    readonly description?: string;
+    readonly recent?: boolean;
+  },
 >(
   commands: readonly T[],
   { query, scope }: Pick<MenuTrigger, "query" | "scope">,
@@ -102,16 +108,29 @@ export function filterMenuCommands<
   const inScope = commands.filter((command) => (
     scope === "all" || command.namespace === "skill" || command.namespace === "plugin"
   ));
-  const ranks = recentRanks(recent);
   const compiled = compileQuery(query);
-  if (compiled === null) {
-    if (!inScope.some((command) => ranks.has(command.name))) return inScope;
-    return rankGroups(groupByNamespace(inScope, (command) => ({ item: command, score: ranks.get(command.name) ?? 0 })));
-  }
+  if (compiled === null) return withRecentBlock(inScope, recent);
+  const ranks = recentRanks(recent);
   return rankGroups(groupByNamespace(inScope, (command) => {
     const score = scoreCommand(compiled, command);
     return score === NO_MATCH ? null : { item: command, score: withRecentRank(score, ranks.get(command.name)) };
   }));
+}
+
+function withRecentBlock<T extends { readonly name: string; readonly recent?: boolean }>(
+  commands: T[],
+  recent: readonly string[],
+): T[] {
+  if (recent.length === 0) return commands;
+  const byName = new Map<string, T>();
+  for (const command of commands) if (!byName.has(command.name)) byName.set(command.name, command);
+  const picked = recentBlock(recent, (name) => byName.get(name));
+  if (picked.length === 0) return commands;
+  const shown = new Set(picked);
+  return [
+    ...picked.map((command) => ({ ...command, recent: true })),
+    ...commands.filter((command) => !shown.has(command)),
+  ];
 }
 
 function groupByNamespace<T extends { readonly namespace: string }>(
