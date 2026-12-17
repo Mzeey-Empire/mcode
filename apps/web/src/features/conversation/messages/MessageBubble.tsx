@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { DeltaBlock } from "../narrative/DeltaBlock";
 import { finishParagraphReveals, observeParagraphThread, startsParagraphReveal, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
+import { ClampedUserText } from "./ClampedUserText";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
 import { NarrativeToolRow } from "../narrative/NarrativeToolRow";
@@ -587,13 +588,15 @@ function UserMessageText({ message, displayText, userGoal }: { message: Message;
       data-selected-text-content
       data-selected-text-eligible="true"
     >
-      {hasMentions ? (
-        <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} pullRequestTokens /></p>
-      ) : (
-        <Suspense fallback={<p className="whitespace-pre-wrap leading-relaxed">{displayText}</p>}>
-          <LazyMarkdownContent content={displayText} isStreaming={false} variant="user" />
-        </Suspense>
-      )}
+      <ClampedUserText>
+        {hasMentions ? (
+          <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} pullRequestTokens /></p>
+        ) : (
+          <Suspense fallback={<p className="whitespace-pre-wrap leading-relaxed">{displayText}</p>}>
+            <LazyMarkdownContent content={displayText} isStreaming={false} variant="user" />
+          </Suspense>
+        )}
+      </ClampedUserText>
     </div>
   );
 }
