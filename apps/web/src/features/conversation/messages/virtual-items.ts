@@ -5,7 +5,7 @@ import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import type { TurnRuntimePhase } from "@mcode/contracts/models/turn-runtime";
 import type { Message, ToolCall, HookExecution, ToolCallRecord, ThoughtSegmentRecord, HookExecutionRecord } from "@/transport/types";
-import type { ApprovalReceipt, NarrativeCounts, ThoughtSegment, TurnNotice, TurnSummary } from "../narrative/types";
+import type { ApprovalReceipt, NarrativeCounts, ThoughtSegment, TurnNotice, TurnSummary, TurnTiming } from "../narrative/types";
 import { buildNarrativeItems, computeLiveStreamingText } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
 import { currentActivityHeading } from "../narrative/activity-label";
@@ -158,7 +158,7 @@ export interface TranscriptProjectionInput {
   /** Canonical child turn summaries keyed by assistant message id. */
   turnSummariesByMessageId?: Record<string, TurnSummary>;
   /** Server-timed turn durations keyed by assistant message id, for every canonical turn. */
-  turnDurationsByMessageId?: Readonly<Record<string, number | null>>;
+  turnTimingByMessageId?: Readonly<Record<string, TurnTiming>>;
   /** Settled turn endings keyed by the message each notice follows. */
   turnEndingsByMessageId?: Readonly<Record<string, TurnEnding>>;
   /** Changed-file evidence keyed by execution id; an ended turn reads its own. */
@@ -246,7 +246,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
       responseTextIsStreaming: input.responseTextIsStreaming,
       persistedNarrativeByMessage: input.persistedNarrativeByMessage,
       turnSummariesByMessageId: input.turnSummariesByMessageId,
-      turnDurationsByMessageId: input.turnDurationsByMessageId,
+      turnTimingByMessageId: input.turnTimingByMessageId,
       turnEndingsByMessageId: input.turnEndingsByMessageId,
       fileEvidenceByExecutionId: input.fileEvidenceByExecutionId,
       outlivedByMessageId: input.outlivedByMessageId,
@@ -266,7 +266,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
         stableInput.responseTextIsStreaming,
         stableInput.currentTurnLiveNarrative,
         stableInput.turnEndingsByMessageId,
-        stableInput.turnDurationsByMessageId,
+        stableInput.turnTimingByMessageId,
         stableInput.turnNoticesByResponseId,
         stableInput.fileEvidenceByExecutionId,
         stableInput.turnVisualsByResponseId,
@@ -298,7 +298,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
 type StableTranscriptInput = Pick<TranscriptProjectionInput,
   "messages" | "persistedFilesChanged" | "latestTurnWithChanges" | "currentTurn" | "agentDisplayState"
   | "responseTextIsStreaming" | "persistedNarrativeByMessage" | "turnSummariesByMessageId"
-  | "turnDurationsByMessageId" | "turnEndingsByMessageId" | "fileEvidenceByExecutionId"
+  | "turnTimingByMessageId" | "turnEndingsByMessageId" | "fileEvidenceByExecutionId"
   | "outlivedByMessageId"> & {
   currentTurnLiveNarrative: SettledLiveNarrative | undefined;
   currentTurnAttentionCalls: readonly AttentionCall[] | undefined;
@@ -308,7 +308,7 @@ type StableTranscriptInput = Pick<TranscriptProjectionInput,
 
 const STABLE_TRANSCRIPT_KEYS = [
   "messages", "persistedFilesChanged", "latestTurnWithChanges", "currentTurn", "agentDisplayState",
-  "responseTextIsStreaming", "persistedNarrativeByMessage", "turnSummariesByMessageId", "turnDurationsByMessageId",
+  "responseTextIsStreaming", "persistedNarrativeByMessage", "turnSummariesByMessageId", "turnTimingByMessageId",
   "turnEndingsByMessageId", "fileEvidenceByExecutionId", "currentTurnLiveNarrative", "currentTurnAttentionCalls",
   "turnNoticesByResponseId", "turnVisualsByResponseId", "outlivedByMessageId",
 ] as const satisfies readonly (keyof StableTranscriptInput)[];
@@ -490,7 +490,7 @@ export function buildStableItems(
   responseTextIsStreaming?: boolean,
   currentTurnLiveNarrative?: SettledLiveNarrative,
   turnEndingsByMessageId?: Readonly<Record<string, TurnEnding>>,
-  turnDurationsByMessageId?: Readonly<Record<string, number | null>>,
+  turnTimingByMessageId?: Readonly<Record<string, TurnTiming>>,
   turnNoticesByResponseId?: Readonly<Record<string, readonly Message[]>>,
   fileEvidenceByExecutionId?: FileEvidenceByExecution,
   turnVisualsByResponseId?: Readonly<Record<string, readonly Message[]>>,
@@ -498,7 +498,7 @@ export function buildStableItems(
   outlivedByMessageId?: OutlivedByMessageId,
 ): ChatVirtualItem[] {
   return messages.flatMap((message) => isRoutineProviderNotice(message) ? [] : stableItemsForMessage(message, {
-    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnDurationsByMessageId, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId, currentTurnAttentionCalls, outlivedByMessageId,
+    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnTimingByMessageId, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId, currentTurnAttentionCalls, outlivedByMessageId,
   }));
 }
 
@@ -508,7 +508,7 @@ interface StableItemInput {
   currentTurn?: CurrentTurnResponseIdentity;
   persistedNarrativeByMessage?: PersistedNarrativeRecordsByMessage;
   turnSummariesByMessageId?: Record<string, TurnSummary>;
-  turnDurationsByMessageId?: Readonly<Record<string, number | null>>;
+  turnTimingByMessageId?: Readonly<Record<string, TurnTiming>>;
   currentAgentDisplayState?: AgentDisplayState;
   responseTextIsStreaming?: boolean;
   /** What the settled current turn's live state can put under its fold. */
@@ -557,7 +557,7 @@ function messageVirtualItem(message: Message, input: StableItemInput, turnCounts
 const NO_COUNTS: NarrativeCounts = { steps: 0, thoughts: 0, subagents: 0 };
 
 /** The time the saved records bound, for a turn the server gave no duration. */
-function recordedTurnTiming(records: PersistedNarrativeRecords | undefined): Pick<TurnSummary, "durationMs" | "startedAt" | "endedAt"> {
+function recordedTurnTiming(records: PersistedNarrativeRecords | undefined): TurnTiming {
   const span = records ? persistedTurnSpan(records) : null;
   return span ? { durationMs: span.endedAt - span.startedAt, ...span } : { durationMs: null };
 }
@@ -568,10 +568,10 @@ function recordedTurnSummary(message: Message, input: StableItemInput): TurnSumm
   if (canonical) return canonical;
   const records = input.persistedNarrativeByMessage?.[message.id];
   // Records only span tools and thoughts, so they miss the time before the first tool and while the answer streams.
-  const serverDurationMs = input.turnDurationsByMessageId?.[message.id] ?? null;
+  const serverTiming = input.turnTimingByMessageId?.[message.id];
   return {
     counts: records ? persistedTurnCounts(records) : NO_COUNTS,
-    ...(serverDurationMs === null ? recordedTurnTiming(records) : { durationMs: serverDurationMs }),
+    ...(serverTiming && serverTiming.durationMs !== null ? serverTiming : recordedTurnTiming(records)),
   };
 }
 

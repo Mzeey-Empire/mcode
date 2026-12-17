@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type { ToolCall } from "@/transport/types";
 import { useShallow } from "zustand/shallow";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -18,14 +18,14 @@ import {
 } from "./virtual-items";
 import type { Message } from "@/transport/types";
 import { useTurnEndings } from "../turn-ending/useTurnEndings";
-import type { ThoughtSegment } from "../narrative/types";
+import type { ThoughtSegment, TurnTiming } from "../narrative/types";
 import type { RunHoldingSignals, RunRetry } from "../narrative/run-status";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 
 const EMPTY_TOOL_CALLS: ToolCall[] = [];
 const EMPTY_TURN_MAP: Record<string, string> = {};
 const EMPTY_FILES_CHANGED: Record<string, string[]> = {};
-const EMPTY_TURN_DURATIONS: Readonly<Record<string, number | null>> = {};
+const EMPTY_TURN_TIMING: Readonly<Record<string, TurnTiming>> = {};
 
 function resolveDisplayedThreadId(displayThreadId: string | undefined, activeThreadId: string | null | undefined) {
   return displayThreadId ?? activeThreadId;
@@ -88,10 +88,30 @@ function resolveAgentStartTime(
   return (running ? projection.agentStartTime : undefined) ?? legacyStartTime;
 }
 
-function canonicalTurnDurations(projection: CanonicalMessageProjection | undefined): Readonly<Record<string, number | null>> {
-  if (!projection) return EMPTY_TURN_DURATIONS;
+/**
+ * Each settled turn's length and wall-clock bounds. The bounds travel with the length so a replay can count it
+ * on the transport's clock, because a length alone is wall time and a paused replay pulls that away from it.
+ */
+function canonicalTurnTiming(projection: CanonicalMessageProjection | undefined): Readonly<Record<string, TurnTiming>> {
+  if (!projection) return EMPTY_TURN_TIMING;
   return Object.fromEntries(Object.entries(projection.turnSummariesByMessageId)
-    .map(([messageId, summary]) => [messageId, summary.durationMs]));
+    .map(([messageId, { durationMs, startedAt, endedAt }]) => [messageId, { durationMs, startedAt, endedAt }]));
+}
+
+function sameTurnTiming(left: Readonly<Record<string, TurnTiming>>, right: Readonly<Record<string, TurnTiming>>): boolean {
+  const ids = Object.keys(right);
+  return ids.length === Object.keys(left).length && ids.every((id) => {
+    const before = left[id];
+    const after = right[id]!;
+    return before !== undefined && before.durationMs === after.durationMs && before.startedAt === after.startedAt && before.endedAt === after.endedAt;
+  });
+}
+
+/** The projection rebuilds on every canonical event; keep the map's identity so the stable transcript stays cached. */
+function useStableTurnTiming(next: Readonly<Record<string, TurnTiming>>): Readonly<Record<string, TurnTiming>> {
+  const previous = useRef(next);
+  if (!sameTurnTiming(previous.current, next)) previous.current = next;
+  return previous.current;
 }
 
 function resolveCanonicalTurnIdentity(
@@ -192,8 +212,7 @@ export function useMessageListData(displayThreadId: string | undefined) {
     agentDisplayState: legacyAgentDisplayState,
     agentStartTime: resolveAgentStartTime(canonicalProjection, canonicalLifecycleTurn !== undefined, legacyAgentStartTime),
   });
-  // The projection rebuilds on every canonical event; keep the map's identity so the stable transcript stays cached.
-  const turnDurationsByMessageId = useShallow(canonicalTurnDurations)(canonicalProjection);
+  const turnTimingByMessageId = useStableTurnTiming(canonicalTurnTiming(canonicalProjection));
   const canonicalActivity = resolveCanonicalActivity(canonicalLifecycleProjection, {
     toolCalls: legacyToolCalls ?? EMPTY_TOOL_CALLS,
     thoughtSegments: legacyThoughtSegments,
@@ -280,7 +299,7 @@ export function useMessageListData(displayThreadId: string | undefined) {
     assistantResponseKeys: canonicalTurnIdentity.assistantResponseKeys,
     currentTurnMessageIdByThread,
     turnSummariesByMessageId: canonicalActivity.turnSummariesByMessageId,
-    turnDurationsByMessageId,
+    turnTimingByMessageId,
     turnEndingsByMessageId: turnEndings.endingsByMessageId,
     fileEvidenceByExecutionId,
   };
