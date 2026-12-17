@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { VirtualViewport, type ViewportPosition, type VirtualHost, type VirtualRow } from "../virtual-viewport";
+import { VirtualViewport, virtualRowElementId, type ViewportPosition, type VirtualHost, type VirtualRow } from "../virtual-viewport";
 
 class SilentObserver implements ResizeObserver {
   observe(): void {}
@@ -51,6 +51,15 @@ describe("VirtualViewport additions", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     Reflect.deleteProperty(HTMLElement.prototype, "animate");
+  });
+
+  it("gives each visible row's wrapper an id a grouping element can own, and moves it with the row", () => {
+    expect(hostElement("r1").parentElement?.id).toBe(virtualRowElementId("virtual", "r1"));
+    view.setRows([rows[1]!, rows[0]!, ...rows.slice(2)]);
+    expect(hostElement("r0").parentElement?.id).toBe(virtualRowElementId("virtual", "r0"));
+    expect(hostElement("r1").parentElement?.id).toBe(virtualRowElementId("virtual", "r1"));
+    // A key with a space or colon still gives one token, since aria-owns splits on whitespace.
+    expect(virtualRowElementId("transcript", "tool call:1 a")).not.toMatch(/\s/);
   });
 
   it("slides a reordered visible host once from its old offset", () => {

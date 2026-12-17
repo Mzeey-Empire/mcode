@@ -7,6 +7,14 @@ export type VirtualRow = {
   readonly height: number;
 };
 
+/**
+ * The DOM id of a row's wrapper. A row that groups others (a disclosure and the rows it opens) names them through
+ * `aria-owns`, since rows are siblings in the list and cannot be nested. Encoded so a row key never splits the id list.
+ */
+export function virtualRowElementId(prefix: string, rowId: string): string {
+  return `${prefix}-row-${encodeURIComponent(rowId)}`;
+}
+
 /** A React-owned host inside a vlist-owned row wrapper. */
 export interface VirtualHost {
   readonly id: string;
@@ -359,6 +367,8 @@ export class VirtualViewport {
       wrapper.style.left = "0";
       wrapper.style.width = "100%";
       if (row.id === this.options.flowHostId) continue;
+      // Wrappers are recycled by index, so the id follows the row each pass.
+      wrapper.id = virtualRowElementId(this.prefix, row.id);
       const element = this.host(row.id);
       // Reconcile keyed hosts after vlist finishes recycling its index-based wrappers.
       if (element.parentElement !== wrapper) wrapper.replaceChildren(element);
