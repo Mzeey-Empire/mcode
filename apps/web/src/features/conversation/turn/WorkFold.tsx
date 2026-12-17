@@ -35,10 +35,17 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
 export const WORK_HEADER_ROW_CLASS = "flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted";
 
 /**
- * Keyboard focus ring of a fold header. It sits inside the row because the transcript clips
+ * Keyboard focus ring of a fold header. It sits inside the box it outlines because the transcript clips
  * horizontal overflow, so an outset ring would lose its left edge.
  */
 const FOLD_FOCUS_RING_CLASS = "rounded-sm outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus";
+
+/**
+ * A settled header's ring wraps its label with a little room, not the whole row, so it does not touch the first letter.
+ * The button keeps the full-width hit target. The negative margin cancels the padding so the label stays on the column's
+ * left edge, and the transcript rail's clip margin lets the ring's left side show.
+ */
+const FOLD_LABEL_RING_CLASS = "-mx-1.5 inline-flex h-6 items-center gap-1.5 rounded-sm px-1.5 group-focus-visible/fold:outline-2 group-focus-visible/fold:-outline-offset-2 group-focus-visible/fold:outline-solid group-focus-visible/fold:outline-focus";
 
 /** Props for {@link WorkFold}. */
 export interface WorkFoldProps {
@@ -90,17 +97,19 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
       onClick={onToggle}
       disabled={!opens}
       aria-expanded={opens ? expanded : undefined}
-      className={cn(WORK_HEADER_ROW_CLASS, FOLD_FOCUS_RING_CLASS, "transition-colors hover:text-ink focus-visible:text-ink")}
+      className={cn(WORK_HEADER_ROW_CLASS, "group/fold outline-none transition-colors hover:text-ink focus-visible:text-ink")}
       data-testid="work-fold"
       data-turn-id={turnId}
     >
-      <span className="shrink-0">{clock ? <WorkClock startTime={clock.startTime} /> : label}</span>
-      <FoldAttention attention={attention} visible={!expanded || alwaysShowAttention === true} />
-      {opens && <ChevronRight
-        size={14}
-        aria-hidden="true"
-        className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")}
-      />}
+      <span className={FOLD_LABEL_RING_CLASS}>
+        <span className="shrink-0">{clock ? <WorkClock startTime={clock.startTime} /> : label}</span>
+        <FoldAttention attention={attention} visible={!expanded || alwaysShowAttention === true} />
+        {opens && <ChevronRight
+          size={14}
+          aria-hidden="true"
+          className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")}
+        />}
+      </span>
     </button>
   );
 }
