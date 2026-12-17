@@ -716,6 +716,16 @@ export class VirtualViewport {
     return Math.max(0, this.endScrollTop() - this.viewport.scrollTop);
   }
 
+  /** Whether a cap, not the reader, is what stopped the view following the end. */
+  isHeldAtCap(): boolean {
+    return this.heldAtCap;
+  }
+
+  /** Height of the scroller between its insets, which a row must overlap to be seen. */
+  visibleHeight(): number {
+    return Math.max(0, this.viewportHeight - this.insets.top - this.insets.bottom);
+  }
+
   /** Returns a row's measured or estimated top, measured from the top inset's edge. */
   rowTop(key: string): number | undefined {
     const index = this.rowIndexes.get(key);

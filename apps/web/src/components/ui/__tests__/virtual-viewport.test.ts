@@ -316,6 +316,26 @@ describe("VirtualViewport additions", () => {
       });
     });
 
+    // The jump pill offers a way back only to a reader who left the followed position, so it reads this.
+    it("reports a hold only while a cap, not the reader, keeps the view off the tail", () => {
+      expect(view.isHeldAtCap()).toBe(false);
+      view.capEnd({ key: "r3", top: 10 });
+      view.setRows(rows.slice(0, 10));
+      expect(view.isHeldAtCap()).toBe(true);
+
+      view.viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+      view.viewport.scrollTop = 40;
+      view.viewport.dispatchEvent(new Event("scroll"));
+      expect(view.isHeldAtCap()).toBe(false);
+    });
+
+    it("ends the hold when the view follows the end again", () => {
+      view.capEnd({ key: "r3", top: 10 });
+      view.setRows(rows.slice(0, 10));
+      view.followEndIfHeld(false);
+      expect(view.isHeldAtCap()).toBe(false);
+    });
+
     it("has no hold to release while the view still follows the end", () => {
       expect(view.followEndIfHeld(false)).toBe(false);
     });

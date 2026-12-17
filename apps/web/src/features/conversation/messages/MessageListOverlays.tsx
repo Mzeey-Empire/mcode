@@ -7,6 +7,8 @@ import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore
 import type { Message } from "@/transport/types";
 import type { ViewportInsets } from "@/components/ui/virtual-viewport";
 import { JumpToLatestPill } from "./JumpToLatestPill";
+import { RunningWorkMarkerButton } from "./RunningWorkMarker";
+import type { RunningWorkMarker } from "./running-work-marker";
 import { SelectedTextCommentControls } from "./selection/SelectedTextCommentControls";
 import type { SelectedTextCommentEditorScope } from "./selection/SelectedTextCommentControls";
 import { SelectedTextCommentMarkers } from "./selection/SelectedTextCommentMarkers";
@@ -55,6 +57,9 @@ interface MessageListOverlaysProps {
   /** An answer landed below the reader, so the pill says so. */
   readonly newReplyBelow?: boolean;
   readonly onJumpToLatest: () => void;
+  /** Background work still runs and its Still running block is out of view. */
+  readonly runningWork?: RunningWorkMarker | null;
+  readonly onShowRunningWork?: () => void;
 }
 
 /** Renders transcript affordances that are independent of virtual row layout. */
@@ -79,6 +84,8 @@ export function MessageListOverlays({
   showJumpToLatest,
   newReplyBelow,
   onJumpToLatest,
+  runningWork,
+  onShowRunningWork,
 }: MessageListOverlaysProps) {
   const messageIds = useMemo(() => messages.map((message) => message.id), [messages]);
 
@@ -123,30 +130,48 @@ export function MessageListOverlays({
       <div className="absolute inset-x-0" style={{ bottom: chromeInsets.bottom }}>
         {isLoadingNewer && <PaginationIndicator placement="bottom" delayMs={300} />}
       </div>
-      {showJumpToLatest && (
-        <>
-        {/* A reader scrolled up has text passing the pill's place, so the strip behind it stays clear while it shows.
-            The right inset is the transcript scrollbar's track, so the strip never paints over its thumb. */}
-        <div
-          aria-hidden
-          data-testid="jump-to-latest-band"
-          className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] z-(--layer-sticky) bg-gradient-to-t from-background from-75% to-transparent"
-          style={{ bottom: chromeInsets.bottom - COMPOSER_CARD_OFFSET, height: JUMP_TO_LATEST_BAND_HEIGHT }}
-        />
-        {/* The right inset keeps the pill off the docked overview's reserve so it centres on the
-        conversation column. */}
-        <div
-          className="pointer-events-none absolute left-0 z-(--layer-sticky) h-14"
-          style={{ right: contentPaddingRight ?? 0, bottom: chromeInsets.bottom - COMPOSER_CARD_OFFSET }}
-        >
-          {/* A hidden-overflow box with a stable gutter reserves the transcript scrollbar's width, and
-              its vertical padding leaves room for the pill's shadow. */}
-          <div className="absolute inset-x-0 bottom-2.5 flex justify-center overflow-y-hidden py-6 [scrollbar-gutter:stable]">
-            <JumpToLatestPill onJumpToLatest={onJumpToLatest} newReply={newReplyBelow} />
-          </div>
+      <TailControls
+        chromeInsets={chromeInsets}
+        contentPaddingRight={contentPaddingRight}
+        showJumpToLatest={showJumpToLatest}
+        newReplyBelow={newReplyBelow}
+        onJumpToLatest={onJumpToLatest}
+        runningWork={runningWork}
+        onShowRunningWork={onShowRunningWork}
+      />
+    </>
+  );
+}
+
+/** The pills that float above the composer: the way back to the tail and the way to running background work. */
+function TailControls({ chromeInsets, contentPaddingRight, showJumpToLatest, newReplyBelow, onJumpToLatest, runningWork, onShowRunningWork }: Pick<
+  MessageListOverlaysProps,
+  "chromeInsets" | "contentPaddingRight" | "showJumpToLatest" | "newReplyBelow" | "onJumpToLatest" | "runningWork" | "onShowRunningWork"
+>) {
+  if (!showJumpToLatest && !runningWork) return null;
+  return (
+    <>
+      {/* A reader scrolled up has text passing the pills' place, so the strip behind them stays clear while one shows.
+          The right inset is the transcript scrollbar's track, so the strip never paints over its thumb. */}
+      <div
+        aria-hidden
+        data-testid="jump-to-latest-band"
+        className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] z-(--layer-sticky) bg-gradient-to-t from-background from-75% to-transparent"
+        style={{ bottom: chromeInsets.bottom - COMPOSER_CARD_OFFSET, height: JUMP_TO_LATEST_BAND_HEIGHT }}
+      />
+      {/* The right inset keeps the pills off the docked overview's reserve so they centre on the
+      conversation column. */}
+      <div
+        className="pointer-events-none absolute left-0 z-(--layer-sticky) h-14"
+        style={{ right: contentPaddingRight ?? 0, bottom: chromeInsets.bottom - COMPOSER_CARD_OFFSET }}
+      >
+        {/* A hidden-overflow box with a stable gutter reserves the transcript scrollbar's width, and
+            its vertical padding leaves room for the pill's shadow. */}
+        <div className="absolute inset-x-0 bottom-2.5 flex justify-center gap-2 overflow-y-hidden py-6 [scrollbar-gutter:stable]">
+          {runningWork && onShowRunningWork && <RunningWorkMarkerButton marker={runningWork} onShow={onShowRunningWork} />}
+          {showJumpToLatest && <JumpToLatestPill onJumpToLatest={onJumpToLatest} newReply={newReplyBelow} />}
         </div>
-        </>
-      )}
+      </div>
     </>
   );
 }

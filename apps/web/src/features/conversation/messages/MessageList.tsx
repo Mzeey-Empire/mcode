@@ -39,6 +39,7 @@ import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
 import { endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn } from "./settled-reply";
+import { runningWorkMarker, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
 import { promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
 import { usePlanStore } from "@/stores/planStore";
@@ -543,6 +544,10 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const turnExpandRef = useRef(new Map<string, boolean>());
   const [hosts, setHosts] = useState<readonly TranscriptHost[]>([]);
   const [endInView, setEndInView] = useState(true);
+  // A cap, not the reader, holds the view off the tail. The reader is still where following put them, so no pill.
+  const [heldByCap, setHeldByCap] = useState(false);
+  // Background work runs while its Still running block is off screen, as under a held turn at a small window.
+  const [runningWork, setRunningWork] = useState<RunningWorkMarker | null>(null);
   // An answer landed at the tail while the reader was off it. Cleared once the end is back in view.
   const [replyBelow, setReplyBelow] = useState(false);
   const [stickyVisible, setStickyVisible] = useState(false);
@@ -575,13 +580,13 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const stickyItem = stickyKey ? itemsByKey.get(stickyKey) : undefined;
   const stickyMessage = stickyItem?.type === "message" ? stickyItem.message : undefined;
   const stickyPreview = useMemo(() => stickyMessage ? resolveUserMessagePreview(stickyMessage) : null, [stickyMessage]);
-  const latest = useRef({ data, items, userRows, expandedGroups, shortTranscript });
+  const latest = useRef({ data, items, userRows, expandedGroups, shortTranscript, stickyVisible });
   const positionRef = useRef<TranscriptPosition>({ kind: "end" });
   revealFoldHidingReadingAnchor(latest.current.items, items, positionRef.current, expandedGroups, (key) => {
     autoOpenedFolds.current.add(key);
     toggleExpandedGroup(key);
   });
-  latest.current = { data, items, userRows, expandedGroups, shortTranscript };
+  latest.current = { data, items, userRows, expandedGroups, shortTranscript, stickyVisible };
   const paginationDirection = useRef<"older" | "newer" | null>(null);
   const restored = useRef(false);
   // The rows last installed and the viewport that holds them. A streamed token changes row content, not row
@@ -599,6 +604,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     setEndInView(endVisible);
     if (endVisible) setReplyBelow(false);
     if (!view) return;
+    setHeldByCap(view.isHeldAtCap());
     const current = latest.current;
     const boundary = stickyBoundary(current.shortTranscript);
     const userRow = findReadingUserRow(view, current.userRows, boundary);
@@ -716,6 +722,34 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       stopLayout();
     };
   }, [stickyVisible, stickyKey, shortTranscript]);
+
+  const syncRunningWork = useCallback(() => {
+    const view = controllerRef.current;
+    if (!view || !restored.current) return;
+    const { items: rows, shortTranscript: compact, stickyVisible: bandUp } = latest.current;
+    const next = runningWorkMarker({
+      items: rows,
+      edgesOf: (key) => {
+        const top = view.rowTop(key);
+        const bottom = view.rowBottom(key);
+        return top === undefined || bottom === undefined ? undefined : { top, bottom };
+      },
+      // Rows pass under the pinned prompt band, so what it covers is not in view.
+      window: { top: bandUp ? Math.max(0, promptBandHeight(rootRef.current, compact) - TRANSCRIPT_TOP_GAP) : 0, bottom: view.visibleHeight() },
+    });
+    setRunningWork((previous) => sameRunningWorkMarker(previous, next) ? previous : next);
+  }, []);
+  // After the rows install, so it reads their new places. The viewport's layout frames cover scrolls and resizes.
+  useLayoutEffect(() => {
+    syncRunningWork();
+    return controllerRef.current?.onLayout(syncRunningWork);
+  }, [items, stickyVisible, shortTranscript, chrome.top, chrome.bottom, syncRunningWork]);
+  const showRunningWork = useCallback(() => {
+    if (!runningWork) return;
+    // Lands the block where a held turn rests, a gap below the pinned prompt, so it is not behind the band.
+    const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
+    controllerRef.current?.moveTo({ kind: "reading", key: runningWork.rowKey, offset: -line }, true);
+  }, [runningWork]);
 
   const fillPages = useRef(0);
   const fillOldestSequence = useRef<number | undefined>(undefined);
@@ -886,7 +920,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         selectedTextCommentEditor={props.selectedTextCommentEditor} selectedTextCommentEditorScope={props.selectedTextCommentEditorScope}
         viewportRef={viewportRef} renderedThreadId={data.renderedThreadId} stickyPreview={stickyPreview}
         isStickyVisible={stickyVisible} compactSticky={shortTranscript} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
-        showJumpToLatest={!endInView}
+        showJumpToLatest={!endInView && !heldByCap}
+        runningWork={runningWork}
+        onShowRunningWork={showRunningWork}
         newReplyBelow={replyBelow}
         onJumpToLatest={() => controllerRef.current?.moveTo({ kind: "end" }, true)}
       />
