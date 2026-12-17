@@ -101,7 +101,7 @@ type TurnStartOrder = "turnStarted first" | "snapshot first" | "canonical turn f
 const NOW = "2026-08-11T12:00:00.000Z";
 
 /** The accepted frame that creates and starts the turn, as the server sends it before any text. */
-function canonicalTurnFrame(): CanonicalAgentProgressFrame {
+function canonicalTurnFrame(startedAt = NOW): CanonicalAgentProgressFrame {
   const envelope = (sequence: number, payload: AcceptedCanonicalAgentEventEnvelope["payload"]): AcceptedCanonicalAgentEventEnvelope => ({
     eventId: `start:${sequence}`,
     routing: { threadId: THREAD, ...(payload.type === "thread.recorded" ? {} : { turnId: "answer-settling-turn" }), executionId: EXECUTION },
@@ -114,7 +114,7 @@ function canonicalTurnFrame(): CanonicalAgentProgressFrame {
     envelope(2, { type: "turn.created", turn: { id: "answer-settling-turn", threadId: THREAD, status: "Pending", trigger: { kind: "user" }, permissionMode: "full",
       approvalReviewMode: "manual", approvalReviewReason: "manual-requested", attemptOf: null, providerIdentities: [], startedAt: null, providerStartedAt: null,
       ending: null, endedAt: null, createdAt: NOW, updatedAt: NOW } }),
-    envelope(3, { type: "turn.started", startedAt: NOW }),
+    envelope(3, { type: "turn.started", startedAt }),
   ];
   return { phase: "accepted", threadId: THREAD, epoch: EPOCH, from: 0, through: events.length, events };
 }
@@ -177,6 +177,20 @@ const textDelta = (delta: string, isFinalResponse?: boolean): AgentEvent => ({
 const boundary = (isFinalResponse: boolean): AgentEvent => ({ type: "assistantMessageBoundary", threadId: THREAD, isFinalResponse });
 
 describe("answer settling", () => {
+  it("keeps the live header counting from when the turn was sent once the server's later turn start arrives", async () => {
+    const view = render(<Transcript />);
+    startTurn("turnStarted first");
+    await frame(3000);
+    // The server stamps the start after the client sent it (a queue, the provider's startup, a replay releasing the event).
+    act(() => useThreadStore.getState().handleCanonicalProgress(canonicalTurnFrame(new Date().toISOString())));
+    send(textDelta("Replay fidelity is how closely a replay matches the recording."));
+    await frame(200);
+    // Taking the server's start when the answer began read "Working for 0s" three seconds into the turn.
+    expect(view.getByTestId("work-fold").textContent).toBe("Working for 3s");
+    await frame(2000);
+    expect(view.getByTestId("work-fold").textContent).toBe("Working for 5s");
+  });
+
   it.each<TurnStartOrder>(["turnStarted first", "snapshot first", "canonical turn first"])("settles the Claude text recording in the element it streamed in (%s)", async (order) => {
     const turn = claudeRecordingEvents(recording, THREAD);
     expect(turn.answer).toContain("**Replay Fidelity**");
