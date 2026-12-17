@@ -557,6 +557,12 @@ function messageVirtualItem(message: Message, input: StableItemInput): ChatVirtu
 
 const NO_COUNTS: NarrativeCounts = { steps: 0, thoughts: 0, subagents: 0 };
 
+/** The time the saved records bound, for a turn the server gave no duration. */
+function recordedTurnTiming(records: PersistedNarrativeRecords | undefined): Pick<TurnSummary, "durationMs" | "startedAt" | "endedAt"> {
+  const span = records ? persistedTurnSpan(records) : null;
+  return span ? { durationMs: span.endedAt - span.startedAt, ...span } : { durationMs: null };
+}
+
 /** Canonical summary when the turn has one, else counts and duration rebuilt from legacy records. */
 function recordedTurnSummary(message: Message, input: StableItemInput): TurnSummary {
   const canonical = input.turnSummariesByMessageId?.[message.id];
@@ -564,11 +570,9 @@ function recordedTurnSummary(message: Message, input: StableItemInput): TurnSumm
   const records = input.persistedNarrativeByMessage?.[message.id];
   // Records only span tools and thoughts, so they miss the time before the first tool and while the answer streams.
   const serverDurationMs = input.turnDurationsByMessageId?.[message.id] ?? null;
-  const span = serverDurationMs === null && records ? persistedTurnSpan(records) : null;
   return {
     counts: records ? persistedTurnCounts(records) : NO_COUNTS,
-    durationMs: serverDurationMs ?? (span ? span.endedAt - span.startedAt : null),
-    ...span,
+    ...(serverDurationMs === null ? recordedTurnTiming(records) : { durationMs: serverDurationMs }),
   };
 }
 
