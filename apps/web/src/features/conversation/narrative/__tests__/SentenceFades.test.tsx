@@ -51,6 +51,31 @@ describe("sentence reveal", () => {
     expect(container.querySelector(".animate-sentence-fade")?.textContent).toBe("Next sentence!");
   });
 
+  it("fades only the newest fragment of a long sentence, so arrived lines stay readable", () => {
+    vi.useFakeTimers();
+    const sentence = "Replay fidelity refers to how accurately a recording captures and reproduces the exact conditions of the original execution, including timing and network state.";
+    const { container } = render(<StreamingMarkdown text={`${sentence} Next`} />);
+
+    const fading = [...container.querySelectorAll(".animate-sentence-fade")].map((node) => node.textContent ?? "");
+    expect(container.textContent).toBe(sentence);
+    expect(fading).toHaveLength(1);
+    expect(fading[0]!.length).toBeLessThanOrEqual(64);
+    // The fragment is the sentence's end, cut at a word.
+    expect(sentence.endsWith(fading[0]!)).toBe(true);
+    expect(sentence[sentence.length - fading[0]!.length - 1]).toBe(" ");
+  });
+
+  it("fades only the end of a batch of sentences that arrive together", () => {
+    vi.useFakeTimers();
+    const { container } = render(<StreamingMarkdown text="One short sentence here. Another short sentence follows it. A third one closes the batch. Next" />);
+
+    const fading = [...container.querySelectorAll(".animate-sentence-fade")].map((node) => node.textContent ?? "");
+    expect(container.textContent).toBe("One short sentence here. Another short sentence follows it. A third one closes the batch.");
+    expect(fading.join("").length).toBeLessThanOrEqual(64);
+    expect(fading.at(-1)).toBe("A third one closes the batch.");
+    expect(fading).not.toContain("One short sentence here.");
+  });
+
   it("completes closed text immediately and fades in what it released", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<StreamingMarkdown text="First sentence. Partial **bold" />);
