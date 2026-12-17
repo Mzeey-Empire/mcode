@@ -17,15 +17,15 @@ import {
  */
 export const STICKY_USER_MESSAGE_ESTIMATED_HEIGHT = 90;
 
-/** Bar height when the preview and its controls share one line (outer chrome plus a 32px row). */
-export const STICKY_USER_MESSAGE_COMPACT_HEIGHT = 44;
+/** Bar height when the preview and its controls share a row: outer chrome plus the two-line text box (52px). */
+export const STICKY_USER_MESSAGE_COMPACT_HEIGHT = 64;
 
 /** Room the band's edge takes below the full bar: a soft ramp and the longest line it hides, see {@link StickyUserMessage}. */
 const STICKY_USER_MESSAGE_FADE_HEIGHT = 32;
 
 /**
  * A visible transcript shorter than four full bars (bar plus its edge) gives the pinned prompt over a
- * quarter of the reading space, so it collapses to one line. Zoomed windows land here.
+ * quarter of the reading space, so it drops Show full message and sits on one row with its controls. Zoomed windows land here.
  */
 const SHORT_TRANSCRIPT_MAX_PX = 4 * (STICKY_USER_MESSAGE_ESTIMATED_HEIGHT + STICKY_USER_MESSAGE_FADE_HEIGHT);
 
@@ -52,7 +52,7 @@ export interface StickyUserMessageProps {
   onJumpToMessage: () => void;
   /** Space reserved for Overview, shared with the transcript rows. */
   contentPaddingRight?: string;
-  /** One line with the controls beside it, for a transcript too short to spare the full bar. */
+  /** The controls beside the text and no Show full message, for a transcript too short to spare the full bar. */
   compact?: boolean;
 }
 
@@ -113,25 +113,27 @@ export function promptOverflows(scrollHeight: number, clientHeight: number): boo
   return scrollHeight - clientHeight > OVERFLOW_TOLERANCE_PX;
 }
 
-/** A compact bar never grows: its one line is a pointer, and the jump control opens the full message. */
+/** A compact bar never grows: its two lines are a pointer, and the jump control opens the full message. */
 function promptDisclosure(compact: boolean, expanded: boolean, overflows: boolean) {
   const open = expanded && !compact;
-  return { open, clamped: !open && !compact && overflows, canToggle: !compact && (overflows || open) };
+  return { open, clamped: !open && overflows, canToggle: !compact && (overflows || open) };
 }
 
 /**
- * Classes of the prompt text for each layout. A compact bar fades its one line at the edge instead of wrapping.
- * A cut prompt is held to two whole lines and fades only the end of the second, where the text is cut, so every full
- * line keeps its contrast. Both layouts leave the jump control's width on the right, so the text wraps the same either
- * way and measuring overflow cannot flip the layout.
+ * Classes of the prompt text for each layout. Every layout, compact or not, holds a cut prompt to two whole lines and
+ * fades only the end of the second, where the text is cut, so every full line keeps its contrast and the same prompt
+ * reads the same at any window size. A row that shares its line with the controls has padding above and below the two
+ * lines, so its box is taller by that padding; without it the second line would lose its bottom padding and read
+ * as overflow. Both layouts leave the jump control's width on the right, so the text wraps the same either way and
+ * measuring overflow cannot flip the layout.
  */
-function promptTextClass(compact: boolean, beside: boolean, open: boolean, clamped: boolean): string {
-  if (compact) return "flex-1 py-1.5 pl-3 pr-3 text-fade";
+function promptTextClass(beside: boolean, open: boolean, clamped: boolean): string {
   return cn(
     "pl-3",
     beside ? "flex-1 py-1.5 pr-3" : "pt-1.5 pr-12",
-    open ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : "max-h-[4.6rem] overflow-hidden",
-    clamped && "relative after:pointer-events-none after:absolute after:bottom-0 after:right-12 after:h-5 after:w-16 after:bg-gradient-to-r after:from-transparent after:to-selected-solid",
+    open ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : beside ? "max-h-[5.2rem] overflow-hidden" : "max-h-[4.6rem] overflow-hidden",
+    clamped && "relative after:pointer-events-none after:absolute after:h-5 after:w-16 after:bg-gradient-to-r after:from-transparent after:to-selected-solid",
+    clamped && (beside ? "after:bottom-1.5 after:right-3" : "after:bottom-0 after:right-12"),
   );
 }
 
@@ -208,7 +210,7 @@ export function StickyUserMessage({
         <div className={cn("pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink", beside && "flex items-end")}>
           <p
             ref={textRef}
-            className={cn("break-words leading-5", promptTextClass(compact, beside, open, clamped))}
+            className={cn("break-words leading-5", promptTextClass(beside, open, clamped))}
           >
             {preview.kind === "mentions" ? <MentionedText text={preview.text} mentions={preview.mentions} /> : preview.text}
           </p>

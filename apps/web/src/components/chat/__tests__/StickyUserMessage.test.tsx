@@ -101,13 +101,17 @@ describe("StickyUserMessage", () => {
     expect(screen.getByRole("button", { name: "Show full message" })).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("keeps a long prompt to one line with only the jump control when compact", () => {
+  it("holds a long prompt to the same two lines with only the jump control when compact", () => {
     overflowWhenTaller({ scroll: 120 });
     const onJumpToMessage = vi.fn();
     render(<StickyUserMessage preview={plain("word ".repeat(60))} visible compact onJumpToMessage={onJumpToMessage} />);
 
     // Growing the bar would take the reading space compact mode exists to protect.
     expect(screen.queryByRole("button", { name: "Show full message" })).toBeNull();
+    // The text wraps and clamps as it does in the full bar, so a prompt does not change shape with the window.
+    const text = screen.getByText(/^word/);
+    expect(text).not.toHaveClass("text-fade");
+    expect(text).toHaveClass("overflow-hidden");
     fireEvent.click(screen.getByRole("button", { name: "Jump to your message" }));
     expect(onJumpToMessage).toHaveBeenCalledTimes(1);
   });
