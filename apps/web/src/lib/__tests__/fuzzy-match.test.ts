@@ -69,6 +69,58 @@ describe("fuzzyScore", () => {
   });
 });
 
+describe("fuzzyScore typos", () => {
+  it.each([
+    ["swapped letters", "poteot", "poteto-mode"],
+    ["a missing letter", "simplfy", "simplify"],
+    ["an extra letter", "workfloows", "workflows"],
+    ["a wrong letter", "councel", "council"],
+  ])("finds a field typed with %s", (_kind, typed, field) => {
+    expect(rank(typed, [field, "unrelated-name"])).toEqual([field]);
+  });
+
+  it("finds a word of a longer field, and marks the letters it shares with the query", () => {
+    expect(rank("cuoncil", ["code-council-review", "unrelated-name"])).toEqual(["code-council-review"]);
+    const positions = fuzzyMatch(query("cuoncil"), "code-council-review")?.positions ?? [];
+    expect(positions).toHaveLength(6);
+    expect(positions.every((position) => position >= 5 && position < 12)).toBe(true);
+  });
+
+  it("marks the start of a field that a typo matched", () => {
+    const positions = fuzzyMatch(query("poteot"), "poteto-mode")?.positions ?? [];
+    expect(positions).toHaveLength(5);
+    expect(positions.every((position, index) => position < 6 && (index === 0 || position > positions[index - 1]))).toBe(true);
+  });
+
+  it("allows no typo under four letters, one up to six, and two from seven", () => {
+    expect(rank("tsd", ["tdd", "tsd-x"])).toEqual(["tsd-x"]);
+    expect(rank("plna", ["plan", "zzzz"])).toEqual(["plan"]);
+    // Two edits from "review" are one too many for six letters ...
+    expect(rank("rexiex", ["review"])).toEqual([]);
+    // ... fine for seven, and three are too many for seven.
+    expect(rank("rexiews", ["review"])).toEqual(["review"]);
+    expect(rank("rxxiews", ["review"])).toEqual([]);
+  });
+
+  it("ranks every plain match above a typo, and one edit from a whole word above initials", () => {
+    expect(rank("plan", [
+      "plnaxyz",
+      "pull-latest-new-all",
+      "plna-extra",
+      "plna",
+      "replan",
+      "planning",
+      "x-plan",
+      "plan",
+    ])).toEqual(["plan", "x-plan", "planning", "replan", "plna", "plna-extra", "pull-latest-new-all", "plnaxyz"]);
+  });
+
+  it("finds no match for a nonsense query of any length", () => {
+    expect(rank("qwzxkvb", ["verify-mcode-web", "workflows", "poteto-mode", "brainstorming"])).toEqual([]);
+    expect(rank("qwzxkvbnmq", ["verify-mcode-web", "workflows", "poteto-mode", "brainstorming"])).toEqual([]);
+  });
+});
+
 describe("fuzzyScorePath", () => {
   it("ranks an exact file name before its test, and both before a folder of that name", () => {
     const paths = [

@@ -1,10 +1,13 @@
 import {
   compileQuery,
   fuzzyDescriptionScore,
+  FUZZY_STRONG_PATH_SCORE,
   fuzzyScore,
   fuzzyScorePath,
+  fuzzyTypoScorePath,
   NO_MATCH,
   rankGroups,
+  typoPathCandidates,
   type FuzzyQuery,
   type Scored,
 } from "@/lib/fuzzy-match";
@@ -32,26 +35,53 @@ function scoreNamedGroup(query: FuzzyQuery, suggestions: readonly MentionSuggest
   return rows;
 }
 
+/** The best paths so far for the query, best first, and their scores. */
+interface TopPaths {
+  readonly paths: string[];
+  readonly scores: number[];
+}
+
+/** Puts `path` at its place among the top `limit`, after the paths that score as much, and drops the one past the limit. */
+function insertTop(top: TopPaths, path: string, score: number, limit: number): void {
+  const { paths, scores } = top;
+  if (paths.length === limit && score <= scores[limit - 1]) return;
+  let at = paths.length;
+  while (at > 0 && scores[at - 1] < score) at -= 1;
+  paths.splice(at, 0, path);
+  scores.splice(at, 0, score);
+  if (paths.length > limit) {
+    paths.pop();
+    scores.pop();
+  }
+}
+
 /**
  * The best `limit` paths for the query, best first, ties in the order given. Scoring allocates nothing and only the
  * winners become suggestions, because this runs over every file in the workspace on each keystroke.
  */
 function scoreFiles(query: FuzzyQuery, files: readonly string[], limit: number): Scored<MentionSuggestion>[] {
-  const paths: string[] = [];
-  const scores: number[] = [];
+  const top: TopPaths = { paths: [], scores: [] };
   for (const path of files) {
     const score = fuzzyScorePath(query, path);
-    if (score === NO_MATCH || (paths.length === limit && score <= scores[limit - 1])) continue;
-    let at = paths.length;
-    while (at > 0 && scores[at - 1] < score) at -= 1;
-    paths.splice(at, 0, path);
-    scores.splice(at, 0, score);
-    if (paths.length > limit) {
-      paths.pop();
-      scores.pop();
+    if (score !== NO_MATCH) insertTop(top, path, score, limit);
+  }
+  // A second round for typos, only when no file name or folder holds the query: a misspelt name still finds its file,
+  // and a query that is already right never pays for it. Few names have the letters, so few are read.
+  if (query.edits > 0 && (top.paths.length === 0 || top.scores[0] < FUZZY_STRONG_PATH_SCORE)) {
+    for (const at of typoPathCandidates(query, files)) {
+      const score = fuzzyTypoScorePath(query, files[at]);
+      if (score === NO_MATCH) continue;
+      const held = top.paths.indexOf(files[at]);
+      if (held >= 0) {
+        // Already listed by a weaker kind of match: list it once, at the better score.
+        if (top.scores[held] >= score) continue;
+        top.paths.splice(held, 1);
+        top.scores.splice(held, 1);
+      }
+      insertTop(top, files[at], score, limit);
     }
   }
-  return paths.map((path, index) => ({ item: fileSuggestion(path), score: scores[index] }));
+  return top.paths.map((path, index) => ({ item: fileSuggestion(path), score: top.scores[index] }));
 }
 
 /**

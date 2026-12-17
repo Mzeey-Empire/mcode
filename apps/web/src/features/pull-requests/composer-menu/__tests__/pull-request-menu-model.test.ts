@@ -66,6 +66,8 @@ describe("pullRequestMenuView", () => {
     // Shorter titles win among whole-word matches, and "Shut down" counts as the words "shutdown".
     expect(numbers("shutdown")).toEqual([2, 3, 1]);
     expect(numbers("ShutDown")).toEqual([2, 3, 1]);
+    // A misspelt word still finds the titles that have it, a whole word before the start of the title.
+    expect(numbers("shutdwon")).toEqual([2, 1, 3]);
     expect(numbers("zzqx")).toEqual([]);
     expect(numbers("")).toEqual([1, 2, 3, 4]);
   });

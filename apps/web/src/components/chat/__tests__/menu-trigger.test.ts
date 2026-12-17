@@ -100,6 +100,19 @@ describe("filterMenuCommands", () => {
     expect(find("zzqx")).toEqual([]);
   });
 
+  it("finds a misspelt name, after the names that match as typed", () => {
+    const skills = [
+      { name: "council", namespace: "skill" },
+      { name: "unslop", namespace: "skill" },
+      { name: "deslop", namespace: "skill" },
+      { name: "slop-check", namespace: "skill" },
+    ];
+    const find = (query: string) => filterMenuCommands(skills, { query, scope: "all" }).map((command) => command.name);
+    expect(find("cuoncil")).toEqual(["council"]);
+    expect(find("unslpo")).toEqual(["unslop"]);
+    expect(find("slop")).toEqual(["slop-check", "unslop", "deslop"]);
+  });
+
   it("keeps each namespace together and lists the one with the best match first", () => {
     const mixed = [
       { name: "compact-plan", namespace: "mcode" },

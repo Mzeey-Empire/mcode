@@ -65,6 +65,17 @@ describe("filterMentionSuggestions", () => {
     expect(paths(rows)).toEqual(["plugin://pulley", "/agents/alpha"]);
   });
 
+  it("finds an agent, a plugin and a file by a misspelt name", () => {
+    const files = ["src/components/chat/useFileAutocomplete.ts", "src/lib/fuzzy-match.ts"];
+    expect(paths(filterMentionSuggestions(files, [agent("explorer")], [plugin("github")], "explroer"))).toEqual(["/agents/explorer"]);
+    expect(paths(filterMentionSuggestions(files, [agent("explorer")], [plugin("github")], "gihtub"))).toEqual(["plugin://github"]);
+    expect(paths(filterMentionSuggestions(files, [], [], "usefliautocomplete"))).toEqual(["src/components/chat/useFileAutocomplete.ts"]);
+  });
+
+  it("leaves a file that only resembles the query out when another file holds it", () => {
+    expect(paths(filterMentionSuggestions(["src/plna.ts", "src/plan.ts"], [], [], "plan"))).toEqual(["src/plan.ts"]);
+  });
+
   it("caps the list and finds nothing for letters no row has", () => {
     const files = Array.from({ length: 300 }, (_, index) => `src/chat-${index}.ts`);
     expect(filterMentionSuggestions(files, [], [], "chat")).toHaveLength(100);
