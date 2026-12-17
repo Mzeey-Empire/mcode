@@ -11,7 +11,7 @@ import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { useNow } from "@/features/subagents/live-duration";
 import { WorkFold } from "@/features/conversation/turn/WorkFold";
 import { BackgroundCommandTile } from "@/features/conversation/narrative/BackgroundCommandTile";
-import { installReplayClient, ReplayRecordingPicker } from "../replay-application";
+import { installReplayClient, pickerActionsFor, ReplayRecordingPicker } from "../replay-application";
 import { createReplayClient } from "../replay-client";
 import { useSidebarModel } from "@/features/projects/sidebar/use-sidebar-model";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -284,19 +284,73 @@ describe("elapsed labels", () => {
 });
 
 describe("recording picker at a narrow width", () => {
-  it("refreshes recordings from the overflow menu, so the selector keeps the row", async () => {
-    useWorkspaceStore.setState({ workspaces: [], threads: [], activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: null });
+  /** Mounts the picker in a row of the given width; jsdom has no layout, so the measurement is stubbed. */
+  async function mountAt(width: number, view: { threads?: ReturnType<typeof createMockThread>[]; activeThreadId?: string } = {}) {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 40));
+    useWorkspaceStore.setState({ workspaces: [], threads: view.threads ?? [], activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: view.activeThreadId ?? null });
     const list = vi.fn(async () => [status]);
     const client = createReplayClient(list);
     const dispose = installReplayClient(client);
     render(<ReplayRecordingPicker />);
     await act(() => client.connect());
     list.mockClear();
+    return { list, dispose: () => { cleanup(); dispose(); vi.restoreAllMocks(); } };
+  }
+  const button = (name: string) => screen.queryByRole("button", { name });
+
+  it("keeps both labelled buttons while the selector keeps its room", async () => {
+    const { dispose } = await mountAt(480);
+    expect(button("Refresh recordings")).not.toBeNull();
+    expect(button("Play recording")).not.toBeNull();
+    expect(button("More recording actions")).toBeNull();
+    dispose();
+  });
+
+  it("moves Refresh recordings into the menu first, and refreshes from there", async () => {
+    const { list, dispose } = await mountAt(400);
+    expect(button("Refresh recordings")).toBeNull();
+    expect(button("Play recording")).not.toBeNull();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More recording actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Refresh recordings" }));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
-    cleanup();
+    dispose();
+  });
+
+  it("then moves the primary action into the menu, where it still starts the recording", async () => {
+    const loadWorkspaces = useWorkspaceStore.getState().loadWorkspaces;
+    useWorkspaceStore.setState({ loadWorkspaces: async () => {} });
+    const threads = ["root", "child"].map((id) => createMockThread({ id, workspace_id: REPLAY_WORKSPACE_ID }));
+    // Viewing a thread of the recording selects it, so the primary action is Open recording, not Play.
+    const { dispose } = await mountAt(300, { threads, activeThreadId: "child" });
+    expect(button("Play recording")).toBeNull();
+    expect(button("Open recording")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More recording actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Open recording" }));
+    await waitFor(() => expect(useWorkspaceStore.getState().activeThreadId).toBe("root"));
+    useWorkspaceStore.setState({ loadWorkspaces });
+    dispose();
+  });
+
+  it("never leaves the selector below 160px", () => {
+    for (let width = 1; width <= 700; width++) {
+      const actions = pickerActionsFor(width);
+      const beside = actions === "buttons" ? 128 + 144 + 16 : actions === "refresh-in-menu" ? 128 + 32 + 16 : 0;
+      const selector = width - 24 - beside;
+      // Below the last step the row wraps instead; the selector keeps min-w-40 there.
+      if (actions !== "all-in-menu") expect(selector).toBeGreaterThanOrEqual(160);
+    }
+    expect(pickerActionsFor(0)).toBe("buttons");
+  });
+
+  it("opens a recording that already has threads as soon as it is chosen", async () => {
+    const threads = [createMockThread({ id: "root", workspace_id: REPLAY_WORKSPACE_ID })];
+    const { dispose } = await mountAt(500, { threads });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Recording" }));
+    await user.click(await screen.findByRole("option", { name: /Recording/ }));
+    expect(useWorkspaceStore.getState().activeThreadId).toBe("root");
     dispose();
   });
 });
