@@ -27,6 +27,7 @@ import {
   providerCatalogCacheKey,
   useProviderCatalogStore,
 } from "@/stores/providerCatalogStore";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 
 const REQUEST = { providerId: "codex" as const, workspaceId: "workspace-1" };
 const CACHED_SNAPSHOT: ProviderCatalogSnapshot = {
@@ -63,8 +64,34 @@ describe("useFileAutocomplete async lifecycle", () => {
     vi.clearAllMocks();
     clearFileListCache();
     useProviderCatalogStore.getState().reset();
+    useRecentPicksStore.setState({ commands: [], mentions: [] });
     listWorkspaceFiles.mockResolvedValue({ paths: [], truncated: false });
     getProviderCatalog.mockResolvedValue(CACHED_SNAPSHOT);
+  });
+
+  it("remembers a mention only once it is accepted, and lists it first the next time", async () => {
+    listWorkspaceFiles.mockResolvedValue({ paths: ["src/a.ts", "src/b.ts", "src/c.ts"], truncated: false });
+    const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1", providerId: "codex" }));
+    await act(async () => { await result.current.handleInputChange("@", 1); });
+    const files = () => result.current.suggestions.filter((row) => row.kind === "file").map((row) => row.path);
+    expect(files()).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+    expect(useRecentPicksStore.getState().mentions).toEqual([]);
+
+    const picked = result.current.suggestions.find((row) => row.path === "src/c.ts");
+    if (!picked) throw new Error("src/c.ts is not listed");
+    act(() => { result.current.selectSuggestion(picked); });
+    expect(useRecentPicksStore.getState().mentions).toEqual(["file:src/c.ts"]);
+
+    await act(async () => { await result.current.handleInputChange("@", 1); });
+    expect(files()).toEqual(["src/c.ts", "src/a.ts", "src/b.ts"]);
+  });
+
+  it("remembers a picked agent by provider and native id", async () => {
+    const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1", providerId: "codex" }));
+    await act(async () => { await result.current.handleInputChange("@rev", 4); });
+    const agent = result.current.suggestions[0];
+    act(() => { result.current.selectSuggestion(agent); });
+    expect(useRecentPicksStore.getState().mentions).toEqual(["agent:codex:reviewer"]);
   });
 
   it("loads workspace catalog and files without a placeholder thread for @", async () => {

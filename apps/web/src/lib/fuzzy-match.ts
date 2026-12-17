@@ -16,6 +16,9 @@
  * word may match a different field. Typos and initials apply to each word alone, by its own length. A row that needed
  * its description for a word ranks below every row whose names and paths held all the words; a description only ever
  * matches whole words or the start of a word, never a typo or initials.
+ *
+ * A row the user picked lately ranks above rows of its own tier, never above a stronger tier: a tier here is a word's
+ * match kind and penalty without the shorter-field tie-break, which a recent pick outranks.
  */
 
 /** A match: how well it scored (higher is better) and the indices in the original text of the letters that matched. */
@@ -60,9 +63,20 @@ const DESCRIPTION_WORD_SCORE = 200;
 const DESCRIPTION_PREFIX_SCORE = 100;
 // Shorter query words are common letters of ordinary prose: "a" or "of" would match nearly every description.
 const MIN_DESCRIPTION_LETTERS = 3;
-// A row's score packs the weakest word's score over the sum of the words' scores. A word scores under 2^14 and the sum
-// stays under 2^20 for any query a person types, so the parts never overlap.
-const WORD_SPAN = 2 ** 20;
+// A word's score is its tier, less a penalty, plus a shorter-field bonus under 400, so scores of one tier and penalty
+// share the half-tier step below. A description scores under every name (100 or 200), so it forms the bands under them.
+const BAND_STEP = 500;
+// A row's score is one number that compares its parts in order, the most significant first: the weakest word's band,
+// the sum of the words' bands, the recent-pick rank, the weakest word's bonus, the sum of the bonuses. The spans leave
+// room for any query a person types (a few hundred words at most), so the parts never overlap, and the whole stays
+// well under 2^53.
+const BONUS_SUM_SPAN = 2 ** 16;
+const BONUS_UNIT = BONUS_SUM_SPAN;
+const RECENT_UNIT = BONUS_UNIT * BAND_STEP;
+const RECENT_SPAN = 64;
+const BAND_SUM_UNIT = RECENT_UNIT * RECENT_SPAN;
+const BAND_SUM_SPAN = 2 ** 12;
+const WEAKEST_BAND_UNIT = BAND_SUM_UNIT * BAND_SUM_SPAN;
 const PATH_PENALTY = 1500;
 const TIER_STEP = 1000;
 // Shorter fields win inside a tier. Capped under half a tier so a length difference never outweighs the penalties.
@@ -78,8 +92,11 @@ const TIER_INITIALS = 3;
 const TIER_TYPO_NEAR = 2;
 const TIER_TYPO_FAR = 1;
 
-/** A path score at which a workspace's names and folders already answer the query: a folder-name substring or more. */
-export const FUZZY_STRONG_PATH_SCORE = TIER_SUBSTRING * TIER_STEP - PATH_PENALTY;
+// A path score at which a workspace's names and folders already answer the query: a folder-name substring or more.
+const STRONG_PATH_WORD_SCORE = TIER_SUBSTRING * TIER_STEP - PATH_PENALTY;
+
+/** How many picks a menu remembers, and the most {@link recentRanks} ranks. */
+export const RECENT_PICK_LIMIT = 40;
 
 const MIN_TYPO_LENGTH = 4;
 const TWO_EDITS_LENGTH = 7;
@@ -486,14 +503,63 @@ function scoreRange(
   return typo > 0 ? tierScore(typo, fieldLength) - penalty : NO_MATCH;
 }
 
-/** A row's score for words that scored `weakest` at worst and `total` together. */
-function rowScore(weakest: number, total: number): number {
-  return weakest * WORD_SPAN + total;
+/** A word score's band: its tier and penalty, without the shorter-field bonus. A description's is 1 or 2, a name's 3 or more. */
+function wordBand(score: number): number {
+  return score < BAND_STEP ? score / 100 : Math.floor(score / BAND_STEP) + 2;
 }
 
-/** The score of the weakest word of a row that {@link fuzzyScore} and its siblings scored. */
-export function weakestWordScore(score: number): number {
-  return Math.floor(score / WORD_SPAN);
+/** A word score's shorter-field bonus, which a description does not have. */
+function wordBonus(score: number): number {
+  return score < BAND_STEP ? 0 : score % BAND_STEP;
+}
+
+// What the words of the row being scored got so far. One shared record, because fuzzyScorePath runs for every file of a
+// workspace and allocates nothing; no scoring call reaches another row's words while it is filled.
+const tally = { weakest: Infinity, bands: 0, bonuses: 0 };
+
+function startRow(): void {
+  tally.weakest = Infinity;
+  tally.bands = 0;
+  tally.bonuses = 0;
+}
+
+function addWord(score: number): void {
+  if (score < tally.weakest) tally.weakest = score;
+  tally.bands += wordBand(score);
+  tally.bonuses += wordBonus(score);
+}
+
+/** The score of the row whose words were added since {@link startRow}, without a recent-pick rank. */
+function finishRow(): number {
+  return wordBand(tally.weakest) * WEAKEST_BAND_UNIT + tally.bands * BAND_SUM_UNIT + wordBonus(tally.weakest) * BONUS_UNIT + tally.bonuses;
+}
+
+/**
+ * Whether a path score says the file name or folders already hold every word, so a menu need not look for typos. The
+ * weakest word counts, as it decides the row's rank.
+ */
+export function isStrongPathScore(score: number): boolean {
+  return Math.floor(score / WEAKEST_BAND_UNIT) >= wordBand(STRONG_PATH_WORD_SCORE);
+}
+
+/**
+ * The ranks of the picked ids, newest first: the newest has the highest rank and an id's first place counts. At most
+ * {@link RECENT_PICK_LIMIT} are kept, and every rank is above 0, the rank of a row nobody picked.
+ */
+export function recentRanks(ids: readonly string[]): ReadonlyMap<string, number> {
+  const ranks = new Map<string, number>();
+  for (let index = 0; index < ids.length && index < RECENT_PICK_LIMIT; index += 1) {
+    if (!ranks.has(ids[index])) ranks.set(ids[index], RECENT_PICK_LIMIT - index);
+  }
+  return ranks;
+}
+
+/**
+ * `score` lifted above the rows of its tier that were picked less recently or not at all. It never passes a row of a
+ * stronger tier, because the rank sits under the bands in the score. A rank of 0 or none leaves the score as it was.
+ */
+export function withRecentRank(score: number, rank: number | undefined): number {
+  return rank === undefined ? score : score + rank * RECENT_UNIT;
 }
 
 /**
@@ -502,15 +568,13 @@ export function weakestWordScore(score: number): number {
  */
 export function fuzzyScore(query: FuzzyQuery, text: string, penalty = 0): number {
   const count = appendLetters(text, 0, text.length, 0);
-  let weakest = Infinity;
-  let total = 0;
+  startRow();
   for (const word of query.words) {
     const score = scoreRange(word, 0, count, text.length, penalty, NO_MATCH, true);
     if (score === NO_MATCH) return NO_MATCH;
-    weakest = Math.min(weakest, score);
-    total += score;
+    addWord(score);
   }
-  return rowScore(weakest, total);
+  return finishRow();
 }
 
 /**
@@ -531,15 +595,13 @@ function descriptionWordScore(word: FuzzyWord, count: number): number {
 /** The score of a description that holds every word of the query, or {@link NO_MATCH}: below every match on a name. */
 export function fuzzyDescriptionScore(query: FuzzyQuery, description: string): number {
   const count = appendLetters(description, 0, description.length, 0);
-  let weakest = Infinity;
-  let total = 0;
+  startRow();
   for (const word of query.words) {
     const score = descriptionWordScore(word, count);
     if (score === NO_MATCH) return NO_MATCH;
-    weakest = Math.min(weakest, score);
-    total += score;
+    addWord(score);
   }
-  return rowScore(weakest, total);
+  return finishRow();
 }
 
 /**
@@ -548,8 +610,7 @@ export function fuzzyDescriptionScore(query: FuzzyQuery, description: string): n
  * needed the description.
  */
 export function fuzzyRowScore(query: FuzzyQuery, names: readonly FuzzyField[], description?: string): number {
-  let weakest = Infinity;
-  let total = 0;
+  startRow();
   for (const word of query.words) {
     let score = NO_MATCH;
     for (const name of names) {
@@ -560,10 +621,9 @@ export function fuzzyRowScore(query: FuzzyQuery, names: readonly FuzzyField[], d
       score = descriptionWordScore(word, appendLetters(description, 0, description.length, 0));
     }
     if (score === NO_MATCH) return NO_MATCH;
-    weakest = Math.min(weakest, score);
-    total += score;
+    addWord(score);
   }
-  return rowScore(weakest, total);
+  return finishRow();
 }
 
 /** Whether the word's letters are in `path` in order, with anything between them. */
@@ -636,15 +696,13 @@ export function fuzzyScorePath(query: FuzzyQuery, path: string, letters = ALL_LE
     if (!hasLettersInOrder(words[index].codes, path)) return NO_MATCH;
   }
   const read = readPath(path);
-  let weakest = Infinity;
-  let total = 0;
+  startRow();
   for (let index = 0; index < words.length; index += 1) {
     const score = scorePathWord(words[index], path, read, NO_MATCH);
     if (score === NO_MATCH) return NO_MATCH;
-    weakest = Math.min(weakest, score);
-    total += score;
+    addWord(score);
   }
-  return rowScore(weakest, total);
+  return finishRow();
 }
 
 function popCount(bits: number): number {
@@ -749,8 +807,9 @@ export function fuzzyTypoScorePath(query: FuzzyQuery, path: string): number {
     const stemEnd = fileStemEnd(path, nameStart);
     const typo = typoTier(query.words[0], 0, appendLetters(path, nameStart, stemEnd, 0)).tier;
     if (typo === 0) return NO_MATCH;
-    const score = tierScore(typo, stemEnd - nameStart);
-    return rowScore(score, score);
+    startRow();
+    addWord(tierScore(typo, stemEnd - nameStart));
+    return finishRow();
   }
   const words = query.words;
   // A word whose letters are not in the path in order can only be a typo of the name. Most candidates fail on one, and
@@ -763,15 +822,13 @@ export function fuzzyTypoScorePath(query: FuzzyQuery, path: string): number {
     if (!hasLettersInOrder(word.codes, path) && typoTier(word, 0, stemLetters).tier === 0) return NO_MATCH;
   }
   const read = readPath(path);
-  let weakest = Infinity;
-  let total = 0;
+  startRow();
   for (let index = 0; index < words.length; index += 1) {
     const score = scoreWordOrTypo(words[index], path, read);
     if (score === NO_MATCH) return NO_MATCH;
-    weakest = Math.min(weakest, score);
-    total += score;
+    addWord(score);
   }
-  return rowScore(weakest, total);
+  return finishRow();
 }
 
 /** A word's score in a path where it may be a typo of the file name: its plain match, unless the typo is stronger. */
@@ -842,25 +899,46 @@ function matchedLetters(word: FuzzyWord, count: number, score: number): number[]
  */
 export function fuzzyMatch(query: FuzzyQuery, text: string): FuzzyMatch | null {
   const count = appendLetters(text, 0, text.length, 0);
-  let weakest = Infinity;
-  let total = 0;
+  startRow();
   const positions: number[] = [];
   for (const word of query.words) {
     const score = scoreRange(word, 0, count, text.length, 0, NO_MATCH, true);
     if (score === NO_MATCH) continue;
-    weakest = Math.min(weakest, score);
-    total += score;
+    addWord(score);
     positions.push(...matchedLetters(word, count, score));
   }
   if (positions.length === 0) return null;
   const letters = query.words.length === 1 ? positions : [...new Set(positions)].sort((left, right) => left - right);
-  return { score: rowScore(weakest, total), positions: letters };
+  return { score: finishRow(), positions: letters };
 }
 
 /** A row and its score, in the order the menu received it. */
 export interface Scored<T> {
   readonly item: T;
   readonly score: number;
+}
+
+/**
+ * The first `limit` rows of a menu with no query, the rows with a rank in `ranks` first, newest pick first, scored by
+ * that rank so {@link rankGroups} puts the group holding the latest pick first. A picked row beyond the first `limit`
+ * rows still shows, and takes one of the `limit` places. Without ranks it is the first `limit` rows.
+ */
+export function recentFirst<T>(
+  rows: readonly T[],
+  limit: number,
+  ranks: ReadonlyMap<string, number>,
+  keyOf: (row: T) => string,
+): Scored<T>[] {
+  if (ranks.size === 0) return rows.slice(0, limit).map((item) => ({ item, score: 0 }));
+  const picked: Scored<T>[] = [];
+  const others: Scored<T>[] = [];
+  for (const item of rows) {
+    const rank = ranks.get(keyOf(item));
+    if (rank !== undefined) picked.push({ item, score: rank });
+    else if (others.length < limit) others.push({ item, score: 0 });
+  }
+  picked.sort((left, right) => right.score - left.score);
+  return [...picked, ...others].slice(0, limit);
 }
 
 /**

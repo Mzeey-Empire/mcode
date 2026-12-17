@@ -9,7 +9,10 @@ import {
   fuzzyTypoScorePath,
   NO_MATCH,
   rankGroups,
+  recentFirst,
+  recentRanks,
   typoPathCandidates,
+  withRecentRank,
 } from "../fuzzy-match";
 
 function query(text: string) {
@@ -326,5 +329,53 @@ describe("rankGroups", () => {
       [],
       rows(["c1", 500]),
     ])).toEqual(["c1", "a2", "a1", "b1", "b2"]);
+  });
+});
+
+describe("recent picks", () => {
+  const ranked = (typed: string, picks: readonly string[], candidates: readonly string[]) => {
+    const compiled = query(typed);
+    const ranks = recentRanks(picks);
+    return candidates
+      .map((text, order) => ({ text, order, score: withRecentRank(fuzzyScore(compiled, text), ranks.get(text)) }))
+      .filter((row) => row.score !== NO_MATCH)
+      .sort((left, right) => right.score - left.score || left.order - right.order)
+      .map((row) => row.text);
+  };
+
+  it("lifts a picked text above shorter texts of its tier, the newest pick first", () => {
+    const texts = ["ux-quality", "code-quality", "architecture-quality", "design-quality-review-board"];
+    expect(ranked("quality", [], texts)).toEqual(["ux-quality", "code-quality", "architecture-quality", "design-quality-review-board"]);
+    expect(ranked("quality", ["design-quality-review-board", "architecture-quality"], texts))
+      .toEqual(["design-quality-review-board", "architecture-quality", "ux-quality", "code-quality"]);
+  });
+
+  it("never lifts a text past a stronger tier, however recent", () => {
+    expect(ranked("plan", ["request-refactor-plan"], ["plan", "request-refactor-plan"])).toEqual(["plan", "request-refactor-plan"]);
+    expect(ranked("plan", ["ultraplanner"], ["plan", "plan-review", "ultraplanner"])).toEqual(["plan", "plan-review", "ultraplanner"]);
+    expect(ranked("plan", ["pln"], ["planner", "plan-b", "pln"])).toEqual(["plan-b", "planner", "pln"]);
+  });
+
+  it("lifts a text only past texts whose every word is in the same tier", () => {
+    const texts = ["coder-reviewer", "code-review", "review-or-lint-code-base"];
+    expect(ranked("code review", [], texts)).toEqual(["code-review", "review-or-lint-code-base", "coder-reviewer"]);
+    expect(ranked("code review", ["review-or-lint-code-base"], texts)).toEqual(["review-or-lint-code-base", "code-review", "coder-reviewer"]);
+    expect(ranked("code review", ["coder-reviewer"], texts)).toEqual(["code-review", "review-or-lint-code-base", "coder-reviewer"]);
+  });
+
+  it("counts only the first place of a repeated id and the latest 40", () => {
+    const ranks = recentRanks(["a", "b", "a"]);
+    expect(ranks.get("a")).toBeGreaterThan(ranks.get("b") ?? 0);
+    const many = recentRanks(Array.from({ length: 50 }, (_, index) => `id-${index}`));
+    expect(many.size).toBe(40);
+    expect(many.has("id-40")).toBe(false);
+  });
+
+  it("lists picked rows first without a query, even from beyond the limit, and nothing changes without picks", () => {
+    const rows = ["a", "b", "c", "d", "e"];
+    const ids = (picks: readonly string[]) => recentFirst(rows, 3, recentRanks(picks), (row) => row).map((row) => row.item);
+    expect(ids([])).toEqual(["a", "b", "c"]);
+    expect(ids(["e", "b"])).toEqual(["e", "b", "a"]);
+    expect(ids(["gone"])).toEqual(["a", "b", "c"]);
   });
 });

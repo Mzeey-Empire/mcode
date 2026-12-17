@@ -26,6 +26,7 @@ beforeEach(() => {
 import { useSlashCommand } from "@/components/chat/useSlashCommand";
 import { getTransport, type ProviderCatalogRequest } from "@/transport";
 import { useProviderCatalogStore } from "@/stores/providerCatalogStore";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 
 interface LegacySkillFixture {
   name: string;
@@ -71,6 +72,7 @@ beforeEach(() => {
   // Reset store between tests to prevent cross-test cache pollution now that
   // useSlashCommand delegates caching to the module-scoped provider catalog store.
   useProviderCatalogStore.getState().reset();
+  useRecentPicksStore.setState({ commands: [], mentions: [] });
 });
 
 function makeAnchor() {
@@ -378,6 +380,44 @@ describe("selection + text replacement", () => {
     expect(inserted).toBe("/thread-control ");
 
     expect(result.current.allCommands.map((item) => item.name)).not.toContain("mcode-guide");
+  });
+});
+
+describe("recent picks", () => {
+  const names = (items: readonly { name: string }[]) => items.map((item) => item.name);
+
+  it("remembers a command only once it is accepted, and lists it first the next time", async () => {
+    const getProviderCatalog = catalogMock([
+      { name: "commit", description: "Create a git commit" },
+      { name: "review-pr", description: "Review a pull request" },
+      { name: "tdd", description: "Write tests first" },
+    ]);
+    vi.mocked(getTransport).mockReturnValue({ getProviderCatalog } as never);
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude", includeBuiltins: false }));
+    await act(async () => {});
+    await act(async () => { result.current.onInputChange("/"); });
+    expect(names(result.current.items)).toEqual(["commit", "review-pr", "tdd"]);
+
+    await act(async () => {
+      result.current.onHighlight(2);
+      result.current.onKeyDown({ key: "ArrowUp", preventDefault: () => {}, stopPropagation: () => {} } as never);
+    });
+    expect(useRecentPicksStore.getState().commands).toEqual([]);
+
+    const tdd = result.current.items[2];
+    await act(async () => { result.current.onSelect(tdd, () => {}); });
+    expect(useRecentPicksStore.getState().commands).toEqual(["tdd"]);
+
+    await act(async () => { result.current.onInputChange("/"); });
+    expect(names(result.current.items)).toEqual(["tdd", "commit", "review-pr"]);
+  });
+
+  it("does not remember a menu that was only shown or dismissed", async () => {
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude" }));
+    await act(async () => {});
+    await act(async () => { result.current.onInputChange("/re"); });
+    await act(async () => { result.current.onDismiss(); });
+    expect(useRecentPicksStore.getState().commands).toEqual([]);
   });
 });
 

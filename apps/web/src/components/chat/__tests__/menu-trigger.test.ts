@@ -192,6 +192,70 @@ describe("filterMenuCommands", () => {
     });
   });
 
+  describe("with recent picks", () => {
+    const quality = [
+      { name: "ux-quality", namespace: "skill" },
+      { name: "code-quality", namespace: "skill" },
+      { name: "architecture-quality", namespace: "skill" },
+    ];
+    const names = (rows: readonly { name: string; namespace: string; description?: string }[], query: string, recent: readonly string[]) =>
+      filterMenuCommands(rows, { query, scope: "all" }, recent).map((command) => command.name);
+
+    it("lists a command picked lately before equally good matches, newest pick first", () => {
+      expect(names(quality, "quality", [])).toEqual(["ux-quality", "code-quality", "architecture-quality"]);
+      expect(names(quality, "quality", ["architecture-quality", "code-quality"]))
+        .toEqual(["architecture-quality", "code-quality", "ux-quality"]);
+    });
+
+    it("keeps a stronger match above a recent weaker one, and a name match above a recent description match", () => {
+      const rows = [
+        { name: "plan", namespace: "mcode" },
+        { name: "request-refactor-plan", namespace: "skill" },
+        { name: "roadmap", namespace: "skill", description: "Turns a goal into a plan" },
+      ];
+      expect(names(rows, "plan", ["roadmap", "request-refactor-plan"])).toEqual(["plan", "request-refactor-plan", "roadmap"]);
+    });
+
+    it("keeps each namespace together, with the namespace of a recent pick first", () => {
+      const fixes = [
+        { name: "lint-fix", namespace: "command" },
+        { name: "auto-fix", namespace: "skill" },
+        { name: "quick-fix", namespace: "plugin" },
+      ];
+      expect(names(fixes, "fix", [])).toEqual(["lint-fix", "auto-fix", "quick-fix"]);
+      expect(names(fixes, "fix", ["quick-fix"])).toEqual(["quick-fix", "lint-fix", "auto-fix"]);
+    });
+
+    it("lifts a recent command among equals for several words, not past a weaker word", () => {
+      const rows = [
+        { name: "code-review", namespace: "skill", description: "Review the changes" },
+        { name: "review-the-code-base", namespace: "skill" },
+        { name: "review", namespace: "skill", description: "Looks over code" },
+      ];
+      expect(names(rows, "code review", ["review-the-code-base"])).toEqual(["review-the-code-base", "code-review", "review"]);
+    });
+
+    it("lists picks first inside their namespace with no query, and the latest pick's namespace first", () => {
+      const rows = [
+        { name: "plan", namespace: "mcode" },
+        { name: "compact", namespace: "command" },
+        { name: "alpha", namespace: "skill" },
+        { name: "workflows", namespace: "skill" },
+        { name: "github", namespace: "plugin" },
+      ];
+      expect(names(rows, "", ["workflows", "compact"])).toEqual(["workflows", "alpha", "compact", "plan", "github"]);
+    });
+
+    it("leaves the order given when no pick is listed any more", () => {
+      const rows = [
+        { name: "alpha", namespace: "skill" },
+        { name: "plan", namespace: "mcode" },
+        { name: "beta", namespace: "skill" },
+      ];
+      expect(names(rows, "", ["deleted-skill"])).toEqual(["alpha", "plan", "beta"]);
+    });
+  });
+
   it("drops command rows for a currency key", () => {
     expect(filterMenuCommands(commands, { query: "", scope: "skills" }).map((command) => command.name))
       .toEqual(["review-pr", "github-review"]);

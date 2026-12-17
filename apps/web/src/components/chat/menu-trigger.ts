@@ -4,6 +4,8 @@ import {
   fuzzyRowScore,
   NO_MATCH,
   rankGroups,
+  recentRanks,
+  withRecentRank,
   type FuzzyField,
   type FuzzyQuery,
   type Scored,
@@ -76,29 +78,47 @@ function scoreCommand(query: FuzzyQuery, command: { readonly name: string; reado
 /**
  * The entries a trigger lists, and for a currency key only skills and plugins. A typed query of one or several words
  * keeps the entries it fuzzy-matches by name or description, best first inside each namespace, the namespace with the
- * best entry first; no query keeps the order given. `recent` lists the names picked lately, newest first.
+ * best entry first. Of equally good entries the one picked lately comes first. With no query the order given stays,
+ * except that the entries picked lately come first inside their namespace and the namespace holding the latest pick
+ * first. `recent` lists the names picked lately, newest first.
  */
 export function filterMenuCommands<
   T extends { readonly name: string; readonly namespace: string; readonly description?: string },
 >(
   commands: readonly T[],
   { query, scope }: Pick<MenuTrigger, "query" | "scope">,
-  _recent: readonly string[] = [],
+  recent: readonly string[] = [],
 ): T[] {
   const inScope = commands.filter((command) => (
     scope === "all" || command.namespace === "skill" || command.namespace === "plugin"
   ));
+  const ranks = recentRanks(recent);
   const compiled = compileQuery(query);
-  if (compiled === null) return inScope;
-  const namespaces = new Map<string, Scored<T>[]>();
-  for (const command of inScope) {
-    const score = scoreCommand(compiled, command);
-    if (score === NO_MATCH) continue;
-    const rows = namespaces.get(command.namespace);
-    if (rows) rows.push({ item: command, score });
-    else namespaces.set(command.namespace, [{ item: command, score }]);
+  if (compiled === null) {
+    // A pick that no row has any more must not regroup a list that nobody picked from.
+    if (!inScope.some((command) => ranks.has(command.name))) return inScope;
+    return rankGroups(groupByNamespace(inScope, (command) => ({ item: command, score: ranks.get(command.name) ?? 0 })));
   }
-  return rankGroups([...namespaces.values()]);
+  return rankGroups(groupByNamespace(inScope, (command) => {
+    const score = scoreCommand(compiled, command);
+    return score === NO_MATCH ? null : { item: command, score: withRecentRank(score, ranks.get(command.name)) };
+  }));
+}
+
+/** The scored rows of each namespace, in the order the namespaces first appear; a row scored null is left out. */
+function groupByNamespace<T extends { readonly namespace: string }>(
+  commands: readonly T[],
+  scoreOf: (command: T) => Scored<T> | null,
+): Scored<T>[][] {
+  const namespaces = new Map<string, Scored<T>[]>();
+  for (const command of commands) {
+    const scored = scoreOf(command);
+    if (scored === null) continue;
+    const rows = namespaces.get(command.namespace);
+    if (rows) rows.push(scored);
+    else namespaces.set(command.namespace, [scored]);
+  }
+  return [...namespaces.values()];
 }
 
 function sameAnchor(a: TriggerAnchor, b: TriggerAnchor): boolean {

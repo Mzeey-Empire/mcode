@@ -6,6 +6,7 @@ import {
   useProviderCatalogStore,
 } from "@/stores/providerCatalogStore";
 import type { ProviderCatalogRequest, ProviderPluginCapability, SelectableProviderAgent } from "@mcode/contracts/providers/capability-catalog";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 import { filterMentionSuggestions } from "./mention-filter";
 
 interface UseFileAutocompleteOptions {
@@ -317,16 +318,19 @@ export function useFileAutocomplete({
     [allFiles, catalogKey, catalogRequest, dismiss, loadFiles, threadId, workspaceId],
   );
 
+  const recentMentions = useRecentPicksStore((state) => state.mentions);
   const suggestions = useMemo(
     () => (
       isOpen
-        ? filterMentionSuggestions(allFiles, catalogAgents, catalogPlugins, query)
+        ? filterMentionSuggestions(allFiles, catalogAgents, catalogPlugins, query, recentMentions)
         : EMPTY_SUGGESTIONS
     ),
-    [allFiles, catalogAgents, catalogPlugins, isOpen, query],
+    [allFiles, catalogAgents, catalogPlugins, isOpen, query, recentMentions],
   );
 
   const selectSuggestion = useCallback((suggestion: MentionSuggestion): MentionSuggestion => {
+    // Only an accepted pick counts, from the keyboard or the pointer: both end here.
+    useRecentPicksStore.getState().recordMention(suggestion.id);
     requestEpochRef.current += 1;
     setIsOpen(false);
     setQuery("");

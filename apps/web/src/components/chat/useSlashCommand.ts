@@ -4,6 +4,7 @@ import {
   providerCatalogCacheKey,
   useProviderCatalogStore,
 } from "@/stores/providerCatalogStore";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { type ProviderCapabilityEntry, type ProviderCapabilityKind, type ProviderCapabilityIdentity } from "@mcode/contracts/providers/capability-catalog";
 import { type SkillSource } from "@mcode/contracts/skills";
@@ -380,9 +381,11 @@ export function useSlashCommand({
     [allCommands, openCommands],
   );
 
+  const recentCommands = useRecentPicksStore((state) => state.commands);
   const filtered = useMemo(
-    () => filterMenuCommands(reconciledOpenCommands, { query: filter, scope }).slice(0, MAX_SLASH_COMMAND_ITEMS),
-    [filter, reconciledOpenCommands, scope],
+    () => filterMenuCommands(reconciledOpenCommands, { query: filter, scope }, recentCommands)
+      .slice(0, MAX_SLASH_COMMAND_ITEMS),
+    [filter, reconciledOpenCommands, recentCommands, scope],
   );
 
   const displayedSelectedIndex = useMemo(() => {
@@ -556,6 +559,8 @@ export function useSlashCommand({
         );
       }
       if (cmd.action && onMcodeCommand) onMcodeCommand(cmd.action);
+      // Only an accepted pick counts: highlighting a row or showing the menu says nothing about what the user wants.
+      useRecentPicksStore.getState().recordCommand(cmd.name);
       applyMenuEvent({ type: "picked" });
     },
     [applyMenuEvent, onMcodeCommand],

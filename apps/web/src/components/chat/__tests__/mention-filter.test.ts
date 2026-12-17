@@ -121,4 +121,49 @@ describe("filterMentionSuggestions", () => {
     expect(filterMentionSuggestions(files, [], [], "chat")).toHaveLength(100);
     expect(filterMentionSuggestions(files, [agent("planner")], [plugin("github")], "zzqx")).toEqual([]);
   });
+
+  describe("with recent picks", () => {
+    it("lists a file picked lately first among equally good matches, even one a bounded list would cut", () => {
+      const files = Array.from({ length: 150 }, (_, index) => `src/chat-${index}.ts`);
+      const picked = "src/components/chat/chat-composer-with-a-long-name.ts";
+      const rows = filterMentionSuggestions([...files, picked], [], [], "chat", [`file:${picked}`]);
+      expect(rows).toHaveLength(100);
+      expect(paths(rows)[0]).toBe(picked);
+      expect(paths(filterMentionSuggestions([...files, picked], [], [], "chat")).includes(picked)).toBe(false);
+    });
+
+    it("never lifts a file past a stronger match", () => {
+      const files = ["src/plan.ts", "src/lib/ultra-planning-notes.ts"];
+      expect(paths(filterMentionSuggestions(files, [], [], "plan", ["file:src/lib/ultra-planning-notes.ts"]))).toEqual(files);
+    });
+
+    it("lists an agent or plugin picked lately first within its group, and its group by its best row", () => {
+      const agents = [agent("reviewer"), agent("planner"), agent("explorer")];
+      const files = ["src/fer.ts"];
+      expect(paths(filterMentionSuggestions(files, agents, [plugin("github")], "er")))
+        .toEqual(["src/fer.ts", "/agents/planner", "/agents/reviewer", "/agents/explorer"]);
+      expect(paths(filterMentionSuggestions(files, agents, [plugin("github")], "er", ["agent:explorer"])))
+        .toEqual(["/agents/explorer", "/agents/planner", "/agents/reviewer", "src/fer.ts"]);
+    });
+
+    it("lists the picks first with no query, within the caps, and the group of the latest pick first", () => {
+      const files = Array.from({ length: 200 }, (_, index) => `src/file-${index}.ts`);
+      const agents = Array.from({ length: 25 }, (_, index) => agent(`agent-${index}`));
+      const rows = filterMentionSuggestions(files, agents, [plugin("github"), plugin("sentry")], "", [
+        "file:src/file-150.ts",
+        "agent:agent-22",
+        "plugin:sentry",
+        "file:src/deleted.ts",
+      ]);
+      expect(rows.map((row) => row.group)).toEqual([
+        ...Array<string>(80).fill("Files"),
+        ...Array<string>(20).fill("Agents"),
+        "Plugins",
+        "Plugins",
+      ]);
+      expect(paths(rows).slice(0, 2)).toEqual(["src/file-150.ts", "src/file-0.ts"]);
+      expect(paths(rows)).toContain("/agents/agent-22");
+      expect(paths(rows).slice(100)).toEqual(["plugin://sentry", "plugin://github"]);
+    });
+  });
 });
