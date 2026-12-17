@@ -85,8 +85,8 @@ function leaveFocusBehind(list: HTMLElement, turnId: string): void {
 const GAP = "pb-1.5";
 
 /**
- * Rows stay a moment after they finish, so the heading claims running work only while some row still runs.
- * Only the heading's words change; the rows keep their place and their focus.
+ * Rows stay a moment after they finish, so the heading claims running work only while every row still runs; a
+ * Finished row under "Still running" would contradict it. Only the heading's words change; the rows keep their place and their focus.
  */
 const RUNNING_HEADING = "Still running";
 const SETTLED_HEADING = "Background tasks";
@@ -188,7 +188,7 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
   const commands = tiles.filter((tile) => tile.member.kind === "command");
   const exit = exitOf(tiles);
   const closing = exit === "close" || (instant && exit !== undefined);
-  const heading = tiles.some(isRunning) ? RUNNING_HEADING : SETTLED_HEADING;
+  const heading = tiles.every(isRunning) ? RUNNING_HEADING : SETTLED_HEADING;
   return (
     <section aria-label={heading}
       className={cn(
