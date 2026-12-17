@@ -60,6 +60,29 @@ describe("WorkFold", () => {
   });
 });
 
+describe("WorkFold grouping", () => {
+  const OWNED = "transcript-row-step-1 transcript-row-step-2";
+
+  it("names the rows it opened as its contents: the button controls a list the button labels", () => {
+    const { getByRole } = render(<WorkFold label="Worked for 16s" expanded onToggle={vi.fn()} ownedRowIds={OWNED} />);
+    const button = getByRole("button", { name: "Worked for 16s" });
+    const group = getByRole("list", { name: "Worked for 16s" });
+    expect(button.getAttribute("aria-controls")).toBe(group.id);
+    // The rows are siblings in the virtual list; the group takes them over for assistive technology.
+    expect(group).toHaveAttribute("aria-owns", OWNED);
+  });
+
+  it("controls nothing while closed, or when it opened no rows", () => {
+    const closed = render(<WorkFold label="Worked for 16s" expanded={false} onToggle={vi.fn()} ownedRowIds={OWNED} />);
+    expect(closed.getByRole("button")).not.toHaveAttribute("aria-controls");
+    expect(closed.queryByRole("list")).toBeNull();
+    closed.unmount();
+    const empty = render(<WorkFold label="Worked for 16s" expanded onToggle={vi.fn()} />);
+    expect(empty.getByRole("button")).not.toHaveAttribute("aria-controls");
+    expect(empty.queryByRole("list")).toBeNull();
+  });
+});
+
 describe("WorkFold attention", () => {
   const attention = { failed: 1, needsYou: 2 };
 

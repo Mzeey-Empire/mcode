@@ -1,5 +1,5 @@
 import { Brain, ChevronRight, PenLine } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import type { RunStatus } from "../narrative/run-status";
 import { formatDuration } from "@/lib/time";
@@ -63,6 +63,11 @@ export interface WorkFoldProps {
   alwaysShowAttention?: boolean;
   /** The assistant message the fold belongs to, so a tile leaving Still running can hand focus back to its header. */
   turnId?: string;
+  /**
+   * DOM ids of the transcript rows this fold opened, space separated. The rows are siblings of the header in the
+   * virtual list, so a container the button controls owns them for assistive technology.
+   */
+  ownedRowIds?: string;
 }
 
 function AttentionWords({ attention }: { attention: TurnAttention }) {
@@ -92,15 +97,30 @@ export function WorkClock({ startTime }: { startTime: number | undefined }) {
   return seconds >= 1 ? <>Working for {formatDuration(seconds)}</> : <>Working</>;
 }
 
+function openedRows(open: boolean, rowIds: string | undefined): string | undefined {
+  return open ? rowIds : undefined;
+}
+
+/** Empty and zero-height: it only names the opened rows, siblings of the header, as the fold's contents. */
+function FoldRows({ id, labelledBy, rowIds }: { id: string; labelledBy: string; rowIds: string }) {
+  return <div id={id} role="list" aria-labelledby={labelledBy} aria-owns={rowIds} />;
+}
+
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
-export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention, turnId }: WorkFoldProps) {
+export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention, turnId, ownedRowIds }: WorkFoldProps) {
   const opens = clock === undefined || clock.foldable === true;
+  const buttonId = useId();
+  const groupId = useId();
+  const rows = openedRows(opens && expanded, ownedRowIds);
   return (
+    <>
     <button
+      id={buttonId}
       type="button"
       onClick={onToggle}
       disabled={!opens}
       aria-expanded={opens ? expanded : undefined}
+      aria-controls={rows ? groupId : undefined}
       className={cn(WORK_HEADER_ROW_CLASS, "group/fold outline-none transition-colors hover:text-ink focus-visible:text-ink")}
       data-testid="work-fold"
       data-turn-id={turnId}
@@ -115,6 +135,8 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
         />}
       </span>
     </button>
+    {rows && <FoldRows id={groupId} labelledBy={buttonId} rowIds={rows} />}
+    </>
   );
 }
 

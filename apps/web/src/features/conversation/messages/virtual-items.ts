@@ -874,8 +874,10 @@ function narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts, answering
     answering,
     summaryHeading: currentActivityHeading(thoughts),
   });
-  // Quick tools settle between the live row's frames, so while the model thinks again the row names the step that just finished.
-  const finished = status.kind === "thinking"
+  // One row format whatever the state: the label, then the count and the latest finished step. Quick tools settle between
+  // the live row's frames, so a step that comes and goes from the row would make it flip between two shapes. A held
+  // state (approval, retry, stop) has its own long sentence and "Answering" repeats the reply above it, so neither takes one.
+  const finished = status.icon === "layers" && status.kind !== "answering"
     ? topLevelTools.filter((toolCall) => toolCall.isComplete && toolCall.status !== "denied" && !isSubagentLaunch(toolCall)).at(-1)
     : undefined;
   const lastStep = finished && finishedStepLabel(finished);
