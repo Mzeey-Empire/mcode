@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from "react";
-import { fuzzyMatch, type FuzzyQuery } from "@/lib/fuzzy-match";
+import { fileNameStart, fileStemEnd, fuzzyMatch, type FuzzyQuery } from "@/lib/fuzzy-match";
 import type { MentionSuggestion } from "./useFileAutocomplete";
 
 /**
@@ -21,14 +21,11 @@ export function mentionPositions(query: FuzzyQuery | null, item: MentionSuggesti
   if (!query) return NO_POSITIONS;
   if (item.kind !== "file") return labelPositions(query, item.label);
   const path = item.path;
-  const nameStart = path.lastIndexOf("/") + 1;
-  const name = path.slice(nameStart);
-  const dot = name.lastIndexOf(".");
-  // A leading dot belongs to the name (".gitignore"), so only a later one starts an extension.
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const byStem = fuzzyMatch(query, stem);
+  const nameStart = fileNameStart(path);
+  const stemEnd = fileStemEnd(path, nameStart);
+  const byStem = fuzzyMatch(query, path.slice(nameStart, stemEnd));
   if (byStem) return byStem.positions.map((position) => position + nameStart);
-  const byName = dot > 0 ? fuzzyMatch(query, name) : null;
+  const byName = stemEnd < path.length ? fuzzyMatch(query, path.slice(nameStart)) : null;
   if (byName) return byName.positions.map((position) => position + nameStart);
   return fuzzyMatch(query, path)?.positions ?? NO_POSITIONS;
 }

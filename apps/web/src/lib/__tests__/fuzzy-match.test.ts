@@ -7,6 +7,7 @@ import {
   fuzzyScorePath,
   NO_MATCH,
   rankGroups,
+  typoPathCandidates,
 } from "../fuzzy-match";
 
 function query(text: string) {
@@ -61,6 +62,13 @@ describe("fuzzyScore", () => {
     // Every letter is there, in order, but the first is not a word start and the rest are far apart.
     expect(rank("eyd", ["verify-mcode-web"])).toEqual([]);
     expect(rank("vcw", ["verify-mcode-web"])).toEqual([]);
+  });
+
+  it("treats non-ASCII punctuation like any other separator, and non-ASCII letters as letters", () => {
+    // A middle dot is no letter: "a·b" reads as the words "a" and "b", the same as "a-b".
+    expect(fuzzyScore(query("ab"), "a·b")).toBe(fuzzyScore(query("ab"), "a-b"));
+    expect(fuzzyScore(query("poteto·mode"), "poteto-mode")).toBe(fuzzyScore(query("potetomode"), "poteto-mode"));
+    expect(fuzzyScore(query("naïve"), "Naïve-bayes")).not.toBe(NO_MATCH);
   });
 
   it("has no query for text that is only separators", () => {
@@ -146,6 +154,17 @@ describe("fuzzyScorePath", () => {
 
   it("finds nothing for letters the path does not have", () => {
     expect(fuzzyScorePath(query("zzqx"), "src/components/chat/menu-trigger.ts")).toBe(NO_MATCH);
+  });
+});
+
+describe("typoPathCandidates", () => {
+  it("answers for the list it is given, whichever lists it was asked about before", () => {
+    const typed = query("simplfy");
+    const first = ["src/simplify.ts", "src/other.ts", "src/third.ts"];
+    const second = ["src/other.ts", "src/third.ts", "src/simplify.ts"];
+    expect(typoPathCandidates(typed, first)).toEqual([0]);
+    expect(typoPathCandidates(typed, second)).toEqual([2]);
+    expect(typoPathCandidates(typed, first)).toEqual([0]);
   });
 });
 
