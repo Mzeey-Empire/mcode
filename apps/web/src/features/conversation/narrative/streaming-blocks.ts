@@ -1,3 +1,5 @@
+import { stripPlanFences } from "@/lib/plan-fences";
+
 /** One display-ready slice of streamed response text. */
 export type StreamingBlockPart =
   | { kind: "text"; text: string }
@@ -302,4 +304,16 @@ export function blockEnds(text: string, from = 0): number[] {
 export function committedStreamingText(text: string): { committed: string; tail: string } {
   const boundary = Math.max(blockBoundaries(text).at(-1) ?? 0, completedSentenceEnds(text).at(-1) ?? 0);
   return { committed: text.slice(0, boundary), tail: text.slice(boundary) };
+}
+
+/**
+ * Whether a streaming answer paints anything yet: a committed sentence or block, or the placeholder of a
+ * fence or table still open. Before that its row is empty, and nothing should say the answer has started.
+ * `isStreaming` and `textMayContinue` are the flags `DeltaBlock` renders the same text with.
+ */
+export function streamingAnswerShows(text: string, isStreaming: boolean, textMayContinue: boolean): boolean {
+  const visible = stripPlanFences(text, textMayContinue);
+  if (!isStreaming) return visible.trim() !== "";
+  const { committed, tail } = committedStreamingText(visible);
+  return committed.trim() !== "" || splitStreamingBlocks(tail).some((part) => part.kind !== "text" && !part.closed);
 }

@@ -107,7 +107,7 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
  * so "Answering" sits where "Thinking" sat and moves only when words arrive.
  */
 function revealIsEmpty(shown: string, skeletons: readonly PendingSkeleton[]): boolean {
-  return shown === "" && skeletons.length === 0;
+  return shown.trim() === "" && skeletons.length === 0;
 }
 
 /**
