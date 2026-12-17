@@ -24,8 +24,9 @@ export function BackgroundCommandTile({ command, now }: BackgroundCommandTilePro
   return (
     <div role="group" aria-label={`${command.label}, ${status}, ${time}`}
       className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-border px-3 py-2">
-      <SquareTerminal aria-hidden className={cn("size-4 shrink-0", finished ? "text-muted" : "text-ink")} />
+      <SquareTerminal aria-hidden strokeWidth={1.5} className={cn("size-6 shrink-0", finished ? "text-muted" : "text-ink")} />
       <span className={cn("min-w-0 flex-1 text-fade font-mono text-sm whitespace-nowrap", finished ? "text-muted" : "text-ink")}>{command.label}</span>
+      {finished && <span aria-hidden className="shrink-0 text-xs font-medium whitespace-nowrap text-muted">Finished</span>}
       <span className="w-12 shrink-0 text-right font-mono text-xs tabular-nums text-muted">{time}</span>
       <span role="status" className="sr-only">{status}</span>
     </div>
