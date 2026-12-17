@@ -133,7 +133,14 @@ export function useFileTagPopup({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent): boolean => {
-      if (!isOpen || items.length === 0) return false;
+      if (!isOpen) return false;
+      // With no row showing, Escape is still the way out: the popup is open and holds the keys until it is closed.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onDismiss();
+        return true;
+      }
+      if (items.length === 0) return false;
 
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -144,11 +151,6 @@ export function useFileTagPopup({
         const picked = pickHighlighted(e.key);
         if (picked) e.preventDefault();
         return picked;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onDismiss();
-        return true;
       }
       return false;
     },

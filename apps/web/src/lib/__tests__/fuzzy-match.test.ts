@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compileQuery,
+  descriptionPositions,
   fuzzyDescriptionScore,
   fuzzyMatch,
   fuzzyRowScore,
@@ -302,6 +303,26 @@ describe("fuzzyDescriptionScore", () => {
     expect(fuzzyDescriptionScore(query("pll"), description)).toBe(NO_MATCH);
     expect(fuzzyDescriptionScore(query("lnits"), description)).toBe(NO_MATCH);
     expect(fuzzyDescriptionScore(query("pull deploy"), description)).toBe(NO_MATCH);
+  });
+
+  it("matches inside one word of the description, never across two", () => {
+    const description = "Deploy production builds";
+    expect(fuzzyDescriptionScore(query("deploypro"), description)).toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("deploy-pro"), description)).toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("deploy produ"), description)).not.toBe(NO_MATCH);
+    expect(fuzzyRowScore(query("deploypro"), [{ text: "lint" }], description)).toBe(NO_MATCH);
+  });
+
+  it("keeps a camelCase word of the description whole", () => {
+    expect(fuzzyDescriptionScore(query("logql"), "Writes LogQL queries")).not.toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("nuget"), "Installs NuGet packages")).not.toBe(NO_MATCH);
+    expect(fuzzyDescriptionScore(query("prs"), "Reviews stacked PRs")).not.toBe(NO_MATCH);
+  });
+
+  it("finds a word further on when an earlier run of letters only spans two words", () => {
+    const description = "ab cde abcdef";
+    expect(fuzzyDescriptionScore(query("abc"), description)).not.toBe(NO_MATCH);
+    expect(descriptionPositions(query("abc"), description)).toEqual([7, 8, 9]);
   });
 
   it("ignores query words under three letters, which prose is full of", () => {

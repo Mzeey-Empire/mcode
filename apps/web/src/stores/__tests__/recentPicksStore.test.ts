@@ -33,6 +33,21 @@ describe("recentPicksStore", () => {
     expect(mentions).not.toContain("file:src/0.ts");
   });
 
+  it("writes the picks to storage, so a restart finds them again", async () => {
+    recordCommand("plan");
+    recordMention("file:src/a.ts");
+    const written = localStorage.getItem("mcode-composer-recent-picks");
+    if (written === null) throw new Error("the picks were not written to storage");
+
+    // A restart: memory starts empty and only what the picks wrote is left to read.
+    useRecentPicksStore.setState({ commands: [], mentions: [] });
+    localStorage.setItem("mcode-composer-recent-picks", written);
+    await useRecentPicksStore.persist.rehydrate();
+
+    expect(useRecentPicksStore.getState().commands).toEqual(["plan"]);
+    expect(useRecentPicksStore.getState().mentions).toEqual(["file:src/a.ts"]);
+  });
+
   it("restores the saved picks in order, and survives a saved value that is not a list of names", async () => {
     localStorage.setItem(
       "mcode-composer-recent-picks",

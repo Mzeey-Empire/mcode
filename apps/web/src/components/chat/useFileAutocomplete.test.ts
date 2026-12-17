@@ -115,6 +115,33 @@ describe("useFileAutocomplete async lifecycle", () => {
       expect(result.current.isOpen).toBe(false);
     });
 
+    it("closes a search nothing answers on a space even when the workspace has no files", async () => {
+      listWorkspaceFiles.mockResolvedValue({ paths: [], truncated: false });
+      const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1" }));
+      await act(async () => { await result.current.handleInputChange("@word", 5); });
+      expect(result.current.isOpen).toBe(true);
+
+      await act(async () => { await result.current.handleInputChange("@word ", 6); });
+      expect(result.current.isOpen).toBe(false);
+    });
+
+    it("keeps a search open on a space while the file list is still loading", async () => {
+      let resolveFiles!: (files: WorkspaceFileList) => void;
+      listWorkspaceFiles.mockReturnValueOnce(new Promise((resolve) => { resolveFiles = resolve; }));
+      const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1" }));
+      let first!: Promise<void>;
+      let second!: Promise<void>;
+      act(() => { first = result.current.handleInputChange("@word", 5); });
+      act(() => { second = result.current.handleInputChange("@word ", 6); });
+      expect(result.current.isOpen).toBe(true);
+
+      await act(async () => {
+        resolveFiles({ paths: ["src/word-count.ts"], truncated: false });
+        await Promise.all([first, second]);
+      });
+      expect(result.current.isOpen).toBe(true);
+    });
+
     it("stays open after a space when the words still match files", async () => {
       const { result } = renderHook(() => useFileAutocomplete({ workspaceId: "workspace-1" }));
       await act(async () => { await result.current.handleInputChange("@chat", 5); });

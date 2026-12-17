@@ -62,6 +62,8 @@ interface MentionTrigger {
 interface ScopedFileList {
   readonly scopeKey: string;
   readonly files: string[];
+  /** Whether `files` is an answer, which an empty workspace also gives. */
+  readonly loaded: boolean;
 }
 
 /** Build a composite cache key from workspace + thread scope. */
@@ -160,7 +162,7 @@ export function useFileAutocomplete({
   cwd,
 }: UseFileAutocompleteOptions): UseFileAutocompleteResult {
   const [isOpen, setIsOpen] = useState(false);
-  const [fileList, setFileList] = useState<ScopedFileList>({ scopeKey: "", files: [] });
+  const [fileList, setFileList] = useState<ScopedFileList>({ scopeKey: "", files: [], loaded: false });
   const [query, setQuery] = useState("");
   const [triggerStart, setTriggerStart] = useState(-1);
   // Where the "@" is whose search ended on a space with nothing listed. It stays closed while the user keeps typing that
@@ -170,6 +172,7 @@ export function useFileAutocomplete({
   const refreshedAgentScopeRef = useRef<string | null>(null);
   const currentScopeKey = workspaceId ? scopeKey(workspaceId, threadId) : "";
   const allFiles = fileList.scopeKey === currentScopeKey ? fileList.files : EMPTY_FILE_LIST;
+  const filesLoaded = fileList.scopeKey === currentScopeKey && fileList.loaded;
   const catalogRequest = useMemo<ProviderCatalogRequest | null>(() => (
     workspaceId && providerId === "codex"
       ? cwd
@@ -218,7 +221,7 @@ export function useFileAutocomplete({
     // Return from cache if available.
     const cached = fileListCache.get(key);
     if (cached) {
-      setFileList({ scopeKey: key, files: cached });
+      setFileList({ scopeKey: key, files: cached, loaded: true });
       return cached;
     }
 
@@ -226,7 +229,7 @@ export function useFileAutocomplete({
     const existing = inFlightFetches.get(key);
     if (existing) {
       const files = await existing;
-      setFileList({ scopeKey: key, files });
+      setFileList({ scopeKey: key, files, loaded: true });
       return files;
     }
 
@@ -250,7 +253,7 @@ export function useFileAutocomplete({
     const files = await fetchPromise;
     // Only update state if scope hasn't changed during the async gap.
     if (prevScopeRef.current === key) {
-      setFileList({ scopeKey: key, files });
+      setFileList({ scopeKey: key, files, loaded: true });
     }
     return files;
   }, [workspaceId, threadId]);
@@ -267,7 +270,7 @@ export function useFileAutocomplete({
       if (invalidatedKey && invalidatedKey !== prevScopeRef.current) return;
       requestEpochRef.current += 1;
       refreshedAgentScopeRef.current = null;
-      setFileList({ scopeKey: prevScopeRef.current, files: [] });
+      setFileList({ scopeKey: prevScopeRef.current, files: [], loaded: false });
       if (isOpen) void loadFiles();
     };
     cacheInvalidationListeners.add(listener);
@@ -298,7 +301,7 @@ export function useFileAutocomplete({
       // A list still loading says nothing about the query, so only a loaded one can end a search.
       if (
         spentTriggerStartRef.current === trigger.start ||
-        (/\s$/.test(trigger.query) && allFiles.length > 0 &&
+        (/\s$/.test(trigger.query) && filesLoaded &&
           filterMentionSuggestions(allFiles, catalogAgents, catalogPlugins, trigger.query).length === 0)
       ) {
         spentTriggerStartRef.current = trigger.start;
@@ -331,7 +334,7 @@ export function useFileAutocomplete({
 
       setIsOpen(true);
     },
-    [allFiles, catalogAgents, catalogKey, catalogPlugins, catalogRequest, dismiss, loadFiles, threadId, workspaceId],
+    [allFiles, catalogAgents, catalogKey, catalogPlugins, catalogRequest, dismiss, filesLoaded, loadFiles, threadId, workspaceId],
   );
 
   const recentMentions = useRecentPicksStore((state) => state.mentions);

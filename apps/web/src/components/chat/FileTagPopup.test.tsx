@@ -191,6 +191,29 @@ describe("useFileTagPopup", () => {
     expect(onDismiss).toHaveBeenCalled();
   });
 
+  describe("with no rows listed", () => {
+    const press = (key: string, onDismiss: () => void): boolean => {
+      const { result } = renderHook(() => useFileTagPopup({ ...defaultProps, items: [], onDismiss }));
+      let handled = false;
+      act(() => {
+        handled = result.current.handleKeyDown({ key, preventDefault: vi.fn() } as unknown as React.KeyboardEvent);
+      });
+      return handled;
+    };
+
+    it("lets Escape close the popup, which holds no row to pick", () => {
+      const onDismiss = vi.fn();
+      expect(press("Escape", onDismiss)).toBe(true);
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["Enter", "Tab", "ArrowDown"])("leaves %s to the composer", (key) => {
+      const onDismiss = vi.fn();
+      expect(press(key, onDismiss)).toBe(false);
+      expect(onDismiss).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Enter after a query with a space", () => {
     const press = (result: { current: ReturnType<typeof useFileTagPopup> }, key: string): boolean => {
       let handled = false;

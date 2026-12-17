@@ -4,20 +4,28 @@ import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-requ
 import { orderSuggestions, suggestionLinkUrl } from "../panel/pull-request-link-query";
 import { sameRepository, type PullRequestTokenState } from "../tokens/pull-request-token-model";
 
-/** Where a `#` was typed: the editor text node, the `#`'s offset in it, and the word typed after it. */
+/** Where a `#` was typed: the editor text node, the `#`'s offset in it, and the text typed after it. */
 export interface PullRequestMenuTrigger {
   readonly nodeKey: string;
   readonly start: number;
   readonly query: string;
 }
 
-const PULL_REQUEST_TRIGGER_RE = /(^|\s)#([\w-]*)$/u;
+const PULL_REQUEST_TRIGGER_RE = /(^|\s)#/gu;
 
-/** Reads a `#` trigger from the text before the caret in the editor text node `nodeKey`; a space after the word ends it. */
+/**
+ * Reads a `#` trigger from the text before the caret in the editor text node `nodeKey`. The query runs on across
+ * spaces to the start of the line, since a pull request is often found by two words of its title, but not from a
+ * space ("a # b" is no search). Of several `#` the nearest decides.
+ */
 export function readPullRequestMenuTrigger(nodeKey: string, textBeforeCaret: string): PullRequestMenuTrigger | null {
-  const match = PULL_REQUEST_TRIGGER_RE.exec(textBeforeCaret);
-  if (!match) return null;
-  return { nodeKey, start: match.index + match[1]!.length, query: match[2]! };
+  let nearest: RegExpExecArray | null = null;
+  for (const match of textBeforeCaret.matchAll(PULL_REQUEST_TRIGGER_RE)) nearest = match;
+  if (!nearest) return null;
+  const start = nearest.index + nearest[1]!.length;
+  const query = textBeforeCaret.slice(start + 1);
+  if (/^\s/u.test(query) || query.includes("\n")) return null;
+  return { nodeKey, start, query };
 }
 
 /** One pull request the menu offers, with what its chip needs to draw itself once it is picked. */
@@ -119,6 +127,11 @@ export function pullRequestMenuView(input: {
   const found = repositoryMenuItems(search.targets, linked, query, PULL_REQUEST_MENU_MAX_ROWS - linked.length);
   const empty = linked.length === 0 && found.length === 0;
   return { kind: "list", linked, repository: found, tail: empty ? "no-match" : "none" };
+}
+
+/** Whether the menu is settled with nothing to offer: no GitHub repository, or the links and the search both came up empty. */
+export function pullRequestMenuListsNothing(view: PullRequestMenuView): boolean {
+  return view.kind === "no-repository" || view.tail === "no-match";
 }
 
 /** The rows the keyboard walks, in the order they show. */

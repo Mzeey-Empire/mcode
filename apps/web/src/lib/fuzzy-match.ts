@@ -611,19 +611,44 @@ export function fuzzyScore(query: FuzzyQuery, text: string, penalty = 0): number
   return finishRow();
 }
 
+/** Whether the query's letters are the scratch letters from `at`, side by side in the text with no separator between. */
+function runsInOneWord(codes: Uint16Array, at: number): boolean {
+  for (let offset = 0; offset < codes.length; offset += 1) {
+    if (folded[at + offset] !== codes[offset]) return false;
+    if (offset > 0 && origin[at + offset] !== origin[at + offset - 1] + 1) return false;
+  }
+  return true;
+}
+
 /**
- * Whether the description holds the word as a whole word of its own or the start of one. Anything inside a word is no
- * match, and neither is a typo or initials: prose has too many words for those to say anything. Reads the description
- * from the scratch letters [0, count).
+ * Where the word sits in the description's scratch letters [0, count) as a whole word or the start of one, or -1. The
+ * scratch has no separators, so an occurrence whose letters were not side by side in the text ("deploypro" in
+ * "deploy production") is skipped, while a hump inside a word ("LogQL", "NuGet") does not split it. A whole word wins
+ * over a start.
+ */
+function findDescriptionWord(codes: Uint16Array, count: number): number {
+  let prefixAt = -1;
+  for (let at = 0; at + codes.length <= count; at += 1) {
+    if (wordStart[at] === 0 || !runsInOneWord(codes, at)) continue;
+    const end = at + codes.length;
+    if (end === count || wordStart[end] === 1) return at;
+    if (prefixAt < 0) prefixAt = at;
+  }
+  return prefixAt;
+}
+
+/**
+ * Whether the description holds the word as a whole word of its own or the start of one. Anything inside a word or
+ * across two is no match, and neither is a typo or initials: prose has too many words for those to say anything. Reads
+ * the description from the scratch letters [0, count).
  */
 function descriptionWordScore(word: FuzzyWord, count: number): number {
   const length = word.codes.length;
   if (length < MIN_DESCRIPTION_LETTERS || length > count) return NO_MATCH;
-  const at = findOccurrence(word.codes, 0, count);
+  const at = findDescriptionWord(word.codes, count);
   if (at < 0) return NO_MATCH;
-  const tier = occurrenceTier(at, at + length, 0, count);
-  if (tier === TIER_SUBSTRING) return NO_MATCH;
-  return tier >= TIER_WORD ? DESCRIPTION_WORD_SCORE : DESCRIPTION_PREFIX_SCORE;
+  const end = at + length;
+  return end === count || wordStart[end] === 1 ? DESCRIPTION_WORD_SCORE : DESCRIPTION_PREFIX_SCORE;
 }
 
 /** The score of a description that holds every word of the query, or {@link NO_MATCH}: below every match on a name. */
@@ -647,7 +672,7 @@ export function descriptionPositions(query: FuzzyQuery, description: string): nu
   const positions = new Set<number>();
   for (const word of query.words) {
     if (descriptionWordScore(word, count) === NO_MATCH) continue;
-    const at = findOccurrence(word.codes, 0, count);
+    const at = findDescriptionWord(word.codes, count);
     for (let offset = 0; offset < word.codes.length; offset += 1) positions.add(origin[at + offset]);
   }
   return [...positions].sort((left, right) => left - right);

@@ -29,6 +29,8 @@ describe("readPullRequestMenuTrigger", () => {
     ["Stack this on #", ""],
     ["Stack this on #41", "41"],
     ["see\n#fix-menu", "fix-menu"],
+    ["#link threads", "link threads"],
+    ["Stack this on #41 ", "41 "],
   ])("opens on %j with the query %j", (text, query) => {
     expect(readPullRequestMenuTrigger("node", text)?.query).toBe(query);
   });
@@ -37,7 +39,14 @@ describe("readPullRequestMenuTrigger", () => {
     expect(readPullRequestMenuTrigger("node", "Stack this on #41")).toEqual({ nodeKey: "node", start: 14, query: "41" });
   });
 
-  it.each(["issue#12", "https://example.com/page#top", "Stack this on #41 ", "100%#"])("stays closed on %j", (text) => {
+  it.each([
+    "issue#12",
+    "https://example.com/page#top",
+    "100%#",
+    "Stack this on # ",
+    "see #12 and # more",
+    "#link\nthreads",
+  ])("stays closed on %j", (text) => {
     expect(readPullRequestMenuTrigger("node", text)).toBeNull();
   });
 });
