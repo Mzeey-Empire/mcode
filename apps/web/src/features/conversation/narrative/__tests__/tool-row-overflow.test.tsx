@@ -556,7 +556,8 @@ describe.each(MCODE_MCP_SPELLINGS)("Mcode MCP thread tools named %s*", (prefix) 
 
   it("shows a running thread_target_list row without its raw name", () => {
     render(<ActiveToolRow toolCall={mcodeCall(`${prefix}thread_target_list`, { isComplete: false })} />);
-    expect(screen.getByText("Listed targets")).toBeInTheDocument();
+    // A call still running reads in the present tense, not as "Listed targets".
+    expect(screen.getByText("Listing targets")).toBeInTheDocument();
     expect(screen.queryByText(/thread_target_list/)).not.toBeInTheDocument();
   });
 
