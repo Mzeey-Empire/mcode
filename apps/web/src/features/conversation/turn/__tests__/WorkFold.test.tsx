@@ -38,6 +38,11 @@ describe("workFoldLabel", () => {
   it("rounds a sub-second turn up to one second", () => {
     expect(workFoldLabel("completed", 300)).toBe("Worked for 1s");
   });
+
+  it("floors whole seconds, as the live clock does", () => {
+    expect(workFoldLabel("completed", 6_900)).toBe("Worked for 6s");
+    expect(workFoldLabel("errored", 7_999)).toBe("Failed after 7s");
+  });
 });
 
 describe("WorkFold", () => {

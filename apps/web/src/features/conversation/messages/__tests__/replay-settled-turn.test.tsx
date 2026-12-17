@@ -37,7 +37,7 @@ function installReplay(): void {
   useWorkspaceStore.setState({ activeThreadId: THREAD });
   useDevThreadTools.setState({ threads: new Map([[THREAD, {
     sidebarVisible: true, generation: 1, playing: true, position: 9_000,
-    now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), Toolbar: () => null,
+    now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null,
   }]]) });
 }
 

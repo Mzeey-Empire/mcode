@@ -12,6 +12,8 @@ export interface DevThreadTools {
   readonly now: () => number;
   /** Puts a wall-time timestamp from the thread on the same clock as `now`. */
   readonly stamp: (wallMs: number) => number;
+  /** Whether {@link stamp} has settled for this timestamp. Before then a label counted from it would change when the next transport position arrives. */
+  readonly reached: (wallMs: number) => boolean;
   readonly Toolbar: ComponentType<{ threadId: string }>;
 }
 

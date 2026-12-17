@@ -40,10 +40,19 @@ export function useStamp(threadId?: string): (wallMs: number) => number {
  * A settled span's length for its label. A replay counts it between the transport positions of its two ends,
  * because the recorded length is wall time and pausing or seeking pulls that away from the transport. Without
  * bounds, or outside a replay, it is the recorded length.
+ * A replay's length is unknown until the transport has reported the position of the span's end: counting from
+ * the latest position instead would show a number that grows once the next position arrives.
  */
 export function useSpanDurationMs(durationMs: number | null | undefined, startedAt: number | undefined, endedAt: number | undefined): number | null | undefined {
-  const stamp = useStamp();
-  return startedAt === undefined || endedAt === undefined ? durationMs : Math.max(0, stamp(endedAt) - stamp(startedAt));
+  const tools = useThreadTools();
+  const bounded = startedAt !== undefined && endedAt !== undefined;
+  const pending = bounded && tools !== undefined && !tools.reached(endedAt);
+  // Ticks only while pending, to read the position the transport reports next.
+  useNow(pending);
+  if (!bounded) return durationMs;
+  if (pending) return null;
+  const stamp = tools?.stamp ?? wallTime;
+  return Math.max(0, stamp(endedAt) - stamp(startedAt));
 }
 
 /**
