@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MessageListOverlays } from "./MessageListOverlays";
 
@@ -38,6 +38,18 @@ describe("Jump to latest pill", () => {
     const onJumpToLatest = renderOverlays(true);
     fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
     expect(onJumpToLatest).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the strip behind the pill so no text sits under it, and only while the pill shows", () => {
+    const { unmount } = render(<div />);
+    unmount();
+    renderOverlays(false);
+    expect(screen.queryByTestId("jump-to-latest-band")).toBeNull();
+    cleanup();
+    renderOverlays(true);
+    const band = screen.getByTestId("jump-to-latest-band");
+    // The strip only paints: the transcript under it still takes the wheel.
+    expect(band).toHaveClass("pointer-events-none");
   });
 
   it("keeps the docked overview's reserve out of the pill's centring box", () => {

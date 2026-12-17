@@ -20,6 +20,12 @@ export const COMPOSER_CARD_OFFSET = 16;
  */
 export const JUMP_TO_LATEST_CLEARANCE = 56;
 
+/**
+ * Height of the opaque strip that keeps transcript text out from under the pill while it shows. The pill's top
+ * edge sits 66px above the composer card, so the strip is opaque past it, with a soft edge above.
+ */
+const JUMP_TO_LATEST_BAND_HEIGHT = 96;
+
 /** Props for transcript controls that float above the virtual rows. */
 interface MessageListOverlaysProps {
   readonly messages: Message[];
@@ -40,6 +46,8 @@ interface MessageListOverlaysProps {
   readonly stickyPreview: UserMessagePreview | null;
   readonly contentPaddingRight?: string;
   readonly isStickyVisible: boolean;
+  /** The pinned prompt takes one line because the visible transcript is short. */
+  readonly compactSticky?: boolean;
   readonly onJumpToUserMessage: () => void;
   /** Header and composer chrome the overlays sit inside of. */
   readonly chromeInsets: ViewportInsets;
@@ -63,6 +71,7 @@ export function MessageListOverlays({
   stickyPreview,
   contentPaddingRight,
   isStickyVisible,
+  compactSticky = false,
   onJumpToUserMessage,
   chromeInsets,
   showJumpToLatest,
@@ -103,6 +112,7 @@ export function MessageListOverlays({
             preview={stickyPreview}
             contentPaddingRight={contentPaddingRight}
             visible={isStickyVisible}
+            compact={compactSticky}
             onJumpToMessage={onJumpToUserMessage}
           />
         )}
@@ -111,10 +121,19 @@ export function MessageListOverlays({
         {isLoadingNewer && <PaginationIndicator placement="bottom" delayMs={300} />}
       </div>
       {showJumpToLatest && (
-        // The right inset keeps the pill off the docked overview's reserve so it centres on the
-        // conversation column.
+        <>
+        {/* A reader scrolled up has text passing the pill's place, so the strip behind it stays clear while it shows.
+            The right inset is the transcript scrollbar's track, so the strip never paints over its thumb. */}
         <div
-          className="pointer-events-none absolute left-0 h-14"
+          aria-hidden
+          data-testid="jump-to-latest-band"
+          className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] z-(--layer-sticky) bg-gradient-to-t from-background from-75% to-transparent"
+          style={{ bottom: chromeInsets.bottom - COMPOSER_CARD_OFFSET, height: JUMP_TO_LATEST_BAND_HEIGHT }}
+        />
+        {/* The right inset keeps the pill off the docked overview's reserve so it centres on the
+        conversation column. */}
+        <div
+          className="pointer-events-none absolute left-0 z-(--layer-sticky) h-14"
           style={{ right: contentPaddingRight ?? 0, bottom: chromeInsets.bottom - COMPOSER_CARD_OFFSET }}
         >
           {/* A hidden-overflow box with a stable gutter reserves the transcript scrollbar's width, and
@@ -123,6 +142,7 @@ export function MessageListOverlays({
             <JumpToLatestPill onJumpToLatest={onJumpToLatest} />
           </div>
         </div>
+        </>
       )}
     </>
   );
