@@ -14,6 +14,12 @@ import { SelectedTextCommentMarkers } from "./selection/SelectedTextCommentMarke
 /** Gap between the top of the composer chrome and the composer card. */
 export const COMPOSER_CARD_OFFSET = 16;
 
+/**
+ * Blank space the transcript keeps above the composer chrome so its last line can scroll clear of
+ * the jump pill, whose top edge sits 50px above that chrome. Set it from the pill's geometry below.
+ */
+export const JUMP_TO_LATEST_CLEARANCE = 56;
+
 /** Props for transcript controls that float above the virtual rows. */
 interface MessageListOverlaysProps {
   readonly messages: Message[];
