@@ -181,9 +181,12 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
 
 const NAMED_TOOL_LIMIT = 3;
 
-/** The tool as the model named it, without the MCP server prefix, so a list of tools stays short. */
+/**
+ * The tool as the model named it, without the MCP server prefix, so a list of tools stays short.
+ * Snake case reads as words, so Codex item types such as command_execution do not show as identifiers.
+ */
 function toolDisplayName(tool: ToolCall): string {
-  return tool.toolName.split("__").at(-1) || tool.toolName;
+  return (tool.toolName.split("__").at(-1) || tool.toolName).replaceAll("_", " ");
 }
 
 /** Names the distinct running tools, such as "Running Bash, ToolSearch"; the rest collapse into a count. */

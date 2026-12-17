@@ -99,7 +99,8 @@ describe("live command sentence", () => {
   it("names simultaneous tools that differ, the way Claude's own tool phases read", () => {
     const bash = tool({ id: "bash", toolName: "Bash" });
     expect(runningActivityLabel([bash, tool({ id: "search", toolName: "ToolSearch" })])).toBe("Running Bash, ToolSearch");
-    expect(runningActivityLabel([bash, tool({ id: "again", toolName: "Bash" }), tool({ id: "mcp", toolName: "mcp__github__create_issue" })])).toBe("Running Bash, create_issue");
+    expect(runningActivityLabel([bash, tool({ id: "again", toolName: "Bash" }), tool({ id: "mcp", toolName: "mcp__github__create_issue" })])).toBe("Running Bash, create issue");
+    expect(runningActivityLabel([tool({ id: "cmd", toolName: "command_execution" }), tool({ id: "edit", toolName: "file_change" })])).toBe("Running command execution, file change");
     const four = ["Bash", "Read", "Grep", "ToolSearch"].map((toolName) => tool({ id: toolName, toolName }));
     expect(runningActivityLabel(four)).toBe("Running Bash, Read, Grep +1");
   });
