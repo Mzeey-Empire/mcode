@@ -206,6 +206,7 @@ export function CommentEditorComposer({
         handleSlashSelect,
         slashCommand.onDismiss,
         slashCommand.onKeyDown,
+        slashCommand.enterPicks,
       );
     }
     return false;

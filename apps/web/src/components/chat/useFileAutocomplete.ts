@@ -6,6 +6,7 @@ import {
   useProviderCatalogStore,
 } from "@/stores/providerCatalogStore";
 import type { ProviderCatalogRequest, ProviderPluginCapability, SelectableProviderAgent } from "@mcode/contracts/providers/capability-catalog";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 import { filterMentionSuggestions } from "./mention-filter";
 
 interface UseFileAutocompleteOptions {
@@ -19,7 +20,7 @@ export type MentionSuggestion =
   | {
       id: string;
       kind: "agent";
-      group: "Agents";
+      group: "Agents" | "Recent";
       label: string;
       name: string;
       path: string;
@@ -29,14 +30,14 @@ export type MentionSuggestion =
   | {
       id: string;
       kind: "file";
-      group: "Files";
+      group: "Files" | "Recent";
       label: string;
       path: string;
     }
   | {
       id: string;
       kind: "plugin";
-      group: "Plugins";
+      group: "Plugins" | "Recent";
       label: string;
       name: string;
       path: string;
@@ -61,6 +62,8 @@ interface MentionTrigger {
 interface ScopedFileList {
   readonly scopeKey: string;
   readonly files: string[];
+  /** Whether `files` is an answer, which an empty workspace also gives. */
+  readonly loaded: boolean;
 }
 
 /** Build a composite cache key from workspace + thread scope. */
@@ -68,17 +71,19 @@ function scopeKey(workspaceId: string, threadId?: string): string {
   return threadId ? `${workspaceId}:${threadId}` : workspaceId;
 }
 
-/** Returns the active @ trigger before the Composer cursor. */
+/**
+ * Returns the active @ trigger before the Composer cursor. Its query runs on across spaces to the start of the line,
+ * so "@chat menu trigger" is one search by words of a path. The nearest "@" decides: one inside a word ("a@b") or
+ * followed by a space is no search.
+ */
 function findMentionTrigger(text: string, cursorPos: number): MentionTrigger | null {
   for (let index = cursorPos - 1; index >= 0; index -= 1) {
     const character = text[index];
-    if (character === "@") {
-      if (index === 0 || /\s/.test(text[index - 1])) {
-        return { start: index, query: text.slice(index + 1, cursorPos).toLowerCase() };
-      }
-      return null;
-    }
-    if (/\s/.test(character)) return null;
+    if (character === "\n") return null;
+    if (character !== "@") continue;
+    const query = text.slice(index + 1, cursorPos);
+    if ((index > 0 && !/\s/.test(text[index - 1])) || /^\s/.test(query)) return null;
+    return { start: index, query: query.toLowerCase() };
   }
   return null;
 }
@@ -157,13 +162,15 @@ export function useFileAutocomplete({
   cwd,
 }: UseFileAutocompleteOptions): UseFileAutocompleteResult {
   const [isOpen, setIsOpen] = useState(false);
-  const [fileList, setFileList] = useState<ScopedFileList>({ scopeKey: "", files: [] });
+  const [fileList, setFileList] = useState<ScopedFileList>({ scopeKey: "", files: [], loaded: false });
   const [query, setQuery] = useState("");
   const [triggerStart, setTriggerStart] = useState(-1);
+  const spentTriggerStartRef = useRef(-1);
   const requestEpochRef = useRef(0);
   const refreshedAgentScopeRef = useRef<string | null>(null);
   const currentScopeKey = workspaceId ? scopeKey(workspaceId, threadId) : "";
   const allFiles = fileList.scopeKey === currentScopeKey ? fileList.files : EMPTY_FILE_LIST;
+  const filesLoaded = fileList.scopeKey === currentScopeKey && fileList.loaded;
   const catalogRequest = useMemo<ProviderCatalogRequest | null>(() => (
     workspaceId && providerId === "codex"
       ? cwd
@@ -212,7 +219,7 @@ export function useFileAutocomplete({
     // Return from cache if available.
     const cached = fileListCache.get(key);
     if (cached) {
-      setFileList({ scopeKey: key, files: cached });
+      setFileList({ scopeKey: key, files: cached, loaded: true });
       return cached;
     }
 
@@ -220,7 +227,7 @@ export function useFileAutocomplete({
     const existing = inFlightFetches.get(key);
     if (existing) {
       const files = await existing;
-      setFileList({ scopeKey: key, files });
+      setFileList({ scopeKey: key, files, loaded: true });
       return files;
     }
 
@@ -244,7 +251,7 @@ export function useFileAutocomplete({
     const files = await fetchPromise;
     // Only update state if scope hasn't changed during the async gap.
     if (prevScopeRef.current === key) {
-      setFileList({ scopeKey: key, files });
+      setFileList({ scopeKey: key, files, loaded: true });
     }
     return files;
   }, [workspaceId, threadId]);
@@ -261,7 +268,7 @@ export function useFileAutocomplete({
       if (invalidatedKey && invalidatedKey !== prevScopeRef.current) return;
       requestEpochRef.current += 1;
       refreshedAgentScopeRef.current = null;
-      setFileList({ scopeKey: prevScopeRef.current, files: [] });
+      setFileList({ scopeKey: prevScopeRef.current, files: [], loaded: false });
       if (isOpen) void loadFiles();
     };
     cacheInvalidationListeners.add(listener);
@@ -285,6 +292,16 @@ export function useFileAutocomplete({
       const requestScope = workspaceId ? scopeKey(workspaceId, threadId) : "";
       const trigger = findMentionTrigger(text, cursorPos);
       if (!trigger) {
+        spentTriggerStartRef.current = -1;
+        dismiss();
+        return;
+      }
+      if (
+        spentTriggerStartRef.current === trigger.start ||
+        (/\s$/.test(trigger.query) && filesLoaded &&
+          filterMentionSuggestions(allFiles, catalogAgents, catalogPlugins, trigger.query).length === 0)
+      ) {
+        spentTriggerStartRef.current = trigger.start;
         dismiss();
         return;
       }
@@ -314,19 +331,21 @@ export function useFileAutocomplete({
 
       setIsOpen(true);
     },
-    [allFiles, catalogKey, catalogRequest, dismiss, loadFiles, threadId, workspaceId],
+    [allFiles, catalogAgents, catalogKey, catalogPlugins, catalogRequest, dismiss, filesLoaded, loadFiles, threadId, workspaceId],
   );
 
+  const recentMentions = useRecentPicksStore((state) => state.mentions);
   const suggestions = useMemo(
     () => (
       isOpen
-        ? filterMentionSuggestions(allFiles, catalogAgents, catalogPlugins, query)
+        ? filterMentionSuggestions(allFiles, catalogAgents, catalogPlugins, query, recentMentions)
         : EMPTY_SUGGESTIONS
     ),
-    [allFiles, catalogAgents, catalogPlugins, isOpen, query],
+    [allFiles, catalogAgents, catalogPlugins, isOpen, query, recentMentions],
   );
 
   const selectSuggestion = useCallback((suggestion: MentionSuggestion): MentionSuggestion => {
+    useRecentPicksStore.getState().recordMention(suggestion.id);
     requestEpochRef.current += 1;
     setIsOpen(false);
     setQuery("");

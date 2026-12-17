@@ -26,6 +26,7 @@ beforeEach(() => {
 import { useSlashCommand } from "@/components/chat/useSlashCommand";
 import { getTransport, type ProviderCatalogRequest } from "@/transport";
 import { useProviderCatalogStore } from "@/stores/providerCatalogStore";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 
 interface LegacySkillFixture {
   name: string;
@@ -71,6 +72,7 @@ beforeEach(() => {
   // Reset store between tests to prevent cross-test cache pollution now that
   // useSlashCommand delegates caching to the module-scoped provider catalog store.
   useProviderCatalogStore.getState().reset();
+  useRecentPicksStore.setState({ commands: [], mentions: [] });
 });
 
 function makeAnchor() {
@@ -378,6 +380,90 @@ describe("selection + text replacement", () => {
     expect(inserted).toBe("/thread-control ");
 
     expect(result.current.allCommands.map((item) => item.name)).not.toContain("mcode-guide");
+  });
+});
+
+describe("recent picks", () => {
+  const names = (items: readonly { name: string }[]) => items.map((item) => item.name);
+
+  it("remembers a command only once it is accepted, and lists it first the next time", async () => {
+    const getProviderCatalog = catalogMock([
+      { name: "commit", description: "Create a git commit" },
+      { name: "review-pr", description: "Review a pull request" },
+      { name: "tdd", description: "Write tests first" },
+    ]);
+    vi.mocked(getTransport).mockReturnValue({ getProviderCatalog } as never);
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude", includeBuiltins: false }));
+    await act(async () => {});
+    await act(async () => { result.current.onInputChange("/"); });
+    expect(names(result.current.items)).toEqual(["commit", "review-pr", "tdd"]);
+
+    await act(async () => {
+      result.current.onHighlight(2);
+      result.current.onKeyDown({ key: "ArrowUp", preventDefault: () => {}, stopPropagation: () => {} } as never);
+    });
+    expect(useRecentPicksStore.getState().commands).toEqual([]);
+
+    const tdd = result.current.items[2];
+    await act(async () => { result.current.onSelect(tdd, () => {}); });
+    expect(useRecentPicksStore.getState().commands).toEqual(["tdd"]);
+
+    await act(async () => { result.current.onInputChange("/"); });
+    expect(names(result.current.items)).toEqual(["tdd", "commit", "review-pr"]);
+  });
+
+  it("lists a picked plugin skill first as a Recent block, and /plan and /goal right after it", async () => {
+    const getProviderCatalog = catalogMock([
+      { name: "github-fix", description: "Fix a GitHub issue", source: "plugin" },
+      { name: "tdd", description: "Write tests first" },
+    ]);
+    vi.mocked(getTransport).mockReturnValue({ getProviderCatalog } as never);
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude" }));
+    await act(async () => {});
+    await act(async () => { result.current.onInputChange("/"); });
+    const usual = names(result.current.items);
+    expect(usual.slice(0, 3)).toEqual(["goal", "mcode-browser", "plan"]);
+
+    const plugin = result.current.items.find((item) => item.name === "github-fix");
+    if (!plugin) throw new Error("github-fix is not listed");
+    await act(async () => { result.current.onSelect(plugin, () => {}); });
+    await act(async () => { result.current.onInputChange("/"); });
+
+    expect(names(result.current.items)).toEqual(["github-fix", ...usual.filter((name) => name !== "github-fix")]);
+    expect(names(result.current.items).slice(1, 4)).toEqual(["goal", "mcode-browser", "plan"]);
+    expect(result.current.items.map((item) => item.recent === true)).toEqual(
+      result.current.items.map((_, at) => at === 0),
+    );
+    expect(new Set(result.current.items.map((item) => item.id)).size).toBe(result.current.items.length);
+  });
+
+  it("walks the Recent block with the arrow keys like any other rows", async () => {
+    const getProviderCatalog = catalogMock([
+      { name: "commit", description: "Create a git commit" },
+      { name: "tdd", description: "Write tests first" },
+    ]);
+    vi.mocked(getTransport).mockReturnValue({ getProviderCatalog } as never);
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude", includeBuiltins: false }));
+    await act(async () => {});
+    await act(async () => {
+      useRecentPicksStore.setState({ commands: ["tdd"] });
+      result.current.onInputChange("/");
+    });
+    expect(names(result.current.items)).toEqual(["tdd", "commit"]);
+    expect(result.current.items[result.current.selectedIndex].name).toBe("tdd");
+
+    await act(async () => {
+      result.current.onKeyDown({ key: "ArrowDown", preventDefault: () => {}, stopPropagation: () => {} } as never);
+    });
+    expect(result.current.items[result.current.selectedIndex].name).toBe("commit");
+  });
+
+  it("does not remember a menu that was only shown or dismissed", async () => {
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude" }));
+    await act(async () => {});
+    await act(async () => { result.current.onInputChange("/re"); });
+    await act(async () => { result.current.onDismiss(); });
+    expect(useRecentPicksStore.getState().commands).toEqual([]);
   });
 });
 
@@ -804,6 +890,25 @@ describe("popup state machine", () => {
     expect(result.current.items.find((item) => item.name === "prompts:release")?.description)
       .toBe("Release v2");
     expect(result.current.items.map((item) => item.name)).toContain("review");
+  });
+
+  it("finds a skill by a word of its description, but never by the hint the tray shows for a skill without one", async () => {
+    const getProviderCatalog = catalogMock([
+      { name: "gh-stack", description: "Manages stacked pull requests" },
+      { name: "plain-skill", description: "" },
+    ]);
+    vi.mocked(getTransport).mockReturnValue({ getProviderCatalog } as never);
+    const { result } = renderHook(() => useSlashCommand({ anchorRef: makeAnchor(), providerId: "claude" }));
+    await act(async () => {});
+
+    await act(async () => { result.current.onInputChange("/stacked"); });
+    expect(result.current.items.map((item) => item.name)).toEqual(["gh-stack"]);
+    expect(result.current.items[0].description).toBe("Manages stacked pull requests");
+
+    await act(async () => { result.current.onInputChange("/run"); });
+    expect(result.current.items.map((item) => item.name)).not.toContain("plain-skill");
+    await act(async () => { result.current.onInputChange("/"); });
+    expect(result.current.items.find((item) => item.name === "plain-skill")?.description).toBe("");
   });
 
   it("groups prompt additions and removals while the Codex picker remains open", async () => {

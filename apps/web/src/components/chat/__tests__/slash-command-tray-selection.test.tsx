@@ -189,6 +189,33 @@ describe("SlashCommandTray selection indicator", () => {
     expect(selected).toEqual(["bar"]);
   });
 
+  it("sets a Recent block off from rows of its own namespace with the usual separator", () => {
+    const mcode = (name: string, recent?: true): Command => ({
+      id: `mcode:${name}`,
+      name,
+      description: `${name} command`,
+      namespace: "mcode",
+      capabilityKind: "mcode",
+      nativeId: name,
+      ...(recent ? { recent } : {}),
+    });
+    render(
+      <SlashCommandTray
+        state={{ kind: "ready", items: [mcode("plan", true), mcode("goal"), mcode("ultra")] }}
+        selectedIndex={0}
+        anchorRect={makeAnchorRect()}
+        onSelect={() => {}}
+        onDismiss={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+
+    const separators = document.querySelectorAll("div[aria-hidden='true']");
+    expect(separators).toHaveLength(1);
+    expect(separators[0].previousElementSibling).toBe(screen.getByRole("option", { name: /plan/ }));
+    expect(separators[0].nextElementSibling).toBe(screen.getByRole("option", { name: /goal/ }));
+  });
+
   it("renders long skill lists as ordinary rows", () => {
     renderLongPopup();
     expect(screen.getByRole("option", { name: /skill-00/ })).toBeInTheDocument();
@@ -265,6 +292,29 @@ describe("SlashCommandTray selection indicator", () => {
   });
 });
 
+describe("SlashCommandTray descriptions", () => {
+  it("shows what a row says it does, or a hint at what picking it does when it says nothing", () => {
+    const items: Command[] = [
+      { id: "skill:a", name: "alpha", description: "", namespace: "skill", capabilityKind: "skill", nativeId: "alpha" },
+      { id: "plugin:b", name: "beta", description: "", namespace: "plugin", capabilityKind: "plugin", nativeId: "beta" },
+      { id: "skill:c", name: "gamma", description: "Does gamma things", namespace: "skill", capabilityKind: "skill", nativeId: "gamma" },
+    ];
+    render(
+      <SlashCommandTray
+        state={{ kind: "ready", items }}
+        selectedIndex={0}
+        anchorRect={makeAnchorRect()}
+        onSelect={() => {}}
+        onDismiss={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+    expect(screen.getByRole("option", { name: /alpha/ })).toHaveTextContent("Run /alpha");
+    expect(screen.getByRole("option", { name: /@beta/ })).toHaveTextContent("Use @beta");
+    expect(screen.getByRole("option", { name: /gamma/ })).toHaveTextContent("Does gamma things");
+  });
+});
+
 describe("SlashCommandTray matched letters", () => {
   const skill = (name: string): Command => ({
     id: `skill:${name}`,
@@ -320,6 +370,16 @@ describe("SlashCommandTray matched letters", () => {
   it("matches the label as drawn, so a plugin's @ is never bold", () => {
     renderMatches([plugin("github")], "git");
     expect(boldRuns(/github/)).toEqual(["git"]);
+  });
+
+  it("bolds the description words a name did not answer, and each name word once", () => {
+    renderMatches([{ ...skill("ship"), description: "Review the diff before merge" }], "ship review");
+    expect(boldRuns(/ship/)).toEqual(["ship", "Review"]);
+  });
+
+  it("does not bold a description word again when the name answered it", () => {
+    renderMatches([{ ...skill("code-review"), description: "Review the code" }], "review");
+    expect(boldRuns(/code-review/)).toEqual(["review"]);
   });
 
   it("bolds nothing for an empty query", () => {

@@ -29,6 +29,8 @@ describe("readPullRequestMenuTrigger", () => {
     ["Stack this on #", ""],
     ["Stack this on #41", "41"],
     ["see\n#fix-menu", "fix-menu"],
+    ["#link threads", "link threads"],
+    ["Stack this on #41 ", "41 "],
   ])("opens on %j with the query %j", (text, query) => {
     expect(readPullRequestMenuTrigger("node", text)?.query).toBe(query);
   });
@@ -37,7 +39,14 @@ describe("readPullRequestMenuTrigger", () => {
     expect(readPullRequestMenuTrigger("node", "Stack this on #41")).toEqual({ nodeKey: "node", start: 14, query: "41" });
   });
 
-  it.each(["issue#12", "https://example.com/page#top", "Stack this on #41 ", "100%#"])("stays closed on %j", (text) => {
+  it.each([
+    "issue#12",
+    "https://example.com/page#top",
+    "100%#",
+    "Stack this on # ",
+    "see #12 and # more",
+    "#link\nthreads",
+  ])("stays closed on %j", (text) => {
     expect(readPullRequestMenuTrigger("node", text)).toBeNull();
   });
 });
@@ -70,6 +79,19 @@ describe("pullRequestMenuView", () => {
     expect(numbers("shutdwon")).toEqual([2, 1, 3]);
     expect(numbers("zzqx")).toEqual([]);
     expect(numbers("")).toEqual([1, 2, 3, 4]);
+  });
+
+  it("finds a title by several words in any order, and needs every word", () => {
+    const links = [
+      createMockThreadPullRequest({ number: 1, repository: "acme/app", title: "Shut down the discovery menu on exit" }),
+      createMockThreadPullRequest({ number: 2, repository: "acme/app", title: "Replay recorded traffic" }),
+    ];
+    const numbers = (query: string) => linkedMenuItems(links, "acme/app", query).map((item) => item.number);
+    expect(numbers("discovery shutdown")).toEqual([1]);
+    expect(numbers("shutdown discovery")).toEqual([1]);
+    expect(numbers("traffic recorded replay")).toEqual([2]);
+    expect(numbers("discovery replay")).toEqual([]);
+    expect(numbers("replay recorded trafic")).toEqual([2]);
   });
 
   it("puts repository results after the links, open first, and drops a pull request the thread already links", () => {

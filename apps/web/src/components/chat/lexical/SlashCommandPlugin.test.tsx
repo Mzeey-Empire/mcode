@@ -12,12 +12,14 @@ import {
   CONTROLLED_TEXT_INSERTION_COMMAND,
   getNearestEditorFromDOMNode,
 } from "lexical";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "@/features/conversation/composer/Composer";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
 import { mockTransport } from "@/__tests__/mocks/transport";
+import { useProviderCatalogStore } from "@/stores/providerCatalogStore";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 
 const capabilityGate = vi.hoisted(() => ({ planOffered: true }));
 
@@ -319,5 +321,123 @@ describe("SlashCommandPlugin /plan in the composer", () => {
     await waitFor(() => expect(slashTray()).toBeInTheDocument());
 
     expect(local.closest("[inert]")).not.toBeNull();
+  });
+});
+
+describe("a slash search of several words in the composer", () => {
+  const skill = (name: string, description: string) => ({
+    kind: "skill" as const,
+    identity: { providerId: "claude" as const, kind: "skill" as const, nativeId: name },
+    name,
+    description,
+    source: "user" as const,
+  });
+  const defaultCatalog = vi.mocked(mockTransport.getProviderCatalog).getMockImplementation();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    capabilityGate.planOffered = true;
+    resetThreadStoreForTests({ runningThreadIds: new Set() });
+    useComposerDraftStore.setState({ drafts: {}, pendingPrefill: null });
+    useProviderCatalogStore.getState().reset();
+    useRecentPicksStore.setState({ commands: [], mentions: [] });
+    vi.mocked(mockTransport.getProviderCatalog).mockResolvedValue({
+      providerId: "claude",
+      context: { scope: "workspace", workspaceId: "ws-1" },
+      freshness: { status: "fresh", fetchedAt: "2026-07-20T12:00:00.000Z" },
+      diagnostics: [],
+      entries: [
+        skill("code-review", "Check a change before it merges"),
+        skill("ship", "Review the code, then merge it"),
+        skill("commit", "Write a commit message"),
+      ],
+      selectableAgents: [],
+    });
+    seedThread();
+  });
+
+  afterEach(() => {
+    if (defaultCatalog) vi.mocked(mockTransport.getProviderCatalog).mockImplementation(defaultCatalog);
+  });
+
+  const optionNames = (tray: HTMLElement) =>
+    within(tray).getAllByRole("option").map((option) => option.getAttribute("aria-label")?.split(" ")[0]);
+
+  async function typeSearch(type: (text: string) => Promise<void>, text: string) {
+    await type(text);
+    return waitFor(() => {
+      const listbox = slashTray();
+      if (!listbox) throw new Error("slash tray not open");
+      return listbox;
+    });
+  }
+
+  it("stays open across a space and finds code-review by two words, then the description match", async () => {
+    const { type } = await renderComposer();
+
+    const tray = await typeSearch(type, "/review code");
+
+    await waitFor(() => expect(optionNames(tray)).toEqual(["code-review", "ship"]));
+  });
+
+  it("closes on a space after a word nothing matches, and stays closed while typing on", async () => {
+    const { editor, type } = await renderComposer();
+    await type("/review zzzz");
+    expect(await screen.findByText("No matches")).toBeInTheDocument();
+
+    await type(" ");
+    await waitFor(() => expect(slashTray()).toBeNull());
+    expect(screen.queryByText("No matches")).toBeNull();
+
+    await type("more");
+    expect(slashTray()).toBeNull();
+    expect(editor).toHaveTextContent(/^\/review zzzz more$/);
+  });
+
+  it("closes the menu on Enter without arrow movement and leaves the pick to nobody", async () => {
+    const { user, type } = await renderComposer();
+    await typeSearch(type, "/review code");
+    await waitFor(() => expect(optionNames(slashTray() as HTMLElement)).toEqual(["code-review", "ship"]));
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(slashTray()).toBeNull());
+    expect(useRecentPicksStore.getState().commands).toEqual([]);
+    expect(mockTransport.sendMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(mockTransport.sendMessage).mock.calls[0])).toContain("/review code");
+  });
+
+  it("picks the highlighted row on Enter once ArrowDown moved it", async () => {
+    const { editor, user, type } = await renderComposer();
+    await typeSearch(type, "/review code");
+    await waitFor(() => expect(optionNames(slashTray() as HTMLElement)).toEqual(["code-review", "ship"]));
+
+    await user.keyboard("{ArrowDown}{Enter}");
+
+    await waitFor(() => expect(slashTray()).toBeNull());
+    expect(useRecentPicksStore.getState().commands).toEqual(["ship"]);
+    expect(editor).toHaveTextContent(/ship/);
+    expect(mockTransport.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("picks on Tab without an arrow key", async () => {
+    const { user, type } = await renderComposer();
+    await typeSearch(type, "/review code");
+    await waitFor(() => expect(optionNames(slashTray() as HTMLElement)).toEqual(["code-review", "ship"]));
+
+    await user.keyboard("{Tab}");
+
+    await waitFor(() => expect(useRecentPicksStore.getState().commands).toEqual(["code-review"]));
+  });
+
+  it("still turns Plan on from /plan and closes the menu it had opened", async () => {
+    const { editor, type } = await renderComposer();
+    await typeSearch(type, "/pl");
+
+    await type("an ");
+
+    await waitFor(() => expect(planMode()).toBeInTheDocument());
+    expect(slashTray()).toBeNull();
+    expect(editor.textContent ?? "").not.toContain("/plan");
   });
 });

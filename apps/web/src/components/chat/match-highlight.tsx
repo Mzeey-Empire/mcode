@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from "react";
-import { fileNameStart, fileStemEnd, fuzzyMatch, type FuzzyQuery } from "@/lib/fuzzy-match";
+import { descriptionPositions, fileNameStart, fileStemEnd, fuzzyMatch, type FuzzyQuery } from "@/lib/fuzzy-match";
 import type { MentionSuggestion } from "./useFileAutocomplete";
 
 /**
@@ -12,22 +12,62 @@ export function labelPositions(query: FuzzyQuery | null, label: string): readonl
 
 const NO_POSITIONS: readonly number[] = [];
 
+/** The indices of the matched letters in a row's name and, when it matched there, in its description. */
+export interface RowPositions {
+  readonly name: readonly number[];
+  readonly description: readonly number[];
+}
+
+const NO_ROW_POSITIONS: RowPositions = { name: NO_POSITIONS, description: NO_POSITIONS };
+
+const ascending = (positions: readonly number[]): number[] => [...new Set(positions)].sort((left, right) => left - right);
+
+function eachWord(query: FuzzyQuery): FuzzyQuery[] {
+  return query.words.map((word) => ({ words: [word], typos: query.typos }));
+}
+
 /**
- * The indices of the matched letters in what a mention row shows: the path for a file, the label for an agent or a
- * plugin. A file bolds the first of its name without extension, its name, then its whole path that matches, so the
- * bold letters sit in the file name when they can, even where the menu ranked the row by a stronger match elsewhere.
+ * The matched letters of every word of `query` in a row's `label` as drawn, and for a word the label does not hold,
+ * in its `description`. A word the name answers is not set again in the description, which the menu only reads for
+ * a word the name does not answer.
  */
-export function mentionPositions(query: FuzzyQuery | null, item: MentionSuggestion): readonly number[] {
-  if (!query) return NO_POSITIONS;
-  if (item.kind !== "file") return labelPositions(query, item.label);
+export function rowPositions(query: FuzzyQuery | null, label: string, description?: string): RowPositions {
+  if (!query) return NO_ROW_POSITIONS;
+  const name: number[] = [];
+  const described: number[] = [];
+  for (const word of eachWord(query)) {
+    const match = fuzzyMatch(word, label);
+    if (match) name.push(...match.positions);
+    else if (description) described.push(...descriptionPositions(word, description));
+  }
+  return { name: ascending(name), description: ascending(described) };
+}
+
+/**
+ * The matched letters in what a mention row shows: the path for a file, the label and description for an agent, the
+ * label for a plugin. Each word of a file is set where it matched first: in the file name without extension, in the
+ * name, or in the whole path, so the bold letters sit in the file name when they can, even where the menu ranked the
+ * row by a stronger match elsewhere.
+ */
+export function mentionPositions(query: FuzzyQuery | null, item: MentionSuggestion): RowPositions {
+  if (!query) return NO_ROW_POSITIONS;
+  if (item.kind === "agent") return rowPositions(query, item.label, item.description);
+  if (item.kind === "plugin") return rowPositions(query, item.label);
   const path = item.path;
   const nameStart = fileNameStart(path);
   const stemEnd = fileStemEnd(path, nameStart);
-  const byStem = fuzzyMatch(query, path.slice(nameStart, stemEnd));
-  if (byStem) return byStem.positions.map((position) => position + nameStart);
-  const byName = stemEnd < path.length ? fuzzyMatch(query, path.slice(nameStart)) : null;
-  if (byName) return byName.positions.map((position) => position + nameStart);
-  return fuzzyMatch(query, path)?.positions ?? NO_POSITIONS;
+  const letters: number[] = [];
+  for (const word of eachWord(query)) {
+    const byStem = fuzzyMatch(word, path.slice(nameStart, stemEnd));
+    if (byStem) {
+      letters.push(...byStem.positions.map((position) => position + nameStart));
+      continue;
+    }
+    const byName = stemEnd < path.length ? fuzzyMatch(word, path.slice(nameStart)) : null;
+    if (byName) letters.push(...byName.positions.map((position) => position + nameStart));
+    else letters.push(...(fuzzyMatch(word, path)?.positions ?? NO_POSITIONS));
+  }
+  return { name: ascending(letters), description: NO_POSITIONS };
 }
 
 /** The [start, end) ranges of `text` covered by `positions` (ascending, shifted by `offset`), neighbours joined. */
