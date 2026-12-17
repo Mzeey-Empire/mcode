@@ -22,6 +22,8 @@ import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 import { useChatViewState } from "@/features/conversation/messages/chat-view/useChatViewState";
 import { useThreadSubscriptionReconciler } from "@/features/conversation/subscriptions/useThreadSubscriptionReconciler";
 import { useMessageListData } from "@/features/conversation/messages/useMessageListData";
+import { ThreadTurnEndNotice } from "@/features/conversation/turn-ending/ThreadTurnEndNotice";
+import { useToastStore } from "@/stores/toastStore";
 
 vi.mock("@/transport", async (original) => ({
   ...await original<typeof import("@/transport")>(), getTransport: () => mockTransport,
@@ -393,6 +395,71 @@ describe("recording picker scope", () => {
     const threads = [createMockThread({ id: "elsewhere", workspace_id: "project" })];
     const dispose = await mountPicker({ activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: "elsewhere", threads });
     expect(picker()).toBeNull();
+    dispose();
+  });
+});
+
+describe("a failed replay", () => {
+  const failure = "Codex app-server exited unexpectedly (raw code=null, signal=SIGTERM)";
+  async function install(rpc: Parameters<typeof createReplayClient>[0] = async () => [status]) {
+    useToastStore.setState({ toasts: [] });
+    const client = createReplayClient(rpc);
+    const dispose = installReplayClient(client);
+    await client.connect();
+    return { client, dispose };
+  }
+  const toasts = () => useToastStore.getState().toasts;
+
+  it("raises one toast when its thread is not open, and takes it back when the error clears", async () => {
+    useWorkspaceStore.setState({ activeThreadId: "elsewhere", threads: [createMockThread({ id: "elsewhere" })] });
+    const { client, dispose } = await install();
+    act(() => { client.handlePush("replay.status", { ...status, error: failure }); });
+    act(() => { client.handlePush("replay.status", { ...status, error: failure, cursor: 4 }); });
+    expect(toasts().map((toast) => [toast.title, toast.meta])).toEqual([["Replay failed", failure]]);
+    act(() => { client.handlePush("replay.status", { ...status, error: null }); });
+    expect(toasts()).toEqual([]);
+    dispose();
+  });
+
+  it("leaves a failure to the open transcript instead of the picker, the transport or a toast", async () => {
+    useWorkspaceStore.setState({ activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: "root",
+      threads: [createMockThread({ id: "root", workspace_id: REPLAY_WORKSPACE_ID })] });
+    const { client, dispose } = await install();
+    render(<ReplayRecordingPicker />);
+    act(() => { client.handlePush("replay.status", { ...status, error: failure }); });
+    expect(toasts()).toEqual([]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(failure)).toBeNull();
+    cleanup();
+    dispose();
+  });
+
+  it("toasts a rejected command even while the thread is open", async () => {
+    useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
+    const { client, dispose } = await install(async (method) => {
+      if (method === "replay.command") throw new Error("Seek failed");
+      return [status];
+    });
+    await act(() => client.command("fixture", { type: "seek", offsetMs: 5_000 }));
+    expect(toasts().map((toast) => toast.meta)).toEqual(["Seek failed"]);
+    dispose();
+  });
+
+  it("restarts the recording from Retry under the failed turn, not a live provider retry", async () => {
+    useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
+    const calls: unknown[][] = [];
+    const { dispose } = await install(async (method, params) => {
+      calls.push([method, params]);
+      return method === "replay.list" ? [status] : status;
+    });
+    const user = userEvent.setup();
+    render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="codex" notice={{
+      style: "filled", icon: "failed", title: "Codex couldn't finish this turn", detail: failure, primary: { action: "retry", label: "Retry" },
+    }} />);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(calls.at(-1)).toEqual(["replay.command", { fixtureId: "fixture", command: { type: "restart" } }]);
+    expect(mockTransport.retryErroredTurn).not.toHaveBeenCalled();
+    cleanup();
     dispose();
   });
 });

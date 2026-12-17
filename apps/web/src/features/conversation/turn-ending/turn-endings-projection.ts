@@ -32,8 +32,10 @@ interface TurnMessages {
 /**
  * Project each logical turn as its first user message plus its latest attempt.
  * `providerSignedOut` is the thread provider's live sign-in condition, which picks an auth failure's primary action.
+ * `hasStartupTrail` is false for a thread that never runs the startup steps, such as a replayed recording: nothing
+ * else would show how its first turn ended.
  */
-export function projectTurnEndings(threadId: string, state: AgentModelState, providerSignedOut: boolean): TurnEndingsProjection {
+export function projectTurnEndings(threadId: string, state: AgentModelState, providerSignedOut: boolean, hasStartupTrail = true): TurnEndingsProjection {
   const turns = Object.values(state.turns).filter((turn) => turn.threadId === threadId).sort(compareTurns);
   const messagesByTurn = turnMessages(threadId, state.items);
   const logicalTurns = groupAttempts(turns);
@@ -61,7 +63,7 @@ export function projectTurnEndings(threadId: string, state: AgentModelState, pro
         providerLabel,
         providerSignedOut,
         // The startup trail owns only the thread's first attempt; a retry of it gets an ordinary notice.
-        isStartupTurn: index === 0 && latest === first,
+        isStartupTurn: hasStartupTrail && index === 0 && latest === first,
         isLatestTurn: index === logicalTurns.length - 1,
         executionId: latest.executionId ?? null,
       }),

@@ -6,6 +6,7 @@ import { type Message } from "@mcode/contracts/models/message";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 import { useThreadStore } from "@/stores/threadStore";
+import { useDevThreadTools, type DevThreadTools } from "@/stores/dev-thread-tools";
 import { useMessageListData } from "../../messages/useMessageListData";
 import { useMessageListItems } from "../../messages/useMessageListItems";
 
@@ -68,6 +69,7 @@ function useTranscript() {
 
 afterEach(() => {
   cleanup();
+  useDevThreadTools.setState({ threads: new Map() });
   resetThreadStoreForTests();
 });
 
@@ -112,6 +114,26 @@ describe("turn endings in the reloaded transcript", () => {
     const { result } = renderHook(useTranscript);
 
     expect(result.current).toEqual(["message:u1", "message:a1", "notice:a1:Interrupted"]);
+  });
+
+  describe("a first turn that failed before its provider started", () => {
+    const unstarted = () => hydrate(
+      { t1: [message("u1", "user", 0)] },
+      [turn("t1", 0, { status: "Errored", ending: FAILED, providerStartedAt: null })],
+    );
+
+    it("stays hidden for a thread whose startup trail reports it", () => {
+      unstarted();
+      expect(renderHook(useTranscript).result.current).toEqual(["message:u1"]);
+    });
+
+    it("shows its failure under the prompt for a replayed recording, which has no startup trail", () => {
+      unstarted();
+      const tools = { sidebarVisible: true, generation: 1, playing: false, position: 0, now: () => 0, stamp: (ms: number) => ms,
+        reached: () => true, Toolbar: () => null, retryTurn: () => {} } satisfies DevThreadTools;
+      act(() => useDevThreadTools.setState({ threads: new Map([[THREAD, tools]]) }));
+      expect(renderHook(useTranscript).result.current).toEqual(["message:u1", "notice:u1:The provider couldn't finish this turn"]);
+    });
   });
 
   it("keeps a Mcode stop's attribution after reload", () => {

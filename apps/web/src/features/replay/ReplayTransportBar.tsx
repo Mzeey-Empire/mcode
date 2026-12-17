@@ -108,9 +108,7 @@ export function ReplayTransportBar({ status, command }: {
         <Control label="Step back" disabled={atStart} onClick={() => step(-1)}><SkipBack aria-hidden /></Control>
         <Control label={status.playing ? "Pause" : "Play"} primary onClick={toggle}>{status.playing ? <Pause aria-hidden /> : <Play aria-hidden />}</Control>
         <Control label="Step forward" disabled={atEnd} onClick={() => step(1)}><SkipForward aria-hidden /></Control>
-        {status.error
-          ? <span role="alert" className="text-fade min-w-0 flex-1 px-2 text-error">{status.error}</span>
-          : <span className="shrink-0 px-2 font-mono text-caption tabular-nums">{formatReplayTime(offset)} / {formatReplayTime(status.durationMs)}</span>}
+        <span className="shrink-0 px-2 font-mono text-caption tabular-nums">{formatReplayTime(offset)} / {formatReplayTime(status.durationMs)}</span>
         <div className="order-last w-full px-1 @min-[56rem]/replay:order-none @min-[56rem]/replay:w-auto @min-[56rem]/replay:min-w-24 @min-[56rem]/replay:flex-1">
           <ContinuousSlider label="Seek replay" value={offset} max={status.durationMs} formatValue={formatReplayTime}
             range={range}
