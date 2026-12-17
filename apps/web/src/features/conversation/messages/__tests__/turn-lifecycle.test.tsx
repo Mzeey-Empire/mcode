@@ -115,7 +115,7 @@ describe("one lifecycle for the current turn", () => {
     act(() => seed([]));
   });
 
-  it("keeps subagents in the work stream while the coordinator waits on background work", () => {
+  it("names a subagent under Still running as soon as the answer settles, and keeps the generic line for unknown work", () => {
     const record = createEmptyThreadRecord();
     record.messages = [answer("current-answer", EXECUTION)];
     record.currentTurnMessageId = "current-answer";
@@ -128,10 +128,28 @@ describe("one lifecycle for the current turn", () => {
       return useMessageListItems({ ...data, holdingSignals: { stopPending: false, compacting: false,
         ...(waiting ? { descendants: "running" as const } : {}) }, expandedFolds: NO_FOLDS, expandedGroups: NO_FOLDS });
     }, { initialProps: { waiting: true } });
-    expect([...result.current.stillRunningIds]).toEqual([]);
+    const indicator = () => result.current.items.find((item) => item.type === "narrative-indicator");
+    expect([...result.current.stillRunningIds]).toEqual(["call:waiting-child"]);
+    expect(result.current.items.some((item) => item.type === "still-running")).toBe(true);
+    expect(indicator()).toBeUndefined();
     rerender({ waiting: false });
     expect([...result.current.stillRunningIds]).toEqual(["call:waiting-child"]);
     act(() => seed([]));
+  });
+
+  it("keeps the generic waiting line while no roster entry or command names what still runs", () => {
+    const record = createEmptyThreadRecord();
+    record.messages = [answer("current-answer", EXECUTION)];
+    record.currentTurnMessageId = "current-answer";
+    resetThreadStoreForTests({ records: new Map([[THREAD, record]]) });
+    const { result } = renderHook(() => {
+      const data = useMessageListData(THREAD);
+      return useMessageListItems({ ...data, holdingSignals: { stopPending: false, compacting: false, descendants: "running" },
+        expandedFolds: NO_FOLDS, expandedGroups: NO_FOLDS });
+    });
+    expect(result.current.items.some((item) => item.type === "still-running")).toBe(false);
+    expect(result.current.items.find((item) => item.type === "narrative-indicator"))
+      .toMatchObject({ status: { label: "Waiting on background work" } });
   });
 
   it("opens a tool-free provider continuation with its note as a tool row, then its wall time, then the answer", () => {
