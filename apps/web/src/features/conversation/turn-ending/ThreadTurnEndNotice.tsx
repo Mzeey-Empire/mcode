@@ -1,5 +1,6 @@
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import { signInToSignedOutProvider } from "@/features/providers/sign-in";
+import { useDevThreadTools } from "@/stores/dev-thread-tools";
 import { TurnEndNotice, type TurnEndActionHandlers } from "./TurnEndNotice";
 import type { TurnEndNoticeView } from "./turn-ending-notice";
 import { useTurnResume } from "./useTurnResume";
@@ -19,9 +20,12 @@ export interface ThreadTurnEndNoticeProps {
 export function ThreadTurnEndNotice({ threadId, turnId, providerId, notice }: ThreadTurnEndNoticeProps) {
   const retry = useTurnRetry(threadId, turnId);
   const resume = useTurnResume(threadId, turnId);
+  const owner = useDevThreadTools((state) => state.threads.get(threadId));
   // Resume takes an optional model, so the click event must not reach it.
-  const actions: TurnEndActionHandlers = { retry: retry.retry, resume: () => resume.resume() };
-  if (providerId) actions.sign_in = () => signInToSignedOutProvider(providerId);
+  const actions: TurnEndActionHandlers = owner
+    ? { retry: owner.retryTurn }
+    : { retry: retry.retry, resume: () => resume.resume() };
+  if (providerId && !owner) actions.sign_in = () => signInToSignedOutProvider(providerId);
   return (
     <TurnEndNotice
       notice={notice}
