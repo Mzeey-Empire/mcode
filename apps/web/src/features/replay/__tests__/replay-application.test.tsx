@@ -635,6 +635,23 @@ describe("Retry restarting a replay", () => {
     dispose();
   });
 
+  it("publishes the replacement's restart before the route moves to it", async () => {
+    const { dispose, finish } = await setup();
+    const user = userEvent.setup();
+    render(<ThreadTurnEndNotice threadId="root" turnId="turn" providerId="claude" notice={NOTICE} />);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    // The empty replacement renders in the frame the route reaches it, so its restart record must already be there.
+    const seenOnArrival: unknown[] = [];
+    const unwatch = useWorkspaceStore.subscribe((next, previous) => {
+      if (next.activeThreadId === "root2" && previous.activeThreadId !== "root2") seenOnArrival.push(restartOf("root2"));
+    });
+    await finish({ ...status, rootThreadId: "root2", threadIds: ["root2"], generation: 2, error: null });
+    unwatch();
+    expect(seenOnArrival).toEqual([{ prompt: "Write three short paragraphs" }]);
+    cleanup();
+    dispose();
+  });
+
   it("forgets the restart when the server refuses it", async () => {
     const { client, dispose } = await setup(async () => { throw new Error("Restart failed"); });
     const user = userEvent.setup();
