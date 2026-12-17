@@ -15,6 +15,11 @@ export interface DevThreadTools {
   /** Whether {@link stamp} has settled for this timestamp. Before then a label counted from it would change when the next transport position arrives. */
   readonly reached: (wallMs: number) => boolean;
   readonly Toolbar: ComponentType<{ threadId: string }>;
+  /**
+   * What Retry does under a failed turn. A recorded turn has no live provider to retry, so the owner
+   * restarts its recording instead, and the transcript offers no Resume or Sign in.
+   */
+  readonly retryTurn: () => void;
 }
 
 /** Development extensions register thread chrome and read-only ownership here after loading. */

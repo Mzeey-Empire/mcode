@@ -15,6 +15,7 @@ export type ReplayClient = ReturnType<typeof createReplayClient>;
 export function createReplayClient(rpc: ReplayRpc) {
   const listeners = new Set<() => void>();
   const generationListeners = new Set<(threadIds: string[]) => void>();
+  const failureListeners = new Set<(fixtureId: string, message: string) => void>();
   const state = createReplayState((threadIds) => {
     for (const listener of generationListeners) listener(threadIds);
   });
@@ -45,8 +46,10 @@ export function createReplayClient(rpc: ReplayRpc) {
         accept(status);
         return status;
       } catch (error) {
+        const message = error instanceof Error ? error.message : "Replay command failed";
         const status = state.getStatuses().find((fixture) => fixture.fixtureId === fixtureId);
-        if (status) accept({ ...status, error: error instanceof Error ? error.message : "Replay command failed" });
+        if (status) accept({ ...status, error: message });
+        for (const listener of failureListeners) listener(fixtureId, message);
       }
     },
     subscribe(listener: () => void): () => void {
@@ -56,6 +59,11 @@ export function createReplayClient(rpc: ReplayRpc) {
     onGenerationChange(listener: (threadIds: string[]) => void): () => void {
       generationListeners.add(listener);
       return () => { generationListeners.delete(listener); };
+    },
+    /** Reports a command the server rejected. A failed playback pushes a status error too, so only a rejection is a command failure. */
+    onCommandFailure(listener: (fixtureId: string, message: string) => void): () => void {
+      failureListeners.add(listener);
+      return () => { failureListeners.delete(listener); };
     },
     acceptsReply,
     acceptsPush(channel: unknown, payload: unknown): boolean {
