@@ -155,6 +155,9 @@ export interface TurnSummary {
   approvalReview?: { mode: ApprovalReviewMode; reason: string };
 }
 
+/** When a settled turn ran: its length and the wall-clock bounds behind it. */
+export type TurnTiming = Pick<TurnSummary, "durationMs" | "startedAt" | "endedAt">;
+
 /** Return value of `buildNarrativeItems` — items plus aggregate counts. */
 export interface NarrativeBuildResult {
   items: NarrativeItem[];
