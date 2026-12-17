@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { endCapForRows, settledReplyStartKey } from "../settled-reply";
+import { endCapForRows, newAnswerLanded, settledReplyStartKey, startsNewTurn } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -60,5 +60,49 @@ describe("endCapForRows", () => {
 
   it("lifts the cap when a new turn starts working", () => {
     expect(endCapForRows({ previous: settled, next: [...settled, user("u2"), liveHeader], following: true, previousTopOf: () => 90, line: LINE })).toBeUndefined();
+  });
+});
+
+const notice = (id: string, kind: "provider-turn" | "delegated-task" | "warning") =>
+  message(id, "system", { systemNotice: { kind } } as Partial<Message>);
+
+describe("startsNewTurn", () => {
+  const settled = [user("u1"), fold("a1"), answer("a1")];
+
+  it("is true when a live block arrives below a settled reply", () => {
+    expect(startsNewTurn(settled, [...settled, liveHeader])).toBe(true);
+  });
+
+  it("is true when a wake-up or continuation notice arrives", () => {
+    expect(startsNewTurn(settled, [...settled, notice("n1", "delegated-task")])).toBe(true);
+    expect(startsNewTurn(settled, [...settled, notice("n2", "provider-turn")])).toBe(true);
+  });
+
+  it("is false for the settled reply's own footer rows and for unrelated notices", () => {
+    expect(startsNewTurn(settled, [...settled, stillRunning("a1")])).toBe(false);
+    expect(startsNewTurn(settled, [...settled, notice("n3", "warning")])).toBe(false);
+  });
+
+  it("is false when a live block that was already there keeps streaming", () => {
+    const live = [user("u1"), liveHeader];
+    expect(startsNewTurn(live, live)).toBe(false);
+  });
+});
+
+describe("newAnswerLanded", () => {
+  const settled = [user("u1"), fold("a1"), answer("a1")];
+
+  it("is true when a later answer appears at the tail", () => {
+    expect(newAnswerLanded(settled, [...settled, notice("n1", "delegated-task"), answer("a2")])).toBe(true);
+  });
+
+  it("is false while the same answer settles or rows land below it", () => {
+    expect(newAnswerLanded([user("u1"), answer("a1", true)], [user("u1"), answer("a1")])).toBe(false);
+    expect(newAnswerLanded(settled, [...settled, stillRunning("a1")])).toBe(false);
+  });
+
+  it("is false when older history pages in above or the first rows load", () => {
+    expect(newAnswerLanded(settled, [user("u0"), answer("a0"), ...settled])).toBe(false);
+    expect(newAnswerLanded([], settled)).toBe(false);
   });
 });
