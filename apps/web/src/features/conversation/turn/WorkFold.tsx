@@ -97,12 +97,21 @@ export function WorkClock({ startTime }: { startTime: number | undefined }) {
   return seconds >= 1 ? <>Working for {formatDuration(seconds)}</> : <>Working</>;
 }
 
+function openedRows(open: boolean, rowIds: string | undefined): string | undefined {
+  return open ? rowIds : undefined;
+}
+
+/** Empty and zero-height: it only names the opened rows, siblings of the header, as the fold's contents. */
+function FoldRows({ id, labelledBy, rowIds }: { id: string; labelledBy: string; rowIds: string }) {
+  return <div id={id} role="list" aria-labelledby={labelledBy} aria-owns={rowIds} />;
+}
+
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
 export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention, turnId, ownedRowIds }: WorkFoldProps) {
   const opens = clock === undefined || clock.foldable === true;
   const buttonId = useId();
   const groupId = useId();
-  const grouped = opens && expanded && !!ownedRowIds;
+  const rows = openedRows(opens && expanded, ownedRowIds);
   return (
     <>
     <button
@@ -111,7 +120,7 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
       onClick={onToggle}
       disabled={!opens}
       aria-expanded={opens ? expanded : undefined}
-      aria-controls={grouped ? groupId : undefined}
+      aria-controls={rows ? groupId : undefined}
       className={cn(WORK_HEADER_ROW_CLASS, "group/fold outline-none transition-colors hover:text-ink focus-visible:text-ink")}
       data-testid="work-fold"
       data-turn-id={turnId}
@@ -126,8 +135,7 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
         />}
       </span>
     </button>
-    {/* Empty and zero-height: it only names the opened rows (siblings of this one) as the fold's contents. */}
-    {grouped && <div id={groupId} role="list" aria-labelledby={buttonId} aria-owns={ownedRowIds} />}
+    {rows && <FoldRows id={groupId} labelledBy={buttonId} rowIds={rows} />}
     </>
   );
 }
