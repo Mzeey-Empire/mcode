@@ -2,6 +2,7 @@ import type { PullRequestTarget } from "@mcode/contracts/github";
 import { createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { describe, expect, it } from "vitest";
 import {
+  linkedMenuItems,
   PULL_REQUEST_MENU_MAX_ROWS,
   pullRequestMenuRows,
   pullRequestMenuView,
@@ -52,6 +53,23 @@ describe("pullRequestMenuView", () => {
     const byWord = view("TABLE", { kind: "ready", targets: [] });
     expect(byDigits.kind === "list" && byDigits.linked.map((item) => item.number)).toEqual([398]);
     expect(byWord.kind === "list" && byWord.linked.map((item) => item.number)).toEqual([398]);
+  });
+
+  it("lists the links whose titles match best first, whatever their spelling", () => {
+    const links = [
+      createMockThreadPullRequest({ number: 1, repository: "acme/app", title: "Rework the shutdown sequence for model discovery" }),
+      createMockThreadPullRequest({ number: 2, repository: "acme/app", title: "Complete shutdown" }),
+      createMockThreadPullRequest({ number: 3, repository: "acme/app", title: "Shut down quietly" }),
+      createMockThreadPullRequest({ number: 4, repository: "acme/app", title: "Raise the search rate limit" }),
+    ];
+    const numbers = (query: string) => linkedMenuItems(links, "acme/app", query).map((item) => item.number);
+    // Shorter titles win among whole-word matches, and "Shut down" counts as the words "shutdown".
+    expect(numbers("shutdown")).toEqual([2, 3, 1]);
+    expect(numbers("ShutDown")).toEqual([2, 3, 1]);
+    // A misspelt word still finds the titles that have it, a whole word before the start of the title.
+    expect(numbers("shutdwon")).toEqual([2, 1, 3]);
+    expect(numbers("zzqx")).toEqual([]);
+    expect(numbers("")).toEqual([1, 2, 3, 4]);
   });
 
   it("puts repository results after the links, open first, and drops a pull request the thread already links", () => {

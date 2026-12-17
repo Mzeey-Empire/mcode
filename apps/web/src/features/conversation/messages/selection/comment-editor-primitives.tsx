@@ -244,6 +244,7 @@ export function CommentEditorComposer({
         onSelect={handleMentionSelect}
         listRef={filePopup.listRef}
         selectedIndex={filePopup.selectedIndex}
+        query={fileAutocomplete.query}
         anchorRect={popupAnchorRect}
         presentation="compact"
       />
@@ -252,6 +253,7 @@ export function CommentEditorComposer({
         selectedIndex={slashCommand.selectedIndex}
         anchorRect={slashCommand.anchorRect}
         listboxId={slashCommand.listboxId}
+        query={slashCommand.query}
         onSelect={handleSlashSelect}
         onHighlight={slashCommand.onHighlight}
         onDismiss={slashCommand.onDismiss}

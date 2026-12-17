@@ -207,6 +207,16 @@ describe("the composer's # menu", () => {
     ]));
   });
 
+  it("bolds the title letters a fuzzy match used, such as a word's initials", async () => {
+    const { type } = await openComposer();
+
+    await type("#lprt");
+
+    const listbox = await findMenu();
+    const option = await waitFor(() => within(listbox).getByRole("option", { name: /#412/ }));
+    expect([...option.querySelectorAll("b")].map((bold) => bold.textContent)).toEqual(["L", "p", "r", "t"]);
+  });
+
   it("shows the linked pull requests and one searching row while the search runs", async () => {
     let finish: (value: Awaited<ReturnType<typeof mockTransport.listPullRequestTargets>>) => void = () => {};
     listPullRequestTargets.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));

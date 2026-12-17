@@ -5,6 +5,8 @@ import { slashOptionId } from "@/components/chat/useSlashCommand";
 import { Button } from "@/components/ui/button";
 import { SlidingHighlight } from "@/components/ui/sliding-highlight";
 import { Spinner } from "@/components/ui/spinner";
+import { HighlightedText, labelPositions } from "@/components/chat/match-highlight";
+import { compileQuery, type FuzzyQuery } from "@/lib/fuzzy-match";
 import { cn } from "@/lib/utils";
 import { PullRequestStateIcon } from "../tokens/PullRequestStateIcon";
 import { PULL_REQUEST_STATE_WORD } from "../tokens/pull-request-token-model";
@@ -15,17 +17,9 @@ const ROW_CLASS =
 const NOTE_CLASS = "flex h-8 items-center gap-2 pr-3 pl-2.5 text-compact text-muted";
 const GROUP_LABEL_CLASS = "flex h-7 items-center pr-3 pl-2.5 text-caption leading-5 text-muted";
 
-/** The query's first match in a title, in bold. Digits are a number prefix and highlight there instead. */
-function highlightTitle(title: string, query: string): ReactNode {
-  const at = query && !/^\d+$/.test(query) ? title.toLowerCase().indexOf(query.toLowerCase()) : -1;
-  if (at < 0) return title;
-  return (
-    <>
-      {title.slice(0, at)}
-      <b className="font-bold">{title.slice(at, at + query.length)}</b>
-      {title.slice(at + query.length)}
-    </>
-  );
+/** The title query for bold letters: null for digits, which are a number prefix and highlight there instead. */
+function titleQuery(query: string): FuzzyQuery | null {
+  return /^\d+$/.test(query) ? null : compileQuery(query);
 }
 
 function highlightNumber(number: number, query: string): ReactNode {
@@ -54,6 +48,7 @@ function PullRequestRow({
   query: string;
   onPick: (item: PullRequestMenuItem) => void;
 }) {
+  const titleMatch = titleQuery(query);
   return (
     <Button
       type="button"
@@ -71,7 +66,7 @@ function PullRequestRow({
     >
       <PullRequestStateIcon state={item.state} />
       <span className="w-12 shrink-0 font-mono text-compact text-ink">#{highlightNumber(item.number, query)}</span>
-      <span className="min-w-0 flex-1 text-fade text-body-small text-ink">{item.title ? highlightTitle(item.title, query) : null}</span>
+      <span className="min-w-0 flex-1 text-fade text-body-small text-ink">{item.title ? <HighlightedText text={item.title} positions={labelPositions(titleMatch, item.title)} /> : null}</span>
       {item.state ? <span className="sr-only">, {PULL_REQUEST_STATE_WORD[item.state]}</span> : null}
     </Button>
   );
