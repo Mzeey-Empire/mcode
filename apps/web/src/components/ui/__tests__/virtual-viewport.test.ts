@@ -330,6 +330,85 @@ describe("VirtualViewport additions", () => {
   });
 });
 
+describe("VirtualViewport end floor", () => {
+  // A 225px transcript with the 16px top inset and the 56px pill clearance, so the rows rest at most 153px above the end.
+  const answerRows = (answerHeight: number): VirtualRow[] => [
+    { id: "prompt", height: 40 },
+    { id: "answer", height: answerHeight },
+    { id: "work", height: 40 },
+    { id: "reply", height: 40 },
+  ];
+  let view: VirtualViewport;
+  let positions: ViewportPosition[];
+
+  function mount(rowsToShow: VirtualRow[]): void {
+    vi.stubGlobal("ResizeObserver", SilentObserver);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(225);
+    // jsdom has no layout, so without a scroll height the scroller clamps every scrollTop to 0.
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(10_000);
+    const container = document.createElement("div");
+    document.body.append(container);
+    positions = [];
+    view = new VirtualViewport(container, () => {}, (position) => positions.push(position), { ariaLabel: "Rows", padBelowReadingRow: true });
+    view.setInsets({ top: 16, bottom: 56 });
+    view.setRows(rowsToShow);
+    view.moveTo({ kind: "end" });
+  }
+
+  afterEach(() => {
+    view.destroy();
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  // The rows total 240px, so the end rests at 87. The answer ends at 160, which leaves its last 37px under a line 36px
+  // below the inset's edge: a sliver of its tail with its text hidden above.
+  it("lifts the end until the cut answer's bottom edge sits on the line, and still follows the end", () => {
+    mount(answerRows(120));
+    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.setRows(answerRows(120));
+
+    expect(view.viewport.scrollTop).toBe(124);
+    expect(view.rowTop("work")).toBe(36);
+    expect(positions.at(-1)).toEqual({ kind: "end" });
+  });
+
+  it("leaves the end alone when more of the answer than a sliver would be lifted away", () => {
+    mount(answerRows(120));
+    view.floorEnd({ key: "answer", top: 36, reach: 30 });
+    view.setRows(answerRows(120));
+
+    expect(view.viewport.scrollTop).toBe(87);
+  });
+
+  it("follows the end again once the rows below grow past the lifted rest", () => {
+    mount(answerRows(120));
+    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.setRows([...answerRows(120), { id: "more", height: 80 }]);
+
+    expect(view.viewport.scrollTop).toBe(167);
+  });
+
+  it("lifts nothing for rows that fit the transcript", () => {
+    mount([{ id: "prompt", height: 20 }, { id: "answer", height: 40 }, { id: "work", height: 40 }]);
+    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.setRows([{ id: "prompt", height: 20 }, { id: "answer", height: 40 }, { id: "work", height: 40 }]);
+
+    expect(view.viewport.scrollTop).toBe(0);
+  });
+
+  it("stops lifting once the floor is cleared", () => {
+    mount(answerRows(120));
+    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.setRows(answerRows(120));
+    view.floorEnd(undefined);
+    view.setRows(answerRows(120));
+
+    expect(view.viewport.scrollTop).toBe(87);
+  });
+});
+
 describe("VirtualViewport reading order", () => {
   it("keeps rows that scroll back into view ahead of the rows below them, for a screen reader", () => {
     vi.stubGlobal("ResizeObserver", SilentObserver);
