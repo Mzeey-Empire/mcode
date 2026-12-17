@@ -259,6 +259,22 @@ describe("StillRunning", () => {
     expect(screen.queryByRole("region", { hidden: true })).toBeNull();
   });
 
+  it("fades the heading with the last row and keeps its words, and leaves it alone while another row stays", () => {
+    three();
+    const heading = () => screen.getByText("Still running", { selector: "[data-heading]" });
+    const { rerender } = mountStill([member("a"), member("b")]);
+    expect(heading()).not.toHaveClass("opacity-0");
+    // The first of two leaves: the section still names the group that remains.
+    rerender([member("a", { exit: "fade" }), member("b")]);
+    expect(heading()).not.toHaveClass("opacity-0");
+    rerender([member("a", { exit: "close" }), member("b", { exit: "fade" })]);
+    expect(heading()).toHaveClass("opacity-0");
+    expect(heading()).toHaveTextContent("Still running");
+    // The box stays through the close, so the words do not shrink away while they fade.
+    rerender([member("a", { exit: "close" }), member("b", { exit: "close" })]);
+    expect(heading()).toHaveClass("opacity-0", "h-6");
+  });
+
   it("holds no padding outside the clipped box, so the closed section is as tall as nothing and its removal moves no row", () => {
     three();
     const { rerender } = mountStill([member("a")]);

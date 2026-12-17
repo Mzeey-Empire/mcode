@@ -211,7 +211,14 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
         {/* The block's trailing space sits inside the clipped box. Padding on the clipped box itself would stay
             when the section closes to 0fr, and the transcript would drop that space in one step when it removes the row. */}
         <div className="pb-2">
-          <div className="h-6 text-sm leading-6 font-medium text-muted">{HEADING}</div>
+          {/* Fades with the last row, in the same beat, then goes with the section's close. Its box stays, so nothing moves
+              while the row beside it is invisible. */}
+          <div data-heading data-exit={exit}
+            className={cn(
+              "h-6 text-sm leading-6 font-medium text-muted",
+              exit !== undefined && "opacity-0",
+              !instant && "transition-opacity duration-(--duration-standard) ease-(--ease-standard)",
+            )}>{HEADING}</div>
           <div ref={list} className="-mb-1.5 flex flex-col items-stretch">
             <WorkTiles tiles={agents} grouped={agents.length > 1} now={now} instant={instant} onSelect={onSubagentSelect} />
             <WorkTiles tiles={commands} now={now} instant={instant} onSelect={onSubagentSelect} />
