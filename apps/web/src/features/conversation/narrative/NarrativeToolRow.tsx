@@ -50,6 +50,12 @@ const ROW_CLASS = "-mx-2 flex min-h-6 min-w-0 max-w-full items-center gap-2 over
 const SUMMARY_ROW_CLASS = `${ROW_CLASS} w-fit`;
 const CHILD_ROW_CLASS = `${ROW_CLASS} w-full`;
 
+/**
+ * A label alone may wrap, and its mark then belongs beside the first line, not centred between two. The label's 2px of
+ * vertical padding makes one line 24px, the row's minimum, and the mark's 5px puts its middle on that line's middle.
+ */
+const FIRST_LINE_MARK_CLASS = "self-start mt-[5px]";
+
 /** Icon or spinner, label, detail and the right-hand column of one row. */
 function RowContent({ icon: Icon, label, children, running, trailing, quiet }: Pick<NarrativeToolRowProps, "icon" | "label" | "children" | "running" | "trailing" | "quiet">) {
   const tone = running ? "text-ink" : "text-muted";
@@ -58,10 +64,10 @@ function RowContent({ icon: Icon, label, children, running, trailing, quiet }: P
   return (
     <>
       {running
-        ? <Spinner size={14} className="text-ink" />
-        : <Icon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />}
+        ? <Spinner size={14} className={cn("text-ink", !hasDetail && FIRST_LINE_MARK_CLASS)} />
+        : <Icon className={cn("size-3.5 shrink-0 text-muted", !hasDetail && FIRST_LINE_MARK_CLASS)} aria-hidden="true" />}
       {/* A detail after the label gives way first, but a long tool name still fades so the chevron stays in the row. A label alone may shrink so its parts can fade. */}
-      <span className={cn(hasDetail ? "max-w-[60%] shrink-0 text-fade" : "flex min-w-0", "text-body-small", quiet ? "text-muted" : tone)}>{label}</span>
+      <span className={cn(hasDetail ? "max-w-[60%] shrink-0 text-fade" : "flex min-w-0 py-0.5", "text-body-small", quiet ? "text-muted" : tone)}>{label}</span>
       {children}
       {trailing ? <span className="ml-auto flex shrink-0 items-baseline gap-2 pl-3 font-mono text-xs tabular-nums text-muted">{trailing}</span> : null}
     </>

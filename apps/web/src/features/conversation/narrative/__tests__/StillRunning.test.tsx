@@ -215,13 +215,31 @@ describe("StillRunning", () => {
     expect(screen.queryByRole("region", { name: "Background tasks" })).toBeNull();
   });
 
-  it("shows a long command in full on hover, since the row fades it at the edge", async () => {
+  it("shows a long command in full on hover, since the row cuts it", async () => {
     vi.useRealTimers();
     const command = "sleep 50; echo REPLAY_BACKGROUND_FINISHED; echo and then a great deal more output so the row runs out";
     mountStill([{ kind: "command", id: "long", startedAt: START, label: command }]);
-    expect(screen.getAllByText(command)).toHaveLength(1);
-    await userEvent.setup().hover(screen.getAllByText(command)[0]!);
-    await waitFor(() => expect(screen.getAllByText(command)).toHaveLength(2));
+    const row = screen.getByRole("group").querySelector<HTMLElement>(".font-mono")!;
+    expect(row).toHaveTextContent(command);
+    await userEvent.setup().hover(row);
+    await waitFor(() => expect(screen.getAllByText(command)).toHaveLength(1));
+  });
+
+  it("cuts a long command in the middle, so the end that tells it apart stays in the row", () => {
+    const command = "sleep 50; echo REPLAY_BACKGROUND_FINISHED; echo and then a great deal more output so the row runs out";
+    mountStill([{ kind: "command", id: "long", startedAt: START, label: command }]);
+    const end = screen.getByText("row runs out");
+    // The end keeps its width while the start fades out.
+    expect(end).toHaveClass("shrink-0");
+    expect(end.previousElementSibling).toHaveClass("text-fade");
+    expect(end.parentElement).toHaveTextContent(command);
+  });
+
+  it("shows a short command as one piece", () => {
+    mountStill([{ kind: "command", id: "build", startedAt: START, label: "bun run build" }]);
+    const text = screen.getByText("bun run build");
+    expect(text).toHaveClass("text-fade");
+    expect(text.nextElementSibling).toBeNull();
   });
 
   it("heads a finished command Still running too", () => {
