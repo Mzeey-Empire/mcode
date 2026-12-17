@@ -610,3 +610,63 @@ describe("ClaudeEventMapper failure classification", () => {
     expect(mapper.classifyStreamFailure(new Error("Claude Code process exited with code 1"), 0)).toEqual({ kind: "fatal" });
   });
 });
+
+describe("ClaudeEventMapper tool announcement", () => {
+  const stream = (event: Record<string, unknown>, parent: string | null = null) => ({ type: "stream_event", parent_tool_use_id: parent, event });
+  const toolStream = (id: string, name: string, index: number, parent: string | null = null) => [
+    stream({ type: "content_block_start", index, content_block: { type: "tool_use", id, name, input: {} } }, parent),
+    stream({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: '{"command":"ls' } }, parent),
+    stream({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: '"}' } }, parent),
+    stream({ type: "content_block_stop", index }, parent),
+  ];
+  const toolUses = (events: AgentEvent[]) => events.flatMap((event) => event.type === "toolUse"
+    ? [{ id: event.toolCallId, name: event.toolName, input: event.toolInput }] : []);
+
+  it("names a tool at content_block_start and completes it once its input has streamed", async () => {
+    const { events, mapper } = createMapper();
+    const messages = [
+      stream({ type: "message_start", message: { id: "msg_1" } }),
+      ...toolStream("toolu_bash", "Bash", 0),
+      ...toolStream("toolu_search", "ToolSearch", 1),
+      { type: "assistant", parent_tool_use_id: null, message: { id: "msg_1", content: [
+        { type: "tool_use", id: "toolu_bash", name: "Bash", input: { command: "ls" } },
+        { type: "tool_use", id: "toolu_search", name: "ToolSearch", input: { query: "select:x" } },
+      ] } },
+      { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_bash", content: "ok" }] } },
+    ];
+    for (const message of messages) await mapper.map(projectRecordingMetadata(message)!);
+    expect(toolUses(events)).toEqual([
+      { id: "toolu_bash", name: "Bash", input: {} },
+      { id: "toolu_search", name: "ToolSearch", input: {} },
+      { id: "toolu_bash", name: "Bash", input: { command: "ls" } },
+      { id: "toolu_search", name: "ToolSearch", input: { query: "select:x" } },
+    ]);
+    // The name lands before the input streams, which is the stretch the row would otherwise read "Thinking".
+    expect(events.findIndex((event) => event.type === "toolUse")).toBeLessThan(events.findIndex((event) => event.type === "toolInputDelta"));
+    expect(events.filter((event) => event.type === "toolResult")).toHaveLength(1);
+  });
+
+  it("announces a tool once however often its block restarts, and not after the full call", async () => {
+    const { events, mapper } = createMapper();
+    const [start] = toolStream("toolu_bash", "Bash", 0);
+    await mapper.map(start!);
+    await mapper.map(start!);
+    await mapper.map({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "toolu_bash", name: "Bash", input: { command: "ls" } }] } });
+    await mapper.map(start!);
+    expect(toolUses(events)).toHaveLength(2);
+  });
+
+  it("leaves a call whose row is built from its input to the full message", async () => {
+    const { events, mapper } = createMapper();
+    for (const [id, name] of [["toolu_agent", "Agent"], ["toolu_todo", "TodoWrite"], ["toolu_plan", "ExitPlanMode"]] as const) {
+      await mapper.map(toolStream(id, name, 0)[0]!);
+    }
+    expect(toolUses(events)).toEqual([]);
+  });
+
+  it("attributes a subagent's announced tool to its parent", async () => {
+    const { events, mapper } = createMapper();
+    await mapper.map(toolStream("toolu_child", "Read", 0, "toolu_parent")[0]!);
+    expect(events).toContainEqual(expect.objectContaining({ type: "toolUse", toolCallId: "toolu_child", parentToolCallId: "toolu_parent" }));
+  });
+});

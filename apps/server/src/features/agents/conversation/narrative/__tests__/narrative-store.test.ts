@@ -220,6 +220,27 @@ describe("NarrativeStore sub-agent identity persistence", () => {
     ]);
   });
 
+  it("completes a Claude call named before its input streamed, keeping the supervised phase", () => {
+    const store = new NarrativeStore(
+      {} as MessageRepo,
+      { bulkCreate: () => undefined } as unknown as ToolCallRecordRepo,
+      { bulkCreate: () => undefined } as unknown as ThoughtSegmentRepo,
+      { bulkCreate: () => undefined } as unknown as HookExecutionRepo,
+    );
+    store.beginTurn("thread-1");
+    store.resetTurnCounters("thread-1");
+
+    store.bufferToolCall("thread-1", { toolCallId: "bash", toolName: "Bash", kind: "shell", subject: {}, toolInput: {} });
+    store.bufferToolCall("thread-1", {
+      toolCallId: "bash", toolName: "Bash", kind: "shell", subject: { command: "bun run lint" },
+      toolInput: { command: "bun run lint" }, status: "running", phase: "queued",
+    });
+
+    expect(store.getBufferedToolCalls("thread-1").map(({ toolCallId, subject, phase, _rawToolInput }) => ({ toolCallId, subject, phase, _rawToolInput }))).toEqual([
+      { toolCallId: "bash", subject: { command: "bun run lint" }, phase: "queued", _rawToolInput: { command: "bun run lint" } },
+    ]);
+  });
+
   it("persists a bounded logical-agent key only for Codex spawnAgent input", () => {
     const store = new NarrativeStore(
       {} as MessageRepo,
