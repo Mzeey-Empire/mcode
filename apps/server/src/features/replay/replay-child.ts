@@ -173,7 +173,6 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   private crossedInputs = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private ended = false;
-  private inputRejected = false;
   private pendingInput = "";
   private readonly started = performance.now();
   private readonly releasedReplies = new Set<number>();
@@ -201,16 +200,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
         if (this.entries) this.acceptInput();
         this.pump();
         done();
-      } catch (error) {
-        if (error instanceof CodexReplayDivergence) {
-          // A protocol refusal reaches the turn's error path without a retryable process crash.
-          this.inputRejected = true;
-          clearTimeout(this.timer);
-          this.timer = undefined;
-          this.output.write(JSON.stringify({ id: error.requestId, error: { code: -32602, message: error.message } }) + "\n");
-          done();
-          return;
-        }
+      } catch {
         // JSON parser diagnostics can quote the wire, which can contain credentials.
         done(new Error("Replay input diverged from the recorded request"));
         this.kill("SIGTERM");
@@ -258,7 +248,16 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
       const expected = this.inputs[this.accepted];
       if (!expected) throw new Error("Replay input diverged from the recorded request");
       const actual = this.nativeIdentities ? JSON.stringify(this.nativeIdentities.input(JSON.parse(line))) : line;
-      this.correlator.accept(expected.line, actual, this.recordedRoot, this.runtimeRoot);
+      try {
+        this.correlator.accept(expected.line, actual, this.recordedRoot, this.runtimeRoot);
+      } catch (error) {
+        if (!(error instanceof CodexReplayDivergence)) throw error;
+        // The request failed, so it consumed no recorded input and the lane still waits for that input.
+        // A client can reach the wire at a point the recording never saw it, such as a thread that opens
+        // after its session started and reads its goal. Refusing it must not stop playback.
+        this.output.write(JSON.stringify({ id: error.requestId, error: { code: -32602, message: error.message } }) + "\n");
+        continue;
+      }
       this.accepted++;
     }
   }
@@ -271,7 +270,6 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   }
 
   private pump(): void {
-    if (this.inputRejected) return;
     try {
       this.pumpEntries();
     } catch {
