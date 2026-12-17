@@ -54,6 +54,14 @@ describe("DeltaBlock", () => {
     expect(screen.queryByTestId("markdown-content")).toBeNull();
   });
 
+  it("marks itself empty until a paragraph shows, so the row around it can give up its space", async () => {
+    const { container, rerender } = render(<DeltaBlock text="Still typing the first par" isStreaming />);
+    const marked = () => container.querySelector("[data-reveal-empty]") !== null;
+    expect(marked()).toBe(true);
+    rerender(<DeltaBlock text={"First paragraph.\n\nSecond par"} isStreaming />);
+    await waitFor(() => expect(marked()).toBe(false));
+  });
+
   it("renders finished paragraphs through markdown and holds back the one still streaming", async () => {
     render(<DeltaBlock text={"**First** paragraph.\n\nSecond par"} isStreaming />);
 

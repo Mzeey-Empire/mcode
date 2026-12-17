@@ -103,6 +103,14 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
 }
 
 /**
+ * Until a sentence commits there is nothing to show. The marker lets the row around it give up its space,
+ * so "Answering" sits where "Thinking" sat and moves only when words arrive.
+ */
+function revealIsEmpty(shown: string, skeletons: readonly PendingSkeleton[]): boolean {
+  return shown === "" && skeletons.length === 0;
+}
+
+/**
  * Agent response text that reveals finished sentences and blocks while `isStreaming`,
  * and the full text once it settles.
  *
@@ -117,7 +125,7 @@ export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStrea
   const liveAnswerKey = useThreadRecord(threadId, (record) => record.currentTurnResponseKey);
   const { text: shown, fades, finish } = useSentenceFades(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival });
   return (
-    <div className={TURN_PROSE_CLASS} onClick={finish}>
+    <div className={TURN_PROSE_CLASS} onClick={finish} data-reveal-empty={revealIsEmpty(shown, skeletons) ? "" : undefined}>
       {shown !== "" && (
         <Suspense fallback={<p className="whitespace-pre-wrap">{shown}</p>}>
           <LazyMarkdownContent content={shown} isStreaming={false} sentenceFades={fades} threadId={chatHighlighting ? threadId : undefined} chatHighlighting={chatHighlighting} />
