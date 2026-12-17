@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockBackgroundCommand, createMockMessage } from "@mcode/contracts/testing";
 import type { ToolCallRecord } from "@mcode/contracts/models/tool-call-record";
@@ -211,6 +212,15 @@ describe("StillRunning", () => {
 
     rerender([{ ...first, finishedAt: NOW.getTime() }, { ...second, finishedAt: NOW.getTime() }]);
     expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
+  });
+
+  it("shows a long command in full on hover, since the row fades it at the edge", async () => {
+    vi.useRealTimers();
+    const command = "sleep 50; echo REPLAY_BACKGROUND_FINISHED; echo and then a great deal more output so the row runs out";
+    mountStill([{ kind: "command", id: "long", startedAt: START, label: command }]);
+    expect(screen.getAllByText(command)).toHaveLength(1);
+    await userEvent.setup().hover(screen.getAllByText(command)[0]!);
+    await waitFor(() => expect(screen.getAllByText(command)).toHaveLength(2));
   });
 
   it("heads a finished command Background tasks too", () => {
