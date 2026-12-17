@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn } from "../settled-reply";
+import { answerTailFloor, endCapForRows, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -30,6 +30,13 @@ describe("heldTurnLine", () => {
 
   it("never asks for a line above the top inset", () => {
     expect(heldTurnLine(4, 16)).toBe(0);
+  });
+});
+
+describe("stillRunningLine", () => {
+  it("is the held line less the held gap, and never above the top inset", () => {
+    expect(stillRunningLine(LINE)).toBe(LINE - HELD_TURN_GAP);
+    expect(stillRunningLine(3)).toBe(0);
   });
 });
 
@@ -170,6 +177,16 @@ describe("answerTailFloor", () => {
   it("looks past the answer's closing rows, such as the work still running under it", () => {
     const items = [...first, stillRunning("a1"), notice("n1", "provider-turn"), liveHeader];
     expect(answerTailFloor(items, LINE)?.key).toBe("a1");
+  });
+
+  it("rests the answer's edge one held gap higher when Still running follows, so its own 20px lead is the only gap", () => {
+    const withGroup = [...first, stillRunning("a1"), notice("n1", "provider-turn"), liveHeader];
+    expect(answerTailFloor(withGroup, LINE)).toEqual(expect.objectContaining({ top: LINE - HELD_TURN_GAP }));
+    // Without the group the answer's edge keeps the full held gap above whatever follows.
+    expect(answerTailFloor([...first, notice("n1", "provider-turn"), liveHeader], LINE)?.top).toBe(LINE);
+    // The tail that still counts as a sliver does not shrink, or the lift would start later than before.
+    const lifted = answerTailFloor(withGroup, LINE)!;
+    expect(lifted.reach).toBe(answerTailFloor([...first, notice("n1", "provider-turn"), liveHeader], LINE)!.reach + HELD_TURN_GAP);
   });
 
   it("has no floor when the reader started the newest turn, since their prompt sits under the answer", () => {
