@@ -3,8 +3,31 @@ import { describe, expect, it } from "vitest";
 import { CodexRpcCorrelator, ReplayChild } from "../replay-child.js";
 import { ReplayNativeIdentities } from "../replay-native-identities.js";
 import { CodexEventMapper } from "../../../../../../packages/providers/src/private/codex/codex-event-mapper.js";
+import { CodexRpcClient, CodexRpcResponseError } from "../../../../../../packages/providers/src/private/codex/codex-rpc-client.js";
 
 describe("Codex replay JSON-RPC", () => {
+  it("returns a request failure naming divergent key paths without exposing recorded or runtime values", async () => {
+    const child = new ReplayChild([
+      { kind: "in", seq: 0, t: 0, lane: "root", line: JSON.stringify({ id: 1, method: "turn/start", params: {
+        model: "recorded-model-secret", sandboxPolicy: { type: "recorded-policy-secret" },
+      } }) },
+      { kind: "out", seq: 1, t: 0, lane: "root", line: '{"id":1,"result":{}}' },
+    ], 0, "/a", "/b", undefined, undefined, undefined, "codex");
+    const rpc = new CodexRpcClient(child.stdin, child.stdout);
+    try {
+      const failure = await rpc.sendRequest("turn/start", {
+        model: "runtime-model-secret", sandboxPolicy: { type: "runtime-policy-secret" },
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(CodexRpcResponseError);
+      expect((failure as CodexRpcResponseError).code).toBe(-32602);
+      expect((failure as Error).message).toContain("turn/start");
+      expect((failure as Error).message).toContain("params.model");
+      expect((failure as Error).message).toContain("params.sandboxPolicy.type");
+      expect((failure as Error).message).not.toMatch(/recorded-model|recorded-policy|runtime-model|runtime-policy/);
+      expect(child.signalCode).toBeNull();
+      expect(child.exitCode).toBeNull();
+    } finally { rpc.dispose(); child.kill("SIGTERM"); }
+  });
   it("ignores locally regenerated turn instructions while comparing the model prompt and effort", () => {
     const ids = new CodexRpcCorrelator();
     const expected = { id: 1, method: "turn/start", params: { threadId: "thread", model: "model", effort: "low", input: [{ type: "text", text: "Run the fixture" }] } };
@@ -82,7 +105,7 @@ describe("Codex replay JSON-RPC", () => {
       { id: 4, method: "turn/start", params: { secret: "synthetic-secret" } },
     ]) {
       expect(() => ids.accept('{"id":1,"method":"turn/start","params":{}}', JSON.stringify(actual), "/a", "/b"))
-        .toThrow("Replay input diverged from the recorded Codex request");
+        .toThrow(/diverged/);
     }
     expect(() => ids.output('{"id":"synthetic-secret","result":{}}', "/a", "/b"))
       .toThrow("Replay Codex response has no matching request");
