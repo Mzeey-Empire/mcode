@@ -23,7 +23,6 @@ function fileSuggestion(path: string): MentionSuggestion {
   return { id: `${FILE_ID_PREFIX}${path}`, kind: "file", group: "Files", label: path, path };
 }
 
-/** An agent or plugin scores by its name, and for a word the name misses by its description, as the weakest match. */
 function scoreNamed(query: FuzzyQuery, suggestion: MentionSuggestion): number {
   const description = "description" in suggestion ? suggestion.description : undefined;
   return fuzzyRowScore(query, [{ text: suggestion.label }], description);
@@ -42,7 +41,6 @@ function scoreNamedGroup(
   return rows;
 }
 
-/** The ranks of the picked files by path, which is how the file scan looks them up without building an id per file. */
 function fileRanks(ranks: ReadonlyMap<string, number>): ReadonlyMap<string, number> {
   const byPath = new Map<string, number>();
   for (const [id, rank] of ranks) {
@@ -85,7 +83,6 @@ function scoreFiles(
   const letters = pathLetterMasks(files);
   for (let at = 0; at < files.length; at += 1) {
     const score = fuzzyScorePath(query, files[at], letters[at]);
-    // A picked file ranks inside its tier before the limit cuts the list, or a long path of that tier could be cut.
     if (score !== NO_MATCH) insertTop(top, files[at], withRecentRank(score, picked.get(files[at])), limit);
   }
   // A second round for typos, only when no file name or folder holds the query: a misspelt name still finds its file,

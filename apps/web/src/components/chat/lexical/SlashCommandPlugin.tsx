@@ -37,10 +37,6 @@ interface SlashCommandPluginProps {
   readonly onInlineCommand?: (commandName: string) => boolean;
 }
 
-/**
- * A command name typed and closed by a space, e.g. `/plan ` before the cursor. The menu stays open across a space
- * for a search of several words, so the owner is asked first and the menu only gets what it declines.
- */
 const INLINE_COMMAND_RE = /(^|\s)\/(\S+) $/;
 
 interface InlineCommandMatch {

@@ -22,10 +22,6 @@ const NO_ROW_POSITIONS: RowPositions = { name: NO_POSITIONS, description: NO_POS
 
 const ascending = (positions: readonly number[]): number[] => [...new Set(positions)].sort((left, right) => left - right);
 
-/**
- * Each word of `query` as a query of its own, so a word can be placed where it matched best: a row answers different
- * words in different fields, and a text matched by the whole query only shows the words it holds itself.
- */
 function eachWord(query: FuzzyQuery): FuzzyQuery[] {
   return query.words.map((word) => ({ words: [word], typos: query.typos }));
 }

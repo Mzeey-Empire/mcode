@@ -30,7 +30,6 @@ function commandDisplayLabel(command: Command): string {
   return `/${command.name}`;
 }
 
-/** The line under a row's name: what the entry says it does, or a hint at what picking it does. */
 function commandDescription(command: Command): string {
   if (command.description) return command.description;
   return command.capabilityKind === "plugin" ? `Use @${command.name}` : `Run /${command.name}`;

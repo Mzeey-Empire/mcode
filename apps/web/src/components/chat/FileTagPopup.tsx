@@ -83,7 +83,6 @@ export function useFileTagPopup({
   const selectedIndexRef = useRef(0);
   const selectedItemIdRef = useRef(items[0]?.id);
   const previousQueryRef = useRef(query);
-  // The query an arrow key last moved the highlight for; Enter only picks a spaced query's row once it is this one.
   const arrowQueryRef = useRef<string | null>(null);
 
   // Preserve the active item while an open picker reconciles catalog changes.
@@ -113,11 +112,8 @@ export function useFileTagPopup({
     [items, query],
   );
 
-  /** Picks the highlighted row for Enter or Tab; false when Enter is left to the composer. */
   const pickHighlighted = useCallback(
     (key: "Enter" | "Tab"): boolean => {
-      // Once the query holds a space, a sentence may have run on past the menu: Enter then closes it and goes to the
-      // composer, unless the user chose a row with the arrow keys.
       if (key === "Enter" && /\s/.test(query) && arrowQueryRef.current !== query) {
         onDismiss();
         return false;

@@ -165,8 +165,6 @@ export function useFileAutocomplete({
   const [fileList, setFileList] = useState<ScopedFileList>({ scopeKey: "", files: [], loaded: false });
   const [query, setQuery] = useState("");
   const [triggerStart, setTriggerStart] = useState(-1);
-  // Where the "@" is whose search ended on a space with nothing listed. It stays closed while the user keeps typing that
-  // search, as the "/" menu does, and is forgotten once the trigger goes.
   const spentTriggerStartRef = useRef(-1);
   const requestEpochRef = useRef(0);
   const refreshedAgentScopeRef = useRef<string | null>(null);
@@ -298,7 +296,6 @@ export function useFileAutocomplete({
         dismiss();
         return;
       }
-      // A list still loading says nothing about the query, so only a loaded one can end a search.
       if (
         spentTriggerStartRef.current === trigger.start ||
         (/\s$/.test(trigger.query) && filesLoaded &&
@@ -348,7 +345,6 @@ export function useFileAutocomplete({
   );
 
   const selectSuggestion = useCallback((suggestion: MentionSuggestion): MentionSuggestion => {
-    // Only an accepted pick counts, from the keyboard or the pointer: both end here.
     useRecentPicksStore.getState().recordMention(suggestion.id);
     requestEpochRef.current += 1;
     setIsOpen(false);

@@ -58,9 +58,8 @@ export const NO_MATCH = -1;
 /** What a secondary field's score loses (half a tier): below the primary's tier, above the tier under it. */
 export const FUZZY_FIELD_PENALTY = 500;
 
-// A description scores under every name match, which starts at half a tier, so a row that needed its description for a
-// word always has a weaker word than a row whose names held them all. A word of the description ranks above the start
-// of one.
+// A description scores under every name match (they start at half a tier), so a row that needed one has the weaker
+// word. A whole description word ranks above the start of one.
 const DESCRIPTION_WORD_SCORE = 200;
 const DESCRIPTION_PREFIX_SCORE = 100;
 // Shorter query words are common letters of ordinary prose: "a" or "of" would match nearly every description.
@@ -68,10 +67,8 @@ const MIN_DESCRIPTION_LETTERS = 3;
 // A word's score is its tier, less a penalty, plus a shorter-field bonus under 400, so scores of one tier and penalty
 // share the half-tier step below. A description scores under every name (100 or 200), so it forms the bands under them.
 const BAND_STEP = 500;
-// A row's score is one number that compares its parts in order, the most significant first: the weakest word's band,
-// the sum of the words' bands, the recent-pick rank, the weakest word's bonus, the sum of the bonuses. The spans leave
-// room for any query a person types (a few hundred words at most), so the parts never overlap, and the whole stays
-// well under 2^53.
+// A row's score packs its parts into one number, most significant first: weakest band, sum of bands, recent-pick rank,
+// weakest bonus, sum of bonuses. Each span fits a few hundred words, so parts never overlap; the total is under 2^53.
 const BONUS_SUM_SPAN = 2 ** 16;
 const BONUS_UNIT = BONUS_SUM_SPAN;
 const RECENT_UNIT = BONUS_UNIT * BAND_STEP;
@@ -88,8 +85,6 @@ const TIER_WORD = 8;
 const TIER_PREFIX = 7;
 const TIER_WORD_PREFIX = 6;
 const TIER_SUBSTRING = 5;
-// A word of fewer letters matches only where a word starts: "a" or "the" inside a word ("other"), or as the start of
-// "thread" with its r skipped, are coincidences of common letters that would list nearly every name.
 const MIN_MID_WORD_LETTERS = 4;
 // Typo tiers: one edit from a whole field or word sits above initials; every other typo sits below them.
 const TIER_TYPO_WORD = 4;
@@ -97,7 +92,6 @@ const TIER_INITIALS = 3;
 const TIER_TYPO_NEAR = 2;
 const TIER_TYPO_FAR = 1;
 
-// A path score at which a workspace's names and folders already answer the query: a folder-name substring or more.
 const STRONG_PATH_WORD_SCORE = TIER_SUBSTRING * TIER_STEP - PATH_PENALTY;
 
 /** How many picks a menu remembers, and the most {@link recentRanks} ranks. */
@@ -192,7 +186,6 @@ export function compileQuery(query: string): FuzzyQuery | null {
     const word = compileWord(token);
     if (word && !words.some((held) => sameLetters(held, word))) words.push(word);
   }
-  // The longest word first: it is the likeliest to be missing from a text, and a text is dropped at its first miss.
   words.sort((left, right) => right.codes.length - left.codes.length);
   return words.length === 0 ? null : { words, typos: words.some((word) => word.edits > 0) };
 }
@@ -272,11 +265,6 @@ function findOccurrence(codes: Uint16Array, from: number, to: number): number {
   return bestAt;
 }
 
-/**
- * The best score for a query letter at `column` of the row at `base`, given the row at `above`: run on from the letter
- * just before, skip up to `maxSkip` letters, or, on a word start, jump from the best letter anywhere before it
- * (`jumpFrom`, scoring `jump`). Records the letter it came from in dpPrev. NEG when none can.
- */
 function bestStep(
   base: number,
   above: number,
@@ -317,10 +305,6 @@ function fillFirstRow(codes: Uint16Array, from: number, width: number): boolean 
   return reachable;
 }
 
-/**
- * Whether query letter `row` may sit at `column`. Only the last letter of a short word may run on from a word start
- * ("bpr" for babysit-pr); "th" then "e" is no initials.
- */
 function fitsAt(codes: Uint16Array, row: number, from: number, column: number): boolean {
   if (column < row || folded[from + column] !== codes[row]) return false;
   return wordStart[from + column] === 1 || codes.length >= MIN_MID_WORD_LETTERS || row === codes.length - 1;
@@ -333,7 +317,6 @@ function fillRow(codes: Uint16Array, row: number, from: number, width: number): 
   let bestAbove = NEG;
   let bestAboveAt = -1;
   let reachable = false;
-  // A short word skips no letters: "the" must not find "thread" by skipping its r.
   const maxSkip = codes.length < MIN_MID_WORD_LETTERS ? 0 : MAX_SKIP;
   for (let column = 0; column < width; column += 1) {
     let best = NEG;
@@ -501,7 +484,6 @@ function occurrenceScore(codes: Uint16Array, from: number, to: number, fieldLeng
   const at = findOccurrence(codes, from, to);
   if (at < 0) return NO_MATCH;
   const tier = occurrenceTier(at, at + codes.length, from, to);
-  // The strongest occurrence is mid-word, so a short word has none at a word start to fall back on.
   if (tier === TIER_SUBSTRING && codes.length < MIN_MID_WORD_LETTERS) return NO_MATCH;
   return tierScore(tier, fieldLength) - penalty;
 }
@@ -537,12 +519,15 @@ function scoreRange(
   return typo > 0 ? tierScore(typo, fieldLength) - penalty : NO_MATCH;
 }
 
-/** A word score's band: its tier and penalty, without the shorter-field bonus. A description's is 1 or 2, a name's 3 or more. */
+/**
+ * A word score's band, which ranks rows before the shorter-field bonus breaks ties. A description's is 1 or 2, a
+ * name's 3 or more.
+ */
 function wordBand(score: number): number {
   return score < BAND_STEP ? score / 100 : Math.floor(score / BAND_STEP) + 2;
 }
 
-/** A word score's shorter-field bonus, which a description does not have. */
+/** A word score's shorter-field bonus, kept apart from its band so it only breaks ties. A description has none. */
 function wordBonus(score: number): number {
   return score < BAND_STEP ? 0 : score % BAND_STEP;
 }
@@ -563,7 +548,10 @@ function addWord(score: number): void {
   tally.bonuses += wordBonus(score);
 }
 
-/** The score of the row whose words were added since {@link startRow}, without a recent-pick rank. */
+/**
+ * The packed score of the row since {@link startRow}. A recent-pick rank is added after, in its own span between the
+ * bands and the bonuses.
+ */
 function finishRow(): number {
   return wordBand(tally.weakest) * WEAKEST_BAND_UNIT + tally.bands * BAND_SUM_UNIT + wordBonus(tally.weakest) * BONUS_UNIT + tally.bonuses;
 }
@@ -611,7 +599,7 @@ export function fuzzyScore(query: FuzzyQuery, text: string, penalty = 0): number
   return finishRow();
 }
 
-/** Whether the query's letters are the scratch letters from `at`, side by side in the text with no separator between. */
+/** Whether the query's letters are the scratch letters from `at`, adjacent in the text with no separator between. */
 function runsInOneWord(codes: Uint16Array, at: number): boolean {
   for (let offset = 0; offset < codes.length; offset += 1) {
     if (folded[at + offset] !== codes[offset]) return false;
@@ -637,11 +625,6 @@ function findDescriptionWord(codes: Uint16Array, count: number): number {
   return prefixAt;
 }
 
-/**
- * Whether the description holds the word as a whole word of its own or the start of one. Anything inside a word or
- * across two is no match, and neither is a typo or initials: prose has too many words for those to say anything. Reads
- * the description from the scratch letters [0, count).
- */
 function descriptionWordScore(word: FuzzyWord, count: number): number {
   const length = word.codes.length;
   if (length < MIN_DESCRIPTION_LETTERS || length > count) return NO_MATCH;
@@ -700,7 +683,6 @@ export function fuzzyRowScore(query: FuzzyQuery, names: readonly FuzzyField[], d
   return finishRow();
 }
 
-/** Whether the word's letters are in `path` in order, with anything between them. */
 function hasLettersInOrder(codes: Uint16Array, path: string): boolean {
   let cursor = 0;
   for (let index = 0; index < codes.length; index += 1) {
@@ -711,7 +693,10 @@ function hasLettersInOrder(codes: Uint16Array, path: string): boolean {
   return true;
 }
 
-/** Where the pieces of a path sit in the scratch letters: folders [0, nameFrom), name [nameFrom, stemTo), extension. */
+/**
+ * Where the pieces of a path sit in the scratch, read once so each word of a query scores them without reading the path
+ * again: folders [0, nameFrom), name [nameFrom, stemTo), extension [stemTo, count).
+ */
 interface PathLetters {
   nameStart: number;
   stemEnd: number;
@@ -745,15 +730,12 @@ function scorePathWord(word: FuzzyWord, path: string, read: PathLetters, floor: 
   let best = scoreRange(word, nameFrom, stemTo, stemEnd - nameStart, 0, floor, false);
   if (stemTo < count) best = Math.max(best, scoreRange(word, nameFrom, count, path.length - nameStart, 0, Math.max(floor, best), false));
   if (nameFrom > 0) {
-    // Folders answer a short word only where one of their words starts: its initials would otherwise pick a letter
-    // from each of several folders, which a query of so few letters cannot tell from chance.
     const bar = word.codes.length < MIN_MID_WORD_LETTERS ? Math.max(floor, best, SKIP_INITIALS) : Math.max(floor, best);
     best = Math.max(best, scoreRange(word, 0, count, path.length, PATH_PENALTY, bar, false));
   }
   return best;
 }
 
-// A floor that lets a word's plain match in a path be found without its initials: they are what the first pass pays for.
 const SKIP_INITIALS = tierScore(TIER_INITIALS, 0);
 
 /**
@@ -766,8 +748,6 @@ const SKIP_INITIALS = tierScore(TIER_INITIALS, 0);
  */
 export function fuzzyScorePath(query: FuzzyQuery, path: string, letters = ALL_LETTERS): number {
   const words = query.words;
-  // Every field is part of the path, so a path without a word's letters in order has no match at all. Most paths fail
-  // here, and this look is cheaper than reading the path's words.
   for (let index = 0; index < words.length; index += 1) {
     if ((words[index].letters & ~letters) !== 0) return NO_MATCH;
   }
@@ -812,8 +792,6 @@ export function pathLetterMasks(paths: readonly string[]): Uint32Array {
   return masks;
 }
 
-// The letters each file name of a list has, and has twice or more, as FuzzyWord.letters bits. Keyed by the list, so a
-// keystroke does not read every name again and a list nobody holds is not kept alive.
 type NameMasks = { present: Uint32Array; repeated: Uint32Array };
 const nameMasks = new WeakMap<readonly string[], NameMasks>();
 
@@ -832,10 +810,8 @@ function nameMasksOf(paths: readonly string[]): NameMasks {
   return masks;
 }
 
-/** Whether the file name at `at` has the word's letters, bar the edits a typo may take. */
 function mayBeTypo(word: FuzzyWord, masks: NameMasks, at: number): boolean {
   if (word.edits === 0) return false;
-  // A letter the word has and the name lacks, or has once where the word has it twice, takes an edit.
   const missing = popCount(word.letters & ~masks.present[at]) + popCount(word.repeated & ~masks.repeated[at]);
   return missing <= word.edits;
 }
@@ -857,7 +833,6 @@ export function typoPathCandidates(query: FuzzyQuery, paths: readonly string[]):
   return candidates;
 }
 
-/** Whether a word may be a typo of the file name at `at`, and the path has the letters of every other word. */
 function lettersFit(words: readonly FuzzyWord[], masks: NameMasks, pathLetters: number, at: number): boolean {
   let typo = false;
   for (let index = 0; index < words.length; index += 1) {
@@ -867,7 +842,6 @@ function lettersFit(words: readonly FuzzyWord[], masks: NameMasks, pathLetters: 
   return typo;
 }
 
-/** Whether every word is in the path in order, or may be a typo of its file name. */
 function inOrderOrTypo(words: readonly FuzzyWord[], masks: NameMasks, path: string, at: number): boolean {
   for (let index = 0; index < words.length; index += 1) {
     if (!mayBeTypo(words[index], masks, at) && !hasLettersInOrder(words[index].codes, path)) return false;
@@ -912,7 +886,8 @@ export function fuzzyTypoScorePath(query: FuzzyQuery, path: string): number {
 
 /** A word's score in a path where it may be a typo of the file name: its plain match, unless the typo is stronger. */
 function scoreWordOrTypo(word: FuzzyWord, path: string, read: PathLetters): number {
-  // A word whose letters are not in the path in order has no plain match to look for, which is most of the work.
+  // A word whose letters are not in the path in order has no plain match, which is most of the work. The first look
+  // skips initials (SKIP_INITIALS), the costliest search, and the last line runs them only for a word nothing else scored.
   const plain = hasLettersInOrder(word.codes, path);
   let score = plain ? scorePathWord(word, path, read, SKIP_INITIALS) : NO_MATCH;
   if (word.edits > 0 && score < tierScore(TIER_TYPO_WORD, 0)) {
@@ -949,7 +924,6 @@ function alignedLetters(codes: Uint16Array, from: number, to: number): number[] 
   return letters.reverse();
 }
 
-/** The indices in the text of the letters that scratch letters [0, count) matched for `word`, which scored `score`. */
 function matchedLetters(word: FuzzyWord, count: number, score: number): number[] {
   const codes = word.codes;
   // The score names the tier that matched; the search for its letters runs again to say which they were.

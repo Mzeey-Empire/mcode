@@ -79,7 +79,6 @@ describe("filterMentionSuggestions", () => {
   });
 
   it("keeps every file that has all the words, however many files match one of them", () => {
-    // Far more files hold "chat" than the list's cap, and only the last one also holds "trigger".
     const files = Array.from({ length: 250 }, (_, index) => `src/chat/file-${index}.ts`);
     files.push("src/chat/trigger.ts");
     expect(paths(filterMentionSuggestions(files, [], [], "chat trigger"))).toEqual(["src/chat/trigger.ts"]);

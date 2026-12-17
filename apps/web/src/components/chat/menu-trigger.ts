@@ -77,10 +77,6 @@ export function readMenuTrigger(nodeKey: string, textBeforeCaret: string): MenuT
   return trigger;
 }
 
-/**
- * What a command scores for `query`: its name as the tray shows it (after the last ":" of a plugin skill) first, then
- * the full name, so "creator" finds "anthropic-skills:skill-creator" by the name the user sees, then its description.
- */
 function scoreCommand(query: FuzzyQuery, command: { readonly name: string; readonly description?: string }): number {
   const colon = command.name.lastIndexOf(":");
   const names: FuzzyField[] = colon < 0
@@ -109,7 +105,6 @@ export function filterMenuCommands<
   const ranks = recentRanks(recent);
   const compiled = compileQuery(query);
   if (compiled === null) {
-    // A pick that no row has any more must not regroup a list that nobody picked from.
     if (!inScope.some((command) => ranks.has(command.name))) return inScope;
     return rankGroups(groupByNamespace(inScope, (command) => ({ item: command, score: ranks.get(command.name) ?? 0 })));
   }
@@ -119,7 +114,6 @@ export function filterMenuCommands<
   }));
 }
 
-/** The scored rows of each namespace, in the order the namespaces first appear; a row scored null is left out. */
 function groupByNamespace<T extends { readonly namespace: string }>(
   commands: readonly T[],
   scoreOf: (command: T) => Scored<T> | null,
@@ -149,8 +143,6 @@ function closedClean(state: SlashMenuState): SlashMenuState {
 function onCaretMoved(state: SlashMenuState, trigger: MenuTrigger | null, listsNothing: boolean): SlashMenuState {
   if (!trigger) return closedClean(state);
   if (state.status === "closed" && state.dismissed && sameAnchor(state.dismissed, trigger.anchor)) return state;
-  // A space after a word nothing answers ends the search, and more words only narrow it, so the menu would only
-  // sit there empty. It stays closed like after Escape until the trigger goes.
   if (listsNothing && /\s$/.test(trigger.query)) return { status: "closed", dismissed: trigger.anchor };
   return { status: "open", trigger };
 }

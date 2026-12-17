@@ -18,7 +18,6 @@ function withPick(picks: readonly string[], pick: string): string[] {
   return [pick, ...picks.filter((held) => held !== pick)].slice(0, RECENT_PICK_LIMIT);
 }
 
-// A hand-edited or older value must not break the menus: keep only the strings of a list.
 function stringList(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string").slice(0, RECENT_PICK_LIMIT)

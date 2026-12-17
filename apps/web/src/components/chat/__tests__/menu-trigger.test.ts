@@ -197,7 +197,6 @@ describe("filterMenuCommands", () => {
 
     it("finds a command by a word of its description, below the names that match", () => {
       expect(find("rebase")).toEqual(["gh-stack"]);
-      // review-pr and code-review hold "review" in their names; none of the others do.
       expect(find("review")).toEqual(["review-pr", "code-review"]);
       expect(find("changes")).toEqual(["code-review"]);
     });
@@ -209,7 +208,6 @@ describe("filterMenuCommands", () => {
         { name: "retest", namespace: "skill" },
         { name: "typo-tset", namespace: "skill" },
       ];
-      // "typo-tset" is one swap from "test": a typo of a name still ranks above a description holding the word itself.
       expect(find("test", rows)).toEqual(["tester", "retest", "typo-tset", "alpha"]);
     });
 

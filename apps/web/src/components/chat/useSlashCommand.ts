@@ -337,7 +337,6 @@ export function useSlashCommand({
   // so onSelect can splice the replacement at the correct offset rather than
   // always appending to the end (which breaks mid-text trigger detection).
   const lastCursorRef = useRef<number | undefined>(undefined);
-  // Set by an arrow key, cleared with every reset of the highlight, so it always speaks for the highlight shown.
   const highlightMovedByKeyRef = useRef(false);
 
   const catalogRequest = useMemo<ProviderCatalogRequest | null>(() => {
@@ -480,8 +479,6 @@ export function useSlashCommand({
     [anchorRef, allCommands, catalogRequest, load, providerId, snapshot],
   );
 
-  // Whether a query lists nothing. A catalog still loading or failed says nothing yet, so it never counts. Read only
-  // for a query that ends in a space, the one case that closes the menu on it.
   const queryListsNothing = useCallback(
     (trigger: MenuTrigger | null): boolean => (
       trigger !== null &&
@@ -597,7 +594,6 @@ export function useSlashCommand({
         );
       }
       if (cmd.action && onMcodeCommand) onMcodeCommand(cmd.action);
-      // Only an accepted pick counts: highlighting a row or showing the menu says nothing about what the user wants.
       useRecentPicksStore.getState().recordCommand(cmd.name);
       applyMenuEvent({ type: "picked" });
     },
