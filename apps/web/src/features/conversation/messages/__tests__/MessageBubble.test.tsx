@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { Message, StoredAttachment } from "@/transport";
 import type { PreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
 import { MessageBubble } from "../MessageBubble";
+import { ShortTranscriptContext, userPromptMaxHeight } from "../short-transcript";
 import { NarrationLine } from "../../narrative/NarrationLine";
 import { NarrativeRow } from "../../narrative/NarrativeRow";
 import { markParagraphThreadWatched, observeParagraphThread } from "../../narrative/paragraph-reveal";
@@ -487,6 +488,27 @@ describe("MessageBubble user messages", () => {
 
       fireEvent.click(showLess);
       expect(getByRole("button", { name: "Show full message" })).toBeInTheDocument();
+    });
+
+    it("holds a prompt to three lines in a short transcript, so the live work keeps the room", async () => {
+      textBoxHeights({ scroll: 192, client: 72 });
+      const message = makeMessage("line\n".repeat(8));
+      const full = render(<MessageBubble message={message} />);
+      await full.findByTestId("markdown-content");
+      expect(full.getByTestId("user-message-text").style.maxHeight).toBe("19.2rem");
+      full.unmount();
+
+      const short = render(<ShortTranscriptContext.Provider value><MessageBubble message={message} /></ShortTranscriptContext.Provider>);
+      await short.findByTestId("markdown-content");
+      expect(short.getByTestId("user-message-text").style.maxHeight).toBe("7.2rem");
+      // The shortened prompt still offers the rest, and opening it lifts the cap.
+      fireEvent.click(short.getByRole("button", { name: "Show full message" }));
+      expect(short.getByTestId("user-message-text").style.maxHeight).toBe("");
+    });
+
+    it("keeps whole lines of the 24px leading in both layouts", () => {
+      expect(userPromptMaxHeight(false)).toBe("19.2rem");
+      expect(userPromptMaxHeight(true)).toBe("7.2rem");
     });
   });
 

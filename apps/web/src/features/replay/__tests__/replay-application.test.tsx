@@ -11,7 +11,8 @@ import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { useNow } from "@/features/subagents/live-duration";
 import { WorkFold } from "@/features/conversation/turn/WorkFold";
 import { BackgroundCommandTile } from "@/features/conversation/narrative/BackgroundCommandTile";
-import { installReplayClient, pickerActionsFor, ReplayRecordingPicker } from "../replay-application";
+import { installReplayClient, pickerActionsFor, pickerFoldableFor, ReplayRecordingPicker } from "../replay-application";
+import { useDevThreadTools } from "@/stores/dev-thread-tools";
 import { createReplayClient } from "../replay-client";
 import { useSidebarModel } from "@/features/projects/sidebar/use-sidebar-model";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -323,12 +324,13 @@ describe("recording picker at a narrow width", () => {
   it("then moves the primary action into the menu, where it still starts the recording", async () => {
     const loadWorkspaces = useWorkspaceStore.getState().loadWorkspaces;
     useWorkspaceStore.setState({ loadWorkspaces: async () => {} });
-    const threads = ["root", "child"].map((id) => createMockThread({ id, workspace_id: REPLAY_WORKSPACE_ID }));
-    // Viewing a thread of the recording selects it, so the primary action is Open recording, not Play.
-    const { dispose } = await mountAt(300, { threads, activeThreadId: "child" });
+    // No recording is open yet, so the picker keeps its row at this width. A started recording offers Open, not Play.
+    const { dispose } = await mountAt(300);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Recording" }));
+    await user.click(await screen.findByRole("option", { name: /Recording/ }));
     expect(button("Play recording")).toBeNull();
     expect(button("Open recording")).toBeNull();
-    const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More recording actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Open recording" }));
     await waitFor(() => expect(useWorkspaceStore.getState().activeThreadId).toBe("root"));
@@ -354,6 +356,75 @@ describe("recording picker at a narrow width", () => {
     await user.click(screen.getByRole("combobox", { name: "Recording" }));
     await user.click(await screen.findByRole("option", { name: /Recording/ }));
     expect(useWorkspaceStore.getState().activeThreadId).toBe("root");
+    dispose();
+  });
+});
+
+describe("recording picker with a recording open", () => {
+  const threads = ["root", "child"].map((id) => createMockThread({ id, workspace_id: REPLAY_WORKSPACE_ID }));
+
+  /** Mounts the picker and the open thread's transport in a main column of the given width (stubbed, jsdom has no layout). */
+  async function mountOpen(width: number) {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 40));
+    useWorkspaceStore.setState({ workspaces: [], threads, activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: "root" });
+    const client = createReplayClient(async () => [status]);
+    const dispose = installReplayClient(client);
+    const view = render(<ReplayRecordingPicker />);
+    await act(() => client.connect());
+    const Toolbar = useDevThreadTools.getState().threads.get("root")?.Toolbar;
+    if (!Toolbar) throw new Error("The recording published no toolbar");
+    view.rerender(<><ReplayRecordingPicker /><Toolbar threadId="root" /></>);
+    return () => { cleanup(); dispose(); vi.restoreAllMocks(); };
+  }
+  const selector = () => screen.queryByRole("combobox", { name: "Recording" });
+
+  it("folds only when a recording is open and the row is narrow", () => {
+    expect(pickerFoldableFor(true, 480)).toBe(true);
+    expect(pickerFoldableFor(true, 639)).toBe(true);
+    expect(pickerFoldableFor(true, 640)).toBe(false);
+    expect(pickerFoldableFor(true, 920)).toBe(false);
+    expect(pickerFoldableFor(false, 480)).toBe(false);
+    // An unmeasured row keeps the picker rather than flashing it away.
+    expect(pickerFoldableFor(true, 0)).toBe(false);
+  });
+
+  it("keeps the picker row at a wide width", async () => {
+    const dispose = await mountOpen(920);
+    expect(selector()).not.toBeNull();
+    dispose();
+  });
+
+  it("folds the picker into the transport menu at a narrow width, and brings it back from there", async () => {
+    const dispose = await mountOpen(480);
+    expect(selector()).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More replay controls" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Switch recording" }));
+    expect(selector()).not.toBeNull();
+    // The way back out: the same item hides it again.
+    await user.click(screen.getByRole("button", { name: "More replay controls" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Hide recording picker" }));
+    expect(selector()).toBeNull();
+    dispose();
+  });
+
+  it("folds again once a recording is chosen from the revealed picker", async () => {
+    const dispose = await mountOpen(480);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More replay controls" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Switch recording" }));
+    await user.click(screen.getByRole("combobox", { name: "Recording" }));
+    await user.click(await screen.findByRole("option", { name: /Recording/ }));
+    expect(selector()).toBeNull();
+    dispose();
+  });
+
+  it("offers no switch item while the picker row is on screen", async () => {
+    const dispose = await mountOpen(920);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More replay controls" }));
+    expect(await screen.findByRole("menuitem", { name: "Set loop start" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Switch recording" })).toBeNull();
     dispose();
   });
 });
