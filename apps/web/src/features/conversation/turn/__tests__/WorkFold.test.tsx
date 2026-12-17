@@ -219,7 +219,8 @@ describe("LiveWorkFold", () => {
     const { getByRole, getByTestId, rerender } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={2} lastStep="Read replay-approval.txt" canOpen expanded={false} onToggle={vi.fn()} />);
     expect(getByRole("button", { name: /^Thinking 2 steps\s+·\s+Read replay-approval\.txt$/ })).toBeInTheDocument();
     expect(getByTestId("live-step-count").nextElementSibling).toBe(getByTestId("live-last-step"));
-    // Only this span may give way, so a long command never pushes the label or the count out of the row.
+    // The footer reads "3 steps · label"; the dot's leading space must survive, which nowrap alone would collapse.
+    expect(getByTestId("live-last-step").textContent).toBe(" · Read replay-approval.txt");    // Only this span may give way, so a long command never pushes the label or the count out of the row.
     expect(getByTestId("live-last-step").className).toMatch(/min-w-0/);
     expect(getByTestId("live-step-count").className).toMatch(/shrink-0/);
     rerender(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={2} canOpen expanded={false} onToggle={vi.fn()} />);
