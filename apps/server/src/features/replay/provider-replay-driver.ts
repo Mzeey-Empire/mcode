@@ -43,7 +43,9 @@ export class ProviderReplayDriver {
     const offsetMs = run.pacing.playing ? Math.min(run.pacing.now(), run.pacing.pendingOffset()) : run.pacing.now();
     return { ...run.status, offsetMs: Math.max(0, Math.min(run.status.durationMs, offsetMs)), playing: run.pacing.playing,
       eventCount: run.rootSettled && run.pacing.now() >= run.status.durationMs ? run.status.cursor : run.status.cursor + 1,
-      speed: run.pacing.speed, threadIds: run.port?.threadIds() ?? [] };
+      speed: run.pacing.speed, threadIds: run.port?.threadIds() ?? [],
+      // Tied to the port, not to `error`: the next command clears the error, but the failed turn stays in the transcript.
+      ...(run.port?.diverged() ? { errorCause: "diverged" as const } : {}) };
   }
 
   /** Serialize rebuilds so no selection can steal another generation's launch authority. */

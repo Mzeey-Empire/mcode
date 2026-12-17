@@ -357,6 +357,11 @@ export class RecordedProcessPort implements ProviderProcessPort {
     return [...new Set([...(this.rootThread ? [this.rootThread] : []), ...this.sessions.keys(), ...this.pendingChildren.keys()])];
   }
 
+  /** Whether any lane of this recording stopped because the provider's input no longer matched it. */
+  diverged(): boolean {
+    return [...this.children].some((child) => child.diverged);
+  }
+
   /** Cancel pending output before the driver tears down and deletes this family. */
   fence(): void {
     this.fenced = true;
