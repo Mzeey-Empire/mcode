@@ -86,12 +86,16 @@ export function heldTurnLine(bandHeight: number, insetGap: number): number {
   return Math.max(0, bandHeight + HELD_TURN_GAP - insetGap);
 }
 
+/** The band's padding under the prompt card (`pb-2` in StickyUserMessage), which the band's bottom edge includes. */
+export const BAND_BOTTOM_PADDING = 8;
+
 /**
  * Where a Still running group's first row rests under the band. The group opens with its own 20px lead, the gap
- * between transcript groups, so adding the held gap on top of it left about 40px between the prompt and its heading.
+ * between transcript groups, so the lead alone sets the space under the prompt card: the row starts at the card's
+ * bottom edge, not at the band's, whose padding and the held gap would each add to it (about 36px to the heading).
  */
 export function stillRunningLine(line: number): number {
-  return Math.max(0, line - HELD_TURN_GAP);
+  return Math.max(0, line - HELD_TURN_GAP - BAND_BOTTOM_PADDING);
 }
 
 /**

@@ -419,6 +419,43 @@ describe("VirtualViewport end floor", () => {
     expect(view.viewport.scrollTop).toBe(167);
   });
 
+  // The rows below the answer shrinking (a finished tile closing up) must not drop the view to the natural end only for
+  // the next rows to lift it again: the reader would watch the transcript dip and return.
+  it("keeps the lifted rest while the rows below the answer shrink past the sliver reach", () => {
+    mount(answerRows(120));
+    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.setRows(answerRows(120));
+    expect(view.viewport.scrollTop).toBe(124);
+
+    const shrunk = [{ id: "prompt", height: 40 }, { id: "answer", height: 120 }, { id: "work", height: 10 }, { id: "reply", height: 10 }];
+    view.setRows(shrunk);
+    expect(view.viewport.scrollTop).toBe(124);
+    expect(view.rowTop("work")).toBe(36);
+
+    view.setRows([...shrunk, { id: "more", height: 120 }]);
+    expect(view.viewport.scrollTop).toBe(147);
+  });
+
+  it("does not lift a rest it never lifted when the rows below shrink", () => {
+    mount(answerRows(120));
+    view.floorEnd({ key: "answer", top: 36, reach: 30 });
+    view.setRows(answerRows(120));
+    view.setRows([{ id: "prompt", height: 40 }, { id: "answer", height: 120 }, { id: "work", height: 20 }, { id: "reply", height: 20 }]);
+
+    expect(view.viewport.scrollTop).toBe(47);
+  });
+
+  it("judges the sliver afresh once the reader has left the end and come back", () => {
+    mount(answerRows(120));
+    view.floorEnd({ key: "answer", top: 36, reach: 72 });
+    view.setRows(answerRows(120));
+    view.moveTo({ kind: "reading", key: "prompt", offset: 0 });
+    view.setRows([{ id: "prompt", height: 40 }, { id: "answer", height: 120 }, { id: "work", height: 10 }, { id: "reply", height: 10 }]);
+    view.moveTo({ kind: "end" });
+
+    expect(view.viewport.scrollTop).toBe(27);
+  });
+
   it("lifts nothing for rows that fit the transcript", () => {
     mount([{ id: "prompt", height: 20 }, { id: "answer", height: 40 }, { id: "work", height: 40 }]);
     view.floorEnd({ key: "answer", top: 36, reach: 72 });
