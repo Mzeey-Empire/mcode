@@ -32,7 +32,8 @@ export interface StickyUserMessageProps {
 /**
  * Sticky chip that keeps the current turn's prompt visible while users read
  * long assistant output below it in the transcript. The chip owns a full-width band, so no
- * transcript line shows beside or under the card; text leaves through a soft edge below it.
+ * transcript line shows beside or under the card; text leaves through a soft edge below it, tall enough that
+ * a partly hidden line is never legible.
  * The band only paints: it takes no pointer events, so wheel and clicks on its empty part reach the
  * transcript underneath, and only the card takes input.
  */
@@ -77,7 +78,8 @@ export function StickyUserMessage({
       className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] top-0 z-(--layer-sticky) bg-background px-4 pb-2 pt-1 sm:px-[var(--chat-gutter,--spacing(8))]"
       data-testid="sticky-user-message"
     >
-      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full h-4 bg-gradient-to-b from-background to-transparent" />
+      {/* Taller than one answer line (28px) and opaque at its top, so a line cut by the band fades in from nothing as it scrolls clear, never as a sliced line. */}
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full h-8 bg-gradient-to-b from-background from-30% via-background/60 via-65% to-transparent" />
       <div className="w-full" style={{ paddingRight: contentPaddingRight }}>
       <div className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0")}>
         <div className="pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink">
