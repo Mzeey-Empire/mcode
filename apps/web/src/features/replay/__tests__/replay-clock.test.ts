@@ -52,6 +52,25 @@ describe("replay clock", () => {
     expect(clock.offsetAt(3_400)).toBe(3_000);
   });
 
+  it("reads an event as the position its line was released at, however the status ticks fall around it", () => {
+    // The same recording replayed twice: a tick reports position 16.3s before the event of that line is stamped in
+    // one run, and not in the other. Both must read the event at 16.3s, not at the next position, 17.1s.
+    const early = new ReplayClock();
+    early.observe(at(0), 1_000);
+    early.observe(at(16_285), 2_000);
+    early.observe(at(16_285), 2_100); // the tick before the stamp
+    early.observe(at(16_285), 2_200); // the commit that publishes the event stamped at 2_150
+    early.observe(at(17_137), 3_000);
+    const late = new ReplayClock();
+    late.observe(at(0), 1_000);
+    late.observe(at(16_285), 2_200);
+    late.observe(at(17_137), 3_000);
+    for (const clock of [early, late]) {
+      expect(clock.offsetAt(2_150)).toBe(16_285);
+      expect(clock.reached(2_150)).toBe(true);
+    }
+  });
+
   it("reaches every stamp once paused, because no later position will arrive", () => {
     const clock = new ReplayClock();
     clock.observe(at(2_000), 3_000);
