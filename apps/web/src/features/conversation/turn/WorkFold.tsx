@@ -34,6 +34,12 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
  */
 export const WORK_HEADER_ROW_CLASS = "flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted";
 
+/**
+ * Keyboard focus ring of a fold header. It sits inside the row because the transcript clips
+ * horizontal overflow, so an outset ring would lose its left edge.
+ */
+const FOLD_FOCUS_RING_CLASS = "rounded-sm outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus";
+
 /** Props for {@link WorkFold}. */
 export interface WorkFoldProps {
   /** Text from {@link workFoldLabel}, or a live step count. */
@@ -83,7 +89,7 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
       onClick={onToggle}
       disabled={!opens}
       aria-expanded={opens ? expanded : undefined}
-      className={cn(WORK_HEADER_ROW_CLASS, "outline-none transition-colors hover:text-ink focus-visible:text-ink")}
+      className={cn(WORK_HEADER_ROW_CLASS, FOLD_FOCUS_RING_CLASS, "transition-colors hover:text-ink focus-visible:text-ink")}
       data-testid="work-fold"
       data-turn-id={turnId}
     >
@@ -154,7 +160,7 @@ export function LiveWorkFold({ status, stepCount, expanded, onToggle }: LiveWork
   };
   const content = <LiveWorkContent status={status} stepCount={stepCount} expanded={feedback} />;
   // The preceding virtual row ends above this row's 8px padding; the rail meets the icon's top edge.
-  const className = cn("relative flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink outline-none focus-visible:text-primary", expanded && stepCount > 0 && "before:pointer-events-none before:absolute before:-top-2 before:left-[7px] before:h-[17px] before:w-px before:bg-tree");
+  const className = cn("relative flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink focus-visible:text-primary", FOLD_FOCUS_RING_CLASS, expanded && stepCount > 0 && "before:pointer-events-none before:absolute before:-top-2 before:left-[7px] before:h-[17px] before:w-px before:bg-tree");
   return stepCount > 0 ? (
     <button type="button" data-testid="live-work-block" className={className} aria-expanded={feedback} onClick={toggle}>{content}</button>
   ) : (
