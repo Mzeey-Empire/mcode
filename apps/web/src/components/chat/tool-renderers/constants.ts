@@ -21,20 +21,23 @@ interface ToolPresentation {
   verb?: string;
   label?: string;
   phase?: string;
-  /** Singular and plural summary templates; a kind without them counts its calls by name. */
+  /**
+   * Singular and plural summary templates; a kind without them counts its calls by name. The singular spells the
+   * count as a word ("Ran a command"), because "ran 1 command" reads like a form field; the plural keeps its `%d`.
+   */
   summary?: readonly [string, string];
 }
 
 /** The icon and wording shared by every tool of a kind, whichever provider ran it. */
 const KIND_PRESENTATION: Record<ToolKind, ToolPresentation> = {
-  shell: { icon: Terminal, verb: "Ran", label: "Ran command", phase: "Running a command", summary: ["Ran %d command", "Ran %d commands"] },
-  read: { icon: FileText, verb: "Read", label: "Read file", phase: "Reading files", summary: ["Read %d file", "Read %d files"] },
-  list: { icon: FolderSearch, verb: "Listed", label: "Listed directory", phase: "Searching the codebase", summary: ["Listed %d directory", "Listed %d directories"] },
-  search: { icon: Search, verb: "Searched", label: "Searched files", phase: "Searching the codebase", summary: ["Searched %d pattern", "Searched %d patterns"] },
-  edit: { icon: Pencil, verb: "Edited", label: "Edited file", phase: "Making changes", summary: ["Edited %d file", "Edited %d files"] },
-  write: { icon: FilePen, verb: "Created", label: "Created file", phase: "Making changes", summary: ["Created %d file", "Created %d files"] },
-  "web-search": { icon: Globe, verb: "Searched", label: "Searched web", phase: "Searching the web", summary: ["%d web search", "%d web searches"] },
-  "web-fetch": { icon: Globe, verb: "Fetched", label: "Fetched page", phase: "Fetching a page", summary: ["Fetched %d page", "Fetched %d pages"] },
+  shell: { icon: Terminal, verb: "Ran", label: "Ran command", phase: "Running a command", summary: ["Ran a command", "Ran %d commands"] },
+  read: { icon: FileText, verb: "Read", label: "Read file", phase: "Reading files", summary: ["Read a file", "Read %d files"] },
+  list: { icon: FolderSearch, verb: "Listed", label: "Listed directory", phase: "Searching the codebase", summary: ["Listed a directory", "Listed %d directories"] },
+  search: { icon: Search, verb: "Searched", label: "Searched files", phase: "Searching the codebase", summary: ["Searched a pattern", "Searched %d patterns"] },
+  edit: { icon: Pencil, verb: "Edited", label: "Edited file", phase: "Making changes", summary: ["Edited a file", "Edited %d files"] },
+  write: { icon: FilePen, verb: "Created", label: "Created file", phase: "Making changes", summary: ["Created a file", "Created %d files"] },
+  "web-search": { icon: Globe, verb: "Searched", label: "Searched web", phase: "Searching the web", summary: ["A web search", "%d web searches"] },
+  "web-fetch": { icon: Globe, verb: "Fetched", label: "Fetched page", phase: "Fetching a page", summary: ["Fetched a page", "Fetched %d pages"] },
   browser: { icon: Globe },
   subagent: { icon: StackedLayersIcon, verb: "Delegated", label: "Delegated task" },
   "task-list": { icon: DEFAULT_ICON },
@@ -54,18 +57,18 @@ const MCODE_TOOL_PRESENTATION: Record<string, Partial<ToolPresentation>> = {
   browser_act: { verb: "Acted on", label: "Acted on page", phase: "Acting on the page" },
   browser_tabs: { verb: "Updated", label: "Updated Browser tabs", phase: "Updating Browser tabs" },
   browser_evaluate: { verb: "Evaluated", label: "Evaluated page", phase: "Evaluating the page" },
-  delegate_task: { verb: "Delegated", label: "Delegate task", phase: "Delegating a task", summary: ["Delegated %d task", "Delegated %d tasks"] },
-  task_status: { icon: ListChecks, verb: "Checked", label: "Check task", phase: "Checking a task", summary: ["Checked %d task", "Checked %d tasks"] },
-  task_cancel: { icon: CircleSlash, verb: "Cancelled", label: "Cancel task", phase: "Cancelling a task", summary: ["Cancelled %d task", "Cancelled %d tasks"] },
-  workspace_search: { verb: "Searched", label: "Searched projects", phase: "Searching projects", summary: ["%d project search", "%d project searches"] },
-  worktree_list: { verb: "Listed", label: "Listed worktrees", phase: "Listing worktrees", summary: ["Listed worktrees %d time", "Listed worktrees %d times"] },
-  thread_target_list: { verb: "Listed", label: "Listed targets", phase: "Listing targets", summary: ["Listed targets %d time", "Listed targets %d times"] },
-  thread_launch: { verb: "Launched", label: "Launched thread", phase: "Launching a thread", summary: ["Launched %d thread", "Launched %d threads"] },
-  thread_search: { verb: "Searched", label: "Searched threads", phase: "Searching threads", summary: ["%d thread search", "%d thread searches"] },
-  thread_get: { verb: "Read", label: "Read thread", phase: "Reading a thread", summary: ["Read %d thread", "Read %d threads"] },
-  thread_send: { verb: "Sent to", label: "Sent to thread", phase: "Sending to a thread", summary: ["Sent %d message", "Sent %d messages"] },
-  thread_stop: { verb: "Stopped", label: "Stopped thread", phase: "Stopping a thread", summary: ["Stopped %d thread", "Stopped %d threads"] },
-  thread_wait: { verb: "Waited on", label: "Waited on threads", phase: "Waiting on threads", summary: ["Waited %d time", "Waited %d times"] },
+  delegate_task: { verb: "Delegated", label: "Delegate task", phase: "Delegating a task", summary: ["Delegated a task", "Delegated %d tasks"] },
+  task_status: { icon: ListChecks, verb: "Checked", label: "Check task", phase: "Checking a task", summary: ["Checked a task", "Checked %d tasks"] },
+  task_cancel: { icon: CircleSlash, verb: "Cancelled", label: "Cancel task", phase: "Cancelling a task", summary: ["Cancelled a task", "Cancelled %d tasks"] },
+  workspace_search: { verb: "Searched", label: "Searched projects", phase: "Searching projects", summary: ["A project search", "%d project searches"] },
+  worktree_list: { verb: "Listed", label: "Listed worktrees", phase: "Listing worktrees", summary: ["Listed worktrees once", "Listed worktrees %d times"] },
+  thread_target_list: { verb: "Listed", label: "Listed targets", phase: "Listing targets", summary: ["Listed targets once", "Listed targets %d times"] },
+  thread_launch: { verb: "Launched", label: "Launched thread", phase: "Launching a thread", summary: ["Launched a thread", "Launched %d threads"] },
+  thread_search: { verb: "Searched", label: "Searched threads", phase: "Searching threads", summary: ["A thread search", "%d thread searches"] },
+  thread_get: { verb: "Read", label: "Read thread", phase: "Reading a thread", summary: ["Read a thread", "Read %d threads"] },
+  thread_send: { verb: "Sent to", label: "Sent to thread", phase: "Sending to a thread", summary: ["Sent a message", "Sent %d messages"] },
+  thread_stop: { verb: "Stopped", label: "Stopped thread", phase: "Stopping a thread", summary: ["Stopped a thread", "Stopped %d threads"] },
+  thread_wait: { verb: "Waited on", label: "Waited on threads", phase: "Waiting on threads", summary: ["Waited once", "Waited %d times"] },
 };
 
 /**
@@ -145,7 +148,7 @@ export function buildToolSummaryText(calls: readonly ToolIdentity[]): string {
   }
   const parts = [...counts.values()].map(({ count, template, name }) => template
     ? template[count === 1 ? 0 : 1].replace("%d", String(count))
-    : `${count} ${name} ${count === 1 ? "call" : "calls"}`);
-  // "Read 2 files, searched 1 pattern": only the first part opens the sentence.
+    : count === 1 ? `One ${name} call` : `${count} ${name} calls`);
+  // "Read 2 files, searched a pattern": only the first part opens the sentence.
   return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");
 }
