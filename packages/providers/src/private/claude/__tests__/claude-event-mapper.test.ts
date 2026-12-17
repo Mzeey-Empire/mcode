@@ -664,6 +664,27 @@ describe("ClaudeEventMapper tool announcement", () => {
     expect(toolUses(events)).toEqual([]);
   });
 
+  it("settles the narration before it names the tool it led to", async () => {
+    const { events, mapper } = createMapper();
+    const messages = [
+      stream({ type: "message_start", message: { id: "msg_1" } }),
+      stream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+      stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "I need to load the tools first." } }),
+      { type: "assistant", parent_tool_use_id: null, message: { id: "msg_1", stop_reason: null, content: [{ type: "text", text: "I need to load the tools first." }] } },
+      stream({ type: "content_block_stop", index: 0 }),
+      ...toolStream("toolu_search", "ToolSearch", 1),
+    ];
+    for (const message of messages) await mapper.map(projectRecordingMetadata(message)!);
+    const order = events.map((event) => event.type);
+    const boundary = events.find((event) => event.type === "assistantMessageBoundary");
+    expect(boundary).toMatchObject({ isFinalResponse: false });
+    expect(order.indexOf("textDelta")).toBeLessThan(order.indexOf("assistantMessageBoundary"));
+    expect(order.indexOf("assistantMessageBoundary")).toBeLessThan(order.indexOf("toolUse"));
+    // The full call must not repeat the boundary the announcement already sent.
+    await mapper.map({ type: "assistant", parent_tool_use_id: null, message: { id: "msg_1", content: [{ type: "tool_use", id: "toolu_search", name: "ToolSearch", input: { query: "q" } }] } });
+    expect(order.filter((type) => type === "assistantMessageBoundary")).toHaveLength(1);
+  });
+
   it("attributes a subagent's announced tool to its parent", async () => {
     const { events, mapper } = createMapper();
     await mapper.map(toolStream("toolu_child", "Read", 0, "toolu_parent")[0]!);

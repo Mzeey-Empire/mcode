@@ -954,6 +954,9 @@ export class ClaudeEventMapper {
     if (!toolCallId || !toolName || this.toolUseIds.has(toolCallId) || this.announcedToolIds.has(toolCallId)) return;
     if (WAITS_FOR_INPUT.has(legacyToolKind(toolName))) return;
     if (this.announcedToolIds.size >= MAX_TRACKED_TOOLS) throw new Error("Claude native tool identity bound exceeded");
+    // Text streamed before this tool is narration that led to it. Its message is still awaiting a stop reason,
+    // so settle it first; otherwise the tool row lands ahead of the sentence that introduced it.
+    if (!parentToolCallId) this.emitPendingBoundary(false);
     this.announcedToolIds.add(toolCallId);
     this.rememberToolParent(toolCallId);
     this.emit({ type: AgentEventType.ToolUse, threadId: this.threadId, toolCallId, toolName, toolInput: {}, parentToolCallId });
