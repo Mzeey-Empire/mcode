@@ -132,6 +132,14 @@ export function answerTailFloor(items: readonly MessageListItem[], line: number)
 }
 
 /**
+ * Whether a Still running group has a tile on its way out. Its row closing up shrinks the rows under the answer,
+ * which the view following the end must ride out without dipping.
+ */
+export function hasLeavingWork(items: readonly MessageListItem[]): boolean {
+  return items.some((item) => item.type === "still-running" && item.members.some((member) => member.exit !== undefined));
+}
+
+/**
  * What following the end may do when the rows change. A turn that settles while the reader follows the end
  * keeps its reply's start in view: the rows that settling adds below it (the work it outlived, the footer) would
  * otherwise scroll the answer off the top before it is read. A reply already read past its start, as a long

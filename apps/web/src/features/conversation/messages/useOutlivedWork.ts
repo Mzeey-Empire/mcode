@@ -91,14 +91,22 @@ function clearTimers(timers: Timers, key: string): void {
 /**
  * Schedules the exit of one finished tile after `hold`. Reduced motion keeps this timeline: the tile's classes make
  * each beat instant, and the owner still sees the exit begin, which is when focus must move off the tile.
+ *
+ * Each beat is timed from the one before it firing, not from the start. A busy main thread (a continuation turn
+ * arriving renders for a while) delays timers, and timers all set up front then fire back to back: the fade and the
+ * close never paint and the row is gone in one frame. Chained, a stall only delays the next beat.
  */
 function scheduleExit(timers: Timers, key: string, patch: Patch, hold: number): void {
-  const at = (ms: number, run: () => void) => window.setTimeout(run, ms);
-  timers.set(key, [
-    at(hold, () => patch(key, { exit: "fade" })),
-    at(hold + FADE_MS, () => patch(key, { exit: "close" })),
-    at(hold + FADE_MS + CLOSE_MS, () => { timers.delete(key); patch(key, null); }),
-  ]);
+  const ids: number[] = [];
+  timers.set(key, ids);
+  const after = (ms: number, run: () => void) => { ids.push(window.setTimeout(run, ms)); };
+  after(hold, () => {
+    patch(key, { exit: "fade" });
+    after(FADE_MS, () => {
+      patch(key, { exit: "close" });
+      after(CLOSE_MS, () => { timers.delete(key); patch(key, null); });
+    });
+  });
 }
 
 /**

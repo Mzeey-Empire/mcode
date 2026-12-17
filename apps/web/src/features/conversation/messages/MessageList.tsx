@@ -38,7 +38,7 @@ import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewpor
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
-import { answerTailFloor, endCapForRows, heldTurnLine, newAnswerLanded, startsNewTurn, stillRunningLine } from "./settled-reply";
+import { answerTailFloor, endCapForRows, hasLeavingWork, heldTurnLine, newAnswerLanded, startsNewTurn, stillRunningLine } from "./settled-reply";
 import { runningWorkMarker, runningWorkWindow, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
 import { promptBandCover, promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
@@ -687,6 +687,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
     capEndForRows(view, before, items, followedIntoNewTurn || positionRef.current.kind === "end", line);
     view.floorEnd(answerTailFloor(items, line));
+    // A finished tile closing up shrinks the rows under the answer a continuation is about to follow. The rows are still
+    // at their old sizes here, so this captures the rest before the shrink.
+    if (hasLeavingWork(items)) view.holdEndRest();
     // A reader still off the tail is told an answer landed below, since the pill alone says nothing new.
     if (positionRef.current.kind !== "end" && newAnswerLanded(before, items)) setReplyBelow(true);
   }, [items]);
