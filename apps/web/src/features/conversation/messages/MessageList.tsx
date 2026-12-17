@@ -406,8 +406,8 @@ function isEndInView(position: TranscriptPosition, view: TranscriptViewport | nu
 }
 
 /** Applies what following the end may do now that the rows changed, see {@link endCapForRows}. */
-function capEndForRows(view: TranscriptViewport, previous: readonly MessageListItem[], next: readonly MessageListItem[], position: TranscriptPosition, line: number): void {
-  const cap = endCapForRows({ previous, next, following: position.kind === "end", previousTopOf: (key) => view.rowTop(key), line });
+function capEndForRows(view: TranscriptViewport, previous: readonly MessageListItem[], next: readonly MessageListItem[], following: boolean, line: number): void {
+  const cap = endCapForRows({ previous, next, following, previousTopOf: (key) => view.rowTop(key), line });
   if (cap !== "keep") view.capEnd(cap);
 }
 
@@ -661,8 +661,8 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     if (!view || !restored.current) return;
     // A reply held under the prompt band has had its moment once another turn begins below it. Only a hold the
     // cap made is released: a reader who scrolled away stays where they are.
-    if (startsNewTurn(before, items)) view.followEndIfHeld();
-    capEndForRows(view, before, items, positionRef.current, stickyBoundary(latest.current.shortTranscript));
+    const followedIntoNewTurn = startsNewTurn(before, items) && view.followEndIfHeld();
+    capEndForRows(view, before, items, followedIntoNewTurn || positionRef.current.kind === "end", stickyBoundary(latest.current.shortTranscript));
     // A reader still off the tail is told an answer landed below, since the pill alone says nothing new.
     if (positionRef.current.kind !== "end" && newAnswerLanded(before, items)) setReplyBelow(true);
   }, [items]);

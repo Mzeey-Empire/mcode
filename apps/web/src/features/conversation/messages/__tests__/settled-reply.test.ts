@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { endCapForRows, newAnswerLanded, settledReplyStartKey, startsNewTurn } from "../settled-reply";
+import { endCapForRows, newAnswerLanded, settledTurnStart, startsNewTurn } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -17,22 +17,58 @@ const stillRunning = (messageId: string) => ({ key: `still:${messageId}`, type: 
 
 const LINE = 74;
 
-describe("settledReplyStartKey", () => {
+describe("settledTurnStart", () => {
   it("starts the reply at its fold, not at the answer under it", () => {
-    expect(settledReplyStartKey([user("u1"), fold("a1"), answer("a1"), stillRunning("a1")])).toBe("fold:a1");
+    expect(settledTurnStart([user("u1"), fold("a1"), answer("a1"), stillRunning("a1")])).toEqual({ replyKey: "fold:a1" });
   });
 
   it("starts at the answer of the newest turn when older turns settled before", () => {
     const items = [user("u1"), fold("a1"), answer("a1"), user("u2"), answer("a2")];
-    expect(settledReplyStartKey(items)).toBe("a2");
+    expect(settledTurnStart(items)).toEqual({ replyKey: "a2" });
   });
 
   it("has no start for a turn that wrote no answer", () => {
-    expect(settledReplyStartKey([user("u1"), fold("a1")])).toBeUndefined();
+    expect(settledTurnStart([user("u1"), fold("a1")])).toBeUndefined();
+  });
+
+  it("reads a continuation's own answer, with its notice as the turn's first row", () => {
+    const items = [user("u1"), fold("a1"), answer("a1"), notice("n1", "delegated-task"), fold("a2"), answer("a2")];
+    expect(settledTurnStart(items)).toEqual({ replyKey: "fold:a2", noticeKey: "n1" });
   });
 });
 
 describe("endCapForRows", () => {
+  describe("for a turn that continues an earlier one", () => {
+    const first = [user("u1"), fold("a1"), answer("a1")];
+    const continued = [...first, notice("n1", "delegated-task"), fold("a2"), answer("a2")];
+
+    it("holds the notice, not the fold, under the band when the continuation arrives already settled", () => {
+      expect(endCapForRows({ previous: first, next: continued, following: true, previousTopOf: () => undefined, line: LINE }))
+        .toEqual({ key: "n1", top: LINE });
+    });
+
+    it("holds the notice when a followed continuation settles", () => {
+      const live = [...first, notice("n1", "delegated-task"), liveHeader];
+      expect(endCapForRows({ previous: live, next: continued, following: true, previousTopOf: () => 300, line: LINE }))
+        .toEqual({ key: "n1", top: LINE });
+    });
+
+    it("brings back a notice the live work scrolled off when its reply had not been read yet", () => {
+      const live = [...first, notice("n1", "delegated-task"), liveHeader];
+      expect(endCapForRows({ previous: live, next: continued, following: true, previousTopOf: (key) => key === "n1" ? -120 : 300, line: LINE }))
+        .toEqual({ key: "n1", top: LINE });
+    });
+
+    it("keeps following a continuation the reader had already read past the reply's start of", () => {
+      const live = [...first, notice("n1", "delegated-task"), liveHeader];
+      expect(endCapForRows({ previous: live, next: continued, following: true, previousTopOf: (key) => key === "fold:a2" ? -40 : -300, line: LINE })).toBe("keep");
+    });
+
+    it("leaves a reader who is not following where they are", () => {
+      expect(endCapForRows({ previous: first, next: continued, following: false, previousTopOf: () => undefined, line: LINE })).toBe("keep");
+    });
+  });
+
   const live = [user("u1"), liveHeader];
   const settled = [user("u1"), fold("a1"), answer("a1"), stillRunning("a1")];
 
