@@ -689,6 +689,35 @@ describe("live work fold expansion", () => {
     expect(painting[0]).toMatchObject({ type: "live-turn-header", foldable: true });
   });
 
+  describe("the live row under a saved reply", () => {
+    const currentTurn = { threadId: "thread", executionId: "run", messageId: "answer", messageIds: ["answer"], responseKey: "reply" };
+    const SAVED_AT = Date.parse("2026-01-01T00:00:10.000Z");
+    const read: ToolCall = { id: "read", toolName: "Read", toolInput: { file_path: "a.md" }, output: "ok", isError: false, isComplete: true, startedAt: SAVED_AT - 5000 };
+    // The reply was saved while the turn keeps running, so the live answer slot is empty and only the saved message paints.
+    const liveRow = (extra: Partial<TranscriptProjectionInput> = {}) => {
+      const saved = createMockMessage({ id: "answer", thread_id: "thread", role: "assistant", content: "BACKGROUND STARTED", timestamp: new Date(SAVED_AT).toISOString() });
+      return expandTranscriptNarrative(createTranscriptItemProjector()({
+        messages: [saved], currentTurn, agentDisplayState: { phase: "streaming" }, agentStartTime: SAVED_AT - 9000, streamingText: undefined, responseTextIsStreaming: false,
+        toolCalls: [read], thoughtSegments: [], ...extra,
+      }), {}, new Set(), currentTurn).find((row) => row.type === "live-work-fold");
+    };
+
+    it("reads Answering, without the finished step beside it, until the model starts working again", () => {
+      const row = liveRow();
+      expect(row).toMatchObject({ status: { label: "Answering", kind: "answering" } });
+      expect(row).not.toHaveProperty("lastStep", expect.anything());
+    });
+
+    it("reads Thinking again once reasoning or a tool call starts after the reply", () => {
+      const reasoning = { id: "r", text: "Weighing the next step", kind: "reasoning" as const, startedAt: SAVED_AT + 500 };
+      expect(liveRow({ thoughtSegments: [reasoning] })).toMatchObject({ status: { label: "Thinking" } });
+      const later = { ...read, id: "later", startedAt: SAVED_AT + 800 };
+      expect(liveRow({ toolCalls: [read, later] })).toMatchObject({ status: { label: "Thinking" }, lastStep: expect.any(String) });
+      // Reasoning that ended before the reply was saved is part of the answer, not new work.
+      expect(liveRow({ thoughtSegments: [{ ...reasoning, startedAt: SAVED_AT - 2000, endedAt: SAVED_AT - 1000 }] })).toMatchObject({ status: { label: "Answering" } });
+    });
+  });
+
   it("keeps the header unopenable while no work has folded under it", () => {
     const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 0, status: { label: "Thinking", icon: "layers" } };
     const empty: ChatVirtualItem = { ...flow, toolCalls: [] };
