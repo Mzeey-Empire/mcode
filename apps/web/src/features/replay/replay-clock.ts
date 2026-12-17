@@ -19,6 +19,7 @@ export class ReplayClock {
   private samples: Sample[] = [];
   private generation = 0;
   private durationMs = 0;
+  private playing = false;
 
   /** Records a status the server published. A new generation is a rebuilt history, so it starts over. */
   observe(status: ReplayStatus, wall: number = Date.now()): void {
@@ -27,6 +28,7 @@ export class ReplayClock {
       this.generation = status.generation;
     }
     this.durationMs = status.durationMs;
+    this.playing = status.playing;
     if (this.samples.at(-1)?.offsetMs === status.offsetMs) return;
     this.samples.push({ wall, offsetMs: status.offsetMs });
     if (this.samples.length > MAX_SAMPLES) this.samples.splice(0, MAX_SAMPLES / 4);
@@ -35,6 +37,15 @@ export class ReplayClock {
   /** The position the transport shows now. It moves only when a status arrives, as the transport does. */
   now(): number {
     return Math.min(this.durationMs, this.samples.at(-1)?.offsetMs ?? 0);
+  }
+
+  /**
+   * Whether {@link offsetAt} has settled on `wall`. A stamp newer than every status received reads as the latest
+   * position until the next status arrives, so a label counted from it would change once it does. A paused
+   * transport publishes no further position, so what it last reported is the answer.
+   */
+  reached(wall: number): boolean {
+    return !this.playing || (this.samples.at(-1)?.wall ?? 0) >= wall;
   }
 
   /**

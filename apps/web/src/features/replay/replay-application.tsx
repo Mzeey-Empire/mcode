@@ -119,7 +119,7 @@ function threadTools(existing: DevThreadTools | undefined, id: string, status: R
   return {
     sidebarVisible: id === status.rootThreadId,
     generation: status.generation, playing: status.playing, position: status.offsetMs,
-    now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs),
+    now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs),
     Toolbar: ReplayThreadBar,
   };
 }
