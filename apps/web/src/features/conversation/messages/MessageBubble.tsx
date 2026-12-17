@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, useCallback, useRef, useEffect, useSyncExternalStore, Suspense, type ReactNode } from "react";
+import { memo, useMemo, useState, useCallback, useRef, useEffect, useSyncExternalStore, Suspense, type ReactNode, type RefObject } from "react";
 import type { Message } from "@/transport";
 import { ImageIcon, Copy, Check, Target, CornerDownRight } from "lucide-react";
 import { ForkIcon, WarningIcon } from "@/components/ui/icon-map";
@@ -370,7 +370,23 @@ function CopyButton({ content, className = HOVER_COPY_CLASS }: { content: string
   );
 }
 
-function BranchButton({ onClick }: { onClick: () => void }) {
+/**
+ * A zero-width box at the right end of the footer row's last child, as tall as the row. A footer tooltip anchored
+ * here, on its right side, sits past Copy and the step counts instead of over them or over the answer above.
+ */
+function footerRowEndAnchor(row: HTMLElement | null) {
+  const last = row?.lastElementChild;
+  if (!row || !last) return null;
+  return {
+    getBoundingClientRect: () => {
+      const rowBox = row.getBoundingClientRect();
+      const x = last.getBoundingClientRect().right;
+      return { x, y: rowBox.y, width: 0, height: rowBox.height, top: rowBox.top, bottom: rowBox.bottom, left: x, right: x, toJSON: () => ({}) } satisfies DOMRect;
+    },
+  };
+}
+
+function BranchButton({ onClick, rowRef }: { onClick: () => void; rowRef: RefObject<HTMLElement | null> }) {
   return (
     <Tooltip>
       <TooltipTrigger
@@ -385,9 +401,9 @@ function BranchButton({ onClick }: { onClick: () => void }) {
           </button>
         }
       />
-      {/* Above the row, the primitive's default side: beside it the tooltip lay over Copy and the step counts that share the row,
-          and above it covers only answer text. It flips below when the row sits at the top of the viewport. */}
-      <TooltipContent className="text-xs">Fork from this message</TooltipContent>
+      {/* Past the end of the row. Above it covers the start of the answer, below it covers the continuation notice, and
+          beside the glyph it covers Copy and the step counts. It flips to the left only when the right edge has no room. */}
+      <TooltipContent className="text-xs" side="right" anchor={() => footerRowEndAnchor(rowRef.current)}>Fork from this message</TooltipContent>
     </Tooltip>
   );
 }
@@ -870,11 +886,12 @@ function AssistantMessageActions({
   onBranch?: (message: Message) => void;
   turnCounts?: TurnCounts;
 }) {
+  const rowRef = useRef<HTMLDivElement>(null);
   if (!isAgentResponseComplete) return null;
   const summary = turnCounts ? turnCountsLabel(turnCounts) : "";
   return (
-    <div className="flex h-6 items-center gap-1" data-testid="agent-message-actions">
-      {onBranch && <BranchButton onClick={() => onBranch(message)} />}
+    <div ref={rowRef} className="flex h-6 items-center gap-1" data-testid="agent-message-actions">
+      {onBranch && <BranchButton onClick={() => onBranch(message)} rowRef={rowRef} />}
       {textContent.trim() && <CopyButton content={textContent} className={RESTING_ACTION_CLASS} />}
       <PersistedTurnHooks threadId={message.thread_id} messageId={message.id} />
       {summary && <span className="ml-2 text-body-small text-muted" data-testid="turn-counts">{summary}</span>}
