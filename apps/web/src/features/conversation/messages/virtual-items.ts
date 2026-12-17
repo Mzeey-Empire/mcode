@@ -158,8 +158,6 @@ export interface TranscriptProjectionInput {
   turnSummariesByMessageId?: Record<string, TurnSummary>;
   /** Server-timed turn durations keyed by assistant message id, for every canonical turn. */
   turnDurationsByMessageId?: Readonly<Record<string, number | null>>;
-  /** Answers produced by a provider wake rather than a user prompt. */
-  providerContinuationMessageIds?: ReadonlySet<string>;
   /** Settled turn endings keyed by the message each notice follows. */
   turnEndingsByMessageId?: Readonly<Record<string, TurnEnding>>;
   /** Changed-file evidence keyed by execution id; an ended turn reads its own. */
@@ -248,7 +246,6 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
       persistedNarrativeByMessage: input.persistedNarrativeByMessage,
       turnSummariesByMessageId: input.turnSummariesByMessageId,
       turnDurationsByMessageId: input.turnDurationsByMessageId,
-      providerContinuationMessageIds: input.providerContinuationMessageIds,
       turnEndingsByMessageId: input.turnEndingsByMessageId,
       fileEvidenceByExecutionId: input.fileEvidenceByExecutionId,
       outlivedByMessageId: input.outlivedByMessageId,
@@ -269,7 +266,6 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
         stableInput.currentTurnLiveNarrative,
         stableInput.turnEndingsByMessageId,
         stableInput.turnDurationsByMessageId,
-        stableInput.providerContinuationMessageIds,
         stableInput.turnNoticesByResponseId,
         stableInput.fileEvidenceByExecutionId,
         stableInput.turnVisualsByResponseId,
@@ -301,7 +297,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
 type StableTranscriptInput = Pick<TranscriptProjectionInput,
   "messages" | "persistedFilesChanged" | "latestTurnWithChanges" | "currentTurn" | "agentDisplayState"
   | "responseTextIsStreaming" | "persistedNarrativeByMessage" | "turnSummariesByMessageId"
-  | "turnDurationsByMessageId" | "providerContinuationMessageIds" | "turnEndingsByMessageId" | "fileEvidenceByExecutionId"
+  | "turnDurationsByMessageId" | "turnEndingsByMessageId" | "fileEvidenceByExecutionId"
   | "outlivedByMessageId"> & {
   currentTurnLiveNarrative: SettledLiveNarrative | undefined;
   currentTurnAttentionCalls: readonly AttentionCall[] | undefined;
@@ -313,7 +309,7 @@ const STABLE_TRANSCRIPT_KEYS = [
   "messages", "persistedFilesChanged", "latestTurnWithChanges", "currentTurn", "agentDisplayState",
   "responseTextIsStreaming", "persistedNarrativeByMessage", "turnSummariesByMessageId", "turnDurationsByMessageId",
   "turnEndingsByMessageId", "fileEvidenceByExecutionId", "currentTurnLiveNarrative", "currentTurnAttentionCalls",
-  "providerContinuationMessageIds", "turnNoticesByResponseId", "turnVisualsByResponseId", "outlivedByMessageId",
+  "turnNoticesByResponseId", "turnVisualsByResponseId", "outlivedByMessageId",
 ] as const satisfies readonly (keyof StableTranscriptInput)[];
 
 function sameStableTranscriptInput(previous: StableTranscriptInput | undefined, current: StableTranscriptInput): boolean {
@@ -488,7 +484,6 @@ export function buildStableItems(
   currentTurnLiveNarrative?: SettledLiveNarrative,
   turnEndingsByMessageId?: Readonly<Record<string, TurnEnding>>,
   turnDurationsByMessageId?: Readonly<Record<string, number | null>>,
-  providerContinuationMessageIds?: ReadonlySet<string>,
   turnNoticesByResponseId?: Readonly<Record<string, readonly Message[]>>,
   fileEvidenceByExecutionId?: FileEvidenceByExecution,
   turnVisualsByResponseId?: Readonly<Record<string, readonly Message[]>>,
@@ -496,12 +491,11 @@ export function buildStableItems(
   outlivedByMessageId?: OutlivedByMessageId,
 ): ChatVirtualItem[] {
   return messages.flatMap((message) => isRoutineProviderNotice(message) ? [] : stableItemsForMessage(message, {
-    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnDurationsByMessageId, providerContinuationMessageIds, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId, currentTurnAttentionCalls, outlivedByMessageId,
+    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnDurationsByMessageId, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId, currentTurnAttentionCalls, outlivedByMessageId,
   }));
 }
 
 interface StableItemInput {
-  providerContinuationMessageIds?: ReadonlySet<string>;
   persistedFilesChanged?: Record<string, string[]>;
   latestTurnWithChanges?: string | null;
   currentTurn?: CurrentTurnResponseIdentity;

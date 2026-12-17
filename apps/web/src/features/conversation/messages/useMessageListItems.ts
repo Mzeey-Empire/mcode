@@ -39,7 +39,6 @@ type MessageListItemsInput = Pick<
   | "toolCalls"
   | "turnSummariesByMessageId"
   | "turnDurationsByMessageId"
-  | "providerContinuationMessageIds"
   | "turnEndingsByMessageId"
   | "fileEvidenceByExecutionId"
 > & {
@@ -130,7 +129,6 @@ export function useMessageListItems(input: MessageListItemsInput) {
     toolCalls,
     turnSummariesByMessageId,
     turnDurationsByMessageId,
-    providerContinuationMessageIds,
     turnEndingsByMessageId,
     fileEvidenceByExecutionId,
   } = input;
@@ -178,8 +176,7 @@ export function useMessageListItems(input: MessageListItemsInput) {
       persistedNarrativeByMessage,
       turnSummariesByMessageId,
       turnDurationsByMessageId,
-      providerContinuationMessageIds,
-      turnEndingsByMessageId,
+        turnEndingsByMessageId,
       fileEvidenceByExecutionId,
       outlivedByMessageId,
       toolCalls,
@@ -216,8 +213,7 @@ export function useMessageListItems(input: MessageListItemsInput) {
       toolCalls,
       turnSummariesByMessageId,
       turnDurationsByMessageId,
-      providerContinuationMessageIds,
-      turnEndingsByMessageId,
+        turnEndingsByMessageId,
       fileEvidenceByExecutionId,
       outlivedByMessageId,
     ],

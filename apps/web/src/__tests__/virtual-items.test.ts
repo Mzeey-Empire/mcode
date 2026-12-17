@@ -295,7 +295,7 @@ describe("buildStableItems", () => {
 
     const withEvidence = (messages: Message[], endings: ReturnType<typeof endingsFor>, evidence: TurnFileEvidence) =>
       buildStableItems(messages, undefined, undefined, undefined, undefined, summary, undefined, undefined, undefined, endings,
-        undefined, undefined, undefined, { "execution-1": createFileEvidenceEvent(evidence) });
+        undefined, undefined, { "execution-1": createFileEvidenceEvent(evidence) });
     const evidenceNotice = (items: ReturnType<typeof buildStableItems>) =>
       items.find((item) => item.key.startsWith("turn-file-evidence:"));
 
@@ -323,7 +323,7 @@ describe("buildStableItems", () => {
       const items = buildStableItems(
         [makeMessage({ id: "u1", role: "user" }), makeMessage({ id: "a1", role: "assistant" })],
         { a1: ["src/a.ts"] }, "a1", undefined, undefined, summary, undefined, undefined, undefined, endingsFor("a1", "Failed after 5s"),
-        undefined, undefined, undefined, { "execution-1": createFileEvidenceEvent({ state: "recorded", filesChanged: ["src/a.ts"] }) },
+        undefined, undefined, { "execution-1": createFileEvidenceEvent({ state: "recorded", filesChanged: ["src/a.ts"] }) },
       );
 
       expect(items.some((item) => item.type === "turn-changes")).toBe(true);
@@ -1365,7 +1365,7 @@ describe("settled work fold attention", () => {
 
   it("reads the live calls of the turn that just settled", () => {
     const stable = buildStableItems(messages, undefined, undefined, { threadId: "thread-1", messageId: "a1" },
-      undefined, undefined, COMPLETED_AGENT, false, "rows", undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, COMPLETED_AGENT, false, "rows", undefined, undefined, undefined, undefined, undefined,
       [{ id: "live-bad", failed: true, needsYou: false }]);
     expect(stable.find((item) => item.type === "work-fold")).toMatchObject({
       attentionCalls: [{ id: "live-bad", failed: true, needsYou: false }],
