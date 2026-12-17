@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
-import { ReplayTransportBar } from "../ReplayTransportBar";
+import { ReplayTransportBar, scrubberInlineFor } from "../ReplayTransportBar";
 
 const initial: ReplayStatus = {
   fixtureId: "fixture", title: "Recording", rootThreadId: "root",
@@ -23,6 +23,31 @@ function mount(status: ReplayStatus = initial) {
 async function painted() {
   await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
+
+describe("replay transport layout", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("keeps the scrubber on the controls' row until it would be squeezed", () => {
+    expect(scrubberInlineFor(1000)).toBe(true);
+    // A 760px window leaves the main column about 480px wide.
+    expect(scrubberInlineFor(480)).toBe(true);
+    expect(scrubberInlineFor(300)).toBe(false);
+    // An unmeasured bar keeps it inline rather than flashing a second row.
+    expect(scrubberInlineFor(0)).toBe(true);
+  });
+
+  it("puts the scrubber on its own row only in a bar too narrow for it", () => {
+    const at = (width: number) => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 40));
+      mount();
+      const placement = screen.getByRole("slider", { name: "Seek replay" }).closest("[data-scrubber]")?.getAttribute("data-scrubber");
+      cleanup();
+      return placement;
+    };
+    expect(at(480)).toBe("inline");
+    expect(at(320)).toBe("below");
+  });
+});
 
 describe("replay transport", () => {
   it("previews a drag locally and commits one seek on release", async () => {
