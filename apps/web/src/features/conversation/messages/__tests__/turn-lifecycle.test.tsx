@@ -195,7 +195,7 @@ describe("one lifecycle for the current turn", () => {
     // hover and focus styles belong to the running button only.
     const rowTypography = (label: HTMLElement) =>
       (label.closest("button, [data-testid='turn-meta-line']")?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|rounded-sm|transition-colors|group\/fold|hover:|focus-visible:)/.test(token)).sort();
-    const runningRow = rowTypography(view.getByText(/^Working for /));
+    const runningRow = rowTypography(view.getByText(/^Working\b/));
     view.rerender(rendered({ key: "turn-meta-line:settled", type: "turn-meta-line", messageId: "settled", durationMs: 3_000 }));
     expect(runningRow).toContain("text-body-small");
     expect(rowTypography(view.getByText("Worked for 3s"))).toEqual(runningRow);

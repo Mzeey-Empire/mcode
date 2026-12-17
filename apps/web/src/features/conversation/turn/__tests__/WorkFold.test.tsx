@@ -95,8 +95,11 @@ describe("turn header", () => {
     const onToggle = vi.fn();
     const { getByText, getAllByRole, rerender } = render(<WorkFold label="" clock={{ startTime: 1000 }} expanded={false} onToggle={onToggle} />);
     const header = getAllByRole("button")[0];
-    expect(getByText("Working for 0s")).toBeInTheDocument();
-    act(() => { vi.advanceTimersByTime(2000); });
+    // Under a whole second the header names no time, so a turn's first moments never read "Working for 0s".
+    expect(getByText("Working")).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(999); });
+    expect(getByText("Working")).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1001); });
     expect(getByText("Working for 2s")).toBeInTheDocument();
     expect(getAllByRole("button")).toHaveLength(1);
     expect(header).toBeDisabled();
