@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 
-/** Records only blocks first observed after this owner mounted. */
-export function useBlockGlides(keys: readonly string[], enabled: boolean): Map<string, number> {
+/**
+ * Records only blocks first observed after this owner mounted. `admit` narrows the blocks first observed in one
+ * render to those that may glide; every one of them still counts as seen, so it never glides on a later render.
+ */
+export function useBlockGlides(keys: readonly string[], enabled: boolean, admit?: (entering: readonly string[]) => readonly string[]): Map<string, number> {
   const seen = useRef(new Set(keys));
   const pending = useRef(new Map<string, number>());
-  for (const key of keys) {
-    if (seen.current.has(key)) continue;
-    seen.current.add(key);
-    if (enabled) pending.current.set(key, Date.now());
-  }
+  const entering = keys.filter((key) => !seen.current.has(key));
+  for (const key of entering) seen.current.add(key);
+  if (enabled) for (const key of admit ? admit(entering) : entering) pending.current.set(key, Date.now());
   return pending.current;
 }
 
