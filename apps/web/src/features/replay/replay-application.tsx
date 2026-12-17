@@ -305,8 +305,8 @@ export function installReplayClient(client: ReplayClient): () => void {
   function retryTurn(fixtureId: string, threadId: string): Promise<unknown> {
     retrying.set(fixtureId, (retries.get(threadId) ?? 0) + 1);
     const root = client.state.getStatuses().find((status) => status.fixtureId === fixtureId)?.rootThreadId;
-    const prompt = useThreadStore.getState().records.get(threadId)?.messages.find((message) => message.role === "user")?.content ?? null;
-    if (root) restarts.set(fixtureId, { view: { prompt }, failed: root, replacement: null });
+    const first = useThreadStore.getState().records.get(threadId)?.messages.find((message) => message.role === "user");
+    if (root) restarts.set(fixtureId, { view: { prompt: first?.content ?? null, promptAt: first?.timestamp ?? null }, failed: root, replacement: null });
     return client.command(fixtureId, { type: "restart" })
       .then((result) => { if (!result) restarts.delete(fixtureId); return result; })
       .finally(() => retrying.delete(fixtureId));

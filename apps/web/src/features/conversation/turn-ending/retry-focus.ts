@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from "react";
+import type { TurnEndNoticeView } from "./turn-ending-notice";
 
 /** A notice's primary action carries this attribute, so a click can tell whether focus was on it. */
 const PRIMARY_ACTION_ATTRIBUTE = "data-turn-end-primary";
@@ -10,11 +11,21 @@ const PRIMARY_ACTION_ATTRIBUTE = "data-turn-end-primary";
 const HANDOFF_MS = 10_000;
 
 let handoffUntil = 0;
+let retriedNotice: TurnEndNoticeView | null = null;
 
-/** Call as Retry is clicked: remembers whether focus was on the notice's primary action. */
-export function noteRetryFocus(): void {
+/**
+ * Call as Retry is clicked: remembers whether focus was on the notice's primary action, and the notice that was
+ * showing, so the placeholder in the replacement thread can draw the same notice with its status text changed.
+ */
+export function noteRetryFocus(notice: TurnEndNoticeView): void {
   const focused = document.activeElement?.hasAttribute(PRIMARY_ACTION_ATTRIBUTE) ?? false;
   handoffUntil = focused ? Date.now() + HANDOFF_MS : 0;
+  retriedNotice = notice;
+}
+
+/** The notice the last Retry click replaced, or null before any click. */
+export function retriedTurnEndNotice(): TurnEndNoticeView | null {
+  return retriedNotice;
 }
 
 /**
