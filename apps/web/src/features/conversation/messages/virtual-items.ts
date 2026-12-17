@@ -9,6 +9,7 @@ import type { ApprovalReceipt, NarrativeCounts, ThoughtSegment, TurnNotice, Turn
 import { buildNarrativeItems, computeLiveStreamingText } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
 import { currentActivityHeading } from "../narrative/activity-label";
+import { streamingAnswerShows } from "../narrative/streaming-blocks";
 import { isTurnWorkRunning, liveToolCallView } from "../narrative/narrative-builder-helpers";
 import { deriveRunStatus, descendantsRunStatus, type RunHoldingSignals, type RunStatus } from "../narrative/run-status";
 import { isRoutineProviderNotice } from "../notices/provider-notices";
@@ -792,7 +793,7 @@ export function buildVolatileItems(
     narrativeFlowItem(toolCalls, resolvedHooks, approvals ?? EMPTY_APPROVALS, notices ?? EMPTY_NOTICES, resolvedThoughtSegments, resolvedStreamingText, liveText, isAgentRunning && !holdingSignals?.stopPending, agentStartTime, committedAssistantBody),
     ...liveVisualItems(visuals, liveText),
     liveResponseItem(liveText, currentTurn, agentDisplayState, responseTextIsStreaming),
-    agentDisplayState?.phase === "cancelled" ? undefined : narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts: resolvedThoughtSegments, answering: liveText.length > 0, holdingSignals }),
+    agentDisplayState?.phase === "cancelled" ? undefined : narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts: resolvedThoughtSegments, answering: liveAnswerShows(liveText, responseTextIsStreaming, agentDisplayState), holdingSignals }),
   ].filter((item): item is ChatVirtualItem => item !== undefined);
 }
 
@@ -827,6 +828,16 @@ function liveResponseItem(liveText: string, currentTurn: CurrentTurnResponseIden
   const threadId = currentTurn?.threadId ?? "__active_thread__";
   const responseKey = liveFinalResponseItemKey(threadId, currentTurn?.responseKey);
   return { key: responseKey, type: "message", message: { id: responseKey, thread_id: threadId, role: "assistant", content: liveText, tool_calls: null, files_changed: null, cost_usd: null, tokens_used: null, timestamp: new Date(0).toISOString(), sequence: Number.MAX_SAFE_INTEGER, attachments: null }, textIsStreaming, agentDisplayState: agentDisplayState?.phase === "finalizing" ? { phase: "finalizing" } : { phase: "streaming" } };
+}
+
+/**
+ * Whether the live response row paints text yet. The row mounts with the first chunk so its reveal
+ * starts with the text, but until a sentence commits it is empty, and the status must not say "Answering" over it.
+ */
+export function liveAnswerShows(liveText: string, textIsStreaming: boolean | undefined, agentDisplayState: AgentDisplayState | undefined): boolean {
+  if (liveText.length === 0) return false;
+  // The row renders the same text with these flags: streaming unless it is finalizing, and always still arriving.
+  return streamingAnswerShows(liveText, textIsStreaming ?? agentDisplayState?.phase !== "finalizing", true);
 }
 
 interface NarrativeIndicatorInput {
