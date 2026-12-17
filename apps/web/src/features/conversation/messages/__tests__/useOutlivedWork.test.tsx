@@ -107,47 +107,24 @@ describe("useOutlivedWork", () => {
     expect(result.current).toEqual({});
   });
 
-  describe("when the child's result already shows as a wake-up", () => {
-    const child = (overrides: Partial<ReturnType<typeof entry>> = {}) => entry("call-1", { id: "task:t1", ...overrides });
-    const wake = (status: "completed" | "needs_input") => createMockMessage({
+  it("holds a finished agent as long as a finished command, even when the agent's result already shows as a wake-up", () => {
+    seed([entry("call-1", { id: "task:t1" })]);
+    seedCommands([createMockBackgroundCommand({ toolCallId: "build" })]);
+    const wake = createMockMessage({
       id: "wake", role: "user", thread_id: "parent", content: "Reports from delegated agents follow.",
       systemNotice: { kind: "delegated-task", presentation: "timeline",
-        delegatedTasks: [{ taskId: "t1", threadId: "child", title: "Replay child", providerId: "claude", status }] },
+        delegatedTasks: [{ taskId: "t1", threadId: "child", title: "Replay child", providerId: "claude", status: "completed" }] },
     });
-
-    it("starts the tile's exit as soon as the roster says it ended, with no Finished hold", () => {
-      seed([child()]);
-      const messages = [answer("message"), wake("completed")];
-      const { result } = renderHook(() => useOutlivedWork(input({ messages })));
-      act(() => seed([child(finished)], 2));
-      act(() => { vi.advanceTimersByTime(0); });
-      expect(result.current["message"]?.[0]?.exit).toBe("fade");
-      act(() => { vi.advanceTimersByTime(FADE_MS + CLOSE_MS); });
-      expect(result.current).toEqual({});
-    });
-
-    it("cuts a hold short when the result lands while the tile is held", () => {
-      seed([child()]);
-      const { result, rerender } = renderHook(({ messages }) => useOutlivedWork(input({ messages })),
-        { initialProps: { messages: [answer("message")] } });
-      act(() => seed([child(finished)], 2));
-      act(() => { vi.advanceTimersByTime(500); });
-      expect(result.current["message"]?.[0]?.exit).toBeUndefined();
-      rerender({ messages: [answer("message"), wake("completed")] });
-      act(() => { vi.advanceTimersByTime(0); });
-      expect(result.current["message"]?.[0]?.exit).toBe("fade");
-      act(() => { vi.advanceTimersByTime(FADE_MS + CLOSE_MS); });
-      expect(result.current).toEqual({});
-    });
-
-    it("keeps the hold when the wake-up says the child still waits on the user", () => {
-      seed([child()]);
-      const messages = [answer("message"), wake("needs_input")];
-      const { result } = renderHook(() => useOutlivedWork(input({ messages })));
-      act(() => seed([child(finished)], 2));
-      act(() => { vi.advanceTimersByTime(FINISHED_HOLD_MS - 1); });
-      expect(result.current["message"]?.[0]?.exit).toBeUndefined();
-    });
+    const messages = [answer("message"), wake];
+    const { result } = renderHook(() => useOutlivedWork(input({ messages, persistedNarrativeByMessage: { message: recordWith("build") } })));
+    act(() => { seed([entry("call-1", { id: "task:t1", ...finished })], 2); seedCommands([]); });
+    act(() => { vi.advanceTimersByTime(FINISHED_HOLD_MS - 1); });
+    expect((result.current["message"] ?? []).map((member) => [member.id, member.finishedAt !== undefined, member.exit]))
+      .toEqual(expect.arrayContaining([["task:t1", true, undefined], ["build", true, undefined]]));
+    act(() => { vi.advanceTimersByTime(1); });
+    expect((result.current["message"] ?? []).map((member) => member.exit)).toEqual(["fade", "fade"]);
+    act(() => { vi.advanceTimersByTime(FADE_MS + CLOSE_MS); });
+    expect(result.current).toEqual({});
   });
 
   it("neither restarts nor duplicates a held tile when a reconnect redelivers the roster", () => {
