@@ -179,9 +179,27 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
   return fileActivity(tool, kind) ?? toolPhase(tool);
 }
 
+const NAMED_TOOL_LIMIT = 3;
+
+/** The tool as the model named it, without the MCP server prefix, so a list of tools stays short. */
+function toolDisplayName(tool: ToolCall): string {
+  return tool.toolName.split("__").at(-1) || tool.toolName;
+}
+
+/** Names the distinct running tools, such as "Running Bash, ToolSearch"; the rest collapse into a count. */
+function namedToolsLabel(names: readonly string[]): string {
+  const extra = names.length - NAMED_TOOL_LIMIT;
+  return shortLabel(`Running ${names.slice(0, NAMED_TOOL_LIMIT).join(", ")}${extra > 0 ? ` +${extra}` : ""}`) ?? "Working";
+}
+
 /** One live sentence for simultaneous calls instead of several live rows. */
 export function runningActivityLabel(tools: readonly ToolCall[], thoughts: readonly ThoughtSegment[] = []): string {
-  if (tools.length > 1) return `Running ${tools.length} ${tools.every((tool) => toolKindOf(tool) === "shell") ? "commands" : "tools"} at once`;
+  if (tools.length > 1) {
+    const names = [...new Set(tools.map(toolDisplayName))];
+    // Copies of one tool have nothing to tell apart, so they keep a count.
+    if (names.length > 1) return namedToolsLabel(names);
+    return `Running ${tools.length} ${tools.every((tool) => toolKindOf(tool) === "shell") ? "commands" : "tools"} at once`;
+  }
   return tools[0] ? toolActivityLabel(tools[0], thoughts) : "Working";
 }
 
