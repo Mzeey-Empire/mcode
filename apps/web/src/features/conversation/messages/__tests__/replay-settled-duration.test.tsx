@@ -87,7 +87,7 @@ describe("a settled turn's duration", () => {
     useWorkspaceStore.setState({ activeThreadId: THREAD });
     publish(2_000);
     const view = render(rendered(fold));
-    expect(view.container.textContent).not.toMatch(/Worked for/);
+    expect(view.container.textContent).not.toMatch(/Worked/);
     clock.observe(status(9_000), 40_500);
     publish(9_000);
     expect(view.container.textContent).toContain("Worked for 7s");
@@ -95,6 +95,27 @@ describe("a settled turn's duration", () => {
     clock.observe(status(15_000), 46_500);
     publish(15_000);
     expect(view.container.textContent).toContain("Worked for 7s");
+  });
+
+  it.each([["fold", fold], ["header", header]])("keeps the live clock's words, never a bare Worked, until the end position arrives for the %s", (_name, item) => {
+    const clock = new ReplayClock();
+    clock.observe(status(0), 1_000);
+    clock.observe(status(2_000), 3_000);
+    const publish = (position: number) => act(() => {
+      useDevThreadTools.setState({ threads: new Map([[THREAD, {
+        sidebarVisible: true, generation: 1, playing: true, position,
+        now: () => clock.now(), stamp: (wallMs) => clock.offsetAt(wallMs), reached: (wallMs) => clock.reached(wallMs), Toolbar: () => null,
+      }]]) });
+    });
+    useWorkspaceStore.setState({ activeThreadId: THREAD });
+    publish(2_000);
+    const view = render(rendered(item));
+    // The one change a reader sees is "Working for 0s" becoming "Worked for 7s".
+    expect(view.container.textContent).toMatch(/^Working for \d/);
+    expect(view.container.textContent).not.toMatch(/^Worked\b/);
+    clock.observe(status(9_000), 40_500);
+    publish(9_000);
+    expect(view.container.textContent).toBe("Worked for 7s");
   });
 
   it("carries the turn's bounds from its summary to the fold", () => {

@@ -1,5 +1,5 @@
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
-import { WORK_HEADER_ROW_CLASS, workFoldLabel } from "./WorkFold";
+import { WORK_HEADER_ROW_CLASS, WorkClock, workFoldLabel } from "./WorkFold";
 
 /** The step and sub-agent counts a settled turn reports, as one count rule for the live and the settled turn. */
 export interface TurnCounts {
@@ -23,17 +23,19 @@ export interface TurnMetaLineProps {
   durationMs?: number;
   /** How the turn ended, for the label: a stopped answer reads "Stopped after 4s", not "Worked". */
   outcome?: TurnOutcome;
+  /** A replay has not yet reported where the turn ended: the start to keep the live "Working for" clock counting from. */
+  countingFrom?: number;
 }
 
 /**
  * Opens a turn with nothing to fold with its time in the work header's style. A header without a time yet
  * reads "Worked", as a fold does until its time arrives. The turn's counts live in the answer's action row.
  */
-export function TurnMetaLine({ durationMs, outcome }: TurnMetaLineProps) {
+export function TurnMetaLine({ durationMs, outcome, countingFrom }: TurnMetaLineProps) {
   // The header stands where a running turn's "Working for" row stood, so it shares that row's markup.
   return (
     <div className={WORK_HEADER_ROW_CLASS} data-testid="turn-meta-line">
-      <span>{workFoldLabel(outcome ?? "completed", durationMs ?? null)}</span>
+      <span>{countingFrom !== undefined ? <WorkClock startTime={countingFrom} /> : workFoldLabel(outcome ?? "completed", durationMs ?? null)}</span>
     </div>
   );
 }
