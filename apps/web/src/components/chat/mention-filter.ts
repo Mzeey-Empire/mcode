@@ -56,8 +56,8 @@ function insertTop(top: TopPaths, path: string, score: number, limit: number): v
 }
 
 /**
- * The best `limit` paths for the query, best first, ties in the order given. Scoring allocates nothing and only the
- * winners become suggestions, because this runs over every file in the workspace on each keystroke.
+ * The best `limit` paths for the query, best first, ties in the order given. Plain scoring reuses scratch buffers and
+ * only the winners become suggestions, because this runs over every file in the workspace on each keystroke.
  */
 function scoreFiles(query: FuzzyQuery, files: readonly string[], limit: number): Scored<MentionSuggestion>[] {
   const top: TopPaths = { paths: [], scores: [] };

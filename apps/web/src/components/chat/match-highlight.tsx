@@ -14,8 +14,8 @@ const NO_POSITIONS: readonly number[] = [];
 
 /**
  * The indices of the matched letters in what a mention row shows: the path for a file, the label for an agent or a
- * plugin. A file is read by its name without extension, then its name, then its whole path, the order the menu ranks
- * them in, so the bold letters are the ones that made the row match.
+ * plugin. A file bolds the first of its name without extension, its name, then its whole path that matches, so the
+ * bold letters sit in the file name when they can, even where the menu ranked the row by a stronger match elsewhere.
  */
 export function mentionPositions(query: FuzzyQuery | null, item: MentionSuggestion): readonly number[] {
   if (!query) return NO_POSITIONS;

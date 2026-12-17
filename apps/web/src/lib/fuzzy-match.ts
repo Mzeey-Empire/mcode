@@ -408,7 +408,10 @@ function typoTier(query: FuzzyQuery, from: number, to: number): Typo {
   return bestWordTypo(query, from, to, measureTypo(query, from, to - from, true));
 }
 
-/** Scores scratch letters [from, to) of a field `fieldLength` characters long; NO_MATCH when it cannot beat `floor`. */
+/**
+ * Scores scratch letters [from, to) of a field `fieldLength` characters long, or NO_MATCH. `floor` only lets the
+ * initials and typo searches be skipped when they cannot beat it; callers still take the maximum.
+ */
 function scoreRange(
   query: FuzzyQuery,
   from: number,
