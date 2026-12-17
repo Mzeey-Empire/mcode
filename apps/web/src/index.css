@@ -565,8 +565,9 @@
   to { opacity: 1; transform: none; }
 }
 
+/* Starts above zero: a fresh sentence reads as a lighter tone of the text before it, never as disabled text. */
 @keyframes sentence-fade {
-  from { opacity: 0; }
+  from { opacity: 0.4; }
   to { opacity: 1; }
 }
 
