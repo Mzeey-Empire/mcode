@@ -28,8 +28,6 @@ export interface CanonicalMessageProjection {
   currentTurnResponseKey: string;
   assistantResponseKeys: Record<string, string>;
   turnSummariesByMessageId: Record<string, TurnSummary>;
-  /** Answers to provider wakes, including when the opening notice is outside loaded history. */
-  providerContinuationMessageIds: ReadonlySet<string>;
 }
 
 interface CanonicalProjectionInput {
@@ -307,17 +305,13 @@ function projectedThoughtSegments(items: readonly AgentItem[], terminal: boolean
 
 function settledTurnProjection(threadTurns: readonly AgentTurn[], threadItems: readonly AgentItem[]) {
   const summaries: Record<string, TurnSummary> = {};
-  const providerContinuationMessageIds = new Set<string>();
   for (const turn of threadTurns.filter(isTerminalTurn)) {
     const turnItems = threadItems.filter((item) => item.turnId === turn.id).sort(compareItems);
     const answer = latestAssistantMessage(turnItems);
     if (!answer) continue;
     summaries[answer.id] = canonicalTurnSummary(turn, turnItems);
-    if (turnItems.some((item) => canonicalMessage(item.payload)?.systemNotice?.kind === "provider-turn")) {
-      providerContinuationMessageIds.add(answer.id);
-    }
   }
-  return { turnSummariesByMessageId: summaries, providerContinuationMessageIds };
+  return { turnSummariesByMessageId: summaries };
 }
 
 /** Project the latest canonical child turn over hydrated conversation history. */

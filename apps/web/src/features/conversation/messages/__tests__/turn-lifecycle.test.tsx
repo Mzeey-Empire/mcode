@@ -191,8 +191,7 @@ describe("one lifecycle for the current turn", () => {
       id: "thought", message_id: saved.id, text: "Checking the background result", started_at: NOW, ended_at: NOW, sort_order: 0,
     }] } };
     const summaries = { [saved.id]: { counts: { steps: 0, thoughts: 1, subagents: 0 }, durationMs: 1_000, outcome: "completed" as const } };
-    const rows = buildStableItems([saved], undefined, undefined, undefined, records, summaries, undefined, undefined, undefined,
-      undefined, undefined, new Set([saved.id]));
+    const rows = buildStableItems([saved], undefined, undefined, undefined, records, summaries);
     expect(rows.filter((row) => row.type === "work-fold" || row.type === "turn-meta-line"))
       .toMatchObject([{ key: "work-fold:continuation-answer", type: "work-fold", messageId: saved.id, durationMs: 1_000 }]);
     expect(rows.map((row) => row.type)).toEqual(["work-fold", "message"]);
