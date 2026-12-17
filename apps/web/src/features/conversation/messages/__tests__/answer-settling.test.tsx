@@ -4,6 +4,8 @@ import type { CanonicalAgentProgressFrame } from "@mcode/contracts/models/canoni
 import { act, cleanup, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMockBackgroundCommand } from "@mcode/contracts/testing";
+import { useBackgroundCommandStore } from "@/features/background-commands/backgroundCommandStore";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 import { useThreadStore } from "@/stores/threadStore";
 import recording from "../../../../../../../fixtures/provider-recordings/8ce40024-3764-4688-9a25-e1632752abf4.mcrec.jsonl?raw";
@@ -306,6 +308,48 @@ describe("answer settling", () => {
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
     expect(answerText(view.container).length).toBeGreaterThanOrEqual(before.length);
     expect(response.querySelector("h2")?.textContent).toBe("Result");
+  });
+
+  it("settles an answer whose turn leaves a background command running in the element it streamed in", async () => {
+    const view = render(<Transcript />);
+    send({ type: "turnStarted", threadId: THREAD });
+    act(() => useThreadStore.getState().applyThreadRuntimeSnapshot({ threadId: THREAD, turnExecutionId: EXECUTION, phase: "running" }));
+    send({ type: "toolUse", threadId: THREAD, toolCallId: "bg-1", toolName: "Bash", toolInput: { command: "sleep 50", run_in_background: true } });
+    send({ type: "toolResult", threadId: THREAD, toolCallId: "bg-1", output: "started", isError: false });
+    // The server lists the job as soon as it starts, long before the answer settles.
+    act(() => useBackgroundCommandStore.setState({
+      loads: new Map([[THREAD, { kind: "ready", commands: [createMockBackgroundCommand({ toolCallId: "bg-1", label: "sleep 50" })] }]]),
+    }));
+    send(textDelta("Background started. The job runs on.", true));
+    await frame(1000);
+    const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
+    const paragraph = response.querySelector("p");
+    // The reveal holds the last sentence back until the answer ends.
+    expect(response.textContent).toContain("Background started.");
+    expect(paragraph).not.toBeNull();
+    // The job belongs to the group that appears after the answer settles, so the live answer does not move for it.
+    expect(view.queryByRole("region", { name: "Still running" })).toBeNull();
+
+    send(boundary(true));
+    settle("Background started. The job runs on.");
+    // The turn settled while its job still runs: the group opens below the answer and the answer keeps its node.
+    expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
+    expect(response.querySelector("p")).toBe(paragraph);
+    await frame(2000);
+    expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
+    expect(response.querySelector("p")).toBe(paragraph);
+    expect(response.textContent).toBe("Background started. The job runs on.");
+    const group = view.getByRole("region", { name: "Still running" });
+    expect(response.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(group.textContent).toContain("sleep 50");
+
+    // The job ends later; the group leaves and the answer is still the same element.
+    act(() => useBackgroundCommandStore.setState({
+      loads: new Map([[THREAD, { kind: "ready", commands: [createMockBackgroundCommand({ toolCallId: "bg-1", label: "sleep 50", status: "completed" })] }]]),
+    }));
+    await frame(3000);
+    expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
+    expect(response.querySelector("p")).toBe(paragraph);
   });
 
   it("shows Codex commentary as narration and its final answer as the response", async () => {
