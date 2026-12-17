@@ -745,16 +745,21 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
   );
 }
 
+/** The canvas for a selection with no thread: the new-thread start, or a plain note in a project whose threads a development tool owns. */
+function ThreadlessCanvas({ state }: { readonly state: ChatViewState }) {
+  const noProject = useWorkspaceStore(selectNewThreadIsNoProject);
+  const readOnlyProject = useReadOnlyProject(state.activeWorkspaceId ?? "");
+  // On No project the hidden workspace may be active after a failed send; it is not a project to name or run in.
+  if (readOnlyProject && !noProject) return <ReadOnlyProjectCanvas projectName={state.activeWorkspaceName || undefined} workspaceId={state.activeWorkspaceId ?? undefined} />;
+  return <NewThreadStartColumn projectName={noProject ? undefined : state.activeWorkspaceName || undefined} workspaceId={noProject ? undefined : state.activeWorkspaceId ?? undefined} draftId={state.activeDraftId} noProject={noProject} />;
+}
+
 /** Selects the visual chat shell for the current workspace selection. */
 export function ChatViewSurface(props: ChatViewSurfaceProps) {
   const { state } = props;
   const { pendingStartup, startup, startingThread, keepPreparingShell } = useSelectedThreadStartup(state);
   const handedOff = useHandedOffThread(state.activeThread?.id, startup?.threadId, keepPreparingShell);
-  const noProject = useWorkspaceStore(selectNewThreadIsNoProject);
-  const readOnlyProject = useReadOnlyProject(state.activeWorkspaceId ?? "");
-  // On No project the hidden workspace may be active after a failed send; it is not a project to name or run in.
-  if (!state.activeThreadId && readOnlyProject && !noProject) return <ReadOnlyProjectCanvas projectName={state.activeWorkspaceName || undefined} workspaceId={state.activeWorkspaceId ?? undefined} />;
-  if (!state.activeThreadId) return <NewThreadStartColumn projectName={noProject ? undefined : state.activeWorkspaceName || undefined} workspaceId={noProject ? undefined : state.activeWorkspaceId ?? undefined} draftId={state.activeDraftId} noProject={noProject} />;
+  if (!state.activeThreadId) return <ThreadlessCanvas state={state} />;
   if (!state.activeThread) return <MissingThreadSurface />;
   if (keepPreparingShell) return <PreparingThreadSurface thread={state.activeThread} state={state} startup={startup} pendingStartup={pendingStartup} startingThread={startingThread} />;
   return <ActiveThreadSurface {...props} startup={startup} startingThread={startingThread} handedOff={handedOff} />;

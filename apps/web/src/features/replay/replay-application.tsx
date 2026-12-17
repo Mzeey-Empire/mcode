@@ -90,10 +90,10 @@ export function ReplayRecordingPicker() {
   return <RecordingPickerRow {...selection} client={selection.client} />;
 }
 
-function RecordingPickerRow({ client, recordings, selectedId, status, setSelected, busy, setBusy }:
-  Omit<ReturnType<typeof useRecordingSelection>, "client"> & { client: ReplayClient }) {
-  const rowRef = useRef<HTMLDivElement>(null);
-  const actions = pickerActionsFor(useElementWidth(rowRef));
+type RecordingSelection = ReturnType<typeof useRecordingSelection>;
+
+/** What the picker's controls do, wherever they are placed. */
+function useRecordingActions({ client, recordings, selectedId, status, setSelected, setBusy }: RecordingSelection & { client: ReplayClient }) {
   const started = Boolean(status?.threadIds.length);
   const play = async () => {
     if (!selectedId) return;
@@ -114,21 +114,39 @@ function RecordingPickerRow({ client, recordings, selectedId, status, setSelecte
     const workspace = useWorkspaceStore.getState();
     if (chosen?.threadIds.length && workspace.threads.some((thread) => thread.id === chosen.rootThreadId)) workspace.setActiveThread(chosen.rootThreadId);
   };
-  return <div ref={rowRef} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-    <Select value={selectedId} onValueChange={choose}>
-      <SelectTrigger size="compact" aria-label="Recording" className="min-w-40 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
-      <RecordingOptions recordings={recordings} />
-    </Select>
-    {actions !== "all-in-menu" && <Button variant={started ? "ghost" : "default"} size="compact" disabled={!selectedId || busy} onClick={() => { void play(); }}>{openLabel(started, busy)}</Button>}
+  return { started, play, refresh, choose };
+}
+
+/** The picker's actions: labelled buttons while the row has room, then the menu, which holds whatever no longer fits. */
+function PickerActionControls({ actions, started, busy, canOpen, play, refresh }: {
+  actions: PickerActions; started: boolean; busy: boolean; canOpen: boolean; play: () => Promise<void>; refresh: () => void;
+}) {
+  const open = () => { void play(); };
+  return <>
+    {actions !== "all-in-menu" && <Button variant={started ? "ghost" : "default"} size="compact" disabled={!canOpen || busy} onClick={open}>{openLabel(started, busy)}</Button>}
     {actions === "buttons" && <Button variant="ghost" size="compact" onClick={refresh}>Refresh recordings</Button>}
     {actions !== "buttons" && <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon-compact" aria-label="More recording actions"><MoreHorizontal aria-hidden /></Button>} />
       <DropdownMenuContent align="end">
         {actions === "all-in-menu" && <DropdownMenuItem label={openLabel(started, busy)}
-          disabledReason={!selectedId ? "Choose a recording first" : busy ? "Opening the recording" : null} onClick={() => { void play(); }} />}
+          disabledReason={!canOpen ? "Choose a recording first" : busy ? "Opening the recording" : null} onClick={open} />}
         <DropdownMenuItem label="Refresh recordings" onClick={refresh} />
       </DropdownMenuContent>
     </DropdownMenu>}
+  </>;
+}
+
+function RecordingPickerRow(props: Omit<RecordingSelection, "client"> & { client: ReplayClient }) {
+  const { recordings, selectedId, status, busy } = props;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const actions = pickerActionsFor(useElementWidth(rowRef));
+  const { started, play, refresh, choose } = useRecordingActions(props);
+  return <div ref={rowRef} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+    <Select value={selectedId} onValueChange={choose}>
+      <SelectTrigger size="compact" aria-label="Recording" className="min-w-40 flex-1"><SelectValue placeholder={recordings.length ? "Choose a recording" : "No complete recordings available"}>{status?.title}</SelectValue></SelectTrigger>
+      <RecordingOptions recordings={recordings} />
+    </Select>
+    <PickerActionControls actions={actions} started={started} busy={busy} canOpen={Boolean(selectedId)} play={play} refresh={refresh} />
     {status?.error && <span role="alert" className="w-full text-body-small text-error">{status.error}</span>}
   </div>;
 }
