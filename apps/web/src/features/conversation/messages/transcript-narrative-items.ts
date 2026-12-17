@@ -230,6 +230,19 @@ function placeSettledHeader(items: readonly ChatVirtualItem[], currentTurn?: Cur
   return [...rest.slice(0, firstMessageIndex), header, ...(flow ? [flow] : []), ...rest.slice(firstMessageIndex)];
 }
 
+/** The rows the live row opens: finished work, without a reasoning block that is still streaming. */
+function currentWorkItems(live: NarrativeFlowVirtualItem) {
+  return buildNarrativeItems({
+    ...live,
+    thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
+  }).items;
+}
+
+/** The streaming answer and a turn's hooks are not rows of their own, so only other rows make a header worth opening. */
+function hasWorkRows(items: readonly { type: string }[]): boolean {
+  return items.some((row) => row.type !== "hook" && row.type !== "delta");
+}
+
 /**
  * Joins a running turn's rows into one block. Once the answer text streams, the work above it folds under the
  * header, so the reader's text does not move when the turn settles and only the header's label changes.
@@ -279,8 +292,7 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: Re
   const headerKey = `turn-header:${fold.key}`;
   const earlierWork = chunk(true);
   // The streaming answer is not a row of its own, so only real rows make the header worth opening.
-  const foldable = answerIsStreaming && buildNarrativeItems({ ...earlierWork, committedAssistantBody: undefined })
-    .items.some((row) => row.type !== "hook" && row.type !== "delta");
+  const foldable = answerIsStreaming && hasWorkRows(buildNarrativeItems({ ...earlierWork, committedAssistantBody: undefined }).items);
   const earlier = foldable && !expandedFolds.has(headerKey) ? { ...earlierWork, toolCalls: [], thoughtSegments: [], notices: [], approvals: [] } : earlierWork;
   const firstMessageIndex = items.findIndex((item) => item.type === "message" && item.message.role === "assistant"
     && item.message.thread_id === currentTurn?.threadId
@@ -295,7 +307,9 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: Re
     if (item === flow) return [earlier];
     if (item !== indicator) return [item];
     // The count is the turn's top-level calls, the rule the settled footer uses, not the rows of this chunk: a Thinking row is not a step.
-    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status, stepCount: indicator.stepCount }, chunk(false)];
+    const current = chunk(false);
+    // The chevron follows the rows this row would open, not the turn's step count: steps folded under the header open there.
+    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status, stepCount: indicator.stepCount, canOpen: hasWorkRows(currentWorkItems(current)) }, current];
   });
 }
 
@@ -392,11 +406,7 @@ function expandItem(
   if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
   if (item.type === "live-work-fold") {
     if (!live) return [item];
-    const currentWork = {
-      ...live,
-      thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
-    };
-    const rows = narrativeRows(context.livePrefix, buildNarrativeItems(currentWork).items);
+    const rows = narrativeRows(context.livePrefix, currentWorkItems(live));
     if (!isWorkFoldOpen(item, context.expandedFolds)) return [item];
     return [...rows.map((row) => ({ ...row, inLiveWork: true })), item];
   }
