@@ -1827,10 +1827,10 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
         && message.content === notice,
   );
 
-  const closeOpenThoughtSegment = (segments: ThreadRecord["thoughtSegments"]) => {
+  const closeOpenThoughtSegment = (segments: ThreadRecord["thoughtSegments"], byTool = false) => {
     const last = segments.at(-1);
     if (!last || last.endedAt !== undefined) return segments;
-    return [...segments.slice(0, -1), { ...last, endedAt: Date.now() }];
+    return [...segments.slice(0, -1), { ...last, endedAt: Date.now(), ...(byTool ? { closedByTool: true } : {}) }];
   };
 
   const systemNoticeFor = (subtype: string, message: string | undefined): string | null => {
@@ -2226,7 +2226,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
   const appendToolCall = (threadId: string, toolCall: ToolCall): void => {
     patchRec(threadId, (record) => ({
       toolCalls: [...record.toolCalls, toolCall],
-      thoughtSegments: closeOpenThoughtSegment(record.thoughtSegments),
+      thoughtSegments: closeOpenThoughtSegment(record.thoughtSegments, true),
     }));
   };
 
