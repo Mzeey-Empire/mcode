@@ -125,6 +125,29 @@ describe("StillRunning", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("says Finished in view on a tile whose work ended, for an agent and a command alike", () => {
+    seed([entry("a", { title: "Alpha", ...finished }), entry("b", { title: "Beta" })]);
+    const command: StillRunningMember = { kind: "command", id: "build", startedAt: START, label: "bun run build" };
+    mountStill([member("a", { finishedAt: NOW.getTime() }), member("b"), { ...command, finishedAt: NOW.getTime() }]);
+    expandAgents();
+    const visibleWord = (tile: HTMLElement | null | undefined) =>
+      [...(tile?.querySelectorAll("span") ?? [])].some((span) => span.textContent === "Finished" && span.getAttribute("role") !== "status");
+    expect(visibleWord(tileButton("Alpha"))).toBe(true);
+    expect(visibleWord(tileButton("Beta"))).toBe(false);
+    expect(visibleWord(screen.getByRole("group", { name: /^bun run build, Finished, / }))).toBe(true);
+  });
+
+  it("draws an agent's mark and a command's mark at one size", () => {
+    seed([entry("a", { title: "Alpha" })]);
+    const command: StillRunningMember = { kind: "command", id: "build", startedAt: START, label: "bun run build" };
+    mountStill([member("a"), command]);
+    const markOf = (tile: HTMLElement | null) => tile?.querySelector("svg");
+    const agentMark = markOf(tileButton("Alpha"));
+    const commandMark = markOf(screen.getByRole("group", { name: /^bun run build, Running, / }));
+    expect(agentMark?.getAttribute("class")).toMatch(/\bsize-6\b/);
+    expect(commandMark?.getAttribute("class")).toMatch(/\bsize-6\b/);
+  });
+
   it("reads a finished agent Finished", () => {
     seed([entry("a", { title: "Alpha", ...finished })]);
     mountStill([member("a", { finishedAt: NOW.getTime() })]);

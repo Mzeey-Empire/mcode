@@ -111,7 +111,7 @@ function TileRow({ exit, instant, children }: {
 function TileBody({ tile, now, onSelect }: { readonly tile: Tile; readonly now: number; readonly onSelect: StillRunningProps["onSubagentSelect"] }) {
   const { member, entry } = tile;
   if (member.kind === "command") return <BackgroundCommandTile command={member} now={now} />;
-  return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} /> : null;
+  return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} labelEnded /> : null;
 }
 
 function WorkTiles({ tiles, now, instant, onSelect, grouped = false }: {

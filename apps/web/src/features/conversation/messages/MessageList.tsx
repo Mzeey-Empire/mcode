@@ -423,8 +423,9 @@ const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
   "fold-note": "pb-3",
   // Above its answer, the time takes the work fold's padding, so the header slot keeps one height.
   "turn-meta-line": "",
-  // The group carries its own 20px lead, which closes up with its last tile.
-  "still-running": "p-0",
+  // The group carries its own 20px lead, which closes up with its last tile. Vertical only: p-0 would also drop the
+  // row's px gutter, which sits the heading and tiles on the transcript's text column.
+  "still-running": "py-0",
 };
 
 function transcriptRowPadding(item: MessageListItem, beforeLiveRow: boolean): string | undefined {

@@ -51,6 +51,11 @@ export function sameStillRunningMember(a: StillRunningMember, b: StillRunningMem
     && (a.kind === "command" ? b.kind === "command" && a.label === b.label : true);
 }
 
+/** Whether any member of any turn still runs, so the group already names what the thread waits on. */
+export function hasRunningMember(groups: OutlivedByMessageId): boolean {
+  return Object.values(groups).some((members) => members.some((member) => member.finishedAt === undefined));
+}
+
 /** The roster entry ids of every agent that Still running holds, in any phase, so the log leaves them out. */
 export function stillRunningAgentIds(groups: OutlivedByMessageId): ReadonlySet<string> {
   return new Set(Object.values(groups).flatMap((members) => members.flatMap((member) => member.kind === "agent" ? [member.id] : [])));
