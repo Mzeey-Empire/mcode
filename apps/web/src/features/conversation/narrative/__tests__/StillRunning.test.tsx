@@ -14,6 +14,8 @@ import { agent, entry, seed } from "./subagent-fixtures";
 const NOW = new Date("2026-10-10T10:00:48.000Z");
 const finished = { status: "finished", endedAt: "2026-10-10T10:00:40.000Z" } as const;
 const START = "2026-10-10T10:00:00.000Z";
+/** The section's name under either heading, so a check that it is gone cannot pass just because the heading changed. */
+const SECTION_NAME = /^(Still running|Background tasks)$/;
 
 const member = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt" | "exit">> = {}): StillRunningMember => ({ kind: "agent", id: `call:${id}`, startedAt: START, ...extra });
 const tileButton = (title: string) => screen.queryByRole("button", { name: new RegExp(`^${title}(,|$)`) });
@@ -153,6 +155,34 @@ describe("StillRunning", () => {
     seed([entry("a", { title: "Alpha", ...finished })]);
     mountStill([member("a", { finishedAt: NOW.getTime() })]);
     expect(screen.getByRole("status")).toHaveTextContent("Finished");
+  });
+
+  it("heads the section Background tasks, not Still running, while every row left is finished, without remounting the row", () => {
+    seed([entry("a", { title: "Alpha" })]);
+    const { rerender } = mountStill([member("a")]);
+    const row = tileOf("Alpha");
+    const section = screen.getByRole("region", { name: "Still running" });
+    expect(within(section).getByText("Still running")).toBeInTheDocument();
+
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    rerender([member("a", { finishedAt: NOW.getTime() })]);
+
+    expect(screen.queryByText("Still running")).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Background tasks" })).getByText("Background tasks")).toBeInTheDocument();
+    // The finished row is the same node, so focus and its fade-out carry on.
+    expect(tileOf("Alpha")).toBe(row);
+  });
+
+  it("keeps Still running while any row still runs beside a finished one", () => {
+    seed([entry("a", { title: "Alpha", ...finished }), entry("b", { title: "Beta" })]);
+    mountStill([member("a", { finishedAt: NOW.getTime() }), member("b")]);
+    expect(screen.getByRole("region", { name: "Still running" })).toBeInTheDocument();
+    expect(screen.queryByText("Background tasks")).toBeNull();
+  });
+
+  it("heads a finished command Background tasks too", () => {
+    mountStill([{ kind: "command", id: "build", startedAt: START, label: "bun run build", finishedAt: NOW.getTime() }]);
+    expect(screen.getByRole("region", { name: "Background tasks" })).toBeInTheDocument();
   });
 
   it("closes the section when the last tile leaves, then renders nothing once the owner drops it", () => {
@@ -302,7 +332,7 @@ describe("Still running with the log's Subagents group", () => {
     advance(180);
     expect(tileOf("Alpha")).toHaveAttribute("data-exit", "close");
     advance(200);
-    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
     expect(inLog("Alpha")).not.toBeNull();
     expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
   });
@@ -313,7 +343,7 @@ describe("Still running with the log's Subagents group", () => {
     expect(tileButton("Alpha")).not.toBeNull();
     act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
     advance(1500 + 180 + 200);
-    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
     expect(inLog("Alpha")).not.toBeNull();
   });
 
@@ -339,7 +369,7 @@ describe("Still running with the log's Subagents group", () => {
     advance(900);
     expect(tileOf("Alpha")).toHaveAttribute("data-exit", "fade");
     advance(380);
-    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
     expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
   });
 
