@@ -178,6 +178,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   private readonly started = performance.now();
   private readonly releasedReplies = new Set<number>();
   private unsubscribePacing?: () => void;
+  private untrackPacing?: () => void;
 
   constructor(
     private entries: ProviderRecordingEntry[] | undefined,
@@ -221,6 +222,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
       this.timer = undefined;
       this.pump();
     });
+    this.untrackPacing = pacing?.track(this, () => this.nextUnreleasedAt());
     queueMicrotask(() => {
       this.emit("spawn");
       if (signal?.aborted) this.abort();
@@ -229,6 +231,12 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   }
 
   private readonly abort = () => { this.kill("SIGTERM"); };
+
+  /** Recorded time of the next line this lane has yet to release; undefined while unbound or finished. */
+  private nextUnreleasedAt(): number | undefined {
+    if (this.ended || !this.entries) return undefined;
+    return this.entries.slice(this.cursor).find((entry) => !this.releasedReplies.has(entry.seq))?.t;
+  }
 
   /** Binds a child after the real delegate response identifies its recorded task. */
   bind(entries: ProviderRecordingEntry[], spawnTime: number): void {
@@ -361,6 +369,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
     if (this.ended) return;
     this.ended = true;
     this.unsubscribePacing?.();
+    this.untrackPacing?.();
     clearTimeout(this.timer);
     this.signal?.removeEventListener("abort", this.abort);
     this.exitCode = code;
