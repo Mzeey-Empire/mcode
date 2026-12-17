@@ -75,8 +75,11 @@ function resolveCanonicalActivity(
 }
 
 /**
- * Prefers the server start of a canonical turn that is still running. The local start is the client's receive
- * time, which restarts after a thread switch or reconnect and can carry over from an earlier turn.
+ * The start of the turn that is running, for its "Working for" clock. The local start is the client's receive time:
+ * it is reset whenever a turn is sent, so it is never older than the turn, but it restarts after a thread switch or
+ * reconnect. The server's start of a canonical turn that is running is stamped later than the send (a queue, the
+ * provider's startup, a replay releasing the event) and only exists once the answer streams, so taking it alone reset
+ * a clock that had read seconds to "0s" at that moment. The earlier of the two is this turn's start either way.
  */
 function resolveAgentStartTime(
   projection: CanonicalMessageProjection | undefined,
@@ -85,7 +88,9 @@ function resolveAgentStartTime(
 ): number | undefined {
   if (ownsLifecycle) return projection?.agentStartTime;
   const running = projection && isAgentDisplayActive(projection.agentDisplayState);
-  return (running ? projection.agentStartTime : undefined) ?? legacyStartTime;
+  const serverStartTime = running ? projection.agentStartTime : undefined;
+  if (serverStartTime === undefined || legacyStartTime === undefined) return serverStartTime ?? legacyStartTime;
+  return Math.min(serverStartTime, legacyStartTime);
 }
 
 /**
