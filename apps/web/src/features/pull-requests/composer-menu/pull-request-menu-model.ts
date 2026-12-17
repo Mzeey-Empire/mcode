@@ -1,4 +1,5 @@
 import type { PullRequestTarget } from "@mcode/contracts/github";
+import { compileQuery, fuzzyScore, NO_MATCH, rankGroups, type Scored } from "@/lib/fuzzy-match";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { orderSuggestions, suggestionLinkUrl } from "../panel/pull-request-link-query";
 import { sameRepository, type PullRequestTokenState } from "../tokens/pull-request-token-model";
@@ -37,26 +38,32 @@ function githubUrl(repository: string, number: number): string {
   return `https://github.com/${repository}/pull/${number}`;
 }
 
-function linkedMatches(link: ThreadPullRequest, query: string): boolean {
-  if (query === "") return true;
-  if (DIGITS.test(query)) return String(link.number).startsWith(query);
-  return (link.title ?? "").toLowerCase().includes(query.toLowerCase());
+function menuItem(link: ThreadPullRequest): PullRequestMenuItem {
+  const state = link.state === "unresolved" ? null : link.state;
+  return { number: link.number, state, title: link.title, url: githubUrl(link.repository, link.number) };
 }
 
 /**
- * The thread's links in the workspace repository that match the query, in the thread's order. Digits match
- * the start of a number, since this list is short and local; a word matches inside a title.
+ * The thread's links in the workspace repository that match the query. Digits match the start of a number, since
+ * this list is short and local, and keep the thread's order. A word fuzzy-matches the title, best match first.
  */
 export function linkedMenuItems(
   links: readonly ThreadPullRequest[],
   repository: string,
   query: string,
 ): PullRequestMenuItem[] {
-  return links.flatMap((link) => {
-    if (!sameRepository(link.repository, repository) || !linkedMatches(link, query)) return [];
-    const state = link.state === "unresolved" ? null : link.state;
-    return [{ number: link.number, state, title: link.title, url: githubUrl(link.repository, link.number) }];
-  });
+  const inRepository = links.filter((link) => sameRepository(link.repository, repository));
+  if (DIGITS.test(query)) {
+    return inRepository.filter((link) => String(link.number).startsWith(query)).map(menuItem);
+  }
+  const compiled = compileQuery(query);
+  if (compiled === null) return inRepository.map(menuItem);
+  const rows: Scored<ThreadPullRequest>[] = [];
+  for (const link of inRepository) {
+    const score = link.title === null ? NO_MATCH : fuzzyScore(compiled, link.title);
+    if (score !== NO_MATCH) rows.push({ item: link, score });
+  }
+  return rankGroups([rows]).map(menuItem);
 }
 
 /**

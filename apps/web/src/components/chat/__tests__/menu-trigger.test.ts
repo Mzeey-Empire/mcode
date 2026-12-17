@@ -76,6 +76,51 @@ describe("filterMenuCommands", () => {
       .toEqual(["review", "review-pr", "github-review"]);
   });
 
+  it("ranks the exact name first and then shorter names", () => {
+    const skills = [
+      { name: "babysit-pr", namespace: "skill" },
+      { name: "pr", namespace: "skill" },
+      { name: "check-pr", namespace: "skill" },
+      { name: "principle-fix-root-causes", namespace: "skill" },
+    ];
+    expect(filterMenuCommands(skills, { query: "pr", scope: "all" }).map((command) => command.name))
+      .toEqual(["pr", "check-pr", "babysit-pr", "principle-fix-root-causes"]);
+  });
+
+  it("finds a name typed in another case or without its separators, and by its initials", () => {
+    const skills = [
+      { name: "poteto-mode", namespace: "skill" },
+      { name: "gh-stack", namespace: "skill" },
+      { name: "verify-mcode-web", namespace: "skill" },
+    ];
+    const find = (query: string) => filterMenuCommands(skills, { query, scope: "all" }).map((command) => command.name);
+    expect(find("PotetoMode")).toEqual(["poteto-mode"]);
+    expect(find("gh_stack")).toEqual(["gh-stack"]);
+    expect(find("vmw")).toEqual(["verify-mcode-web"]);
+    expect(find("zzqx")).toEqual([]);
+  });
+
+  it("keeps each namespace together and lists the one with the best match first", () => {
+    const mixed = [
+      { name: "compact-plan", namespace: "mcode" },
+      { name: "plan-review", namespace: "mcode" },
+      { name: "plan", namespace: "skill" },
+      { name: "plan-b", namespace: "skill" },
+    ];
+    expect(filterMenuCommands(mixed, { query: "plan", scope: "all" }).map((command) => command.name))
+      .toEqual(["plan", "plan-b", "plan-review", "compact-plan"]);
+  });
+
+  it("matches a plugin skill by the name the tray shows and by its plugin", () => {
+    const plugin = [
+      { name: "anthropic-skills:skill-creator", namespace: "plugin" },
+      { name: "anthropic-skills:docx", namespace: "plugin" },
+    ];
+    const find = (query: string) => filterMenuCommands(plugin, { query, scope: "all" }).map((command) => command.name);
+    expect(find("creator")).toEqual(["anthropic-skills:skill-creator"]);
+    expect(find("anthropic")).toEqual(["anthropic-skills:docx", "anthropic-skills:skill-creator"]);
+  });
+
   it("drops command rows for a currency key", () => {
     expect(filterMenuCommands(commands, { query: "", scope: "skills" }).map((command) => command.name))
       .toEqual(["review-pr", "github-review"]);

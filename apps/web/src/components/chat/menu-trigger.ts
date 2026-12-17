@@ -1,3 +1,5 @@
+import { compileQuery, FUZZY_FIELD_PENALTY, fuzzyScore, NO_MATCH, rankGroups, type FuzzyQuery, type Scored } from "@/lib/fuzzy-match";
+
 /**
  * Keys that open the command menu at the start of a word. `/` lists everything; a currency key is the shorter path
  * to skills and plugins only. The trigger pattern is built from this list.
@@ -50,16 +52,39 @@ export function readMenuTrigger(nodeKey: string, textBeforeCaret: string): MenuT
   };
 }
 
-/** The entries a trigger lists: names containing its query, and for a currency key only skills and plugins. */
+/**
+ * What a command's name scores for `query`: the part the tray shows (after the last ":" of a plugin skill) first, then
+ * the full name, so "creator" finds "anthropic-skills:skill-creator" by the name the user sees.
+ */
+function scoreCommandName(query: FuzzyQuery, name: string): number {
+  const colon = name.lastIndexOf(":");
+  if (colon < 0) return fuzzyScore(query, name);
+  return Math.max(fuzzyScore(query, name.slice(colon + 1)), fuzzyScore(query, name, FUZZY_FIELD_PENALTY));
+}
+
+/**
+ * The entries a trigger lists, and for a currency key only skills and plugins. A typed query keeps the entries it
+ * fuzzy-matches, best first inside each namespace, the namespace with the best entry first; no query keeps the
+ * order given.
+ */
 export function filterMenuCommands<T extends { readonly name: string; readonly namespace: string }>(
   commands: readonly T[],
   { query, scope }: Pick<MenuTrigger, "query" | "scope">,
 ): T[] {
-  const needle = query.toLowerCase();
-  return commands.filter((command) => (
-    (scope === "all" || command.namespace === "skill" || command.namespace === "plugin")
-    && command.name.toLowerCase().includes(needle)
+  const inScope = commands.filter((command) => (
+    scope === "all" || command.namespace === "skill" || command.namespace === "plugin"
   ));
+  const compiled = compileQuery(query);
+  if (compiled === null) return inScope;
+  const namespaces = new Map<string, Scored<T>[]>();
+  for (const command of inScope) {
+    const score = scoreCommandName(compiled, command.name);
+    if (score === NO_MATCH) continue;
+    const rows = namespaces.get(command.namespace);
+    if (rows) rows.push({ item: command, score });
+    else namespaces.set(command.namespace, [{ item: command, score }]);
+  }
+  return rankGroups([...namespaces.values()]);
 }
 
 function sameAnchor(a: TriggerAnchor, b: TriggerAnchor): boolean {
