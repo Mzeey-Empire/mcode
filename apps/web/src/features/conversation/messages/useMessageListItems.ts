@@ -1,5 +1,6 @@
 import { useMemo, useRef, type ReactNode } from "react";
 import { isGoalStatusNotice } from "@/lib/goal-message";
+import { computeLiveStreamingText } from "../narrative/build-narrative";
 import { hasRunningMember, stillRunningAgentIds } from "../narrative/outlived-work";
 import { measureMessageListPerformance } from "@/performance/message-list-performance";
 import {
@@ -154,8 +155,15 @@ export function useMessageListItems(input: MessageListItemsInput) {
   );
   // The turn runs only while its own agent does. Work that outlives the settled answer is known to the roster and the
   // command list by then, so Still running names it at once instead of the status line waiting on background work.
+  const turnRunning = isAgentDisplayActive(agentDisplayState);
+  // The live response row mounts with the answer's first chunk, so the work it outlived must already be gone in that render.
+  const liveAnswer = useMemo(
+    () => turnRunning && computeLiveStreamingText({ thoughtSegments: thoughtSegments ?? [], streamingText: streamingText ?? "", isAgentRunning: true, toolCalls }).length > 0,
+    [turnRunning, thoughtSegments, streamingText, toolCalls],
+  );
   const outlivedByMessageId = useOutlivedWork({
     threadId: renderedThreadId,
+    liveAnswer,
     messages,
     runningTurnMessageId: isAgentDisplayActive(agentDisplayState) ? currentTurnMessageId || undefined : undefined,
     runningTurnMessageIds: isAgentDisplayActive(agentDisplayState) ? input.currentTurnMessageIds : undefined,

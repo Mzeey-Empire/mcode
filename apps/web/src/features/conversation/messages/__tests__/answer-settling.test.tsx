@@ -20,7 +20,7 @@ const THREAD = "answer-settling-thread";
 const EPOCH = "00000000-0000-4000-8000-0000000000b1";
 
 /** Renders the rows the way MessageList does, keyed by row key, so a changed element type shows as a remount. */
-function Transcript({ openFold }: { openFold?: { current: ((key: string) => void) | undefined } }) {
+function Transcript({ openFold, anchored = true }: { openFold?: { current: ((key: string) => void) | undefined }; anchored?: boolean }) {
   const data = useMessageListData(THREAD);
   const [folds, setFolds] = useState<ReadonlySet<string>>(new Set());
   const toggle = (key: string) => setFolds((previous) => {
@@ -30,7 +30,8 @@ function Transcript({ openFold }: { openFold?: { current: ((key: string) => void
   });
   if (openFold) openFold.current = toggle;
   // In the app the canonical projection names the turn's messages; this harness has only the store, so it names them itself.
-  const currentTurnMessageIds = data.messages.filter((message) => message.role === "assistant").map((message) => message.id);
+  // A turn that has not saved a message yet names none, so the answers of earlier turns stay settled.
+  const currentTurnMessageIds = anchored ? data.messages.filter((message) => message.role === "assistant").map((message) => message.id) : [];
   const { items } = useMessageListItems({ ...data, currentTurnMessageIds, expandedFolds: folds, expandedGroups: new Set() });
   return (
     <>
@@ -364,6 +365,47 @@ describe("answer settling", () => {
     await frame(3000);
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
     expect(response.querySelector("p")).toBe(paragraph);
+  });
+
+  // The finished tile closing a commit after the answer painted slid the answer's first lines up by the tile's height.
+  it("closes a finished Still running tile in the render where the next answer first shows", async () => {
+    const view = render(<Transcript anchored={false} />);
+    const command = (status: "running" | "completed") => act(() => useBackgroundCommandStore.setState({
+      loads: new Map([[THREAD, { kind: "ready", commands: [createMockBackgroundCommand({ toolCallId: "bg-1", label: "sleep 50", status })] }]]),
+    }));
+    send({ type: "turnStarted", threadId: THREAD });
+    act(() => useThreadStore.getState().applyThreadRuntimeSnapshot({ threadId: THREAD, turnExecutionId: EXECUTION, phase: "running" }));
+    send({ type: "toolUse", threadId: THREAD, toolCallId: "bg-1", toolName: "Bash", toolInput: { command: "sleep 50", run_in_background: true } });
+    send({ type: "toolResult", threadId: THREAD, toolCallId: "bg-1", output: "started", isError: false });
+    command("running");
+    send(textDelta("Background started. The job runs on.", true));
+    await frame(1000);
+    send(boundary(true));
+    settle("Background started. The job runs on.");
+    await frame(2000);
+    expect(view.getByRole("region", { name: "Still running" })).not.toBeNull();
+
+    // The job ends and its tile reads Finished for a beat, then a continuation turn starts to answer.
+    command("completed");
+    await frame(200);
+    expect(view.getByRole("region", { name: "Still running" }).querySelector("[data-tile]")?.getAttribute("data-exit")).toBeNull();
+    send({ type: "turnStarted", threadId: THREAD });
+    await frame(50);
+
+    // Each batch of DOM changes is one commit's result: the first one that holds the answer must already have the tile shut.
+    const seen: (string | null | undefined)[] = [];
+    const observer = new MutationObserver(() => {
+      if (view.container.querySelector('[data-testid="assistant-response-text"]') === null) return;
+      seen.push(view.queryByRole("region", { name: "Still running" })?.querySelector("[data-tile]")?.getAttribute("data-exit"));
+    });
+    observer.observe(view.container, { childList: true, subtree: true, attributes: true });
+    send(textDelta("The continuation answer lands here.", true));
+    await frame(1000);
+    observer.disconnect();
+
+    expect(seen.length).toBeGreaterThan(0);
+    // Gone (no region) or cut (shut, with no beat left to run); never open or fading under the answer.
+    expect(seen[0] === undefined || seen[0] === "cut").toBe(true);
   });
 
   it("shows Codex commentary as narration and its final answer as the response", async () => {

@@ -142,14 +142,32 @@ export function hasLeavingWork(items: readonly MessageListItem[]): boolean {
 }
 
 /**
- * Whether a turn that settled under a reader following the end should hold the rest through its fold collapse. Near
- * the top of the transcript the view cannot take the collapse up by scrolling: it drops part of the way, and rises
- * again when the work the answer outlived arrives below. Holding the rest keeps what is above still. Deeper in, the
- * collapse is taken up by scrolling and the reply stays where it is on screen, so a hold would only lift the reply off
- * the bottom edge and leave blank space under it.
+ * Whether a view following the end this close to the top of the transcript should hold its rest while rows shrink and
+ * others follow: a live turn swapping its status row for text, or a settled turn's work collapsing into its fold. Near
+ * the top the view cannot take a shrink up by scrolling: it drops part of the way, and rises again when the rows that
+ * follow arrive. Holding the rest keeps what is above still. Deeper in, a shrink is taken up by scrolling and the
+ * text stays where it is on screen, so a hold would only lift it off the bottom edge and leave blank space under it.
  */
-export function holdsRestThroughSettle(scrollTop: number, viewportHeight: number): boolean {
+export function holdsRestNearTop(scrollTop: number, viewportHeight: number): boolean {
   return scrollTop <= viewportHeight;
+}
+
+/**
+ * Whether the rows about to be installed may shrink under a view following the end while more rows are on their way.
+ * Near the top of the transcript that is a live turn swapping its status row for the text that replaces it, and a
+ * settled turn's work collapsing into its fold, whether or not its reply's start is still in view. With a floor under
+ * the end it is also a finished tile closing up under the answer a continuation is about to follow.
+ */
+export function shouldHoldEndRest({ previous, next, following, hasFloors, scrollTop, viewportHeight }: {
+  readonly previous: readonly MessageListItem[];
+  readonly next: readonly MessageListItem[];
+  readonly following: boolean;
+  readonly hasFloors: boolean;
+  readonly scrollTop: number;
+  readonly viewportHeight: number;
+}): boolean {
+  if (holdsRestNearTop(scrollTop, viewportHeight) && (hasLiveTurnRows(next) || settledAtTail(previous, next, following) !== undefined)) return true;
+  return hasFloors && hasLeavingWork(next);
 }
 
 /**
@@ -188,6 +206,19 @@ export function endFloors(items: readonly MessageListItem[], line: number): EndF
 }
 
 /**
+ * The turn that just settled under a reader following the end, or undefined when none did: the newest turn has no live
+ * rows left and either had them before or arrived already continued. Whether its reply start is still in view is a
+ * separate question, see {@link endCapForRows}.
+ */
+export function settledAtTail(previous: readonly MessageListItem[], next: readonly MessageListItem[], following: boolean): SettledTurnStart | undefined {
+  if (!following || hasLiveTurnRows(next)) return undefined;
+  const turn = settledTurnStart(next);
+  if (!turn) return undefined;
+  const arrivedContinued = turn.noticeKey !== undefined && !previous.some((item) => item.key === turn.noticeKey);
+  return hasLiveTurnRows(previous) || arrivedContinued ? turn : undefined;
+}
+
+/**
  * What following the end may do when the rows change. A turn that settles while the reader follows the end
  * keeps its reply's start in view: the rows that settling adds below it (the work it outlived, the footer) would
  * otherwise scroll the answer off the top before it is read. A reply already read past its start, as a long
@@ -207,11 +238,8 @@ export function endCapForRows({ previous, next, following, previousTopOf, line }
   readonly line: number;
 }): EndCap | undefined | "keep" {
   if (hasLiveTurnRows(next)) return undefined;
-  if (!following) return "keep";
-  const turn = settledTurnStart(next);
+  const turn = settledAtTail(previous, next, following);
   if (!turn) return "keep";
-  const arrivedContinued = turn.noticeKey !== undefined && !previous.some((item) => item.key === turn.noticeKey);
-  if (!hasLiveTurnRows(previous) && !arrivedContinued) return "keep";
   const top = previousTopOf(turn.replyKey);
   if (top !== undefined && top < line) return "keep";
   return { key: turn.noticeKey ?? turn.replyKey, top: line };

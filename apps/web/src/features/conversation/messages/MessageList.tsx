@@ -38,7 +38,7 @@ import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewpor
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
-import { endCapForRows, endFloors, hasLeavingWork, heldTurnLine, holdsRestThroughSettle, newAnswerLanded, startsNewTurn, stillRunningLine } from "./settled-reply";
+import { endCapForRows, endFloors, heldTurnLine, newAnswerLanded, shouldHoldEndRest, startsNewTurn, stillRunningLine } from "./settled-reply";
 import { runningWorkMarker, runningWorkWindow, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
 import { promptBandCover, promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
@@ -421,20 +421,10 @@ function isEndInView(position: TranscriptPosition, view: TranscriptViewport | nu
   return position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK);
 }
 
-/**
- * Applies what following the end may do now that the rows changed, see {@link endCapForRows}. Returns whether a turn
- * just settled under a follower with its reply's start in view, which is when its live work collapses into the fold.
- */
-function capEndForRows(view: TranscriptViewport, previous: readonly MessageListItem[], next: readonly MessageListItem[], following: boolean, line: number): boolean {
+/** Applies what following the end may do now that the rows changed, see {@link endCapForRows}. */
+function capEndForRows(view: TranscriptViewport, previous: readonly MessageListItem[], next: readonly MessageListItem[], following: boolean, line: number): void {
   const cap = endCapForRows({ previous, next, following, previousTopOf: (key) => view.rowTop(key), line });
   if (cap !== "keep") view.capEnd(cap);
-  return cap !== "keep" && cap !== undefined;
-}
-
-/** Whether the rows about to be installed shrink under a view following the end while more rows are on their way. */
-function shouldHoldEndRest(view: TranscriptViewport, settled: boolean, hasFloors: boolean, items: readonly MessageListItem[]): boolean {
-  if (settled && holdsRestThroughSettle(view.viewport.scrollTop, view.viewport.clientHeight)) return true;
-  return hasFloors && hasLeavingWork(items);
 }
 
 function findReadingUserRow(view: TranscriptViewport, rows: readonly MessageListItem[], boundary: number) {
@@ -695,13 +685,15 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     // cap made is released: a reader who scrolled away stays where they are.
     const followedIntoNewTurn = startsNewTurn(before, items) && view.followEndIfHeld();
     const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
-    const settled = capEndForRows(view, before, items, followedIntoNewTurn || positionRef.current.kind === "end", line);
+    const following = followedIntoNewTurn || positionRef.current.kind === "end";
+    capEndForRows(view, before, items, following, line);
     const floors = endFloors(items, line);
     view.floorEnd(floors);
-    // Both shrink rows the view follows the end over, and more rows follow: a finished tile closing up under the answer
-    // a continuation is about to follow, and a settled turn's live work collapsing into its fold before the work it
-    // outlived arrives. The rows are still at their old sizes here, so this captures the rest before the shrink.
-    if (shouldHoldEndRest(view, settled, floors.length > 0, items)) view.holdEndRest();
+    // These shrink rows the view follows the end over, and more rows follow: a finished tile closing up under the answer
+    // a continuation is about to follow, a live turn's status row giving way to its text, and a settled turn's live work
+    // collapsing into its fold before the work it outlived arrives. The rows are still at their old sizes here, so this
+    // captures the rest before the shrink.
+    if (shouldHoldEndRest({ previous: before, next: items, following, hasFloors: floors.length > 0, scrollTop: view.viewport.scrollTop, viewportHeight: view.viewport.clientHeight })) view.holdEndRest();
     // A reader still off the tail is told an answer landed below, since the pill alone says nothing new.
     if (positionRef.current.kind !== "end" && newAnswerLanded(before, items)) setReplyBelow(true);
   }, [items]);

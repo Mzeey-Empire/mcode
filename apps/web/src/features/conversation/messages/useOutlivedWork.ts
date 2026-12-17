@@ -18,6 +18,8 @@ export const CLOSE_MS = 200;
 /** What decides which work outlived which answer. */
 export interface OutlivedWorkInput {
   readonly threadId: string | null | undefined;
+  /** Whether the running turn's answer row shows text below the work, which then must not move it. */
+  readonly liveAnswer?: boolean;
   readonly messages: readonly Message[];
   /** The message whose turn still runs. Its work stays in the log until the answer settles. */
   readonly runningTurnMessageId: string | undefined;
@@ -53,10 +55,12 @@ function runningMessageIds(input: OutlivedWorkInput): Set<string> {
 }
 
 /**
- * The newest answer whose turn has settled. It changes when a turn settles or a thread's answer arrives already settled,
- * which is when the rows under the work that outlived an older answer change, and not while the answer streams.
+ * The answer that sits under the work outlived by an older one: the live answer from the moment its row shows text,
+ * then the newest settled one. It changes when text first lands below the work, when a turn settles, and when a thread's
+ * answer arrives already settled, which are the moments the rows under the work change.
  */
-function latestSettledAnswer(input: OutlivedWorkInput): string | undefined {
+function landedAnswer(input: OutlivedWorkInput): string | undefined {
+  if (input.liveAnswer) return `live:${input.runningTurnMessageId ?? ""}`;
   const running = runningMessageIds(input);
   for (let index = input.messages.length - 1; index >= 0; index -= 1) {
     const message = input.messages[index];
@@ -140,8 +144,8 @@ function scheduleDrop(timers: Timers, dropping: Dropping, key: string, patch: Pa
 
 /**
  * Ends every held tile at once, with no fade or close. A tile that closes while an answer sits below it slides the
- * text that just landed up by the tile's height, a beat after the reader saw it. Closing in the render that adds the
- * answer puts the answer where it will rest the first time it paints.
+ * text that just landed up by the tile's height, a beat after the reader saw it. Closing in the render that first paints
+ * the answer puts the answer where it will rest.
  */
 function cutAll(current: ReadonlyMap<string, Retained>): ReadonlyMap<string, Retained> {
   if (current.size === 0) return current;
@@ -188,7 +192,7 @@ function groupByMessage(live: LiveWork, retained: ReadonlyMap<string, Retained>,
  * that still run. A member that finishes stays listed, marked finished, for the hold, then fades and closes up
  * before it is dropped, so the transcript moves it out of Still running and into the log only after that. Agents and
  * commands share that beat, so no row vanishes ahead of another that finished the same way. A tile still held when a
- * newer answer settles below it is cut at once instead, see {@link cutAll}. Members keep the order they arrived in, so a row never moves when another one joins. The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
+ * newer answer lands below it is cut at once instead, see {@link cutAll}. Members keep the order they arrived in, so a row never moves when another one joins. The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
  */
 export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
   const roster = useSubagentRoster(input.threadId ?? undefined);
@@ -203,10 +207,15 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
   const [previous, setPrevious] = useState(live);
   if (previous !== live) {
     setPrevious(live);
-    setRetained((current) => holdEnded(current, previous, live, Date.now()));
+    // Work that ends under an answer already showing leaves with no glide, for the same reason a held tile is cut.
+    setRetained((current) => {
+      const held = holdEnded(current, previous, live, Date.now());
+      return input.liveAnswer ? cutAll(held) : held;
+    });
   }
-  // The answer settling lands rows below the group, so a tile still held ends in this render, not a beat after it paints.
-  const answerId = latestSettledAnswer(input);
+  // Text landing below the group (the live answer's first chunk, or an answer that settles or arrives settled) ends a
+  // tile still held in this render, so the text first paints where it will rest and not a commit before the tile goes.
+  const answerId = landedAnswer(input);
   const [landedAnswerId, setLandedAnswerId] = useState(answerId);
   if (landedAnswerId !== answerId) {
     setLandedAnswerId(answerId);

@@ -125,12 +125,12 @@ describe("useOutlivedWork", () => {
   // The tile closing a beat after a continuation's answer landed slid that answer up by the tile's height. A tile still
   // held when the answer settles ends in that render instead, so the answer paints where it will rest.
   describe("when a newer answer settles below a held tile", () => {
-    type Props = { readonly messages: ReturnType<typeof answer>[]; readonly running?: string };
+    type Props = { readonly messages: ReturnType<typeof answer>[]; readonly running?: string; readonly liveAnswer?: boolean };
     const first = answer("message");
     const next = answer("next");
     const mountHeld = () => {
       seed([entry("agent-1")]);
-      const hook = renderHook(({ messages, running }: Props) => useOutlivedWork(input({ messages, runningTurnMessageId: running })), {
+      const hook = renderHook(({ messages, running, liveAnswer }: Props) => useOutlivedWork(input({ messages, runningTurnMessageId: running, liveAnswer })), {
         initialProps: { messages: [first] } as Props,
       });
       act(() => seed([entry("agent-1", finished)], 2));
@@ -162,11 +162,31 @@ describe("useOutlivedWork", () => {
       expect(result.current).toEqual({});
     });
 
-    it("does not cut for an answer that arrives already settled, nor for one that is still streaming", () => {
+    it("does not cut for an answer that arrives already settled, nor for one that has no text yet", () => {
       const { result, rerender } = mountHeld();
       rerender({ messages: [first, next], running: "next" });
       rerender({ messages: [first, next], running: "next" });
       expect(result.current["message"]?.[0]?.exit).toBeUndefined();
+    });
+
+    // The live answer row paints with its first text; settling comes later, so waiting for it moves that text.
+    it("ends the tile in the render where the live answer first shows text", () => {
+      const { result, rerender } = mountHeld();
+      rerender({ messages: [first, next], running: "next" });
+      expect(result.current["message"]?.[0]?.exit).toBeUndefined();
+
+      rerender({ messages: [first, next], running: "next", liveAnswer: true });
+      expect(result.current["message"]?.[0]?.exit).toBe("cut");
+      act(() => { vi.advanceTimersByTime(0); });
+      expect(result.current).toEqual({});
+    });
+
+    it("ends work that finishes while the live answer shows with no glide under it", () => {
+      seed([entry("agent-1")]);
+      const { result } = renderHook(() => useOutlivedWork(input({ messages: [first, next], runningTurnMessageId: "next", liveAnswer: true })));
+      expect(ids(result.current)).toEqual(["call:agent-1"]);
+      act(() => seed([entry("agent-1", finished)], 2));
+      expect(result.current["message"]?.[0]?.exit).toBe("cut");
     });
 
     it("leaves a tile that finishes after the answer on the usual timeline", () => {
