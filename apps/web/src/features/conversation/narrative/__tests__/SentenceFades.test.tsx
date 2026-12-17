@@ -1,15 +1,22 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { MarkdownContent } from "@/components/chat/MarkdownContent";
 import { committedStreamingText } from "../streaming-blocks";
 import { useSentenceFades } from "../useSentenceFades";
 import { DeltaBlock } from "../DeltaBlock";
+import { preloadMarkdownContent } from "@/components/chat/LazyMarkdownContent";
 
 function StreamingMarkdown({ text, streaming = true }: { text: string; streaming?: boolean }) {
   const content = streaming ? committedStreamingText(text).committed : text;
   const { text: shown, fades } = useSentenceFades(content, streaming);
   return <MarkdownContent content={shown} sentenceFades={fades} />;
 }
+
+// The app holds the chat canvas until the renderer is loaded (see AwaitMarkdownContent), so streamed text never
+// mounts before it. Mirror that: a DeltaBlock mounted cold suspends on a load that finishes outside act().
+beforeAll(async () => {
+  await preloadMarkdownContent();
+});
 
 afterEach(() => {
   cleanup();
