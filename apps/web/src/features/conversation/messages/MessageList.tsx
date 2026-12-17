@@ -757,9 +757,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
           <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item, keysBeforeLiveRow.has(item.key)))}>
-            <div className="w-full overflow-x-clip" style={{ paddingRight: props.contentPaddingRight }}>
+            <div className="w-full overflow-x-clip [overflow-clip-margin:6px]" style={{ paddingRight: props.contentPaddingRight }}>
             <div
-              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip", highlightedKey === id && "animate-flash-highlight")}
+              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip [overflow-clip-margin:6px]", highlightedKey === id && "animate-flash-highlight")}
               onAnimationEnd={(event) => { if (event.target === event.currentTarget) setHighlightedKey(undefined); }}
             >
               {item.type === "leading-content" || item.type === "after-first-user-content" ? (
