@@ -144,7 +144,7 @@ function canonicalTurnSummary(turn: AgentTurn, items: readonly AgentItem[]): Tur
       thoughts: reasoningItems.length,
       subagents: topLevelTools.filter(isSubagentLaunchCall).length,
     },
-    durationMs: canonicalTurnDuration(turn, activityItems),
+    ...canonicalTurnTiming(turn, activityItems),
     ...(outcome !== undefined && outcome !== "completed" ? { outcome } : {}),
     ...(outcomeExecutionId !== undefined ? { outcomeExecutionId } : {}),
     ...(turn.permissionMode !== "full" && { approvalReview: { mode: turn.approvalReviewMode, reason: turn.approvalReviewReason } }),
@@ -158,16 +158,21 @@ function datedItemValues(items: readonly AgentItem[], field: "createdAt" | "upda
   });
 }
 
-function canonicalTurnDuration(turn: AgentTurn, activityItems: readonly AgentItem[]): number | null {
+/** The turn's wall-clock bounds and their difference. The bounds let a replay read the duration on its transport's clock. */
+function canonicalTurnTiming(turn: AgentTurn, activityItems: readonly AgentItem[]): Pick<TurnSummary, "durationMs" | "startedAt" | "endedAt"> {
   const turnStartedAt = timestamp(turn.startedAt ?? turn.createdAt);
   const turnEndedAt = timestamp(turn.endedAt ?? turn.updatedAt);
   if (turnStartedAt !== undefined && turnEndedAt !== undefined) {
-    return Math.max(0, turnEndedAt - turnStartedAt);
+    return { durationMs: Math.max(0, turnEndedAt - turnStartedAt), startedAt: turnStartedAt, endedAt: Math.max(turnStartedAt, turnEndedAt) };
   }
   const starts = datedItemValues(activityItems, "createdAt");
   const ends = datedItemValues(activityItems, "updatedAt");
-  if (starts.length > 0 && ends.length > 0) return Math.max(0, Math.max(...ends) - Math.min(...starts));
-  return null;
+  if (starts.length > 0 && ends.length > 0) {
+    const startedAt = Math.min(...starts);
+    const endedAt = Math.max(startedAt, ...ends);
+    return { durationMs: endedAt - startedAt, startedAt, endedAt };
+  }
+  return { durationMs: null };
 }
 
 function latestAssistantMessage(items: readonly AgentItem[]): Message | undefined {

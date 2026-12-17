@@ -37,6 +37,16 @@ export function useStamp(threadId?: string): (wallMs: number) => number {
 }
 
 /**
+ * A settled span's length for its label. A replay counts it between the transport positions of its two ends,
+ * because the recorded length is wall time and pausing or seeking pulls that away from the transport. Without
+ * bounds, or outside a replay, it is the recorded length.
+ */
+export function useSpanDurationMs(durationMs: number | null | undefined, startedAt: number | undefined, endedAt: number | undefined): number | null | undefined {
+  const stamp = useStamp();
+  return startedAt === undefined || endedAt === undefined ? durationMs : Math.max(0, stamp(endedAt) - stamp(startedAt));
+}
+
+/**
  * A group's clock: wall time from its first agent's start to now while any agent is live, otherwise to the
  * last end, so it can read longer than any one agent's clock when the agents did not run side by side.
  */

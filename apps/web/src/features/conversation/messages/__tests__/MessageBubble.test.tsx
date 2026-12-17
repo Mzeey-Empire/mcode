@@ -382,6 +382,8 @@ describe("MessageBubble user messages", () => {
       resetThreadStoreForTests({ records: new Map([["thread-1", record]]) });
       const view = render(<TooltipProvider><MessageBubble message={wake} /></TooltipProvider>);
       expect(view.getByText("Claude continued after a delegated task finished")).toBeVisible();
+      // It reads as a note under the work fold, in the fold's muted small type, never as a heading.
+      expect(view.getByText("Claude continued after a delegated task finished")).toHaveClass("text-body-small", "text-muted");
       expect(view.queryByText("private wake prompt")).toBeNull();
       expect(view.queryByText("Replay child")).toBeNull();
     });

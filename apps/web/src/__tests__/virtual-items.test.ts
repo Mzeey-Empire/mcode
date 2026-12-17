@@ -219,6 +219,8 @@ describe("buildStableItems", () => {
       messageContent: "hello",
       outcome: undefined,
       durationMs: 1_000,
+      startedAt: expect.any(Number),
+      endedAt: expect.any(Number),
     });
     expect(items[2]).toMatchObject({ type: "message", turnCounts: { steps: 1, subagents: 0 } });
   });

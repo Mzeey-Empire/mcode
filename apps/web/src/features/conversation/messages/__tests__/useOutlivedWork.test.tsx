@@ -76,6 +76,14 @@ describe("useOutlivedWork", () => {
     expect(ids(result.current)).toEqual(["call:early", "build", "call:late"]);
   });
 
+  it("appends work that arrives later below the rows already shown, even when it started earlier", () => {
+    seed([entry("sleep", { startedAt: "2026-10-10T10:00:30.000Z" })]);
+    const { result } = renderHook(() => useOutlivedWork(input()));
+    expect(ids(result.current)).toEqual(["call:sleep"]);
+    act(() => { seed([entry("sleep", { startedAt: "2026-10-10T10:00:30.000Z" }), entry("child", { startedAt: "2026-10-10T10:00:10.000Z" })]); });
+    expect(ids(result.current)).toEqual(["call:sleep", "call:child"]);
+  });
+
   it("takes a running command of the settled current turn from its live calls", () => {
     seedCommands([createMockBackgroundCommand({ toolCallId: "live-build" })]);
     const currentTurn = { messageId: "message", toolCalls: [{ id: "live-build", toolName: "Bash", toolInput: {}, output: "", isError: false, isComplete: false }] };

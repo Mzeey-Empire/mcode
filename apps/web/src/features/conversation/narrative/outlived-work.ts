@@ -18,7 +18,7 @@ export type StillRunningMember = OutlivedMember & {
   readonly exit?: StillRunningExit;
 };
 
-/** Still running members per assistant message, in start order. A turn with none has no key. */
+/** Still running members per assistant message, in the order they arrived (by start for those that arrive together). A turn with none has no key. */
 export type OutlivedByMessageId = Readonly<Record<string, readonly StillRunningMember[]>>;
 
 /** Identity of a member across renders, shared by the agent and command namespaces. */
