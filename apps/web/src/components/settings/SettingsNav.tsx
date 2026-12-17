@@ -1,5 +1,4 @@
 import { cn } from "@/lib/utils";
-import { useUpdateStore } from "@/stores/updateStore";
 import { selectSettingsCanvas, useSettingsLocation } from "@/stores/settingsLocationStore";
 import { SETTINGS_PAGES } from "./settings-nav";
 import { SETTINGS_SIDEBAR_ROW_CLASS } from "./settings-sidebar-row";
@@ -7,7 +6,6 @@ import { SettingsSearchField } from "./SettingsSearchField";
 
 /** Settings search and page navigation rendered inside the app sidebar. */
 export function SettingsNav() {
-  const version = useUpdateStore((s) => s.version);
   const section = useSettingsLocation((s) => s.page);
   const openPage = useSettingsLocation((s) => s.openPage);
   // While results show, no page is the one on screen.
@@ -29,9 +27,6 @@ export function SettingsNav() {
           >
             <Icon size={16} aria-hidden className="shrink-0" />
             <span className="min-w-0 text-fade">{page.label}</span>
-            {page.id === "about" && version ? (
-              <span className="ml-auto shrink-0 font-mono text-caption font-normal text-muted tabular-nums">v{version}</span>
-            ) : null}
           </button>
         );
       })}

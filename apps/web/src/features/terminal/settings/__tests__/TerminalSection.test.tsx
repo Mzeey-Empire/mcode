@@ -103,7 +103,7 @@ describe("TerminalSection", () => {
     expect(screen.getByLabelText("Session limit")).toHaveAttribute("min", "1");
     expect(screen.getByLabelText("Session limit")).toHaveAttribute("max", "20");
     expect(screen.getByRole("button", { name: "Reset Terminal preferences" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Default Terminal profile" })).toHaveTextContent(/^Auto$/);
+    expect(screen.getByRole("combobox", { name: "Default Terminal profile" })).toHaveTextContent(/^Auto(?! ·)/);
   });
 
   it("keeps inherited and explicit Automatic workspace profiles distinct", { timeout: 15_000 }, async () => {
@@ -112,7 +112,7 @@ describe("TerminalSection", () => {
     useWorkspaceStore.setState({ activeWorkspaceId: workspaceId });
     render(<TerminalSection />);
 
-    const trigger = screen.getByRole("button", { name: "Workspace Terminal profile" });
+    const trigger = screen.getByRole("combobox", { name: "Workspace Terminal profile" });
     expect(trigger).toHaveTextContent("Use inherited global profile");
     await user.click(trigger);
     await screen.findByRole("option", { name: "Use inherited global profile" });
@@ -170,14 +170,14 @@ describe("TerminalSection", () => {
   it("tags the profile a new terminal opens with", () => {
     useTerminalSettingsStore.setState({ certifiedProfiles: [detected("pwsh", "PowerShell"), detected("cmd", "Command Prompt")] });
     const { rerender } = render(<TerminalSection />);
-    const defaultProfile = screen.getByRole("button", { name: "Default Terminal profile" });
+    const defaultProfile = screen.getByRole("combobox", { name: "Default Terminal profile" });
     expect(defaultProfile).toHaveTextContent("Auto · PowerShell");
     expect(profileRowOf("PowerShell")).toHaveTextContent("In use");
     expect(profileRowOf("Command Prompt")).not.toHaveTextContent("In use");
 
     act(() => setDefaultProfile("certified:cmd"));
     rerender(<TerminalSection />);
-    expect(defaultProfile).toHaveTextContent(/^Command Prompt$/);
+    expect(defaultProfile).toHaveTextContent(/^Command Prompt(?! ·)/);
     expect(profileRowOf("PowerShell")).not.toHaveTextContent("In use");
     expect(profileRowOf("Command Prompt")).toHaveTextContent("In use");
   });
@@ -217,7 +217,7 @@ describe("TerminalSection", () => {
     expect(screen.getByText(/Terminal settings need repair/)).toBeInTheDocument();
     expect(screen.getByText("Recovered shell")).toBeInTheDocument();
     expect(screen.getByText(/Selected profile is unavailable/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Default Terminal profile" })).toHaveTextContent("Unavailable: Custom profile");
+    expect(screen.getByRole("combobox", { name: "Default Terminal profile" })).toHaveTextContent("Unavailable: Custom profile");
   });
 
   it("shows the selected custom profile name in the trigger", () => {
@@ -237,6 +237,6 @@ describe("TerminalSection", () => {
 
     render(<TerminalSection />);
 
-    expect(screen.getByRole("button", { name: "Default Terminal profile" })).toHaveTextContent("Live Test Profile");
+    expect(screen.getByRole("combobox", { name: "Default Terminal profile" })).toHaveTextContent("Live Test Profile");
   });
 });
