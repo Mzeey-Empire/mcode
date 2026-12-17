@@ -92,6 +92,8 @@
   --glide-dur: 200ms;
   --chunk-dur: 280ms;
   --duration-overlay: 240ms;
+  /* One width for every scrollbar track, so a band painted beside a scroller can stop exactly short of it. */
+  --scrollbar-size: 6px;
   --layer-base: 0;
   --layer-sticky: 10;
   --layer-dropdown: 20;
@@ -1066,8 +1068,8 @@ diffs-container:has([data-jump-highlight="true"]) {
     --scrollbar-thumb-current: var(--scrollbar-thumb);
   }
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: var(--scrollbar-size);
+    height: var(--scrollbar-size);
   }
   ::-webkit-scrollbar-track,
   ::-webkit-scrollbar-corner {

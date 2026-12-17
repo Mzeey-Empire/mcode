@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type WheelEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
@@ -27,25 +27,23 @@ export interface StickyUserMessageProps {
   onJumpToMessage: () => void;
   /** Space reserved for Overview, shared with the transcript rows. */
   contentPaddingRight?: string;
-  /** The scroller under the band. The band covers part of it, so it passes wheel input on. */
-  scrollRef?: RefObject<HTMLElement | null>;
 }
 
 /**
  * Sticky chip that keeps the current turn's prompt visible while users read
  * long assistant output below it in the transcript. The chip owns a full-width band, so no
  * transcript line shows beside or under the card; text leaves through a soft edge below it.
+ * The band only paints: it takes no pointer events, so wheel and clicks on its empty part reach the
+ * transcript underneath, and only the card takes input.
  */
 export function StickyUserMessage({
   preview,
   visible,
   onJumpToMessage,
   contentPaddingRight,
-  scrollRef,
 }: StickyUserMessageProps) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
-  const [scrollbarWidth, setScrollbarWidth] = useState(0);
   const textRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
@@ -66,31 +64,8 @@ export function StickyUserMessage({
     return () => observer.disconnect();
   }, [visible, expanded, preview]);
 
-  // Text never sits under the scroller's scrollbar, so the band stops short of it and the thumb stays grabbable.
-  useLayoutEffect(() => {
-    const scroller = scrollRef?.current;
-    if (!visible || !scroller) return;
-    const measure = () => setScrollbarWidth(scroller.offsetWidth - scroller.clientWidth);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(scroller);
-    return () => observer.disconnect();
-  }, [visible, scrollRef]);
-
   const clamped = !expanded && overflows;
   const canToggle = overflows || expanded;
-
-  // The band is opaque and catches input, so it hands wheel motion to the transcript it hides. A prompt
-  // that scrolls itself keeps its own wheel.
-  const passWheelToTranscript = (event: WheelEvent) => {
-    const scroller = scrollRef?.current;
-    const text = textRef.current;
-    if (!scroller || event.deltaY === 0) return;
-    if (expanded && text && text.contains(event.target as Node) && text.scrollHeight > text.clientHeight) return;
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
-    scroller.scrollBy({ top: event.deltaY * unit });
-  };
 
   if (!visible) {
     return null;
@@ -98,15 +73,14 @@ export function StickyUserMessage({
 
   return (
     <div
-      className="absolute inset-x-0 top-0 z-(--layer-sticky) bg-background px-4 pb-2 pt-1 sm:px-[var(--chat-gutter,--spacing(8))]"
+      // The right inset is the transcript scrollbar's track, so the opaque band never paints over its thumb.
+      className="pointer-events-none absolute left-0 right-[var(--scrollbar-size)] top-0 z-(--layer-sticky) bg-background px-4 pb-2 pt-1 sm:px-[var(--chat-gutter,--spacing(8))]"
       data-testid="sticky-user-message"
-      style={{ right: scrollbarWidth }}
-      onWheel={passWheelToTranscript}
     >
       <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full h-4 bg-gradient-to-b from-background to-transparent" />
       <div className="w-full" style={{ paddingRight: contentPaddingRight }}>
       <div className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0")}>
-        <div className="overflow-hidden rounded-lg bg-selected-solid text-sm text-ink">
+        <div className="pointer-events-auto overflow-hidden rounded-lg bg-selected-solid text-sm text-ink">
           <p
             ref={textRef}
             className={cn(

@@ -96,38 +96,15 @@ describe("StickyUserMessage", () => {
     expect(screen.queryByTestId("sticky-user-message")).not.toBeInTheDocument();
   });
 
-  describe("wheel over the pinned band", () => {
-    function transcriptScroller() {
-      const scroller = document.createElement("div");
-      Object.defineProperty(scroller, "clientHeight", { value: 500 });
-      scroller.scrollBy = vi.fn();
-      return scroller;
-    }
+  it("takes no pointer events on its band, so wheel and clicks beside the card reach the transcript", () => {
+    render(<StickyUserMessage preview={plain("Short prompt")} visible onJumpToMessage={vi.fn()} />);
+    const band = screen.getByTestId("sticky-user-message");
 
-    it("scrolls the transcript it covers, in pixels, lines, or pages", () => {
-      const scroller = transcriptScroller();
-      render(<StickyUserMessage preview={plain("Short prompt")} visible onJumpToMessage={vi.fn()} scrollRef={{ current: scroller }} />);
-      const band = screen.getByTestId("sticky-user-message");
-
-      fireEvent.wheel(band, { deltaY: 120 });
-      fireEvent.wheel(band, { deltaY: -3, deltaMode: 1 });
-      fireEvent.wheel(band, { deltaY: 1, deltaMode: 2 });
-
-      expect(vi.mocked(scroller.scrollBy).mock.calls.map(([options]) => options)).toEqual([{ top: 120 }, { top: -48 }, { top: 500 }]);
-    });
-
-    it("leaves the wheel to an expanded prompt that scrolls itself", () => {
-      overflowWhenTaller({ scroll: 300 });
-      const scroller = transcriptScroller();
-      render(<StickyUserMessage preview={plain("word ".repeat(60))} visible onJumpToMessage={vi.fn()} scrollRef={{ current: scroller }} />);
-      fireEvent.click(screen.getByRole("button", { name: "Show full message" }));
-
-      fireEvent.wheel(screen.getByText(/^word word/), { deltaY: 40 });
-      expect(scroller.scrollBy).not.toHaveBeenCalled();
-
-      fireEvent.wheel(screen.getByRole("button", { name: "Show less" }), { deltaY: 40 });
-      expect(scroller.scrollBy).toHaveBeenCalledWith({ top: 40 });
-    });
+    expect(band).toHaveClass("pointer-events-none");
+    expect(band.closest(".pointer-events-auto")).toBeNull();
+    // The card, with its text and controls, still takes input.
+    expect(screen.getByText("Short prompt").closest(".pointer-events-auto")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Jump to your message" }).closest(".pointer-events-auto")).not.toBeNull();
   });
 
   it("renders mention previews as entity tokens instead of raw text", () => {
