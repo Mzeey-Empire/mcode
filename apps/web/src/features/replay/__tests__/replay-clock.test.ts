@@ -40,6 +40,25 @@ describe("replay clock", () => {
     expect(clock.offsetAt(1_000)).toBe(10_000);
   });
 
+  it("has not reached a stamp the transport has not reported past, while it plays", () => {
+    const clock = new ReplayClock();
+    clock.observe(at(0), 1_000);
+    clock.observe(at(2_000), 3_000);
+    expect(clock.reached(3_000)).toBe(true);
+    // The event came after the latest status, so its position is still the next one.
+    expect(clock.reached(3_400)).toBe(false);
+    clock.observe(at(3_000), 4_000);
+    expect(clock.reached(3_400)).toBe(true);
+    expect(clock.offsetAt(3_400)).toBe(3_000);
+  });
+
+  it("reaches every stamp once paused, because no later position will arrive", () => {
+    const clock = new ReplayClock();
+    clock.observe(at(2_000), 3_000);
+    clock.observe(at(2_000, { playing: false }), 3_500);
+    expect(clock.reached(9_000)).toBe(true);
+  });
+
   it("never reads past the end of the recording", () => {
     const clock = new ReplayClock();
     clock.observe(at(61_000, { durationMs: 60_000 }), 1_000);
