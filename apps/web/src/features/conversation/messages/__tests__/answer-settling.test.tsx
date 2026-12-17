@@ -1,4 +1,6 @@
+import type { AcceptedCanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
+import type { CanonicalAgentProgressFrame } from "@mcode/contracts/models/canonical-agent-progress";
 import { act, cleanup, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +15,7 @@ import { useMessageListItems } from "../useMessageListItems";
 import { claudeRecordingEvents } from "./claude-recording-events";
 
 const THREAD = "answer-settling-thread";
+const EPOCH = "00000000-0000-4000-8000-0000000000b1";
 
 /** Renders the rows the way MessageList does, keyed by row key, so a changed element type shows as a remount. */
 function Transcript({ openFold }: { openFold?: { current: ((key: string) => void) | undefined } }) {
@@ -66,6 +69,7 @@ function narrationTexts(container: HTMLElement): string[] {
 function settle(answer: string): void {
   send({ type: "message", threadId: THREAD, content: answer, tokens: null });
   send({ type: "turnComplete", threadId: THREAD, reason: "end_turn", costUsd: null, tokensIn: 0, tokensOut: 0 });
+  if (useThreadStore.getState().records.get(THREAD)?.canonicalAgent.state.turns["answer-settling-turn"]) completeCanonicalTurn();
 }
 
 // The real markdown renderer loads lazily; load it once so streaming does not wait on the module graph under fake timers.
@@ -84,12 +88,61 @@ afterEach(() => {
   resetThreadStoreForTests();
 });
 
-const EXECUTION = "answer-settling-execution";
+const EXECUTION = "00000000-0000-4000-8000-0000000000a1";
+
+/**
+ * The app learns a turn is running from two sources: the runtime snapshot that answers the send, and the
+ * canonical turnStarted publication. Either can arrive first, and the live answer must hold one row key in both.
+ */
+type TurnStartOrder = "turnStarted first" | "snapshot first" | "canonical turn first";
+
+const NOW = "2026-08-11T12:00:00.000Z";
+
+/** The accepted frame that creates and starts the turn, as the server sends it before any text. */
+function canonicalTurnFrame(): CanonicalAgentProgressFrame {
+  const envelope = (sequence: number, payload: AcceptedCanonicalAgentEventEnvelope["payload"]): AcceptedCanonicalAgentEventEnvelope => ({
+    eventId: `start:${sequence}`,
+    routing: { threadId: THREAD, ...(payload.type === "thread.recorded" ? {} : { turnId: "answer-settling-turn" }), executionId: EXECUTION },
+    sourceProviderId: "claude", sourceIdentities: [], acceptedSequence: sequence, serverTimestamps: { acceptedAt: NOW },
+    payload, progressPosition: { epoch: EPOCH, sequence },
+  });
+  const events = [
+    envelope(1, { type: "thread.recorded", thread: { id: THREAD, workspaceId: "workspace-1", rootThreadId: THREAD, providerId: "claude", providerIdentities: [],
+      activityState: "Active", conversationRevision: 1, rosterRevision: 0, createdAt: NOW, updatedAt: NOW } }),
+    envelope(2, { type: "turn.created", turn: { id: "answer-settling-turn", threadId: THREAD, status: "Pending", trigger: { kind: "user" }, permissionMode: "full",
+      approvalReviewMode: "manual", approvalReviewReason: "manual-requested", attemptOf: null, providerIdentities: [], startedAt: null, providerStartedAt: null,
+      ending: null, endedAt: null, createdAt: NOW, updatedAt: NOW } }),
+    envelope(3, { type: "turn.started", startedAt: NOW }),
+  ];
+  return { phase: "accepted", threadId: THREAD, epoch: EPOCH, from: 0, through: events.length, events };
+}
+
+/** The canonical turn is the runtime's authority, so a turn it started ends only when it says so. */
+function completeCanonicalTurn(): void {
+  const completed: AcceptedCanonicalAgentEventEnvelope = {
+    eventId: "start:4", routing: { threadId: THREAD, turnId: "answer-settling-turn", executionId: EXECUTION },
+    sourceProviderId: "claude", sourceIdentities: [], acceptedSequence: 4, serverTimestamps: { acceptedAt: NOW },
+    payload: { type: "turn.completed", endedAt: NOW }, progressPosition: { epoch: EPOCH, sequence: 4 },
+  };
+  act(() => useThreadStore.getState().handleCanonicalProgress({ phase: "accepted", threadId: THREAD, epoch: EPOCH, from: 3, through: 4, events: [completed] }));
+}
+
+function startTurn(order: TurnStartOrder): void {
+  const snapshot = () => act(() => useThreadStore.getState().applyThreadRuntimeSnapshot({ threadId: THREAD, turnExecutionId: EXECUTION, phase: "running" }));
+  if (order === "turnStarted first") {
+    send({ type: "turnStarted", threadId: THREAD });
+    snapshot();
+    return;
+  }
+  if (order === "snapshot first") snapshot();
+  // The canonical turn marks the thread running, so the turnStarted that follows has nothing left to start.
+  else act(() => useThreadStore.getState().handleCanonicalProgress(canonicalTurnFrame()));
+  send({ type: "turnStarted", threadId: THREAD, turnExecutionId: EXECUTION });
+}
 
 /** Streams a recorded turn in frames and returns the live header row and the response element it ends with. */
-async function streamRecordedTurn(view: ReturnType<typeof render>, turn: ReturnType<typeof claudeRecordingEvents>) {
-  send({ type: "turnStarted", threadId: THREAD });
-  act(() => useThreadStore.getState().applyThreadRuntimeSnapshot({ threadId: THREAD, turnExecutionId: EXECUTION, phase: "running" }));
+async function streamRecordedTurn(view: ReturnType<typeof render>, turn: ReturnType<typeof claudeRecordingEvents>, order: TurnStartOrder = "turnStarted first") {
+  startTurn(order);
   await frame();
   const header = view.container.querySelector('[data-row-type="live-turn-header"]');
   expect(header).not.toBeNull();
@@ -122,13 +175,16 @@ const textDelta = (delta: string, isFinalResponse?: boolean): AgentEvent => ({
 const boundary = (isFinalResponse: boolean): AgentEvent => ({ type: "assistantMessageBoundary", threadId: THREAD, isFinalResponse });
 
 describe("answer settling", () => {
-  it("settles the Claude text recording in the element it streamed in", async () => {
+  it.each<TurnStartOrder>(["turnStarted first", "snapshot first", "canonical turn first"])("settles the Claude text recording in the element it streamed in (%s)", async (order) => {
     const turn = claudeRecordingEvents(recording, THREAD);
     expect(turn.answer).toContain("**Replay Fidelity**");
     const view = render(<Transcript />);
-    const { header } = await streamRecordedTurn(view, turn);
+    const { header } = await streamRecordedTurn(view, turn, order);
 
     const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
+    const rowKey = response.closest("[data-row-key]")?.getAttribute("data-row-key");
+    // The pending key is the fallback for a turn that has no response key yet; a row under it cannot be the saved answer's row.
+    expect(rowKey).not.toMatch(/:pending$/);
     const firstParagraph = response.querySelector("p");
     const before = answerText(view.container);
     expect(firstParagraph).not.toBeNull();
@@ -141,6 +197,7 @@ describe("answer settling", () => {
     await frame(2000);
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
     expect(response.querySelector("p")).toBe(firstParagraph);
+    expect(response.closest("[data-row-key]")?.getAttribute("data-row-key")).toBe(rowKey);
     expect(answerText(view.container)).toContain("catching regressions and behavioral changes");
 
     // The recording has no reasoning and no tools, so there is nothing to open: its time takes the live header's row.
