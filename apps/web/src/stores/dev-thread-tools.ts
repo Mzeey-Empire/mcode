@@ -32,6 +32,8 @@ export interface DevThreadTools {
 export interface ReplayRestart {
   /** The recording's first user message, read before the restart cleared it. Null when none was loaded. */
   readonly prompt: string | null;
+  /** When that message was sent, as the message row's own timestamp, so the placeholder keeps its time line. */
+  readonly promptAt: string | null;
 }
 
 /** How a recorded thread's run ended, and how many Retry restarts led to it. */

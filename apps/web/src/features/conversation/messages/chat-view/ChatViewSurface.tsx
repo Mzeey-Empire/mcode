@@ -698,7 +698,7 @@ function useChromeInsets(top: RefObject<HTMLElement | null>, bottom: RefObject<H
 /** The restart placeholder for a recording's Retry, shown only while the transcript has no message to draw. */
 function useRestartingReplay(threadId: string, messageCount: number): ReactNode {
   const restart = useThreadRestart(threadId);
-  return restart && messageCount === 0 ? <RestartingReplay prompt={restart.prompt} /> : undefined;
+  return restart && messageCount === 0 ? <RestartingReplay {...restart} /> : undefined;
 }
 
 /** Renders the fully active conversation surface. */

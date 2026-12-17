@@ -5,6 +5,7 @@ import { mockTransport } from "@/__tests__/mocks/transport";
 import { useTerminalStore } from "@/features/terminal";
 import { useProviderStatusStore } from "@/stores/providerStatusStore";
 import { ThreadTurnEndNotice } from "../ThreadTurnEndNotice";
+import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useDevThreadTools, type DevThreadTools } from "@/stores/dev-thread-tools";
 import { TurnEndNotice } from "../TurnEndNotice";
 import type { FilledNotice } from "../turn-ending-notice";
@@ -176,6 +177,7 @@ describe("ThreadTurnEndNotice under a recorded thread", () => {
 
   it("answers Retry at once with a Restarting state, then restores the notice if the thread stays", async () => {
     const restart = deferred<void>();
+    useWorkspaceStore.setState({ activeThreadId: "thread-1" });
     vi.mocked(mockTransport.retryErroredTurn).mockClear();
     const retryTurn = vi.fn(() => restart.promise);
     useDevThreadTools.setState({ threads: new Map([["thread-1", owned(retryTurn, { cause: "diverged", retries: 0, failedAt: null })]]) });
