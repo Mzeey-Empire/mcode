@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/transport";
 import type { MessageListItem } from "../message-list-virtualization";
-import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
+import { answerTailFloor, BAND_BOTTOM_PADDING, endCapForRows, hasLeavingWork, HELD_TURN_GAP, heldTurnLine, newAnswerLanded, settledTurnStart, startsNewTurn, stillRunningLine } from "../settled-reply";
 
 function message(id: string, role: Message["role"], extra: Partial<Message> = {}): MessageListItem {
   return { key: id, type: "message", message: { id, role, content: id, ...extra } as Message };
@@ -163,6 +163,23 @@ describe("newAnswerLanded", () => {
   it("is false when older history pages in above or the first rows load", () => {
     expect(newAnswerLanded(settled, [user("u0"), answer("a0"), ...settled])).toBe(false);
     expect(newAnswerLanded([], settled)).toBe(false);
+  });
+});
+
+describe("hasLeavingWork", () => {
+  const group = (...exits: ("fade" | "close" | undefined)[]) => ({
+    key: "still:a1", type: "still-running", messageId: "a1",
+    members: exits.map((exit, index) => ({ kind: "agent", id: `call:${index}`, startedAt: "2026-10-10T10:00:00.000Z", ...(exit ? { exit } : {}) })),
+  }) as MessageListItem;
+
+  it("is true once any tile starts to leave, in either beat", () => {
+    expect(hasLeavingWork([answer("a1"), group(undefined, "fade")])).toBe(true);
+    expect(hasLeavingWork([answer("a1"), group("close")])).toBe(true);
+  });
+
+  it("is false while every tile stays, and when no group is listed", () => {
+    expect(hasLeavingWork([answer("a1"), group(undefined, undefined)])).toBe(false);
+    expect(hasLeavingWork([user("u1"), answer("a1")])).toBe(false);
   });
 });
 
