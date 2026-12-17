@@ -93,6 +93,14 @@ describe("GeneralSection", () => {
     expect(trigger).not.toHaveTextContent("·");
   });
 
+  it("shows Auto as plain text, with no picker, when no editor is detected", () => {
+    mockApps.value = [];
+    renderSection("");
+    const value = screen.getByTestId("settings-default-open-in-trigger");
+    expect(value).toHaveTextContent("Auto");
+    expect(value.closest("button, [role=combobox]")).toBeNull();
+  });
+
   it("picks the theme from its window previews", () => {
     mockApps.value = [CODE];
     const { update } = renderSection("");

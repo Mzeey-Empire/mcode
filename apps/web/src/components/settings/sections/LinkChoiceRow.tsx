@@ -16,7 +16,7 @@ const MODIFIER_KEY = isMac ? "⌘" : "Ctrl";
 
 const CHOICE_LABEL: Record<LinkDestination, string> = {
   panel: "Right panel",
-  browser: "In-app Browser",
+  browser: "In-app browser",
   system: "System browser",
 };
 
