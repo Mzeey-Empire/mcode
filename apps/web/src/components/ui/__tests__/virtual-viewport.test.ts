@@ -490,6 +490,92 @@ describe("VirtualViewport end floor", () => {
       expect(view.rowTop("answer")).toBe(140 - resting);
     });
 
+    // The owner arms the hold on rows still at their old sizes. Any pass before the shrink arrives (a measurement, a row
+    // added elsewhere) lands on the very rest the hold was armed at, and must not count as rows growing past it.
+    it("keeps the hold through a pass that leaves the rest where it was, so the first shrink is held", () => {
+      seen.length = 0;
+      mount(withTile(142));
+      view.floorEnd([{ key: "answer", top: 36, reach: 72 }]);
+      view.setRows(withTile(142));
+      const resting = view.viewport.scrollTop;
+      view.holdEndRest();
+
+      view.setRows(withTile(142));
+      expect(view.viewport.scrollTop).toBe(resting);
+      closeTile();
+
+      expect(seen).toEqual([resting, resting, resting, resting]);
+    });
+
+    // The closing tile's Still running block asks for its own floor while work runs in it, and gives it up when the
+    // work finishes. The hold belongs to the rows, not to one floor, so it survives either change and ends only when
+    // no floor it was armed over remains.
+    describe("while the set of floors changes", () => {
+      const answer = { key: "answer", top: 36, reach: 72 };
+      const block = { key: "tile", top: 36, reach: 96 };
+
+      function holdOver(floors: typeof answer[]): number {
+        seen.length = 0;
+        mount(withTile(142));
+        view.floorEnd(floors);
+        view.setRows(withTile(142));
+        const resting = view.viewport.scrollTop;
+        view.holdEndRest();
+        return resting;
+      }
+
+      it("lifts once, then holds, when the running block's floor appears with the close", () => {
+        const resting = holdOver([answer]);
+        view.floorEnd([answer, block]);
+        view.setRows(withTile(142));
+        const lifted = view.viewport.scrollTop;
+        closeTile();
+
+        expect(lifted).toBeGreaterThan(resting);
+        expect(seen).toEqual([lifted, lifted, lifted, lifted]);
+      });
+
+      it("holds when the running block's floor leaves with the close, and still lifts the tile's rest", () => {
+        const resting = holdOver([answer, block]);
+        // The block's floor lifted the end past the natural one, and the hold keeps that rest while the tile closes.
+        expect(resting).toBeGreaterThan(16 + 430 + 56 - 225);
+        view.floorEnd([answer]);
+        closeTile();
+
+        expect(seen).toEqual([resting, resting, resting, resting]);
+      });
+
+      it("lets go once no floor it was armed over remains", () => {
+        holdOver([answer, block]);
+        view.floorEnd([{ key: "elsewhere", top: 36, reach: 72 }]);
+        closeTile();
+
+        expect(seen.at(-1)).toBe(16 + 382 + 56 - 225);
+      });
+
+      // The continuation's rows arrive in several passes: its header, a thought, then the answer streaming in. The view may
+      // follow them up, but must not drop between passes and rise again.
+      it("moves up once as the continuation arrives and never dips between its passes", () => {
+        const resting = holdOver([answer, block]);
+        closeTile();
+        const arrival = [
+          [{ id: "head", height: 28 }],
+          [{ id: "head", height: 28 }, { id: "thought", height: 24 }],
+          [{ id: "head", height: 28 }, { id: "thought", height: 24 }, { id: "reply", height: 40 }],
+          [{ id: "head", height: 28 }, { id: "thought", height: 24 }, { id: "reply", height: 90 }],
+        ];
+        const tops: number[] = [];
+        for (const tail of arrival) {
+          view.setRows([{ id: "prompt", height: 140 }, { id: "answer", height: 80 }, { id: "tile", height: 94 }, { id: "notice", height: 40 }, ...tail]);
+          tops.push(view.viewport.scrollTop);
+        }
+
+        expect(tops[0]).toBe(resting);
+        expect(tops).toEqual([...tops].sort((a, b) => a - b));
+        expect(tops.at(-1)).toBeGreaterThan(resting);
+      });
+    });
+
     it("follows the end once the rows below grow past the held rest, and then follows shrinks again", () => {
       seen.length = 0;
       mount(withTile(142));
