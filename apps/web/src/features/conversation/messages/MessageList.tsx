@@ -428,8 +428,16 @@ const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
   "still-running": "py-0",
 };
 
-function transcriptRowPadding(item: MessageListItem, beforeLiveRow: boolean): string | undefined {
+/**
+ * The live row straight under the live header has no row above it to space from, so it takes the gap a first
+ * thought row has there: no top padding and a 24px row. Its 8px of padding and 32px row would sit the label 12px
+ * lower than "Thought for" does, and the label would move up when the first row arrives.
+ */
+const LIVE_ROW_UNDER_HEADER = "pt-0 pb-1 [&_[data-testid=live-work-block]]:h-6";
+
+function transcriptRowPadding(item: MessageListItem, beforeLiveRow: boolean, underLiveHeader: boolean): string | undefined {
   if (item.type === "narrative-row") return narrativeRowMargin(item.index);
+  if (item.type === "live-work-fold" && underLiveHeader) return LIVE_ROW_UNDER_HEADER;
   // The live row's own top padding is the one gap above it, whichever phase it shows. A row with bottom padding of
   // its own would add to that gap, so the gap before "Answering" would run wider than the one before "Thinking".
   if (beforeLiveRow && (ROW_PADDING_BY_TYPE[item.type] ?? "py-2") === "py-2") return "pt-2 pb-0";
@@ -535,6 +543,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   }, [toggleExpandedGroup, touchParallelGroup]);
   const itemsByKey = useMemo(() => new Map(items.map((item) => [item.key, item])), [items]);
   const keysBeforeLiveRow = useMemo(() => new Set(items.flatMap((item, index) => items[index + 1]?.type === "live-work-fold" ? [item.key] : [])), [items]);
+  const keysUnderLiveHeader = useMemo(() => new Set(items.flatMap((item, index) => item.type === "live-work-fold" && items[index - 1]?.type === "live-turn-header" ? [item.key] : [])), [items]);
   useForkPointReport(data.renderedThreadId, items, data.hasNewer, props.onForkPointChange);
   const userRows = useMemo(() => items.filter((item) =>
     item.type === "message" && item.message.role === "user" && !item.message.is_internal && !item.message.systemNotice,
@@ -778,7 +787,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       <SubagentPreviewScope guard={previewGuard} rootRef={rootRef}>
       <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
-          <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item, keysBeforeLiveRow.has(item.key)), "has-[[data-reveal-empty]]:py-0")}>
+          <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item, keysBeforeLiveRow.has(item.key), keysUnderLiveHeader.has(item.key)), "has-[[data-reveal-empty]]:py-0")}>
             <div className="w-full" style={{ paddingRight: props.contentPaddingRight }}>
             <div
               className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0", highlightedKey === id && "animate-flash-highlight")}
