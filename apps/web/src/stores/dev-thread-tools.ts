@@ -1,5 +1,6 @@
 import { createElement, type ComponentType } from "react";
 import { create } from "zustand";
+import type { ReplayErrorCause } from "@mcode/contracts/models/replay";
 
 /** Presentation supplied by an optional development feature without importing it into the renderer. */
 export interface DevThreadTools {
@@ -17,9 +18,22 @@ export interface DevThreadTools {
   readonly Toolbar: ComponentType<{ threadId: string }>;
   /**
    * What Retry does under a failed turn. A recorded turn has no live provider to retry, so the owner
-   * restarts its recording instead, and the transcript offers no Resume or Sign in.
+   * restarts its recording instead, and the transcript offers no Resume or Sign in. The promise settles
+   * once the restart has been answered, so the notice can show that Retry is under way.
    */
-  readonly retryTurn: () => void;
+  readonly retryTurn: () => Promise<unknown>;
+  /** What the owner knows about how this thread's run ended, for the notice under a failed turn. */
+  readonly failure: DevThreadFailure;
+}
+
+/** How a recorded thread's run ended, and how many Retry restarts led to it. */
+export interface DevThreadFailure {
+  /** Why playback stopped, when the server said so. */
+  readonly cause: ReplayErrorCause | null;
+  /** Retry restarts that produced this thread; 0 when nobody retried. */
+  readonly retries: number;
+  /** Wall time the failure was first seen, so a repeat can be told from the first. Null until one is seen. */
+  readonly failedAt: number | null;
 }
 
 /** Development extensions register thread chrome and read-only ownership here after loading. */

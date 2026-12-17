@@ -130,7 +130,7 @@ describe("turn endings in the reloaded transcript", () => {
     it("shows its failure under the prompt for a replayed recording, which has no startup trail", () => {
       unstarted();
       const tools = { sidebarVisible: true, generation: 1, playing: false, position: 0, now: () => 0, stamp: (ms: number) => ms,
-        reached: () => true, Toolbar: () => null, retryTurn: () => {} } satisfies DevThreadTools;
+        reached: () => true, Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 0, failedAt: null } } satisfies DevThreadTools;
       act(() => useDevThreadTools.setState({ threads: new Map([[THREAD, tools]]) }));
       expect(renderHook(useTranscript).result.current).toEqual(["message:u1", "notice:u1:The provider couldn't finish this turn"]);
     });

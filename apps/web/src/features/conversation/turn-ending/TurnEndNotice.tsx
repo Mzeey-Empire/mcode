@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CircleAlert, CirclePause, FileDiff, Square, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { CopyButton } from "@/components/ui/copy-button";
 import { cn } from "@/lib/utils";
 import type { FilledNotice, QuietNotice, TurnEndAction, TurnEndNoticeView } from "./turn-ending-notice";
@@ -32,6 +33,18 @@ export function TurnEndNotice({ notice, actions = {}, pending = false, error = n
     <div data-testid="turn-end-notice">
       {notice.style === "quiet" ? <QuietTurnEndNotice notice={notice} /> : <FilledTurnEndNotice notice={notice} actions={actions} pending={pending} />}
       {error ? <p role="alert" className="mt-1 text-body-small text-error">{error}</p> : null}
+    </div>
+  );
+}
+
+/** Stands in for a failed turn's notice while Retry is under way, so the click is answered at once. */
+export function RetryingTurnEndNotice() {
+  return (
+    <div data-testid="turn-end-notice">
+      <div role="status" className="flex items-center gap-3 py-1 pr-2.5 text-muted">
+        <Spinner size={16} />
+        <p className="text-body-small">Retrying…</p>
+      </div>
     </div>
   );
 }

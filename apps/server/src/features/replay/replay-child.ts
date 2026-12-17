@@ -173,6 +173,8 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   readonly stderr = new NodeStream.PassThrough();
   readonly stdin: NodeStream.Writable;
   killed = false;
+  /** True once the adapter sent input the recording does not hold, which is why this fake process was ended. */
+  diverged = false;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   private readonly correlator: ClaudeControlCorrelator | CodexRpcCorrelator;
@@ -211,6 +213,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
         this.pump();
         done();
       } catch {
+        this.diverged = true;
         // JSON parser diagnostics can quote the wire, which can contain credentials.
         done(new Error("Replay input diverged from the recorded request"));
         this.kill("SIGTERM");
@@ -246,7 +249,10 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
     this.spawnTime = spawnTime;
     this.inputs = entries.filter((entry): entry is typeof this.inputs[number] => entry.kind === "in");
     try { this.acceptInput(); this.pump(); }
-    catch { this.fail("Replay input diverged from the recorded request"); }
+    catch {
+      this.diverged = true;
+      this.fail("Replay input diverged from the recorded request");
+    }
   }
 
   private acceptInput(): void {
