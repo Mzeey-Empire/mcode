@@ -21,7 +21,6 @@ import { isMessageListPerformanceBuild, measureMessageListPerformance } from "@/
 import { TranscriptItemRenderer } from "./timeline/TranscriptItemRenderer";
 import { WorkFoldNote } from "../turn/WorkFold";
 import { JUMP_TO_LATEST_CLEARANCE, MessageListOverlays } from "./MessageListOverlays";
-import { UnseenTailWatch, type TailMark } from "./unseen-tail";
 import type { SelectedTextCommentEditorScope } from "./selection/SelectedTextCommentControls";
 import { findViewportMessageAnchor } from "./message-list-scroll";
 import { useMessageListData, type MessageListData } from "./useMessageListData";
@@ -456,18 +455,6 @@ function revealFoldHidingReadingAnchor(
   if (fold) open(fold.key);
 }
 
-function endInView(position: TranscriptPosition, view: TranscriptViewport | null): boolean {
-  return position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK);
-}
-
-/** The newest row's key and measured height, or undefined while it has no measure. */
-function measureTail(view: TranscriptViewport | null, key: string | undefined): TailMark | undefined {
-  if (!view || key === undefined) return undefined;
-  const top = view.rowTop(key);
-  const bottom = view.rowBottom(key);
-  return top === undefined || bottom === undefined ? undefined : { key, height: bottom - top };
-}
-
 function withoutKeys(keys: ReadonlySet<string>, removed: ReadonlySet<string>): ReadonlySet<string> {
   return removed.size === 0 ? keys : new Set([...keys].filter((key) => !removed.has(key)));
 }
@@ -521,9 +508,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const controllerRef = useRef<TranscriptViewport | null>(null);
   const turnExpandRef = useRef(new Map<string, boolean>());
   const [hosts, setHosts] = useState<readonly TranscriptHost[]>([]);
-  // False while rows sit below the viewport that the reader has not seen.
-  const [caughtUp, setCaughtUp] = useState(true);
-  const [unseenTail] = useState(() => new UnseenTailWatch(END_IN_VIEW_SLACK));
+  const [endInView, setEndInView] = useState(true);
   const [stickyVisible, setStickyVisible] = useState(false);
   const [stickyKey, setStickyKey] = useState<string>();
   const [highlightedKey, setHighlightedKey] = useState<string>();
@@ -565,17 +550,14 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const installedRows = useRef<{ readonly view: TranscriptViewport; readonly rows: readonly VirtualRow[] } | null>(null);
 
   const syncPosition = useCallback((position: TranscriptPosition) => {
-    const wasFollowing = positionRef.current.kind === "end";
     positionRef.current = position;
     const view = controllerRef.current;
-    const current = latest.current;
-    const tail = measureTail(view, current.items.at(-1)?.key);
     // A disclosure holds its row in place, so the reader can stop following the end while the
-    // last row stays in view.
-    const atEnd = endInView(position, view);
-    // The pill promises unread content. A settled answer pushed down by a disclosure above is not that.
-    setCaughtUp(unseenTail.caughtUp(tail, atEnd, wasFollowing));
+    // last row stays in view. The pill appears only once rows actually sit below the edge, so a
+    // reader scrolled up in a finished thread always has a way back to the end.
+    setEndInView(position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK));
     if (!view) return;
+    const current = latest.current;
     const userRow = findReadingUserRow(view, current.userRows, STICKY_BOUNDARY);
     setStickyKey(userRow?.key);
     const bottom = userRow ? view.rowBottom(userRow.key) : undefined;
@@ -590,7 +572,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       position.kind === "reading" ? { key: position.key, offset: position.offset } : view.getReadingAnchor(),
       withoutKeys(current.expandedGroups, autoOpenedFolds.current),
     );
-  }, [unseenTail]);
+  }, []);
 
   useLayoutEffect(() => {
     if (!containerRef.current) return;
@@ -799,7 +781,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         selectedTextCommentEditor={props.selectedTextCommentEditor} selectedTextCommentEditorScope={props.selectedTextCommentEditorScope}
         viewportRef={viewportRef} renderedThreadId={data.renderedThreadId} stickyPreview={stickyPreview}
         isStickyVisible={stickyVisible} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
-        showJumpToLatest={!caughtUp}
+        showJumpToLatest={!endInView}
         onJumpToLatest={() => controllerRef.current?.moveTo({ kind: "end" }, true)}
       />
     </div>
