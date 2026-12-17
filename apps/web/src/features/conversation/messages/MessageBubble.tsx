@@ -41,6 +41,7 @@ import { HtmlVisualFrame } from "../html-visual/HtmlVisualFrame";
 import { ProviderSwitchMarker } from "../provider-switch/ProviderSwitchMarker";
 import { ThreadMoveMarker } from "../thread-move/ThreadMoveMarker";
 import { PullRequestWakeNotes } from "./PullRequestWakeNotes";
+import { providerLabel } from "@/components/ui/provider-icon";
 
 /** Text may still arrive while the turn runs, even after its own text stream ended at a boundary. */
 function isTextStillArriving(textIsStreaming: boolean | undefined, agentDisplayState: AgentDisplayState | undefined): boolean {
@@ -977,6 +978,28 @@ function AssistantMessageContent({
   );
 }
 
+/** The provider of the assistant message before this one, which is the coordinator that the wake-up continues. */
+function coordinatorProvider(messages: readonly Message[], wakeId: string): string | undefined {
+  const at = messages.findIndex((candidate) => candidate.id === wakeId);
+  for (let index = (at === -1 ? messages.length : at) - 1; index >= 0; index--) {
+    const candidate = messages[index];
+    if (candidate?.role === "assistant" && candidate.provider) return candidate.provider;
+  }
+  return undefined;
+}
+
+/**
+ * Opens the turn a delegated child's report woke, with the same tool-style line a background task's wake gets from
+ * the provider. The report itself stays on the subagent tile, so the line names no task.
+ */
+function DelegatedWakeContinuation({ message }: { readonly message: Message }) {
+  const provider = useThreadRecord(message.thread_id, (record) => coordinatorProvider(record.messages, message.id));
+  const tasks = message.systemNotice?.delegatedTasks ?? [];
+  const ended = tasks.length === 0 || tasks.some((task) => task.status !== "needs_input" && task.status !== "setup_blocked");
+  const what = ended ? "finished" : "needs your answer";
+  return <NarrativeToolRow icon={CornerDownRight} label={`${provider ? providerLabel(provider) : "The agent"} continued after a delegated task ${what}`} />;
+}
+
 /** A user-role message Mcode sent itself, which must not read as the user's own words. */
 function serverUserNotice(message: Message): ReactNode {
   if (message.role !== "user") return null;
@@ -984,7 +1007,10 @@ function serverUserNotice(message: Message): ReactNode {
   if (message.systemNotice?.kind === "provider-turn") return <NarrativeToolRow icon={CornerDownRight} label={message.content} />;
   if (message.systemNotice?.kind === "delegated-task") {
     // Delegated results already live on the subagent tiles; keep their wake prompt out of the user transcript.
-    return <>{message.pullRequestWake && <PullRequestWakeNotes entries={message.pullRequestWake} />}</>;
+    return <>
+      {(message.systemNotice.delegatedTasks?.length ?? 0) > 0 && <DelegatedWakeContinuation message={message} />}
+      {message.pullRequestWake && <PullRequestWakeNotes entries={message.pullRequestWake} />}
+    </>;
   }
   return null;
 }
