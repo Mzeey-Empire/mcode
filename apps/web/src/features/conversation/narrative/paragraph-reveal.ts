@@ -8,7 +8,7 @@ const REVEAL_STEP_MS = 120;
  * The longest one jump's reveal may take, so long answers shorten the step. It bounds how far shown text trails
  * delivered text, which a replay or live transport reads as the answer still arriving after it has finished.
  */
-const REVEAL_CAP_MS = 500;
+export const REVEAL_CAP_MS = 500;
 /** A reveal nobody has advanced for this long was abandoned and is not continued. */
 const ABANDONED_MS = 1000;
 /** How long a thread may have no mounted row before it counts as left; rows of one turn replacing each other fit inside. */
