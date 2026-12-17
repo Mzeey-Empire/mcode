@@ -107,6 +107,21 @@ describe("useOutlivedWork", () => {
     expect(result.current).toEqual({});
   });
 
+  // A continuation turn arriving keeps the main thread busy, so timers set up front all come due at once and the fade
+  // and the close never paint: the row vanished in one frame. Each beat must wait for the one before it.
+  it("spaces the fade, the close and the drop out when a stalled main thread runs every due timer at once", () => {
+    seed([entry("agent-1")]);
+    const { result } = renderHook(() => useOutlivedWork(input()));
+    act(() => seed([entry("agent-1", finished)], 2));
+
+    act(() => { vi.runOnlyPendingTimers(); });
+    expect(result.current["message"]?.[0]?.exit).toBe("fade");
+    act(() => { vi.runOnlyPendingTimers(); });
+    expect(result.current["message"]?.[0]?.exit).toBe("close");
+    act(() => { vi.runOnlyPendingTimers(); });
+    expect(result.current).toEqual({});
+  });
+
   it("holds a finished agent as long as a finished command, even when the agent's result already shows as a wake-up", () => {
     seed([entry("call-1", { id: "task:t1" })]);
     seedCommands([createMockBackgroundCommand({ toolCallId: "build" })]);

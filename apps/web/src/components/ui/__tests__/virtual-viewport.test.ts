@@ -426,6 +426,7 @@ describe("VirtualViewport end floor", () => {
     view.floorEnd({ key: "answer", top: 36, reach: 72 });
     view.setRows(answerRows(120));
     expect(view.viewport.scrollTop).toBe(124);
+    view.holdEndRest();
 
     const shrunk = [{ id: "prompt", height: 40 }, { id: "answer", height: 120 }, { id: "work", height: 10 }, { id: "reply", height: 10 }];
     view.setRows(shrunk);
@@ -436,7 +437,7 @@ describe("VirtualViewport end floor", () => {
     expect(view.viewport.scrollTop).toBe(147);
   });
 
-  it("does not lift a rest it never lifted when the rows below shrink", () => {
+  it("lets the rows below shrink the end when no hold was armed", () => {
     mount(answerRows(120));
     view.floorEnd({ key: "answer", top: 36, reach: 30 });
     view.setRows(answerRows(120));
@@ -449,11 +450,84 @@ describe("VirtualViewport end floor", () => {
     mount(answerRows(120));
     view.floorEnd({ key: "answer", top: 36, reach: 72 });
     view.setRows(answerRows(120));
+    view.holdEndRest();
     view.moveTo({ kind: "reading", key: "prompt", offset: 0 });
     view.setRows([{ id: "prompt", height: 40 }, { id: "answer", height: 120 }, { id: "work", height: 10 }, { id: "reply", height: 10 }]);
     view.moveTo({ kind: "end" });
 
     expect(view.viewport.scrollTop).toBe(27);
+  });
+
+  // A page only a little taller than the transcript rests where the answer is still whole on screen, so the floor lifts
+  // nothing. The tile closing then pulled the end down with it and the answer slid down the screen, then back up when the
+  // continuation's answer landed.
+  describe("when the owner holds the rest for a closing tile", () => {
+    const withTile = (tile: number): VirtualRow[] => [
+      { id: "prompt", height: 140 }, { id: "answer", height: 80 }, { id: "tile", height: tile }, { id: "notice", height: 40 }, { id: "live", height: 28 },
+    ];
+    const seen: number[] = [];
+
+    function closeTile(): void {
+      for (const tile of [130, 118, 106, 94]) {
+        view.setRows(withTile(tile));
+        seen.push(view.viewport.scrollTop);
+      }
+    }
+
+    it("never lowers the view while the tile closes, even where nothing was lifted", () => {
+      seen.length = 0;
+      mount(withTile(142));
+      // The answer starts 140 down and the line is 36, so no sliver of it shows: the floor lifts nothing.
+      view.floorEnd({ key: "answer", top: 36, reach: 72 });
+      view.setRows(withTile(142));
+      const resting = view.viewport.scrollTop;
+      expect(resting).toBe(16 + 430 + 56 - 225);
+      view.holdEndRest();
+
+      closeTile();
+
+      expect(seen).toEqual([resting, resting, resting, resting]);
+      expect(view.rowTop("answer")).toBe(140 - resting);
+    });
+
+    it("follows the end once the rows below grow past the held rest, and then follows shrinks again", () => {
+      seen.length = 0;
+      mount(withTile(142));
+      view.floorEnd({ key: "answer", top: 36, reach: 72 });
+      view.setRows(withTile(142));
+      const resting = view.viewport.scrollTop;
+      view.holdEndRest();
+      closeTile();
+
+      view.setRows([...withTile(94), { id: "reply", height: 120 }]);
+      expect(view.viewport.scrollTop).toBe(resting - 48 + 120);
+
+      view.setRows([...withTile(94), { id: "reply", height: 60 }]);
+      expect(view.viewport.scrollTop).toBe(resting - 48 + 60);
+    });
+
+    it("lets a reader who scrolled away and returned to the end see the natural end", () => {
+      seen.length = 0;
+      mount(withTile(142));
+      view.floorEnd({ key: "answer", top: 36, reach: 72 });
+      view.setRows(withTile(142));
+      view.holdEndRest();
+      closeTile();
+      view.moveTo({ kind: "reading", key: "prompt", offset: 0 });
+      view.moveTo({ kind: "end" });
+
+      expect(view.viewport.scrollTop).toBe(16 + 382 + 56 - 225);
+    });
+
+    it("holds nothing without a floor", () => {
+      seen.length = 0;
+      mount(withTile(142));
+      view.setRows(withTile(142));
+      view.holdEndRest();
+      closeTile();
+
+      expect(seen.at(-1)).toBe(16 + 382 + 56 - 225);
+    });
   });
 
   it("lifts nothing for rows that fit the transcript", () => {
