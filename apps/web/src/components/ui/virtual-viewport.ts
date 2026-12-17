@@ -562,10 +562,15 @@ export class VirtualViewport {
     const lifted = start + cache.getSize(index) - floor.top;
     const lift = lifted - end;
     const sliver = start - end < floor.top && lift <= floor.reach;
-    const rest = lift > 0 && sliver ? lifted : end;
+    return this.notBelowHeld(lift > 0 && sliver ? lifted : end);
+  }
+
+  /** The rest, raised to the armed hold, which the rows growing past it retires. */
+  private notBelowHeld(rest: number): number {
     if (this.heldRest === undefined) return rest;
-    if (rest >= this.heldRest) this.heldRest = undefined;
-    return Math.max(rest, this.heldRest ?? 0);
+    if (rest < this.heldRest) return this.heldRest;
+    this.heldRest = undefined;
+    return rest;
   }
 
   /** The first time the end lies past the cap, following stops and the capped row becomes the reading row. */
