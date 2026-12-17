@@ -236,6 +236,7 @@ function GoalPill({ label, condition, hint }: { label: string; condition?: strin
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentDisplayState } from "./virtual-items";
+import { turnCountsLabel, type TurnCounts } from "../turn/TurnMetaLine";
 
 const COMPLETED_AGENT_DISPLAY_STATE: AgentDisplayState = { phase: "completed" };
 
@@ -255,6 +256,8 @@ interface MessageBubbleProps {
   textIsStreaming?: boolean;
   /** Whether a child prompt displays its parent-agent provenance label. */
   showParentAgentProvenance?: boolean;
+  /** Step and sub-agent counts of this settled turn, shown after the answer's actions. */
+  turnCounts?: TurnCounts;
 }
 
 /** Single image thumbnail with error fallback and optional full-size preview. */
@@ -856,24 +859,28 @@ function AssistantResponseText({
   );
 }
 
-/** Renders completed assistant fork and copy controls, visible at rest. */
+/** Renders the settled turn's one footer row: fork and copy controls, visible at rest, then its step counts. */
 function AssistantMessageActions({
   message,
   textContent,
   isAgentResponseComplete,
   onBranch,
+  turnCounts,
 }: {
   message: Message;
   textContent: string;
   isAgentResponseComplete: boolean;
   onBranch?: (message: Message) => void;
+  turnCounts?: TurnCounts;
 }) {
   if (!isAgentResponseComplete) return null;
+  const summary = turnCounts ? turnCountsLabel(turnCounts) : "";
   return (
     <div className="flex h-6 items-center gap-1" data-testid="agent-message-actions">
       {onBranch && <BranchButton onClick={() => onBranch(message)} />}
       {textContent.trim() && <CopyButton content={textContent} className={RESTING_ACTION_CLASS} />}
       <PersistedTurnHooks threadId={message.thread_id} messageId={message.id} />
+      {summary && <span className="ml-2 text-body-small text-muted" data-testid="turn-counts">{summary}</span>}
     </div>
   );
 }
@@ -932,6 +939,7 @@ function AssistantMessageContent({
   onScrollToMessage,
   agentDisplayState,
   textIsStreaming,
+  turnCounts,
 }: MessageBubbleProps) {
   const [imagePreviewIndex, setImagePreviewIndex] = useState<number | null>(null);
   const { imageAttachments, fileAttachments, imageSlides } = useMessageAttachments(message);
@@ -972,6 +980,7 @@ function AssistantMessageContent({
         textContent={textContent}
         isAgentResponseComplete={isAgentResponseComplete}
         onBranch={onBranch}
+        turnCounts={turnCounts}
       />
       <MessageImageLightbox imagePreviewIndex={imagePreviewIndex} imageSlides={imageSlides} onClose={() => setImagePreviewIndex(null)} />
     </div>
@@ -1024,6 +1033,7 @@ function MessageRoleContent({
   agentDisplayState,
   textIsStreaming,
   showParentAgentProvenance = true,
+  turnCounts,
 }: MessageBubbleProps) {
   if (message.role === "system") return <SystemMessageContent message={message} />;
   const notice = serverUserNotice(message);
@@ -1031,7 +1041,7 @@ function MessageRoleContent({
   if (message.role === "user") {
     return <UserMessageContent message={message} interactive={interactive} onScrollToMessage={onScrollToMessage} agentDisplayState={agentDisplayState} showParentAgentProvenance={showParentAgentProvenance} />;
   }
-  return <AssistantMessageContent textIsStreaming={textIsStreaming} message={message} interactive={interactive} onBranch={onBranch} onScrollToMessage={onScrollToMessage} agentDisplayState={agentDisplayState} showParentAgentProvenance={showParentAgentProvenance} />;
+  return <AssistantMessageContent textIsStreaming={textIsStreaming} turnCounts={turnCounts} message={message} interactive={interactive} onBranch={onBranch} onScrollToMessage={onScrollToMessage} agentDisplayState={agentDisplayState} showParentAgentProvenance={showParentAgentProvenance} />;
 }
 
 /** Renders a single chat message and preserves memoization across unchanged props. */

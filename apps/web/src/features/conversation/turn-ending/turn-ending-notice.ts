@@ -31,8 +31,6 @@ export interface QuietNotice {
   icon?: "paused" | "files";
   title: string;
   detail?: string;
-  /** Appears only after a short delay, so a state that resolves quickly never flashes. */
-  delayed?: true;
 }
 
 /** A filled ending with a cause, optional raw Details, and actions. */
@@ -63,7 +61,7 @@ export function sameTurnEndNotice(left: TurnEndNoticeView, right: TurnEndNoticeV
 }
 
 function noticeFields(notice: TurnEndNoticeView): ReadonlyArray<string | undefined> {
-  if (notice.style === "quiet") return [notice.style, notice.icon, notice.title, notice.detail, notice.delayed ? "delayed" : undefined];
+  if (notice.style === "quiet") return [notice.style, notice.icon, notice.title, notice.detail];
   return [notice.style, notice.icon, notice.title, notice.detail, notice.details, notice.primary?.action, notice.primary?.label];
 }
 
@@ -77,9 +75,13 @@ const UNAVAILABLE_REASONS: Readonly<Record<Extract<TurnFileEvidence, { state: "u
 /**
  * The notice an ended turn's file evidence shows, or null when the changes bar
  * (recorded) or nothing (untracked) already tells the truth.
+ *
+ * Tracking shows nothing. The server resolves every execution, but the client learns the result from one
+ * subscription-scoped push, so a client that missed it holds `tracking` for good. A row that claims work
+ * is in progress then lingers under finished turns, and it would read the same on turns that used no tools.
+ * The result row or the changes bar appears when the evidence lands.
  */
 export function fileEvidenceNotice(evidence: TurnFileEvidence, hasChangesBar = true): QuietNotice | null {
-  if (evidence.state === "tracking") return { style: "quiet", icon: "files", title: "Checking changed files", delayed: true };
   if (evidence.state === "recorded" && !hasChangesBar && evidence.filesChanged.length > 0) {
     const count = evidence.filesChanged.length;
     return { style: "quiet", icon: "files", title: `Changed ${count} ${count === 1 ? "file" : "files"}` };

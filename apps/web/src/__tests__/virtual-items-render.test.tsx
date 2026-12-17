@@ -96,7 +96,9 @@ describe("virtual item render isolation", () => {
     expect(headers(settled)).toHaveLength(1);
     expect(settled.findIndex((item) => item.type === "work-fold")).toBe(1);
     expect(headers(settled)[0]).toMatchObject({ type: "work-fold", key: headers(live)[0]?.key, durationMs: 69000 });
-    expect(settled.filter((item) => item.type === "turn-meta-line")).toHaveLength(1);
+    // The counts ride on the answer's action row, so a settled turn adds no row of its own and the live count rule matches.
+    expect(settled.filter((item) => item.type === "turn-meta-line")).toHaveLength(0);
+    expect(settled.find((item) => item.type === "message" && item.message.id === "answer")).toMatchObject({ turnCounts: { steps: 10, subagents: 3 } });
     view.rerender(<>{renderHeaders(settled)}</>);
     expect(view.queryAllByText(/^Working for /)).toHaveLength(0);
     expect(view.getAllByText("Worked for 1m 9s")).toHaveLength(1);
@@ -104,7 +106,7 @@ describe("virtual item render isolation", () => {
     const nextTurn = { threadId: "thread-1", executionId: "next-run", messageId: "next", messageIds: ["next"] };
     const historical = project({ ...base, currentTurn: nextTurn, agentDisplayState: { phase: "streaming" } });
     expect(historical.filter((item) => item.type === "work-fold")).toHaveLength(2);
-    expect(historical.filter((item) => item.type === "turn-meta-line")).toHaveLength(2);
+    expect(historical.filter((item) => item.type === "message" && item.turnCounts !== undefined)).toHaveLength(2);
   });
 
   it("puts You stopped in its final position on the first terminal render", () => {

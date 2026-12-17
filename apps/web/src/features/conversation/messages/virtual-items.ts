@@ -9,11 +9,12 @@ import type { ApprovalReceipt, NarrativeCounts, ThoughtSegment, TurnNotice, Turn
 import { buildNarrativeItems, computeLiveStreamingText } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
 import { currentActivityHeading } from "../narrative/activity-label";
-import { isTurnWorkRunning } from "../narrative/narrative-builder-helpers";
+import { isTurnWorkRunning, liveToolCallView } from "../narrative/narrative-builder-helpers";
 import { deriveRunStatus, descendantsRunStatus, type RunHoldingSignals, type RunStatus } from "../narrative/run-status";
 import { isRoutineProviderNotice } from "../notices/provider-notices";
 import { isHiddenPlanAnswer } from "@/lib/plan-fences";
 import { approvalReviewNote, persistedTurnCounts, persistedTurnDurationMs } from "../turn/turn-summary";
+import type { TurnCounts } from "../turn/TurnMetaLine";
 import { attentionCallsOf, liveCallAttention, recordedCallAttention, type AttentionCall } from "../turn/turn-attention";
 import { fileEvidenceNotice, sameTurnEndNotice, type TurnEndNoticeView } from "../turn-ending/turn-ending-notice";
 import type { FileEvidenceByExecution } from "@/stores/thread-store/file-evidence";
@@ -374,6 +375,8 @@ export type ChatVirtualItem =
       message: Message;
       agentDisplayState?: AgentDisplayState;
       textIsStreaming?: boolean;
+      /** The settled turn's step and sub-agent counts, shown in the answer's action row. Absent for a turn with no calls. */
+      turnCounts?: TurnCounts;
     }
   | {
       key: string;
@@ -427,15 +430,11 @@ export type ChatVirtualItem =
   | {
       key: string;
       type: "turn-meta-line";
-      /** Assistant message whose settled turn this line closes. */
+      /** Assistant message whose turn this time line opens. */
       messageId: string;
-      steps: number;
-      subagents: number;
-      /** Elapsed work of a turn with nothing to fold, shown by the header variant; absent while the current turn's time is unknown. */
+      /** Elapsed work of the turn; absent while the current turn's time is unknown. */
       durationMs?: number;
-      /** Set on the header variant, which sits above the answer; absent on the closing step counts. */
-      header?: true;
-      /** How the turn ended, for the header's label; absent reads as completed. */
+      /** How the turn ended, for the label; absent reads as completed. */
       outcome?: TurnOutcome;
     }
   | {
@@ -540,13 +539,13 @@ function belongsToCurrentTurn(message: Message, input: Pick<StableItemInput, "cu
   return isCurrentResponse(message, input);
 }
 
-function messageVirtualItem(message: Message, input: StableItemInput): ChatVirtualItem {
+function messageVirtualItem(message: Message, input: StableItemInput, turnCounts?: TurnCounts): ChatVirtualItem {
   const summary = input.turnSummariesByMessageId?.[message.id];
   const outcome = messageOutcome(message) ?? summary?.outcome;
   const display = message.role === "assistant"
     ? currentResponseState(message, input) ?? agentDisplayStateFromOutcome(outcome)
     : undefined;
-  return { key: agentMessageItemKey(message, input.currentTurn), type: "message", message, ...(display ? { agentDisplayState: display, textIsStreaming: isCurrentResponse(message, input) && isAgentDisplayActive(display) ? input.responseTextIsStreaming : undefined } : {}) };
+  return { key: agentMessageItemKey(message, input.currentTurn), type: "message", message, ...(display ? { agentDisplayState: display, textIsStreaming: isCurrentResponse(message, input) && isAgentDisplayActive(display) ? input.responseTextIsStreaming : undefined } : {}), ...(turnCounts ? { turnCounts } : {}) };
 }
 
 const NO_COUNTS: NarrativeCounts = { steps: 0, thoughts: 0, subagents: 0 };
@@ -624,12 +623,11 @@ function workFoldItem(message: Message, input: StableItemInput, summary: TurnSum
   };
 }
 
-/** The step and sub-agent counts that close a worked turn. */
-function turnMetaLineItem(message: Message, summary: TurnSummary): ChatVirtualItem | undefined {
+/** The counts the answer's action row reports, or none for a turn that made no calls. */
+function footerCounts(summary: TurnSummary | undefined): TurnCounts | undefined {
+  if (!summary) return undefined;
   const { steps, subagents } = summary.counts;
-  return steps > 0 || subagents > 0
-    ? { key: `turn-meta-line:${message.id}`, type: "turn-meta-line", messageId: message.id, steps, subagents }
-    : undefined;
+  return steps > 0 || subagents > 0 ? { steps, subagents } : undefined;
 }
 
 /**
@@ -643,7 +641,7 @@ function timeHeaderItem(message: Message, summary: TurnSummary, input: StableIte
   // The current turn's server time can land after the turn settles; its header stays meanwhile, as "Worked", so the live header never vanishes.
   if (summary.counts.steps !== 0 || (durationMs === null && !current)) return undefined;
   const key = current ? `turn-header:live-work-fold:${liveTurnPrefix(input.currentTurn)}` : `turn-meta-line:${message.id}`;
-  return { key, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, ...(durationMs === null ? {} : { durationMs }), header: true, ...(summary.outcome ? { outcome: summary.outcome } : {}) };
+  return { key, type: "turn-meta-line", messageId: message.id, ...(durationMs === null ? {} : { durationMs }), ...(summary.outcome ? { outcome: summary.outcome } : {}) };
 }
 
 /** Work that outlived a settled answer shows after it and scrolls with the chat, so it does not move while the answer streams. */
@@ -687,7 +685,7 @@ interface TurnRows {
   notices: readonly ChatVirtualItem[];
   visuals: readonly ChatVirtualItem[];
   answer: ChatVirtualItem;
-  /** Step counts, still-running work, changes, end notice and file evidence. */
+  /** Still-running work, changes, end notice and file evidence; the step counts sit in the answer's action row. */
   footer: ReadonlyArray<ChatVirtualItem | undefined>;
 }
 
@@ -717,9 +715,8 @@ function stableItemsForMessage(message: Message, input: StableItemInput): ChatVi
   return flattenTurnRows({
     ...turnHeaderRows(message, input, summary, ending),
     visuals: (input.turnVisualsByResponseId?.[message.id] ?? EMPTY_NOTICE_MESSAGES).map((visual) => messageVirtualItem(visual, input)),
-    answer: messageVirtualItem(message, input),
+    answer: messageVirtualItem(message, input, footerCounts(summary)),
     footer: [
-      summary && turnMetaLineItem(message, summary),
       stillRunningItem(message, input, settled),
       changes,
       turnEndNoticeItem(message, ending),
@@ -842,7 +839,7 @@ function narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts, answering
     answering,
     summaryHeading: currentActivityHeading(thoughts),
   });
-  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: topLevelTools.length, status };
+  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: liveToolCallView(toolCalls).hierarchy.topLevel.length, status };
 }
 
 function descendantsOnlyIndicatorItem(descendants: NonNullable<RunHoldingSignals["descendants"]>): ChatVirtualItem {
@@ -884,7 +881,11 @@ function sameMessage(left: Message, right: Message): boolean {
 }
 
 function sameMessageVirtualItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "message" && right.type === "message" && sameMessage(left.message, right.message) && left.textIsStreaming === right.textIsStreaming && sameAgentDisplayState(left.agentDisplayState, right.agentDisplayState);
+  return left.type === "message" && right.type === "message" && sameMessage(left.message, right.message) && left.textIsStreaming === right.textIsStreaming && sameAgentDisplayState(left.agentDisplayState, right.agentDisplayState) && sameTurnCounts(left.turnCounts, right.turnCounts);
+}
+
+function sameTurnCounts(left: TurnCounts | undefined, right: TurnCounts | undefined): boolean {
+  return left?.steps === right?.steps && left?.subagents === right?.subagents;
 }
 
 function sameTurnChangesItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
@@ -912,7 +913,7 @@ function sameLiveWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): bo
 }
 
 function sameTurnMetaLineItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs && left.header === right.header && left.outcome === right.outcome;
+  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.durationMs === right.durationMs && left.outcome === right.outcome;
 }
 
 function sameStillRunningItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
