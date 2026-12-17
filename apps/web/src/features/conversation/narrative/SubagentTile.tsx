@@ -23,11 +23,11 @@ export interface SubagentTileProps {
   readonly now: number;
   /** Opens the subagent, the same way the chat's other subagent affordances do. */
   readonly onSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Reads an ended agent as "Finished" beside its time, for a list that headlines work in progress. */
-  readonly labelEnded?: boolean;
+  /** Names every status beside the time ("Running", "Finished"), for a list whose rows must read alike whether they run or ended. */
+  readonly labelStatus?: boolean;
 }
 
-// Only these two statuses need words: Needs you asks for the user, Failed explains a red badge.
+// Without `labelStatus` only these two statuses need words: Needs you asks for the user, Failed explains a red badge.
 const STATUS_WORD_CLASS: Partial<Record<SubagentRosterEntry["status"], string>> = {
   "needs-you": STATUS_LABEL_TEXT_CLASS.attention,
   failed: STATUS_LABEL_TEXT_CLASS.error,
@@ -66,9 +66,8 @@ export function Avatar({ entry }: { readonly entry: SubagentRosterEntry }) {
   );
 }
 
-function TileCluster({ entry, time, labelEnded }: { readonly entry: SubagentRosterEntry; readonly time: string | null; readonly labelEnded: boolean }) {
-  const word = STATUS_WORD_CLASS[entry.status]
-    ?? (labelEnded && !isLiveSubagentStatus(entry.status) ? "text-muted" : undefined);
+function TileCluster({ entry, time, labelStatus }: { readonly entry: SubagentRosterEntry; readonly time: string | null; readonly labelStatus: boolean }) {
+  const word = STATUS_WORD_CLASS[entry.status] ?? (labelStatus ? "text-muted" : undefined);
   return (
     <span className="flex shrink-0 items-baseline gap-2.5">
       {word && <span className={cn("text-xs font-medium whitespace-nowrap", word)}>{subagentStatusLabel(entry.status)}</span>}
@@ -86,13 +85,13 @@ function tileClass(entry: SubagentRosterEntry | undefined): string {
   );
 }
 
-function TileText({ title, entry, time, labelEnded }: { readonly title: string; readonly entry: SubagentRosterEntry | undefined; readonly time: string | null; readonly labelEnded: boolean }) {
+function TileText({ title, entry, time, labelStatus }: { readonly title: string; readonly entry: SubagentRosterEntry | undefined; readonly time: string | null; readonly labelStatus: boolean }) {
   const line = entry ? secondLine(entry) : null;
   return (
     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
       <span className="flex min-w-0 items-baseline gap-2">
         <span className="min-w-0 flex-1 text-fade text-sm font-medium text-ink">{title}</span>
-        {entry && <TileCluster entry={entry} time={time} labelEnded={labelEnded} />}
+        {entry && <TileCluster entry={entry} time={time} labelStatus={labelStatus} />}
       </span>
       {line && <span className="block text-fade text-xs text-muted">{line}</span>}
     </span>
@@ -103,7 +102,7 @@ function TileText({ title, entry, time, labelEnded }: { readonly title: string; 
  * One subagent as a tile: provider mark with a status badge, title, a right cluster, and the agent's latest step
  * while it works or its result once it has ended. The whole tile is the button that opens the subagent, so it carries no Stop or Open of its own.
  */
-export function SubagentTile({ view, now, onSelect, labelEnded = false }: SubagentTileProps) {
+export function SubagentTile({ view, now, onSelect, labelStatus = false }: SubagentTileProps) {
   const entry = view.kind === "resolved" ? view.entry : undefined;
   const stamp = useStamp();
   const time = entry ? elapsed(entry, now, stamp) : null;
@@ -115,7 +114,7 @@ export function SubagentTile({ view, now, onSelect, labelEnded = false }: Subage
     <button type="button" disabled={!entry} onClick={open}
       aria-label={entry ? accessibleName(entry, time) : undefined} className={tileClass(entry)}>
       {entry && <Avatar entry={entry} />}
-      <TileText title={view.title} entry={entry} time={time} labelEnded={labelEnded} />
+      <TileText title={view.title} entry={entry} time={time} labelStatus={labelStatus} />
     </button>
   );
   return (
