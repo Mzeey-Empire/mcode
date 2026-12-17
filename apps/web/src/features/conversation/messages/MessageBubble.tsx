@@ -334,8 +334,11 @@ function ImageThumbnail({
   return <div className={frame}>{imgEl}</div>;
 }
 
-const HOVER_COPY_CLASS = "flex h-7 w-7 items-center justify-center rounded-md bg-hover/60 text-muted opacity-0 transition-all hover:bg-hover hover:text-ink group-hover/msg:opacity-100";
-const RESTING_ACTION_CLASS = "flex size-6 items-center justify-center rounded-sm text-muted outline-none transition-colors hover:bg-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-focus";
+/** The ring every message action draws on keyboard focus, so the prompt's Copy and the answer's Fork and Copy match. */
+const ACTION_FOCUS_RING_CLASS = "outline-none focus-visible:ring-2 focus-visible:ring-focus";
+// A hover-revealed control must also show while it holds focus, or its ring would draw around nothing.
+const HOVER_COPY_CLASS = `flex h-7 w-7 items-center justify-center rounded-md bg-hover/60 text-muted opacity-0 transition-all hover:bg-hover hover:text-ink group-hover/msg:opacity-100 focus-visible:opacity-100 ${ACTION_FOCUS_RING_CLASS}`;
+const RESTING_ACTION_CLASS = `flex size-6 items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-ink ${ACTION_FOCUS_RING_CLASS}`;
 
 /** Copy button with check feedback. User messages reveal it on hover. */
 function CopyButton({ content, className = HOVER_COPY_CLASS }: { content: string; className?: string }) {
@@ -382,7 +385,8 @@ function BranchButton({ onClick }: { onClick: () => void }) {
           </button>
         }
       />
-      <TooltipContent side="top" className="text-xs">Fork from this message</TooltipContent>
+      {/* Below the row: above it the tooltip would cover the start of the answer the action forks from. */}
+      <TooltipContent side="bottom" className="text-xs">Fork from this message</TooltipContent>
     </Tooltip>
   );
 }
