@@ -136,14 +136,26 @@ function holdEnded(current: ReadonlyMap<string, Retained>, before: LiveWork, liv
   return next;
 }
 
-function groupByMessage(live: LiveWork, retained: ReadonlyMap<string, Retained>): OutlivedByMessageId {
+/** The order members first showed up in, which Still running keeps so a tile never moves when another arrives. */
+interface Arrivals { readonly ranks: Map<string, number>; next: number }
+
+function groupByMessage(live: LiveWork, retained: ReadonlyMap<string, Retained>, arrivals: Arrivals): OutlivedByMessageId {
   const groups: Record<string, StillRunningMember[]> = {};
   const add = (messageId: string, member: StillRunningMember) => { (groups[messageId] ??= []).push(member); };
   for (const { messageId, member } of live.values()) add(messageId, member);
   for (const [key, { messageId, member, finishedAt, exit }] of retained) {
     if (!live.has(key)) add(messageId, { ...member, finishedAt, ...(exit ? { exit } : {}) });
   }
-  return Object.fromEntries(Object.entries(groups).map(([messageId, members]) => [messageId, byStart(members)]));
+  const present = Object.values(groups).flat();
+  // Members that arrive together settle by start. Later ones go below, whatever their start, so no row shifts.
+  for (const member of byStart(present)) {
+    const key = memberKey(member);
+    if (!arrivals.ranks.has(key)) arrivals.ranks.set(key, arrivals.next++);
+  }
+  const keys = new Set(present.map(memberKey));
+  for (const key of arrivals.ranks.keys()) if (!keys.has(key)) arrivals.ranks.delete(key);
+  const rank = (member: StillRunningMember) => arrivals.ranks.get(memberKey(member))!;
+  return Object.fromEntries(Object.entries(groups).map(([messageId, members]) => [messageId, members.sort((a, b) => rank(a) - rank(b))]));
 }
 
 /**
@@ -151,7 +163,7 @@ function groupByMessage(live: LiveWork, retained: ReadonlyMap<string, Retained>)
  * that still run. A member that finishes stays listed, marked finished, for the hold, then fades and closes up
  * before it is dropped, so the transcript moves it out of Still running and into the log only after that. A child
  * whose result already shows as a wake-up skips the hold, because the Finished beat would sit beside its result.
- * The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
+ * Members keep the order they arrived in, so a row never moves when another one joins. The phase of each member is kept by key, so a roster or command list that redelivers it changes nothing.
  */
 export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
   const roster = useSubagentRoster(input.threadId ?? undefined);
@@ -198,5 +210,6 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
     return () => { for (const key of pending.keys()) clearTimers(pending, key); };
   }, []);
 
-  return useMemo(() => groupByMessage(live, retained), [live, retained]);
+  const arrivals = useRef<Arrivals>({ ranks: new Map(), next: 0 });
+  return useMemo(() => groupByMessage(live, retained, arrivals.current), [live, retained]);
 }

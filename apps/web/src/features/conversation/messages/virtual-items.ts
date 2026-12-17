@@ -13,7 +13,7 @@ import { isTurnWorkRunning } from "../narrative/narrative-builder-helpers";
 import { deriveRunStatus, descendantsRunStatus, type RunHoldingSignals, type RunStatus } from "../narrative/run-status";
 import { isRoutineProviderNotice } from "../notices/provider-notices";
 import { isHiddenPlanAnswer } from "@/lib/plan-fences";
-import { approvalReviewNote, persistedTurnCounts, persistedTurnDurationMs } from "../turn/turn-summary";
+import { approvalReviewNote, persistedTurnCounts, persistedTurnSpan } from "../turn/turn-summary";
 import { attentionCallsOf, liveCallAttention, recordedCallAttention, type AttentionCall } from "../turn/turn-attention";
 import { fileEvidenceNotice, sameTurnEndNotice, type TurnEndNoticeView } from "../turn-ending/turn-ending-notice";
 import type { FileEvidenceByExecution } from "@/stores/thread-store/file-evidence";
@@ -408,6 +408,9 @@ export type ChatVirtualItem =
       outcome?: TurnOutcome | null;
       /** Turn wall time, or null when no boundary is known. */
       durationMs: number | null;
+      /** The wall-clock bounds of `durationMs`, when known, so a replay can count it on the transport's clock. */
+      startedAt?: number;
+      endedAt?: number;
       /** Approval-review sentence shown as the first row inside the open fold. */
       approvalNote?: string;
       /** Notices of this turn, such as a context compaction, placed by time among the open fold's rows. */
@@ -433,6 +436,9 @@ export type ChatVirtualItem =
       subagents: number;
       /** Elapsed work of a turn with nothing to fold, shown by the header variant; absent while the current turn's time is unknown. */
       durationMs?: number;
+      /** The wall-clock bounds of `durationMs`, when known, so a replay can count it on the transport's clock. */
+      startedAt?: number;
+      endedAt?: number;
       /** Set on the header variant, which sits above the answer; absent on the closing step counts. */
       header?: true;
       /** How the turn ended, for the header's label; absent reads as completed. */
@@ -455,7 +461,7 @@ export type ChatVirtualItem =
       type: "still-running";
       /** The settled answer whose outlived work this group shows. */
       messageId: string;
-      /** Agents and commands in start order, including a finished one for as long as its tile stays. */
+      /** Agents and commands in the order they arrived, including a finished one for as long as its tile stays. */
       members: readonly StillRunningMember[];
     }
   | {
@@ -558,9 +564,11 @@ function recordedTurnSummary(message: Message, input: StableItemInput): TurnSumm
   const records = input.persistedNarrativeByMessage?.[message.id];
   // Records only span tools and thoughts, so they miss the time before the first tool and while the answer streams.
   const serverDurationMs = input.turnDurationsByMessageId?.[message.id] ?? null;
+  const span = serverDurationMs === null && records ? persistedTurnSpan(records) : null;
   return {
     counts: records ? persistedTurnCounts(records) : NO_COUNTS,
-    durationMs: serverDurationMs ?? (records ? persistedTurnDurationMs(records) : null),
+    durationMs: serverDurationMs ?? (span ? span.endedAt - span.startedAt : null),
+    ...span,
   };
 }
 
@@ -607,6 +615,10 @@ function foldAttentionCalls(message: Message, input: StableItemInput): readonly 
   return records ? attentionCallsOf(records.tools, recordedCallAttention) : NO_ATTENTION_CALLS;
 }
 
+function timingBounds({ startedAt, endedAt }: TurnSummary): Pick<TurnSummary, "startedAt" | "endedAt"> {
+  return startedAt === undefined || endedAt === undefined ? {} : { startedAt, endedAt };
+}
+
 function workFoldItem(message: Message, input: StableItemInput, summary: TurnSummary, notices: readonly Message[]): ChatVirtualItem | undefined {
   if (!hasFoldableNarrative(message, input, summary)) return undefined;
   const approvalNote = approvalReviewNote(summary.approvalReview);
@@ -618,6 +630,7 @@ function workFoldItem(message: Message, input: StableItemInput, summary: TurnSum
     messageContent: message.content,
     outcome: summary.outcome,
     durationMs: summary.durationMs,
+    ...timingBounds(summary),
     ...(approvalNote ? { approvalNote } : {}),
     ...(notices.length > 0 ? { notices: notices.map(turnNoticeFromMessage) } : {}),
     ...(attentionCalls.length > 0 ? { attentionCalls } : {}),
@@ -643,7 +656,7 @@ function timeHeaderItem(message: Message, summary: TurnSummary, input: StableIte
   // The current turn's server time can land after the turn settles; its header stays meanwhile, as "Worked", so the live header never vanishes.
   if (summary.counts.steps !== 0 || (durationMs === null && !current)) return undefined;
   const key = current ? `turn-header:live-work-fold:${liveTurnPrefix(input.currentTurn)}` : `turn-meta-line:${message.id}`;
-  return { key, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, ...(durationMs === null ? {} : { durationMs }), header: true, ...(summary.outcome ? { outcome: summary.outcome } : {}) };
+  return { key, type: "turn-meta-line", messageId: message.id, steps: 0, subagents: 0, ...(durationMs === null ? {} : { durationMs }), ...timingBounds(summary), header: true, ...(summary.outcome ? { outcome: summary.outcome } : {}) };
 }
 
 /** Work that outlived a settled answer shows after it and scrolls with the chat, so it does not move while the answer streams. */
@@ -900,7 +913,7 @@ function sameNarrativeFlowItem(left: ChatVirtualItem, right: ChatVirtualItem): b
 }
 
 function sameWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "work-fold" && right.type === "work-fold" && [left.messageId === right.messageId, left.messageContent === right.messageContent, left.outcome === right.outcome, left.durationMs === right.durationMs, left.approvalNote === right.approvalNote, sameNotices(left.notices, right.notices), sameAttentionCalls(left.attentionCalls, right.attentionCalls)].every(Boolean);
+  return left.type === "work-fold" && right.type === "work-fold" && [left.messageId === right.messageId, left.messageContent === right.messageContent, left.outcome === right.outcome, left.durationMs === right.durationMs, left.startedAt === right.startedAt, left.endedAt === right.endedAt, left.approvalNote === right.approvalNote, sameNotices(left.notices, right.notices), sameAttentionCalls(left.attentionCalls, right.attentionCalls)].every(Boolean);
 }
 
 function sameAttentionCalls(left: readonly AttentionCall[] = NO_ATTENTION_CALLS, right: readonly AttentionCall[] = NO_ATTENTION_CALLS): boolean {
@@ -912,7 +925,7 @@ function sameLiveWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): bo
 }
 
 function sameTurnMetaLineItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs && left.header === right.header && left.outcome === right.outcome;
+  return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs && left.startedAt === right.startedAt && left.endedAt === right.endedAt && left.header === right.header && left.outcome === right.outcome;
 }
 
 function sameStillRunningItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {

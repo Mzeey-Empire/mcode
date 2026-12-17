@@ -31,10 +31,10 @@ function validTimestamps(values: readonly (string | null)[]): number[] {
 }
 
 /**
- * Approximates turn wall time for legacy turns that have no canonical summary.
+ * Approximates the wall-clock bounds of legacy turns that have no canonical summary.
  * Narrative records only bound the work they recorded, so this can undercount.
  */
-export function persistedTurnDurationMs(records: PersistedTurnRecords): number | null {
+export function persistedTurnSpan(records: PersistedTurnRecords): { startedAt: number; endedAt: number } | null {
   // A background call and the steps under it keep running after the turn, so their ends are not the turn's.
   const outlivesTurn = backgroundHeldToolIds(records.tools.map((tool) => ({
     id: tool.id, parentId: tool.parent_tool_call_id, background: tool.background === true })));
@@ -49,7 +49,14 @@ export function persistedTurnDurationMs(records: PersistedTurnRecords): number |
     ...records.thoughts.map((thought) => thought.ended_at),
   ]);
   if (starts.length === 0 || ends.length === 0) return null;
-  return Math.max(0, Math.max(...ends) - Math.min(...starts));
+  const startedAt = Math.min(...starts);
+  return { startedAt, endedAt: Math.max(startedAt, ...ends) };
+}
+
+/** Elapsed wall time of {@link persistedTurnSpan}, or null when the records bound no turn. */
+export function persistedTurnDurationMs(records: PersistedTurnRecords): number | null {
+  const span = persistedTurnSpan(records);
+  return span ? span.endedAt - span.startedAt : null;
 }
 
 /** Returns the approval-review sentence for a turn, or undefined when full access skipped review. */
