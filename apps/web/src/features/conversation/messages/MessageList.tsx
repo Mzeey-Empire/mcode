@@ -56,7 +56,7 @@ const END_IN_VIEW_SLACK = 8;
 /**
  * Row edges are measured from the top inset's edge, TRANSCRIPT_TOP_GAP below the sticky message's top,
  * so a prompt whose row starts above this line is the one the sticky message stands in for.
- * The line follows the bar's height, which shrinks to one line in a short transcript.
+ * The line follows the bar's height, which shrinks in a short transcript (no Show full message row).
  */
 const stickyBoundary = (compact: boolean) => stickyUserMessageHeight(compact) - TRANSCRIPT_TOP_GAP;
 /**
@@ -655,7 +655,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     view.viewport.style.scrollPaddingBottom = `${chrome.bottom + JUMP_TO_LATEST_CLEARANCE}px`;
   }, [chrome.top, chrome.bottom, shortTranscript]);
 
-  // The pinned prompt collapses to one line when the transcript it covers is short, as in a zoomed window.
+  // The pinned prompt drops its Show full message row when the transcript it covers is short, as in a zoomed window.
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
