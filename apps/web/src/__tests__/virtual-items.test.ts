@@ -219,6 +219,8 @@ describe("buildStableItems", () => {
       messageContent: "hello",
       outcome: undefined,
       durationMs: 1_000,
+      startedAt: expect.any(Number),
+      endedAt: expect.any(Number),
     });
     expect(items[3]).toEqual({ key: "turn-meta-line:a1", type: "turn-meta-line", messageId: "a1", steps: 1, subagents: 0 });
   });

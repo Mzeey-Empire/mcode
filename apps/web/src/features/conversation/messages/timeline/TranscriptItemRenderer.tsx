@@ -127,14 +127,20 @@ function useFoldAttention(calls: readonly AttentionCall[] | undefined, threadId:
   }, [calls, roster, messageId]);
 }
 
+/** The settled label of a turn, counted on the replay's clock when the thread is a replay. */
+function useFoldLabel(fold: Extract<ChatVirtualItem, { type: "work-fold" }> | undefined): string {
+  const durationMs = useSpanDurationMs(fold?.durationMs, fold?.startedAt, fold?.endedAt);
+  return fold ? workFoldLabel(fold.outcome, durationMs ?? null) : "";
+}
+
 /** Keeps one header mounted as the turn's clock becomes its settled disclosure. */
 function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId }: TranscriptItemRendererProps) {
   const fold = item.type === "work-fold" ? item : undefined;
   const attention = useFoldAttention(fold?.attentionCalls, threadId, fold?.messageId);
-  const foldDurationMs = useSpanDurationMs(fold?.durationMs, fold?.startedAt, fold?.endedAt);
+  const label = useFoldLabel(fold);
   return (
     <WorkFold
-      label={fold ? workFoldLabel(fold.outcome, foldDurationMs ?? null) : ""}
+      label={label}
       clock={item.type === "live-turn-header" ? { startTime: item.startTime, foldable: item.foldable === true } : undefined}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(item.key)}

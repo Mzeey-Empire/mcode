@@ -317,6 +317,8 @@ describe("projectCanonicalMessageList", () => {
       "child-answer": {
         counts: { steps: 1, thoughts: 1, subagents: 0 },
         durationMs: 5_000,
+        startedAt: expect.any(Number),
+        endedAt: expect.any(Number),
         approvalReview: { mode: "manual", reason: "provider-version-unsupported" },
       },
     });
@@ -572,11 +574,15 @@ describe("projectCanonicalMessageList", () => {
       "child-answer-1": {
         counts: { steps: 1, thoughts: 0, subagents: 0 },
         durationMs: 5_000,
+        startedAt: Date.parse("2026-08-18T12:00:00.000Z"),
+        endedAt: Date.parse("2026-08-18T12:00:05.000Z"),
         approvalReview: { mode: "manual", reason: "manual-requested" },
       },
       "child-answer-2": {
         counts: { steps: 1, thoughts: 0, subagents: 0 },
         durationMs: 5_000,
+        startedAt: Date.parse("2026-08-18T12:01:00.000Z"),
+        endedAt: Date.parse("2026-08-18T12:01:05.000Z"),
         approvalReview: { mode: "manual", reason: "manual-requested" },
       },
     });
