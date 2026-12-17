@@ -420,15 +420,14 @@ const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
   "work-fold": "",
   "live-work-fold": "pt-2 pb-1",
   "fold-note": "pb-3",
-  "turn-meta-line": "pt-1 pb-2",
+  // Above its answer, the time takes the work fold's padding, so the header slot keeps one height.
+  "turn-meta-line": "",
   // The group carries its own 20px lead, which closes up with its last tile.
   "still-running": "p-0",
 };
 
 function transcriptRowPadding(item: MessageListItem): string | undefined {
   if (item.type === "narrative-row") return narrativeRowMargin(item.index);
-  // Above its answer, the time takes the work fold's padding, not the closing line's, so the header slot keeps one height.
-  if (item.type === "turn-meta-line" && item.header) return "";
   if (item.type === "tool-row") return undefined;
   return ROW_PADDING_BY_TYPE[item.type] ?? "py-2";
 }

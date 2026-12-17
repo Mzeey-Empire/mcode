@@ -294,7 +294,8 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: Re
     if (header.length > 0) return [...header, item];
     if (item === flow) return [earlier];
     if (item !== indicator) return [item];
-    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status }, chunk(false)];
+    // The count is the turn's top-level calls, the rule the settled footer uses, not the rows of this chunk: a Thinking row is not a step.
+    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status, stepCount: indicator.stepCount }, chunk(false)];
   });
 }
 
@@ -396,9 +397,8 @@ function expandItem(
       thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
     };
     const rows = narrativeRows(context.livePrefix, buildNarrativeItems(currentWork).items);
-    const fold = { ...item, stepCount: rows.length };
-    if (!isWorkFoldOpen(fold, context.expandedFolds)) return [fold];
-    return [...rows.map((row) => ({ ...row, inLiveWork: true })), fold];
+    if (!isWorkFoldOpen(item, context.expandedFolds)) return [item];
+    return [...rows.map((row) => ({ ...row, inLiveWork: true })), item];
   }
   if (item.type !== "work-fold") return [item];
   return context.expandedFolds.has(item.key) ? [item, ...foldChildren(item, live, context)] : [item];

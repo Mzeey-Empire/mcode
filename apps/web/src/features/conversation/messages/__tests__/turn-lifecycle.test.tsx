@@ -175,9 +175,9 @@ describe("one lifecycle for the current turn", () => {
     const view = render(rendered({ key: "turn-header:live", type: "live-turn-header", startTime: Date.now() }));
     // Type and height live on the row, not the label, so compare rows; hover and focus styles belong to the button only.
     const rowTypography = (label: HTMLElement) =>
-      (label.parentElement?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|transition-colors|hover:|focus-visible:)/.test(token)).sort();
+      (label.parentElement?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|rounded-sm|transition-colors|hover:|focus-visible:)/.test(token)).sort();
     const runningRow = rowTypography(view.getByText(/^Working for /));
-    view.rerender(rendered({ key: "turn-meta-line:settled", type: "turn-meta-line", messageId: "settled", steps: 0, subagents: 0, durationMs: 3_000, header: true }));
+    view.rerender(rendered({ key: "turn-meta-line:settled", type: "turn-meta-line", messageId: "settled", durationMs: 3_000 }));
     expect(runningRow).toContain("text-body-small");
     expect(rowTypography(view.getByText("Worked for 3s"))).toEqual(runningRow);
     expect(view.container.querySelector(".font-mono")).toBeNull();
@@ -372,7 +372,6 @@ describe("one lifecycle for the current turn", () => {
     expect(timelineOrder(result.current.items)).toEqual([
       "work-fold:child-answer",
       "message:child-answer",
-      "turn-meta-line:child-answer",
     ]);
     expect(shouldQueueActiveThreadSubmit(THREAD, true, null, false, "follow-up")).toBe(false);
   });
@@ -404,8 +403,9 @@ describe("turn timing", () => {
 
     const fold = result.current.items.find((item) => item.type === "work-fold");
     expect(fold?.type === "work-fold" && fold.durationMs).toBe(100_000);
-    expect(result.current.items.filter((item) => item.type === "turn-meta-line"))
-      .toEqual([{ key: "turn-meta-line:settled-answer", type: "turn-meta-line", messageId: settled.id, steps: 1, subagents: 0 }]);
+    expect(result.current.items.find((item) => item.type === "message" && item.message.id === settled.id))
+      .toMatchObject({ turnCounts: { steps: 1, subagents: 0 } });
+    expect(result.current.items.some((item) => item.type === "turn-meta-line")).toBe(false);
   });
 
   it("starts the live timer at the server's turn start, not the client's receive time", () => {
