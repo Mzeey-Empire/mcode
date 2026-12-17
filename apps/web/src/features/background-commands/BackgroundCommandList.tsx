@@ -4,7 +4,7 @@ import type { BackgroundCommand } from "@mcode/contracts/models/tool-call-record
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useNow } from "@/features/subagents/live-duration";
+import { useNow, useStamp } from "@/features/subagents/live-duration";
 import { formatLiveDuration } from "@/features/subagents/subagent-status";
 import { getTransport } from "@/transport";
 import { cn } from "@/lib/utils";
@@ -55,6 +55,7 @@ function StopCommand({ threadId, command }: { threadId: string; command: Backgro
 }
 
 function CommandRow({ threadId, command, now }: { threadId: string; command: BackgroundCommand; now: number }) {
+  const stamp = useStamp();
   return (
     <li className={cn(OVERVIEW_ROW_CLASS, "flex h-auto min-h-row-compact items-center py-1")} aria-label={command.label}>
       <OverviewRowIcon>
@@ -65,7 +66,7 @@ function CommandRow({ threadId, command, now }: { threadId: string; command: Bac
         <span className="text-fade whitespace-nowrap font-mono text-ink">{command.label}</span>
         <span className="flex items-center gap-1.5 text-caption tabular-nums text-muted">
           {command.awaited && <Badge variant="secondary" size="compact">Awaited</Badge>}
-          {formatLiveDuration(now - Date.parse(command.startedAt))}
+          {formatLiveDuration(now - stamp(Date.parse(command.startedAt)))}
         </span>
       </div>
       <StopCommand threadId={threadId} command={command} />

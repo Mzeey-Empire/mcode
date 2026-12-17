@@ -7,11 +7,20 @@ import { useSubagentThreadId } from "@/features/conversation/narrative/subagent-
 
 const LIVE_TICK_MS = 1_000;
 
-/** Re-renders once a second only while something is live, so an idle surface costs nothing. */
-export function useNow(live: boolean, threadId?: string): number {
+const wallTime = (wallMs: number): number => wallMs;
+
+function useThreadTools(threadId?: string) {
   const inheritedThreadId = useSubagentThreadId();
   const owner = useWorkspaceStore((state) => threadId ?? inheritedThreadId ?? state.activeThreadId);
-  const tools = useDevThreadTools((state) => owner ? state.threads.get(owner) : undefined);
+  return useDevThreadTools((state) => owner ? state.threads.get(owner) : undefined);
+}
+
+/**
+ * Re-renders once a second only while something is live, so an idle surface costs nothing. A replayed thread
+ * reads the transport's clock, so pass every timestamp through {@link useStamp} before subtracting it.
+ */
+export function useNow(live: boolean, threadId?: string): number {
+  const tools = useThreadTools(threadId);
   const ticking = live && (tools?.playing ?? true);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -22,20 +31,26 @@ export function useNow(live: boolean, threadId?: string): number {
   return tools?.now() ?? now;
 }
 
+/** Puts a timestamp the thread recorded on the clock {@link useNow} reads: a no-op outside a replay. */
+export function useStamp(threadId?: string): (wallMs: number) => number {
+  return useThreadTools(threadId)?.stamp ?? wallTime;
+}
+
 /**
  * A group's clock: wall time from its first agent's start to now while any agent is live, otherwise to the
  * last end, so it can read longer than any one agent's clock when the agents did not run side by side.
  */
-export function groupElapsed(entries: readonly SubagentRosterEntry[], now: number): string | null {
+export function groupElapsed(entries: readonly SubagentRosterEntry[], now: number, stamp = wallTime): string | null {
   if (entries.length === 0) return null;
-  const start = Math.min(...entries.map((entry) => Date.parse(entry.startedAt)));
-  const ends = entries.flatMap((entry) => entry.endedAt ? [Date.parse(entry.endedAt)] : []);
+  const start = stamp(Math.min(...entries.map((entry) => Date.parse(entry.startedAt))));
+  const ends = entries.flatMap((entry) => entry.endedAt ? [stamp(Date.parse(entry.endedAt))] : []);
   const end = entries.some((entry) => isLiveSubagentStatus(entry.status)) ? now : ends.length > 0 ? Math.max(...ends) : undefined;
   return end === undefined ? null : formatLiveDuration(end - start);
 }
 
 /** Only a running entry reads the clock; a finished entry without an end time has no honest duration. */
-export function elapsed(row: SubagentRosterEntry, now: number): string | null {
-  const end = isLiveSubagentStatus(row.status) ? now : row.endedAt && Date.parse(row.endedAt);
-  return end ? formatLiveDuration(end - Date.parse(row.startedAt)) : null;
+export function elapsed(row: SubagentRosterEntry, now: number, stamp = wallTime): string | null {
+  // A replay's clock starts at 0, so a missing end is told apart from one by type, not truthiness.
+  const end = isLiveSubagentStatus(row.status) ? now : row.endedAt ? stamp(Date.parse(row.endedAt)) : undefined;
+  return end === undefined || Number.isNaN(end) ? null : formatLiveDuration(end - stamp(Date.parse(row.startedAt)));
 }

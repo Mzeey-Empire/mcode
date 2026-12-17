@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { useToastStore } from "@/stores/toastStore";
 import { subagentStatusLabel } from "../subagent-status";
 import { SubagentStatusMark } from "../SubagentStatusMark";
-import { elapsed, useNow } from "../live-duration";
+import { elapsed, useNow, useStamp } from "../live-duration";
 import { useReadOnlyThread } from "@/stores/dev-thread-tools";
 import { subagentKind } from "../subagent-kind";
 
@@ -36,7 +36,7 @@ function rowMeta(row: SubagentRosterEntry): string {
 }
 
 function StatusTrail({ row, now }: { readonly row: SubagentRosterEntry; readonly now: number }) {
-  const duration = elapsed(row, now);
+  const duration = elapsed(row, now, useStamp());
   const time = duration && <span className="font-mono text-xs">{duration}</span>;
   const mark = <SubagentStatusMark status={row.status} />;
   switch (row.status) {

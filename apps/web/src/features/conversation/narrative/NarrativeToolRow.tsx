@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { IconComponent } from "@/components/chat/tool-renderers/constants";
-import { useNow } from "@/features/subagents/live-duration";
+import { useNow, useStamp } from "@/features/subagents/live-duration";
 import { formatDuration } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
@@ -164,7 +164,8 @@ export function NarrativeToolRowMeta({ children }: { children: ReactNode }) {
  */
 export function ToolClock({ startedAt }: { startedAt: number | undefined }) {
   const now = useNow(startedAt !== undefined);
-  const seconds = startedAt === undefined ? 0 : Math.floor((now - startedAt) / 1000);
+  const stamp = useStamp();
+  const seconds = startedAt === undefined ? 0 : Math.floor((now - stamp(startedAt)) / 1000);
   return seconds >= 1 ? <NarrativeToolRowMeta>{formatDuration(seconds)}</NarrativeToolRowMeta> : null;
 }
 
