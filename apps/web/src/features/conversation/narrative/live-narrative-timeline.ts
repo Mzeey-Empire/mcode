@@ -2,6 +2,7 @@ import { isTaskListToolName } from "@mcode/contracts/models/task-list-tools";
 import type { HookExecution, ToolCall } from "@/transport/types";
 import {
   collapseSubagentCalls,
+  isNativeSubagentHook,
   isSubagentLifecycleCall,
   subagentLifecycleParticipants,
   type SubagentLifecycle,
@@ -22,8 +23,6 @@ import {
   narrationSegments,
 } from "./narrative-thought-classification";
 import type { ApprovalReceipt, NarrativeItem, SubagentActivity, ThoughtSegment, TurnNotice } from "./types";
-
-const NATIVE_AGENT_TOOL_NAME = "Agent";
 
 /** Inputs that describe the volatile narrative state for one live turn. */
 export interface LiveNarrativeInputs {
@@ -385,7 +384,7 @@ function createLiveSubagentActivities(
     children: (childrenByParent.get(event.call.id) ?? []).filter(
       (child) => !isSubagentLifecycleCall(child),
     ),
-    hooks: hooks.filter((hook) => hook.toolName === NATIVE_AGENT_TOOL_NAME),
+    hooks: hooks.filter(isNativeSubagentHook),
   }));
 }
 

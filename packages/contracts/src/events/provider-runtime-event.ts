@@ -4,6 +4,7 @@ import { TurnOutcomeSchema } from "../models/turn-outcome.js";
 import { AgentEventSchema, type AgentEvent } from "./agent-event.js";
 import { lazySchema } from "../utils/lazySchema.js";
 import { ProviderIdentitySchema } from "../compat/agent-model.js";
+import { isNativeSubagentCall } from "../compat/tool-kind.js";
 import { NativePlanFileRefSchema, PLAN_MAX_CONTENT_CHARS } from "../models/plan.js";
 import { ProviderIdSchema } from "../models/settings.js";
 
@@ -128,7 +129,7 @@ function validChildThreadPairing(runtime: { event: AgentEvent; extension?: Provi
   const { event } = runtime;
   const evidence = runtime.extension.childThread;
   if (evidence.role === "delegate") {
-    return event.type === "toolUse" && event.toolName === "Agent"
+    return event.type === "toolUse" && isNativeSubagentCall(event)
       && event.toolCallId === evidence.path.at(-1) && event.parentToolCallId === undefined;
   }
   return validChildObservation(event, evidence);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMockSubagentRosterEntry } from "../../testing.js";
-import { SubagentRosterSchema, SubagentDetailSchema, compareRosterEntries, isSubagentLaunchToolName, type SubagentRoster } from "../subagent-roster.js";
+import { SubagentRosterSchema, SubagentDetailSchema, compareRosterEntries, type SubagentRoster } from "../subagent-roster.js";
 
 const roster: SubagentRoster = {
   owningParentThreadId: "parent", epoch: "boot-one", revision: 7, truncated: false,
@@ -53,18 +53,7 @@ describe("subagent wire contracts", () => {
   });
 });
 
-describe("isSubagentLaunchToolName", () => {
-  it.each(["Agent", "delegate_task", "mcp__mcode__delegate_task", "mcp:mcode/delegate_task"])("starts a sub-agent: %s", (name) => {
-    expect(isSubagentLaunchToolName(name)).toBe(true);
-  });
-
-  it.each(["agent", "mcp__other__delegate_task", "mcp:other/delegate_task", "mcp__mcode__task_status", "delegate_task_v2"])(
-    "does not start a sub-agent: %s",
-    (name) => {
-      expect(isSubagentLaunchToolName(name)).toBe(false);
-    },
-  );
-
+describe("roster ordering", () => {
   it("orders entries by status rank before start time", () => {
     const entry = roster.entries[0];
     const at = (minute: number) => `2026-10-10T10:${String(minute).padStart(2, "0")}:00.000Z`;

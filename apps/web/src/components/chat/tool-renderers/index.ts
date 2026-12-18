@@ -27,4 +27,4 @@ export function getRenderer(toolName: string): ComponentType<ToolRendererProps> 
   return RENDERERS[toolName] ?? GenericRenderer;
 }
 
-export { TOOL_LABELS, TOOL_ICONS, DEFAULT_ICON } from "./constants";
+export { toolPresentation, toolKindIcon, DEFAULT_ICON } from "./constants";

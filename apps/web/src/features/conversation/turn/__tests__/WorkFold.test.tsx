@@ -186,6 +186,8 @@ describe("LiveWorkFold", () => {
   it.each([
     ["Bash", "Running bun run lint", "lucide-terminal"],
     ["Edit", "Editing app.ts", "lucide-pencil"],
+    ["mcp__mcode__task_status", "Working", "lucide-list-checks"],
+    ["mcp__mcode__task_cancel", "Working", "lucide-circle-slash"],
     [undefined, "Thinking", "lucide-brain"],
   ])("shows the activity icon for %s beside its live label", (toolName, label, iconClass) => {
     const status = deriveRunStatus({

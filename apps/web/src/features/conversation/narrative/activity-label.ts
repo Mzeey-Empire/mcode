@@ -1,5 +1,7 @@
 import type { ToolCall } from "@/transport/types";
-import { isShellTool, resolveToolName, TOOL_PHASE_LABELS } from "@/components/chat/tool-renderers/constants";
+import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
+import type { ToolKind } from "@mcode/contracts/models/tool-kind";
+import { isMcodeTool, toolPresentation, type ToolIdentity } from "@/components/chat/tool-renderers/constants";
 import { stripPlanFences } from "@/lib/plan-fences";
 import { extractNarrativeCommand } from "./extract-narrative-command";
 import { isReasoningSegment } from "./narrative-thought-classification";
@@ -52,14 +54,17 @@ export function currentActivityHeading(segments: readonly ThoughtSegment[]): str
   return heading;
 }
 
+const FILE_ACTIVITY_VERBS: Partial<Record<ToolKind, string>> = { read: "Reading", edit: "Editing", write: "Writing" };
+
 /** Live recovered tool calls keep only the server's input summary, which for file tools is the bare path. */
 function filePath(tool: ToolCall): unknown {
-  return tool.toolInput.file_path ?? tool.toolInput.path ?? tool.toolInput._summary;
+  return tool.subject?.paths?.[0] ?? tool.toolInput.file_path ?? tool.toolInput.path ?? tool.toolInput._summary;
 }
 
-function fileActivity(tool: ToolCall, name: string): string | undefined {
-  const verbs: Record<string, string> = { Read: "Reading", Edit: "Editing", Write: "Writing" };
-  const verb = verbs[name];
+function fileActivity(tool: ToolCall, kind: ToolKind): string | undefined {
+  // A recovered thread_get's summary is its JSON input, not a path.
+  if (isMcodeTool(tool.toolName)) return undefined;
+  const verb = FILE_ACTIVITY_VERBS[kind];
   const path = filePath(tool);
   if (!verb || typeof path !== "string") return undefined;
   const file = shortLabel(path.split(/[\\/]/).at(-1));
@@ -90,23 +95,33 @@ export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegm
   if (tool.status === "denied") return "Command denied";
   const description = shortLabel(tool.toolInput.description);
   if (description) return description;
-  if (isShellTool(tool.toolName)) return shellActivityWithReasoning(tool, thoughts);
-  const name = resolveToolName(tool.toolName);
-  return fileActivity(tool, name)
-    ?? TOOL_PHASE_LABELS[name]
+  const kind = toolKindOf(tool);
+  if (kind === "shell") return shellActivityWithReasoning(tool, thoughts);
+  return fileActivity(tool, kind)
+    ?? toolPresentation(tool).phase
     ?? "Working";
 }
 
 /** One live sentence for simultaneous calls instead of several live rows. */
 export function runningActivityLabel(tools: readonly ToolCall[], thoughts: readonly ThoughtSegment[] = []): string {
-  if (tools.length > 1) return `Running ${tools.length} ${tools.every((tool) => isShellTool(tool.toolName)) ? "commands" : "tools"} at once`;
+  if (tools.length > 1) return `Running ${tools.length} ${tools.every((tool) => toolKindOf(tool) === "shell") ? "commands" : "tools"} at once`;
   return tools[0] ? toolActivityLabel(tools[0], thoughts) : "Working";
 }
 
-/** Canonical step-row kind for the calls described by the live sentence. */
-export function runningActivityKind(tools: readonly ToolCall[]): string {
+/** The one tool every call in the live sentence is, so the status shows that tool's own icon; absent when they differ. */
+export function runningActivityTool(tools: readonly ToolCall[]): ToolIdentity | undefined {
+  const first = tools[0];
+  if (!first) return undefined;
+  const kind = toolKindOf(first);
+  return tools.every((tool) => tool.toolName === first.toolName && toolKindOf(tool) === kind)
+    ? { kind, toolName: first.toolName }
+    : undefined;
+}
+
+/** Tool kind shared by the calls described by the live sentence, or "tool" when they differ. */
+export function runningActivityKind(tools: readonly ToolCall[]): ToolKind | "tool" {
   const first = tools[0];
   if (!first) return "tool";
-  const kind = resolveToolName(first.toolName);
-  return tools.every((tool) => resolveToolName(tool.toolName) === kind) ? kind : "tool";
+  const kind = toolKindOf(first);
+  return tools.every((tool) => toolKindOf(tool) === kind) ? kind : "tool";
 }

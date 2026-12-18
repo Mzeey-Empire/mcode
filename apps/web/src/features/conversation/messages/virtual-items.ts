@@ -1,4 +1,4 @@
-import { isSubagentLaunchToolName } from "@mcode/contracts/models/subagent-roster";
+import { isSubagentLaunch } from "@mcode/contracts/compat/tool-kind";
 import type { AgentTurnStatus } from "@mcode/contracts/compat/agent-model";
 import type { ApprovalReceiptRecord } from "@mcode/contracts/models/approval-receipt";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
@@ -802,10 +802,10 @@ function narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts, answering
   const running = topLevelTools.filter(isTurnWorkRunning);
   const status = deriveRunStatus({
     ...signals,
-    activeTool: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)).at(-1),
-    activeTools: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)),
+    activeTool: running.filter((toolCall) => !isSubagentLaunch(toolCall)).at(-1),
+    activeTools: running.filter((toolCall) => !isSubagentLaunch(toolCall)),
     thoughts,
-    subagentsRunning: running.some((toolCall) => isSubagentLaunchToolName(toolCall.toolName)),
+    subagentsRunning: running.some(isSubagentLaunch),
     answering,
     summaryHeading: currentActivityHeading(thoughts),
   });
@@ -892,7 +892,7 @@ function sameTurnEndNoticeItem(left: ChatVirtualItem, right: ChatVirtualItem): b
 }
 
 function sameNarrativeIndicatorItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "narrative-indicator" && right.type === "narrative-indicator" && [left.status.label === right.status.label, left.status.icon === right.status.icon, left.stepCount === right.stepCount].every(Boolean);
+  return left.type === "narrative-indicator" && right.type === "narrative-indicator" && [left.status.label === right.status.label, left.status.icon === right.status.icon, left.status.kind === right.status.kind, left.status.tool?.toolName === right.status.tool?.toolName, left.stepCount === right.stepCount].every(Boolean);
 }
 
 const VIRTUAL_ITEM_EQUALITY: Record<ChatVirtualItem["type"], (left: ChatVirtualItem, right: ChatVirtualItem) => boolean> = {

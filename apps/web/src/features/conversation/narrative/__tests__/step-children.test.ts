@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCall } from "@/transport/types";
 import { mergedNames, stepChildren } from "../step-children";
+import { extractToolInputDetail } from "../tool-detail";
 import type { ThoughtSegment } from "../types";
 
 function call(id: string, toolName: string, input: Record<string, unknown>, over: Partial<ToolCall> = {}): ToolCall {
@@ -11,13 +12,47 @@ const read = (id: string, file: string, over: Partial<ToolCall> = {}) => call(id
 const reasoning: ThoughtSegment = { text: "Which file?", startedAt: 5, kind: "reasoning" };
 
 describe("stepChildren", () => {
+  it("merges a Codex read command with a Claude Read and shows its subject path", () => {
+    const children = stepChildren({ calls: [
+      call("codex", "command_execution", { command: "cat src/codex.ts" }, {
+        kind: "read", subject: { paths: ["src/codex.ts"] },
+      }),
+      read("claude", "src/claude.ts"),
+    ] });
+
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({ kind: "merged", callKind: "read" });
+    if (children[0]?.kind !== "merged") throw new Error("Expected a merged read step");
+    expect(children[0].calls.map((entry) => entry.id)).toEqual(["codex", "claude"]);
+    expect(mergedNames(children[0].calls)).toEqual(["src/codex.ts", "src/claude.ts"]);
+  });
+
+  it("keeps each Mcode thread read as its own row beside merged file reads", () => {
+    const threadRead = (id: string, threadId: string) => call(id, "mcp__mcode__thread_get", { threadId }, { kind: "read" });
+    const children = stepChildren({ calls: [
+      threadRead("t1", "thread-1"), read("a", "src/a.ts"), threadRead("t2", "thread-2"), read("b", "src/b.ts"),
+    ] });
+
+    expect(children.map((child) => child.kind)).toEqual(["call", "merged", "call"]);
+    expect(children[1]?.kind === "merged" && children[1].calls.map((entry) => entry.id)).toEqual(["a", "b"]);
+  });
+
+  it("names every file a lone Codex read command touched instead of its command", () => {
+    const codexRead = call("codex", "command_execution", { command: "cat src/a.ts src/b.ts" }, {
+      kind: "read", subject: { command: "cat src/a.ts src/b.ts", paths: ["src/a.ts", "src/b.ts"] },
+    });
+
+    expect(stepChildren({ calls: [codexRead] })).toEqual([{ kind: "call", call: codexRead }]);
+    expect(extractToolInputDetail(codexRead)).toBe("a.ts, b.ts");
+  });
+
   it("merges every settled read of a step into one row at the first read", () => {
     const children = stepChildren({ calls: [
       read("a", "src/a.ts"), call("b", "Bash", { command: "ls" }), read("c", "src/c.ts"),
     ] });
 
     expect(children.map((child) => child.kind)).toEqual(["merged", "call"]);
-    expect(children[0]).toMatchObject({ kind: "merged", callKind: "Read" });
+    expect(children[0]).toMatchObject({ kind: "merged", callKind: "read" });
     expect(children[0]?.kind === "merged" && children[0].calls.map((entry) => entry.id)).toEqual(["a", "c"]);
   });
 
