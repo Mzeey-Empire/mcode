@@ -5,6 +5,7 @@ import { formatSubagentDisplayName } from "@mcode/contracts/models/tool-call-rec
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
 import type { ToolCall } from "@/transport/types";
+import { useStillRunningAgentIds } from "./still-running-agents";
 import { useSubagentThreadId } from "./subagent-provider";
 import { SubagentGroupHeader } from "./SubagentGroupHeader";
 import { SubagentMoreTile } from "./SubagentMoreTile";
@@ -46,11 +47,15 @@ function chipParticipants(participants: readonly ToolCall[], grouped: readonly S
     : participants;
 }
 
-/** One slot per agent: two calls of the same lineage resolve to one roster entry and are one agent. */
-function turnSlots(calls: readonly ToolCall[], entries: readonly SubagentRosterEntry[]): SubagentSlot[] {
+/**
+ * One slot per agent: two calls of the same lineage resolve to one roster entry and are one agent. An agent that
+ * Still running holds is left out, so it shows once, and in the log only after its tile has left.
+ */
+function turnSlots(calls: readonly ToolCall[], entries: readonly SubagentRosterEntry[], outlived: ReadonlySet<string>): SubagentSlot[] {
   const seen = new Set<string>();
   return calls.map((call) => subagentSlot(call, entries)).filter((slot) => {
     if (slot.view.kind === "pending") return true;
+    if (outlived.has(slot.view.entry.id)) return false;
     if (seen.has(slot.view.entry.id)) return false;
     seen.add(slot.view.entry.id);
     return true;
@@ -101,9 +106,10 @@ function SubagentGroup({ slots, now, disclosure, onSelect }: {
 export function SubagentRow({ participants, onSubagentSelect, activities, disclosure: owned }: SubagentRowProps) {
   const entries = useSubagentRoster(useSubagentThreadId())?.entries ?? [];
   const grouped = activities && activities.length > 1 ? activities : undefined;
-  const slots = turnSlots(chipParticipants(participants, grouped), entries);
+  const slots = turnSlots(chipParticipants(participants, grouped), entries, useStillRunningAgentIds());
   const now = useNow(resolvedEntries(slots).some((entry) => isLiveSubagentStatus(entry.status)));
   const disclosure = useSubagentDisclosure(owned);
-  if (slots.length <= 1) return <div className="flex min-w-0 max-w-full flex-col">{tilesOf(slots, now, onSubagentSelect)}</div>;
+  if (slots.length === 0) return null;
+  if (slots.length === 1) return <div className="flex min-w-0 max-w-full flex-col">{tilesOf(slots, now, onSubagentSelect)}</div>;
   return <SubagentGroup slots={slots} now={now} disclosure={disclosure} onSelect={onSubagentSelect} />;
 }

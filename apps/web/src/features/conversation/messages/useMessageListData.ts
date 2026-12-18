@@ -4,7 +4,7 @@ import { useShallow } from "zustand/shallow";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useIsNoProjectThread, useWorkspaceThread } from "@/features/projects/state/workspace-selectors";
 import { useThreadStore } from "@/stores/threadStore";
-import { getCanonicalLifecycleTurn, getThreadRuntimePhase, isThreadStopPending } from "@/stores/thread-lifecycle";
+import { getCanonicalLifecycleTurn, getCanonicalRuntimeTurn, getThreadRuntimePhase, isThreadStopPending } from "@/stores/thread-lifecycle";
 import { getThreadRecord, useThreadRecord } from "../state";
 import { isConversationVisible } from "../residency/conversation-residency";
 import {
@@ -150,6 +150,8 @@ export function useMessageListData(displayThreadId: string | undefined) {
     renderedThreadId ? getThreadRuntimePhase(renderedThreadId, record) : "idle");
   const canonicalLifecycleTurn = useThreadRecord(renderedThreadId, (record) =>
     renderedThreadId ? getCanonicalLifecycleTurn(renderedThreadId, record) : undefined);
+  const canonicalRuntimeTurn = useThreadRecord(renderedThreadId, (record) =>
+    renderedThreadId ? getCanonicalRuntimeTurn(renderedThreadId, record) : undefined);
   const turnExecutionId = useThreadRecord(renderedThreadId, (record) => record.turnExecutionId);
   const legacyAgentError = useThreadRecord(renderedThreadId, (record) => record.error);
   const legacyAgentStartTime = useThreadRecord(renderedThreadId, (record) => record.agentStartTime);
@@ -275,6 +277,8 @@ export function useMessageListData(displayThreadId: string | undefined) {
     holdingSignals,
     persistedNarrativeByMessage,
     currentTurnMessageId: canonicalTurnIdentity.currentTurnMessageId,
+    // Parent content uses the live stream, but its recovered anchors still belong to the canonical turn.
+    currentTurnMessageIds: canonicalRuntimeTurn ? canonicalProjection?.currentTurnMessageIds : undefined,
     turnExecutionId,
     currentTurnResponseKey: canonicalTurnIdentity.currentTurnResponseKey,
     assistantResponseKeys: canonicalTurnIdentity.assistantResponseKeys,

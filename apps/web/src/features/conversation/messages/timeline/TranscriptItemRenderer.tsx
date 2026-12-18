@@ -1,6 +1,7 @@
 import { memo, useMemo, type ComponentType, type RefObject } from "react";
 import { NarrativeFlow, type SubagentRosterTarget } from "@/features/conversation/narrative";
 import { NarrativeIndicator } from "@/features/conversation/narrative/NarrativeIndicator";
+import { StillRunning } from "@/features/conversation/narrative/StillRunning";
 import { TurnChangesBar } from "../../turn/TurnChangesBar";
 import { TurnMetaLine } from "../../turn/TurnMetaLine";
 import { LiveWorkFold, WorkFold, workFoldLabel } from "../../turn/WorkFold";
@@ -136,6 +137,7 @@ function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadI
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(item.key)}
       attention={attention}
+      turnId={fold?.messageId}
     />
   );
 }
@@ -157,6 +159,12 @@ function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: T
 function TurnMetaLineTranscriptItemRenderer({ item }: TranscriptItemRendererProps) {
   const meta = item as Extract<ChatVirtualItem, { type: "turn-meta-line" }>;
   return <TurnMetaLine steps={meta.steps} subagents={meta.subagents} durationMs={meta.durationMs} />;
+}
+
+/** Renders the work that outlived a settled answer. */
+function StillRunningTranscriptItemRenderer({ item, onSubagentSelect }: TranscriptItemRendererProps) {
+  const group = item as Extract<ChatVirtualItem, { type: "still-running" }>;
+  return <StillRunning members={group.members} turnId={group.messageId} onSubagentSelect={onSubagentSelect} />;
 }
 
 /** Renders live narrative progress below the response. */
@@ -185,6 +193,7 @@ const TRANSCRIPT_ITEM_COMPONENTS: Record<ChatVirtualItem["type"], TranscriptItem
   "work-fold": WorkFoldTranscriptItemRenderer,
   "live-work-fold": LiveWorkFoldTranscriptItemRenderer,
   "turn-meta-line": TurnMetaLineTranscriptItemRenderer,
+  "still-running": StillRunningTranscriptItemRenderer,
   "narrative-indicator": NarrativeIndicatorTranscriptItemRenderer,
   "turn-end-notice": TurnEndNoticeTranscriptItemRenderer,
 };
