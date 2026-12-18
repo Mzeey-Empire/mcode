@@ -1,6 +1,4 @@
 import { type ReactNode } from "react";
-import { TURN_PROSE_MEASURE_CLASS } from "./narrative-layout";
-import { cn } from "@/lib/utils";
 import { committedStreamingText } from "./streaming-blocks";
 import { useSubagentThreadId } from "./subagent-provider";
 import { useSentenceFades } from "./useSentenceFades";
@@ -52,7 +50,7 @@ export function NarrationLine({ text, isStreaming, revealKey }: NarrationLinePro
   const { revealed, finish } = useRevealedNarration(text, isStreaming, revealKey);
 
   return (
-    <div className={cn("min-w-0 max-w-full break-words text-prose text-ink", TURN_PROSE_MEASURE_CLASS)} onClick={finish}>
+    <div className="min-w-0 max-w-full break-words text-prose text-ink" onClick={finish}>
       {revealed}
     </div>
   );
