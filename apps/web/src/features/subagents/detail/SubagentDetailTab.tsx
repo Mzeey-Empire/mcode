@@ -135,7 +135,7 @@ function TranscriptBody({ entry, childThreadId }: { readonly entry: SubagentRost
   const showPrompt = entry.prompt !== null && entry.prompt.trim() !== firstUserText?.trim();
   return (
     <div className="min-h-0 flex-1">
-      <MessageList displayThreadId={childThreadId} onSubagentSelect={openSubagentDetail} onOpenSubagents={openSubagentsPanel}
+      <MessageList displayThreadId={childThreadId} onSubagentSelect={openSubagentDetail}
         leadingContent={showPrompt && entry.prompt ? <div className="px-6 pt-2"><ParentPromptBubble prompt={entry.prompt} /></div> : undefined} />
     </div>
   );
