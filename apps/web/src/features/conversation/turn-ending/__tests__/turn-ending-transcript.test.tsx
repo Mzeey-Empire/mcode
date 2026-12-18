@@ -60,6 +60,8 @@ function useTranscript() {
   return items.flatMap((item) => {
     if (item.type === "message") return [`message:${item.message.id}`];
     if (item.type === "turn-end-notice") return [`notice:${item.messageId}:${item.notice.title}`];
+    // A running turn's prose stays on the live narrative tape instead of becoming a message row.
+    if (item.type === "narrative-row" && item.item.type === "thought") return [`prose:${item.item.segment.text}`];
     return [];
   });
 }
@@ -85,7 +87,10 @@ describe("turn endings in the reloaded transcript", () => {
     ]);
   });
 
-  it.each(["Completed", "Running"] as const)("shows a resumed turn's prompt once with only the %s attempt and no notice", (status) => {
+  it.each([
+    { status: "Completed", answer: "message:a2" },
+    { status: "Running", answer: "prose:a2" },
+  ] as const)("shows a resumed turn's prompt once with only the $status attempt and no notice", ({ status, answer }) => {
     const continuation = { ...message("c1", "user", 10), content: "Continue the task.", is_internal: true };
     hydrate(
       { t1: [message("u1", "user", 0), message("a1", "assistant", 1)], "t1-resume": [continuation, message("a2", "assistant", 11)] },
@@ -97,7 +102,7 @@ describe("turn endings in the reloaded transcript", () => {
 
     const { result } = renderHook(useTranscript);
 
-    expect(result.current).toEqual(["message:u1", "message:a2"]);
+    expect(result.current).toEqual(["message:u1", answer]);
   });
 
   it("offers Resume under an interrupted turn's partial answer", () => {

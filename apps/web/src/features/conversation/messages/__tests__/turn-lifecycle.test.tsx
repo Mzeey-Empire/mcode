@@ -99,7 +99,7 @@ describe("one lifecycle for the current turn", () => {
       .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: "continuation-answer", steps: 0, subagents: 0, durationMs: 3_000 }]);
   });
 
-  it("names a continuation's wall time once when its thoughts already fold under that time", () => {
+  it("shows a thought-only continuation's wall time once without a fold", () => {
     const saved = { ...answer("continuation-answer", EXECUTION), outcome: "completed" as const };
     const records: PersistedNarrativeRecordsByMessage = { [saved.id]: { approvals: [], hooks: [], tools: [], thoughts: [{
       id: "thought", message_id: saved.id, text: "Checking the background result", started_at: NOW, ended_at: NOW, sort_order: 0,
@@ -107,7 +107,8 @@ describe("one lifecycle for the current turn", () => {
     const summaries = { [saved.id]: { counts: { steps: 0, thoughts: 1, subagents: 0 }, durationMs: 1_000, outcome: "completed" as const } };
     const rows = buildStableItems([saved], undefined, undefined, undefined, records, summaries, undefined, undefined, undefined,
       undefined, undefined, new Set([saved.id]));
-    expect(rows.filter((row) => row.type === "work-fold" || row.type === "turn-meta-line").map((row) => row.type)).toEqual(["work-fold"]);
+    expect(rows.filter((row) => row.type === "work-fold" || row.type === "turn-meta-line"))
+      .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: saved.id, steps: 0, subagents: 0, durationMs: 1_000 }]);
   });
 
   it.each<TurnRuntimePhase>(["running", "finalizing"])("keeps %s active despite a stale saved outcome", (phase) => {
@@ -217,8 +218,10 @@ describe("one lifecycle for the current turn", () => {
     expect(useThreadStore.getState().records.get(THREAD)?.streaming).toBe("Stale legacy parent buffer");
     expect(result.current.data.streamingText).toBeUndefined();
     expect(result.current.data.responseTextIsStreaming).toBe(false);
-    expect(result.current.items.find((item) => item.type === "message" && item.message.id === childAnswer.id))
-      .toMatchObject({ textIsStreaming: false });
+    expect(result.current.items.filter((item) => item.type === "narrative-row" && item.item.type === "thought"))
+      .toMatchObject([{ item: { type: "thought", segment: { text: "Saved answer" }, isActive: false } }]);
+    expect(result.current.items.filter((item) => item.type === "message" && item.message.id === childAnswer.id))
+      .toEqual([]);
     expect(result.current.data.isAgentRunning).toBe(true);
 
     const completed = structuredClone(record.canonicalAgent.state);
@@ -231,6 +234,8 @@ describe("one lifecycle for the current turn", () => {
     expect(result.current.data.streamingText).toBeUndefined();
     expect(result.current.data.responseTextIsStreaming).toBe(false);
     expect(result.current.data.isAgentRunning).toBe(false);
+    expect(result.current.items.filter((item) => item.type === "message" && item.message.id === childAnswer.id))
+      .toMatchObject([{ message: { content: "Saved answer" } }]);
   });
 
   it("uses the canonical child lifecycle when the provider owns its execution", () => {
@@ -344,8 +349,8 @@ describe("work fold presence", () => {
     expect(foldKeys({ [settled.id]: { tools: [], approvals: [], hooks: [], thoughts: [thought("Saved answer", 1)] } })).toEqual([]);
   });
 
-  it("keeps the fold when a thought precedes the answer", () => {
+  it("omits the fold when a thought precedes the answer without a tool call", () => {
     expect(foldKeys({ [settled.id]: { tools: [], approvals: [], hooks: [], thoughts: [thought("Checking the README first.", 0)] } }))
-      .toEqual(["work-fold:settled-answer"]);
+      .toEqual([]);
   });
 });

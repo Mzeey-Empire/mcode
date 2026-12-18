@@ -443,16 +443,18 @@ describe("projectCanonicalMessageList", () => {
           responseKeysByMessageId: projection.assistantResponseKeys,
         },
       });
-      const rows = expandTranscriptNarrative(timeline, {}, new Set());
+      const rows = expandTranscriptNarrative(timeline, {}, new Set(timeline.filter((row) => row.type === "live-work-fold").map((row) => row.key)));
       expect(rows.map((row) => {
         if (row.type === "message") return `message:${row.message.content}`;
         if (row.type === "narrative-row") return row.item.type;
         return row.type;
       })).toEqual([
-        "message:Inspect README.md", "reasoning", "active-tool", "message:CHILD_PREFIX", "narrative-indicator",
+        "message:Inspect README.md", "live-turn-header", "reasoning", "active-tool", "thought", "live-work-fold",
       ]);
+      expect(rows.filter((row) => row.type === "narrative-row" && row.item.type === "thought"))
+        .toMatchObject([{ item: { type: "thought", segment: { text: "CHILD_PREFIX" } } }]);
       expect(rows.filter((row) => row.type === "message" && row.message.content === "CHILD_PREFIX"))
-        .toHaveLength(1);
+        .toHaveLength(0);
       expect(projection.turnSummariesByMessageId).toEqual({});
     }
 
