@@ -127,9 +127,13 @@ function dropRetiredReplayPush(channel: WsChannelName, threadId: string | undefi
   return !!threadId && channel !== "thread.deleted" && !providerReplayPublicationAllowed(threadId);
 }
 
-function tagProviderReplayPush(threadId: string | undefined, data: unknown): unknown {
-  const replay = threadId ? providerReplayGeneration(threadId) : undefined;
-  return replay && typeof data === "object" && data !== null ? { ...data, replay } : data;
+/**
+ * The generation of the replayed thread a push belongs to, carried on the envelope so the client
+ * checks it once for every channel. Inside `data` it would break each strict channel schema.
+ * A deleted thread's push is exempt: the client must hear it whatever generation it was in.
+ */
+function replayEnvelopeTag(channel: WsChannelName, threadId: string | undefined) {
+  return threadId && channel !== "thread.deleted" ? providerReplayGeneration(threadId) : undefined;
 }
 
 /**
@@ -153,7 +157,8 @@ export function broadcast(
   const payload = JSON.stringify({
     type: "push" as const,
     channel,
-    data: channel === "thread.deleted" ? validation.data : tagProviderReplayPush(threadId, validation.data),
+    data: validation.data,
+    replay: replayEnvelopeTag(channel, threadId),
   });
   const approval = channel === "approval.requested" || channel === "approval.resolved";
   const conns: string[] | undefined = approval ? [] : undefined;

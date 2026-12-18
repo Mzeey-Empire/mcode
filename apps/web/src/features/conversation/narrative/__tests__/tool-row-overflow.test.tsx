@@ -493,7 +493,7 @@ describe.each(MCODE_MCP_SPELLINGS)("Mcode MCP task tools named %s*", (prefix) =>
       { toolName: `${prefix}task_status` },
       { toolName: `${prefix}task_status` },
       { toolName: `${prefix}task_cancel` },
-    ])).toBe("Checked 2 tasks, cancelled 1 task");
+    ])).toBe("Checked 2 tasks, cancelled a task");
   });
 
   it("labels a task_status row with the task title instead of the raw id", () => {
@@ -556,7 +556,8 @@ describe.each(MCODE_MCP_SPELLINGS)("Mcode MCP thread tools named %s*", (prefix) 
 
   it("shows a running thread_target_list row without its raw name", () => {
     render(<ActiveToolRow toolCall={mcodeCall(`${prefix}thread_target_list`, { isComplete: false })} />);
-    expect(screen.getByText("Listed targets")).toBeInTheDocument();
+    // A call still running reads in the present tense, not as "Listed targets".
+    expect(screen.getByText("Listing targets")).toBeInTheDocument();
     expect(screen.queryByText(/thread_target_list/)).not.toBeInTheDocument();
   });
 
@@ -567,9 +568,45 @@ describe.each(MCODE_MCP_SPELLINGS)("Mcode MCP thread tools named %s*", (prefix) 
   });
 });
 
+describe("well-known provider tools", () => {
+  it("name themselves in a fold's grouped row the way the live row does", () => {
+    expect(buildToolSummaryText([{ toolName: "ToolSearch" }])).toBe("Loaded tools");
+    expect(buildToolSummaryText([{ toolName: "mcp__acme__ToolSearch" }])).toBe("Loaded tools");
+    expect(buildToolSummaryText([{ toolName: "ToolSearch" }, { toolName: "ToolSearch" }])).toBe("Loaded tools 2 times");
+    expect(buildToolSummaryText([{ toolName: "Skill" }])).toBe("Loaded a skill");
+    expect(buildToolSummaryText([{ toolName: "Skill" }, { toolName: "Skill" }])).toBe("Loaded 2 skills");
+    expect(buildToolSummaryText([{ toolName: "Bash" }, { toolName: "ToolSearch" }])).toBe("Ran a command, loaded tools");
+  });
+
+  it("show no raw name in an expanded row", () => {
+    render(<ToolSummaryLine group={{ calls: [{ id: "ts", toolName: "ToolSearch", toolInput: {}, output: "ok", isError: false, isComplete: true }] }} />);
+    expect(screen.getByText("Loaded tools")).toBeInTheDocument();
+    expect(screen.queryByText(/ToolSearch/)).not.toBeInTheDocument();
+  });
+});
+
+describe("a count of one in a group's label", () => {
+  const prefix = "mcp__mcode__";
+
+  it("reads as a word, and keeps its number from two", () => {
+    expect(buildToolSummaryText([{ toolName: "Bash" }])).toBe("Ran a command");
+    expect(buildToolSummaryText([{ toolName: "Bash" }, { toolName: "Bash" }])).toBe("Ran 2 commands");
+    expect(buildToolSummaryText([{ toolName: "ToolSearch" }, { toolName: "Bash" }, { toolName: `${prefix}thread_target_list` }]))
+      .toBe("Loaded tools, ran a command, listed targets once");
+    expect(buildToolSummaryText([{ toolName: `${prefix}thread_target_list` }, { toolName: `${prefix}thread_target_list` }]))
+      .toBe("Listed targets 2 times");
+  });
+
+  it("never shows a bare 1 in a one-call label", () => {
+    const labels = ["Bash", "Read", "Edit", "Write", "WebSearch", "WebFetch", ...["delegate_task", "task_status", "thread_wait", "worktree_list", "thread_send"].map((tool) => `${prefix}${tool}`)]
+      .map((toolName) => buildToolSummaryText([{ toolName }]));
+    for (const label of labels) expect(label).not.toMatch(/\b1\b/);
+  });
+});
+
 describe("unknown tool summary", () => {
   it("counts calls instead of pluralizing the tool name", () => {
-    expect(buildToolSummaryText([{ toolName: "mcp:other/lookup" }])).toBe("1 mcp:other/lookup call");
+    expect(buildToolSummaryText([{ toolName: "mcp:other/lookup" }])).toBe("One mcp:other/lookup call");
     expect(buildToolSummaryText([{ toolName: "lookup" }, { toolName: "lookup" }])).toBe("2 lookup calls");
   });
 });

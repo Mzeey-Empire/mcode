@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { Message, StoredAttachment } from "@/transport";
 import type { PreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
 import { MessageBubble } from "../MessageBubble";
+import { ShortTranscriptContext, userPromptMaxHeight } from "../short-transcript";
 import { NarrationLine } from "../../narrative/NarrationLine";
 import { NarrativeRow } from "../../narrative/NarrativeRow";
 import { markParagraphThreadWatched, observeParagraphThread } from "../../narrative/paragraph-reveal";
@@ -372,6 +373,21 @@ describe("MessageBubble user messages", () => {
       fireEvent.click(await view.findByRole("link", { name: WAKE_TOKEN_NAME }), { ctrlKey: true });
       expect(openUrlInPreview).toHaveBeenCalledWith({ url: "https://github.com/o/r/pull/412", threadId: "thread-1" });
     });
+    it("opens a delegated child's wake with the provider's continuation line, without its prompt", () => {
+      const wake = createMockMessage({ id: "wake", thread_id: "thread-1", role: "user", content: "private wake prompt",
+        systemNotice: { kind: "delegated-task", presentation: "timeline", delegatedTasks: [{
+          taskId: "task-1", threadId: "child", title: "Replay child", providerId: "claude", status: "completed",
+        }] } });
+      const record = createEmptyThreadRecord();
+      record.messages = [createMockMessage({ id: "first-answer", thread_id: "thread-1", role: "assistant", provider: "claude" }), wake];
+      resetThreadStoreForTests({ records: new Map([["thread-1", record]]) });
+      const view = render(<TooltipProvider><MessageBubble message={wake} /></TooltipProvider>);
+      expect(view.getByText("Claude continued after a delegated task finished")).toBeVisible();
+      // It reads as a note under the work fold, in the fold's muted small type, never as a heading.
+      expect(view.getByText("Claude continued after a delegated task finished")).toHaveClass("text-body-small", "text-muted");
+      expect(view.queryByText("private wake prompt")).toBeNull();
+      expect(view.queryByText("Replay child")).toBeNull();
+    });
     it.each([false, true])("hides the wake prompt with PR evidence (mixed: %s)", async (mixed) => {
       const message = createMockMessage({
         role: "user", content: "private wake prompt",
@@ -395,6 +411,41 @@ describe("MessageBubble user messages", () => {
 
     expect(getByRole("button", { name: /copy/i })).toBeInTheDocument();
     expect(queryByRole("button", { name: /fork/i })).not.toBeInTheDocument();
+  });
+
+  it("names the fork glyph on keyboard focus, in the words of its accessible name", async () => {
+    const user = userEvent.setup();
+    const message = { ...makeMessage("Final answer"), role: "assistant" as const };
+    const view = render(<TooltipProvider><MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} /></TooltipProvider>);
+    const fork = view.getByRole("button", { name: "Fork from this message" });
+    await act(async () => { await user.tab(); });
+    while (document.activeElement !== fork && document.activeElement !== document.body) await act(async () => { await user.tab(); });
+    expect(fork).toHaveFocus();
+    // The glyph has no text of its own, so the only visible words come from the tooltip.
+    const tip = await view.findByText("Fork from this message");
+    expect(tip).toBeInTheDocument();
+    // Beside the row's far end, so it covers neither the answer above, the continuation below, nor Copy and the step counts.
+    expect(tip.closest("[data-slot='tooltip-content']")).toHaveAttribute("data-side", "right");
+  });
+
+  it("places the fork tooltip past the right end of the footer row, not beside the glyph", async () => {
+    const user = userEvent.setup();
+    const message = { ...makeMessage("Final answer"), role: "assistant" as const };
+    const view = render(<TooltipProvider><MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} /></TooltipProvider>);
+    // jsdom has no viewport, so every side would collide and flip.
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1000);
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(800);
+    const row = view.getByTestId("agent-message-actions");
+    const box = (left: number, right: number) => ({ x: left, y: 100, left, right, top: 100, bottom: 124, width: right - left, height: 24, toJSON: () => ({}) });
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(box(0, 600));
+    vi.spyOn(row.lastElementChild!, "getBoundingClientRect").mockReturnValue(box(180, 320));
+    await user.hover(view.getByRole("button", { name: "Fork from this message" }));
+    const tip = (await view.findByText("Fork from this message")).closest("[data-slot='tooltip-content']")!;
+    // Base UI reports the room right of the anchor: past the last control (320) leaves about 670px of the 1000px viewport,
+    // where an anchor on the glyph at the row's start would leave over 900px.
+    const room = Number.parseFloat((tip.parentElement as HTMLElement).style.getPropertyValue("--available-width"));
+    expect(tip).toHaveAttribute("data-side", "right");
+    expect(room).toBeLessThan(700);
   });
 
   it("hides a legacy ladder handoff anchor instead of printing its raw document", () => {
@@ -441,6 +492,58 @@ describe("MessageBubble user messages", () => {
       const md = container.querySelector("[data-testid='markdown-content']");
       expect(md).toBeInTheDocument();
       expect(md?.getAttribute("data-variant")).toBe("user");
+    });
+  });
+
+  describe("long prompts", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    /** jsdom has no layout, so the text box reports the heights a browser would measure. */
+    function textBoxHeights(heights: { scroll: number; client: number }) {
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => heights.scroll);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => heights.client);
+    }
+
+    it("offers no toggle for a prompt that fits its eight lines", async () => {
+      textBoxHeights({ scroll: 96, client: 96 });
+      const { findByTestId, queryByRole } = render(<MessageBubble message={makeMessage("Short prompt")} />);
+      await findByTestId("markdown-content");
+      expect(queryByRole("button", { name: "Show full message" })).toBeNull();
+    });
+
+    it("holds a prompt taller than eight lines behind Show full message and opens and closes it", async () => {
+      textBoxHeights({ scroll: 408, client: 192 });
+      const { findByRole, getByRole } = render(<MessageBubble message={makeMessage("line\n".repeat(17))} />);
+      const showFull = await findByRole("button", { name: "Show full message" });
+      expect(showFull).toHaveAttribute("aria-expanded", "false");
+
+      fireEvent.click(showFull);
+      const showLess = getByRole("button", { name: "Show less" });
+      expect(showLess).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.click(showLess);
+      expect(getByRole("button", { name: "Show full message" })).toBeInTheDocument();
+    });
+
+    it("holds a prompt to three lines in a short transcript, so the live work keeps the room", async () => {
+      textBoxHeights({ scroll: 192, client: 72 });
+      const message = makeMessage("line\n".repeat(8));
+      const full = render(<MessageBubble message={message} />);
+      await full.findByTestId("markdown-content");
+      expect(full.getByTestId("user-message-text").style.maxHeight).toBe("19.2rem");
+      full.unmount();
+
+      const short = render(<ShortTranscriptContext.Provider value><MessageBubble message={message} /></ShortTranscriptContext.Provider>);
+      await short.findByTestId("markdown-content");
+      expect(short.getByTestId("user-message-text").style.maxHeight).toBe("7.2rem");
+      // The shortened prompt still offers the rest, and opening it lifts the cap.
+      fireEvent.click(short.getByRole("button", { name: "Show full message" }));
+      expect(short.getByTestId("user-message-text").style.maxHeight).toBe("");
+    });
+
+    it("keeps whole lines of the 24px leading in both layouts", () => {
+      expect(userPromptMaxHeight(false)).toBe("19.2rem");
+      expect(userPromptMaxHeight(true)).toBe("7.2rem");
     });
   });
 
@@ -921,6 +1024,26 @@ describe("MessageBubble agent response state", () => {
     expect(queryByText(/128 tok/)).not.toBeInTheDocument();
   });
 
+  it("puts the turn's step counts in the same row as the actions, in the body font, once the agent completes", () => {
+    const counts = { steps: 4, subagents: 1 };
+    const message = makeAgentMessage();
+    const view = render(<MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "finalizing" }} turnCounts={counts} />);
+    expect(view.queryByTestId("turn-counts")).not.toBeInTheDocument();
+
+    view.rerender(<MessageBubble message={message} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} turnCounts={counts} />);
+    const row = view.getByTestId("agent-message-actions");
+    const summary = within(row).getByTestId("turn-counts");
+    expect(summary).toHaveTextContent("4 steps · 1 sub-agent");
+    expect(summary.className).not.toMatch(/font-mono/);
+    expect(within(row).getByRole("button", { name: /fork/i })).toBeInTheDocument();
+  });
+
+  it("keeps a turn without calls to the actions alone", () => {
+    const view = render(<MessageBubble message={makeAgentMessage()} onBranch={vi.fn()} agentDisplayState={{ phase: "completed" }} />);
+    expect(view.getByTestId("agent-message-actions")).toBeInTheDocument();
+    expect(view.queryByTestId("turn-counts")).not.toBeInTheDocument();
+  });
+
   it("withholds response actions until the agent completes", () => {
     const { queryByTestId } = render(
       <MessageBubble
@@ -1336,17 +1459,27 @@ describe("assistant response reveal", () => {
       expect(shown(container)).toBe("One. Two. Three.");
     });
 
-    it("swaps to the settled markdown once the last paragraph has faded in", async () => {
+    it("shows a saved answer in a watched thread at once when it mounts as history", () => {
+      const answer = answerIn("thread-history-mount");
+      holdMessages(answer.thread_id, [answer, { ...makeMessage("Next."), id: "next", thread_id: answer.thread_id }]);
+      watch(answer.thread_id);
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One. Two. Three.");
+      expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    });
+
+    it("keeps its markdown element once the last paragraph has faded in", async () => {
       vi.useFakeTimers();
       const answer = answerIn("thread-whole-settles");
       holdMessages(answer.thread_id, [answer]);
       watch(answer.thread_id);
       const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
-      const response = container.querySelector('[data-testid="assistant-response-text"]')!;
+      const markdown = container.querySelector('[data-testid="markdown-content"]')!;
       expect(shown(container)).toBe("One.");
       for (const ms of [120, 120, 280]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
       expect(shown(container)).toBe("One. Two. Three.");
-      expect(response.querySelector('[data-testid="markdown-content"]')?.parentElement).toBe(response);
+      // Settling reconciles the markdown the reveal built; a swap to a settled branch would replace the node.
+      expect(container.querySelector('[data-testid="markdown-content"]')).toBe(markdown);
     });
 
     it("settles at once with reduced motion", async () => {
@@ -1359,10 +1492,10 @@ describe("assistant response reveal", () => {
       holdMessages(answer.thread_id, [answer]);
       watch(answer.thread_id);
       const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
-      const response = container.querySelector('[data-testid="assistant-response-text"]')!;
+      const markdown = container.querySelector('[data-testid="markdown-content"]')!;
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(shown(container)).toBe("One. Two. Three.");
-      expect(response.querySelector('[data-testid="markdown-content"]')?.parentElement).toBe(response);
+      expect(container.querySelector('[data-testid="markdown-content"]')).toBe(markdown);
       vi.unstubAllGlobals();
     });
 

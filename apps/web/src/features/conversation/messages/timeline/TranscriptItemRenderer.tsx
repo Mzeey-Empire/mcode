@@ -7,6 +7,7 @@ import { TurnMetaLine } from "../../turn/TurnMetaLine";
 import { LiveWorkFold, WorkFold, workFoldLabel } from "../../turn/WorkFold";
 import { NO_ATTENTION, turnAttention, type AttentionCall, type TurnAttention } from "../../turn/turn-attention";
 import { rosterOf, useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
+import { useSpanDuration } from "@/features/subagents/live-duration";
 import { TurnEndNotice } from "../../turn-ending/TurnEndNotice";
 import { ThreadTurnEndNotice } from "../../turn-ending/ThreadTurnEndNotice";
 import { MessageBubble } from "../MessageBubble";
@@ -20,6 +21,8 @@ export interface TranscriptItemRendererProps {
   item: ChatVirtualItem;
   /** Whether this row's disclosure is open. Only work folds read it. */
   expanded?: boolean;
+  /** DOM ids of the rows a work fold opened, space separated, for the fold to group. */
+  ownedRowIds?: string;
   /** Opens or closes a work fold by its row key. */
   onToggleGroup?: (key: string) => void;
   /** Manual expansion state for persisted turn-change summaries. */
@@ -72,6 +75,7 @@ function MessageTranscriptItemRenderer({
         onScrollToMessage={onScrollToMessage}
         agentDisplayState={messageItem.agentDisplayState}
         textIsStreaming={messageItem.textIsStreaming}
+        turnCounts={messageItem.turnCounts}
         showParentAgentProvenance={showParentAgentProvenance}
       />
     </div>
@@ -126,18 +130,34 @@ function useFoldAttention(calls: readonly AttentionCall[] | undefined, threadId:
   }, [calls, roster, messageId]);
 }
 
+/**
+ * The settled label of a turn, counted on the replay's clock when the thread is a replay. While the transport has
+ * not reported where the turn ended, `counting` is the start to keep counting live from, so the header reads
+ * "Working for" until its final "Worked for" and its text changes once.
+ */
+function useFoldLabel(fold: Extract<ChatVirtualItem, { type: "work-fold" }> | undefined): { label: string; counting: number | undefined } {
+  const { durationMs, pending } = useSpanDuration(fold?.durationMs, fold?.startedAt, fold?.endedAt);
+  return {
+    label: fold ? workFoldLabel(fold.outcome, durationMs ?? null) : "",
+    counting: pending ? fold?.startedAt : undefined,
+  };
+}
+
 /** Keeps one header mounted as the turn's clock becomes its settled disclosure. */
-function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId }: TranscriptItemRendererProps) {
+function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId, ownedRowIds }: TranscriptItemRendererProps) {
   const fold = item.type === "work-fold" ? item : undefined;
   const attention = useFoldAttention(fold?.attentionCalls, threadId, fold?.messageId);
+  const { label, counting } = useFoldLabel(fold);
   return (
     <WorkFold
-      label={fold ? workFoldLabel(fold.outcome, fold.durationMs) : ""}
-      clock={item.type === "live-turn-header" ? { startTime: item.startTime } : undefined}
+      label={label}
+      clock={item.type === "live-turn-header" ? { startTime: item.startTime, foldable: item.foldable === true }
+        : counting !== undefined ? { startTime: counting, foldable: true } : undefined}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(item.key)}
       attention={attention}
       turnId={fold?.messageId}
+      ownedRowIds={ownedRowIds}
     />
   );
 }
@@ -149,16 +169,19 @@ function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: T
     <LiveWorkFold
       status={fold.status ?? { label: "Thinking", icon: "layers" }}
       stepCount={fold.stepCount ?? 0}
+      lastStep={fold.lastStep}
+      canOpen={fold.canOpen === true}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(fold.key)}
     />
   );
 }
 
-/** Renders the settled turn's step counts, or a tool-free continuation's time above its answer. */
+/** Renders the time of a turn with nothing to fold above its answer. */
 function TurnMetaLineTranscriptItemRenderer({ item }: TranscriptItemRendererProps) {
   const meta = item as Extract<ChatVirtualItem, { type: "turn-meta-line" }>;
-  return <TurnMetaLine steps={meta.steps} subagents={meta.subagents} durationMs={meta.durationMs} header={meta.header === true} />;
+  const { durationMs, pending } = useSpanDuration(meta.durationMs, meta.startedAt, meta.endedAt);
+  return <TurnMetaLine durationMs={durationMs ?? undefined} outcome={meta.outcome} countingFrom={pending ? meta.startedAt : undefined} />;
 }
 
 /** Renders the work that outlived a settled answer. */
@@ -205,6 +228,7 @@ function sameTranscriptItemContext(
 ): boolean {
   return previous.turnExpandRef === next.turnExpandRef
     && previous.expanded === next.expanded
+    && previous.ownedRowIds === next.ownedRowIds
     && previous.threadId === next.threadId
     && previous.showParentAgentProvenance === next.showParentAgentProvenance
     && previous.currentTurnMessageIdByThread === next.currentTurnMessageIdByThread;
@@ -236,6 +260,7 @@ function sameTranscriptItemRendererProps(
 export const TranscriptItemRenderer = memo(function TranscriptItemRenderer({
   item,
   expanded,
+  ownedRowIds,
   onToggleGroup,
   turnExpandRef,
   onBranch,
@@ -250,6 +275,7 @@ export const TranscriptItemRenderer = memo(function TranscriptItemRenderer({
     <ItemComponent
       item={item}
       expanded={expanded}
+      ownedRowIds={ownedRowIds}
       onToggleGroup={onToggleGroup}
       turnExpandRef={turnExpandRef}
       onBranch={onBranch}

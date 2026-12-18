@@ -43,6 +43,7 @@ import {
 import { scheduleDeferredWork } from "./deferred-work";
 import type { DeferredWorkHandle } from "./deferred-work";
 import { hasResidentContent } from "./resident-content";
+import { ReplayGenerationChangedError } from "@/transport/replay-generation-error";
 import { readConversationRevision } from "./conversation-revision";
 
 interface PendingHistoryPrefetch {
@@ -726,19 +727,24 @@ export class ThreadHydrator {
         this.prefetchVisibleNarrative(threadId);
       }
     } catch (error) {
-      if (!opts.isCurrent()) return;
-      this.deps.setState((state: ThreadHydratorWriteState) => {
-        const current = getThreadRecord(state.records, threadId);
-        if (current.loadEpoch !== expectedEpoch) return {};
-        return {
-          records: patchThreadRecord(state.records, threadId, {
-            error: String(error),
-            errorSource: "load",
-            loading: false,
-          }),
-        };
-      });
+      if (opts.isCurrent()) this.failResidentFetch(threadId, expectedEpoch, error);
     }
+  }
+
+  private failResidentFetch(threadId: string, expectedEpoch: number, error: unknown): void {
+    // A reply from a replaced replay generation is obsolete, not a failed refresh.
+    if (error instanceof ReplayGenerationChangedError) return;
+    this.deps.setState((state: ThreadHydratorWriteState) => {
+      const current = getThreadRecord(state.records, threadId);
+      if (current.loadEpoch !== expectedEpoch) return {};
+      return {
+        records: patchThreadRecord(state.records, threadId, {
+          error: String(error),
+          errorSource: "load",
+          loading: false,
+        }),
+      };
+    });
   }
 
   /** Return whether any active transcript hydration is currently in flight. */
@@ -1693,6 +1699,8 @@ export class ThreadHydrator {
   }
 
   private failFetchCommit(threadId: string, error: unknown): void {
+    // The new replay generation reloads this thread itself; a banner here would sit over its transcript.
+    if (error instanceof ReplayGenerationChangedError) return;
     if (this.deps.getState().currentThreadId === threadId) {
       this.deps.setState((state: ThreadHydratorWriteState) => ({
         records: patchThreadRecord(state.records, threadId, { error: String(error), errorSource: "load", loading: false }),

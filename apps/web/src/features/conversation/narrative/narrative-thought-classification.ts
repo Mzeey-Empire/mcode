@@ -1,6 +1,6 @@
 import type { ToolCall, ThoughtSegmentRecord } from "@/transport/types";
 import type { ThoughtSegment } from "./types";
-import { isTurnWorkRunning } from "./narrative-builder-helpers";
+import { liveToolCallView } from "./narrative-builder-helpers";
 
 /** True for the model's thinking. Reasoning never fills the answer slot, the answer tape, or the heading. */
 export function isReasoningSegment(segment: Pick<ThoughtSegment, "kind"> | undefined): boolean {
@@ -10,6 +10,21 @@ export function isReasoningSegment(segment: Pick<ThoughtSegment, "kind"> | undef
 /** Narration segments only; their concatenated text is the prefix the streamed answer buffer repeats. */
 export function narrationSegments(segments: readonly ThoughtSegment[]): readonly ThoughtSegment[] {
   return segments.some(isReasoningSegment) ? segments.filter((segment) => !isReasoningSegment(segment)) : segments;
+}
+
+/**
+ * The open narration segment that is the live answer: the latest, not reasoning, not explicit narration,
+ * with no top-level call running. A tool start, reasoning start, or message boundary closes the segment and demotes it to narration.
+ * The response row and the narrative rows both decide through this, so the answer shows exactly once.
+ */
+export function liveAnswerSegment(input: {
+  thoughtSegments: readonly ThoughtSegment[];
+  hasRunningTopLevelTool: boolean;
+  isAgentRunning: boolean;
+}): ThoughtSegment | undefined {
+  if (!input.isAgentRunning || input.hasRunningTopLevelTool) return undefined;
+  const last = narrationSegments(input.thoughtSegments).at(-1);
+  return last && last.endedAt == null && !last.isExplicitNonFinal ? last : undefined;
 }
 
 /** Computes live final-response text for the provisional assistant-message slot. */
@@ -23,15 +38,14 @@ export function computeLiveStreamingText(params: {
   if (!isAgentRunning) return "";
   const thoughtSegments = narrationSegments(params.thoughtSegments);
 
-  const anyToolRunning = toolCalls.some(
-    (toolCall) => toolCall.parentToolCallId == null && isTurnWorkRunning(toolCall),
-  );
-  if (anyToolRunning) return "";
+  const { hasRunningTopLevelTool } = liveToolCallView(toolCalls);
+  if (hasRunningTopLevelTool) return "";
 
-  const lastSegment = thoughtSegments[thoughtSegments.length - 1];
-  if (lastSegment && lastSegment.endedAt == null) {
-    return lastSegment.isExplicitNonFinal ? "" : lastSegment.text;
-  }
+  const answer = liveAnswerSegment({ thoughtSegments, hasRunningTopLevelTool, isAgentRunning });
+  if (answer) return answer.text;
+  // An open explicit-narration segment is still narration, not an answer to repeat from the buffer.
+  const last = thoughtSegments.at(-1);
+  if (last && last.endedAt == null) return "";
 
   const tape = thoughtSegments.filter((segment) => !segment.id?.startsWith("assistant-text:"))
     .map((segment) => segment.text).join("");

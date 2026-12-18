@@ -97,6 +97,32 @@ describe("projectCanonicalMessageList", () => {
     expect(reads).toBeLessThanOrEqual(PRIVATE_RECORD_COUNT * MAX_READS_PER_PRIVATE_RECORD);
   });
 
+  it("opens a provider-started turn with its notice even when the answer carries an earlier sequence", () => {
+    const state = createAgentModelState();
+    state.turns[TURN_ID] = turn("Completed", "2026-08-18T12:00:05.000Z");
+    const systemNotice = { kind: "provider-turn" as const, presentation: "timeline" as const };
+    const notice = message({ id: "z-notice", content: "Claude continued after a background task finished", sequence: 9, systemNotice });
+    // The answer was numbered before the notice arrived, so the sequences put it first.
+    const answer = message({ id: "a-answer", role: "assistant", content: "Done", sequence: 4 });
+    state.items.notice = item("notice", "message", { projection: "message", message: notice }, STARTED_AT);
+    state.items.answer = item("answer", "message", { projection: "message", message: answer }, "2026-08-18T12:00:01.000Z");
+    const projection = projectCanonicalMessageList({ threadId: THREAD_ID, state, messages: [], toolCalls: [], thoughtSegments: [] });
+    expect(projection?.messages.map((entry) => entry.id)).toEqual(["z-notice", "a-answer"]);
+  });
+
+  it("keeps a steer after the answer of its turn", () => {
+    const state = createAgentModelState();
+    state.turns[TURN_ID] = turn("Completed", "2026-08-18T12:00:05.000Z");
+    const prompt = message({ sequence: 1 });
+    const answer = message({ id: "answer", role: "assistant", content: "Done", sequence: 2 });
+    const steer = message({ id: "steer", content: "Also check the tests", sequence: 3 });
+    state.items.prompt = item("prompt", "message", { projection: "message", message: prompt }, STARTED_AT);
+    state.items.answer = item("answer", "message", { projection: "message", message: answer }, "2026-08-18T12:00:01.000Z");
+    state.items.steer = item("steer", "message", { projection: "message", message: steer }, "2026-08-18T12:00:02.000Z");
+    const projection = projectCanonicalMessageList({ threadId: THREAD_ID, state, messages: [], toolCalls: [], thoughtSegments: [] });
+    expect(projection?.messages.map((entry) => entry.id)).toEqual(["child-prompt", "answer", "steer"]);
+  });
+
   it("still ends child reasoning when a later private provider record arrives", () => {
     const state = createAgentModelState();
     state.turns[TURN_ID] = turn("Running");
@@ -317,6 +343,8 @@ describe("projectCanonicalMessageList", () => {
       "child-answer": {
         counts: { steps: 1, thoughts: 1, subagents: 0 },
         durationMs: 5_000,
+        startedAt: expect.any(Number),
+        endedAt: expect.any(Number),
         approvalReview: { mode: "manual", reason: "provider-version-unsupported" },
       },
     });
@@ -346,9 +374,12 @@ describe("projectCanonicalMessageList", () => {
       "work-fold:child-answer",
       "tools:native-read",
       "message:child-answer",
-      "turn-meta-line:child-answer",
       "message:protocol-notice",
     ]);
+    // The closing meta line is gone; the step summary now rides on the answer row.
+    expect(timeline.find((row) => row.type === "message" && row.message.id === "child-answer")).toMatchObject({
+      turnCounts: { steps: 1, subagents: 0 },
+    });
   });
 
   it("does not project an approval-review lifecycle for Full Access", () => {
@@ -454,7 +485,7 @@ describe("projectCanonicalMessageList", () => {
           responseKeysByMessageId: projection.assistantResponseKeys,
         },
       });
-      const rows = expandTranscriptNarrative(timeline, {}, new Set(timeline.filter((row) => row.type === "live-work-fold").map((row) => row.key)));
+      const rows = expandTranscriptNarrative(timeline, {}, new Set(timeline.filter((row) => row.type === "live-work-fold").flatMap((row) => [row.key, `turn-header:${row.key}`])));
       expect(rows.map((row) => {
         if (row.type === "message") return `message:${row.message.content}`;
         if (row.type === "narrative-row") return row.item.type;
@@ -572,11 +603,15 @@ describe("projectCanonicalMessageList", () => {
       "child-answer-1": {
         counts: { steps: 1, thoughts: 0, subagents: 0 },
         durationMs: 5_000,
+        startedAt: Date.parse("2026-08-18T12:00:00.000Z"),
+        endedAt: Date.parse("2026-08-18T12:00:05.000Z"),
         approvalReview: { mode: "manual", reason: "manual-requested" },
       },
       "child-answer-2": {
         counts: { steps: 1, thoughts: 0, subagents: 0 },
         durationMs: 5_000,
+        startedAt: Date.parse("2026-08-18T12:01:00.000Z"),
+        endedAt: Date.parse("2026-08-18T12:01:05.000Z"),
         approvalReview: { mode: "manual", reason: "manual-requested" },
       },
     });

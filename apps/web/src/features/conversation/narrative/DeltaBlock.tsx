@@ -27,6 +27,13 @@ interface DeltaBlockProps {
   revealThreadId?: string;
   /** The answer the text belongs to. Defaults to the thread's live answer, which the persisted answer takes over. */
   revealKey?: string;
+  /**
+   * Whether text this block mounts with arrived live in a watched thread. Defaults to true. A block that kept
+   * streaming's element after the text settled passes false, so settled text never counts as a new arrival.
+   */
+  watchedArrival?: boolean;
+  /** Keeps selected-text highlights on the rendered markdown, as the settled response does. Defaults to false. */
+  chatHighlighting?: boolean;
 }
 
 /** Skeleton for a construct whose closing marker has not streamed in yet. */
@@ -96,6 +103,14 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
 }
 
 /**
+ * Until a sentence commits there is nothing to show. The marker lets the row around it give up its space,
+ * so "Answering" sits where "Thinking" sat and moves only when words arrive.
+ */
+function revealIsEmpty(shown: string, skeletons: readonly PendingSkeleton[]): boolean {
+  return shown.trim() === "" && skeletons.length === 0;
+}
+
+/**
  * Agent response text that reveals finished sentences and blocks while `isStreaming`,
  * and the full text once it settles.
  *
@@ -103,17 +118,17 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
  * reconciles the paragraphs already shown instead of remounting them, and
  * markdown re-parses at safe boundaries rather than per delta.
  */
-export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStreaming, revealThreadId, revealKey }: DeltaBlockProps) {
+export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStreaming, revealThreadId, revealKey, watchedArrival = true, chatHighlighting }: DeltaBlockProps) {
   const { content, skeletons } = useRevealedBlocks(text, isStreaming, textMayContinue);
   const scopeThreadId = useSubagentThreadId();
   const threadId = revealThreadId ?? scopeThreadId;
   const liveAnswerKey = useThreadRecord(threadId, (record) => record.currentTurnResponseKey);
-  const { text: shown, fades, finish } = useSentenceFades(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival: true });
+  const { text: shown, fades, finish } = useSentenceFades(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival });
   return (
-    <div className={TURN_PROSE_CLASS} onClick={finish}>
+    <div className={TURN_PROSE_CLASS} onClick={finish} data-reveal-empty={revealIsEmpty(shown, skeletons) ? "" : undefined}>
       {shown !== "" && (
         <Suspense fallback={<p className="whitespace-pre-wrap">{shown}</p>}>
-          <LazyMarkdownContent content={shown} isStreaming={false} sentenceFades={fades} />
+          <LazyMarkdownContent content={shown} isStreaming={false} sentenceFades={fades} threadId={chatHighlighting ? threadId : undefined} chatHighlighting={chatHighlighting} />
         </Suspense>
       )}
       {finish === undefined && skeletons.map((skeleton, index) => <StreamingSkeleton key={index} {...skeleton} />)}

@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { IconComponent } from "@/components/chat/tool-renderers/constants";
-import { useNow } from "@/features/subagents/live-duration";
+import { useNow, useStamp } from "@/features/subagents/live-duration";
 import { formatDuration } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
@@ -41,24 +41,33 @@ interface NarrativeToolRowProps {
   trailing?: ReactNode;
   /** A child row fills the line and reserves the chevron's slot, so the right column lines up. */
   child?: boolean;
+  /** A row that annotates the work, such as a thought or a continuation, reads in the work fold's muted small type so it never outranks the fold above it. */
+  quiet?: boolean;
 }
 
-const ROW_CLASS = "-mx-2 flex h-6 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-sm px-2 text-left";
+// min-h, not h: a label alone wraps at a narrow width, and a fixed height would clip both its lines at the row's edges.
+const ROW_CLASS = "-mx-2 flex min-h-6 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-sm px-2 text-left";
 const SUMMARY_ROW_CLASS = `${ROW_CLASS} w-fit`;
 const CHILD_ROW_CLASS = `${ROW_CLASS} w-full`;
 
+/**
+ * A label alone may wrap, and its mark then belongs beside the first line, not centred between two. The label's 2px of
+ * vertical padding makes one line 24px, the row's minimum, and the mark's 5px puts its middle on that line's middle.
+ */
+const FIRST_LINE_MARK_CLASS = "self-start mt-[5px]";
+
 /** Icon or spinner, label, detail and the right-hand column of one row. */
-function RowContent({ icon: Icon, label, children, running, trailing }: Pick<NarrativeToolRowProps, "icon" | "label" | "children" | "running" | "trailing">) {
+function RowContent({ icon: Icon, label, children, running, trailing, quiet }: Pick<NarrativeToolRowProps, "icon" | "label" | "children" | "running" | "trailing" | "quiet">) {
   const tone = running ? "text-ink" : "text-muted";
   // Null and false children count as none, so a row with nothing after its label keeps the label unclipped.
   const hasDetail = Children.toArray(children).length > 0;
   return (
     <>
       {running
-        ? <Spinner size={14} className="text-ink" />
-        : <Icon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />}
+        ? <Spinner size={14} className={cn("text-ink", !hasDetail && FIRST_LINE_MARK_CLASS)} />
+        : <Icon className={cn("size-3.5 shrink-0 text-muted", !hasDetail && FIRST_LINE_MARK_CLASS)} aria-hidden="true" />}
       {/* A detail after the label gives way first, but a long tool name still fades so the chevron stays in the row. A label alone may shrink so its parts can fade. */}
-      <span className={cn(hasDetail ? "max-w-[60%] shrink-0 text-fade" : "flex min-w-0", "text-body font-medium", tone)}>{label}</span>
+      <span className={cn(hasDetail ? "max-w-[60%] shrink-0 text-fade" : "flex min-w-0 py-0.5", "text-body-small", quiet ? "text-muted" : tone)}>{label}</span>
       {children}
       {trailing ? <span className="ml-auto flex shrink-0 items-baseline gap-2 pl-3 font-mono text-xs tabular-nums text-muted">{trailing}</span> : null}
     </>
@@ -102,9 +111,9 @@ function DisclosureRow({ disclosure, rowClass, children }: {
  * user's click toggles them. A click opens with the shared 180ms motion; a
  * keyboard activation (`detail === 0`) and reduced motion open instantly.
  */
-export function NarrativeToolRow({ icon, label, children, disclosure, running = false, trailing, child = false }: NarrativeToolRowProps) {
+export function NarrativeToolRow({ icon, label, children, disclosure, running = false, trailing, child = false, quiet = false }: NarrativeToolRowProps) {
   const rowClass = child ? CHILD_ROW_CLASS : SUMMARY_ROW_CLASS;
-  const content = <RowContent icon={icon} label={label} running={running} trailing={trailing}>{children}</RowContent>;
+  const content = <RowContent icon={icon} label={label} running={running} trailing={trailing} quiet={quiet}>{children}</RowContent>;
   if (disclosure) return <DisclosureRow disclosure={disclosure} rowClass={rowClass}>{content}</DisclosureRow>;
   return (
     <div className={rowClass}>
@@ -164,7 +173,8 @@ export function NarrativeToolRowMeta({ children }: { children: ReactNode }) {
  */
 export function ToolClock({ startedAt }: { startedAt: number | undefined }) {
   const now = useNow(startedAt !== undefined);
-  const seconds = startedAt === undefined ? 0 : Math.floor((now - startedAt) / 1000);
+  const stamp = useStamp();
+  const seconds = startedAt === undefined ? 0 : Math.floor((now - stamp(startedAt)) / 1000);
   return seconds >= 1 ? <NarrativeToolRowMeta>{formatDuration(seconds)}</NarrativeToolRowMeta> : null;
 }
 

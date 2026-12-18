@@ -40,9 +40,12 @@ export class ProviderReplayDriver {
   /** Return recording offsets while the application's timeline continues using wall time. */
   status(id: string): ReplayStatus {
     const run = this.run(id);
-    return { ...run.status, offsetMs: Math.min(run.status.durationMs, run.pacing.now()), playing: run.pacing.playing,
-      eventCount: run.pacing.now() >= run.status.durationMs ? run.status.cursor : run.status.cursor + 1,
-      speed: run.pacing.speed, threadIds: run.port?.threadIds() ?? [] };
+    const offsetMs = run.pacing.playing ? Math.min(run.pacing.now(), run.pacing.pendingOffset()) : run.pacing.now();
+    return { ...run.status, offsetMs: Math.max(0, Math.min(run.status.durationMs, offsetMs)), playing: run.pacing.playing,
+      eventCount: run.rootSettled && run.pacing.now() >= run.status.durationMs ? run.status.cursor : run.status.cursor + 1,
+      speed: run.pacing.speed, threadIds: run.port?.threadIds() ?? [],
+      // Tied to the port, not to `error`: the next command clears the error, but the failed turn stays in the transcript.
+      ...(run.port?.diverged() ? { errorCause: "diverged" as const } : {}) };
   }
 
   /** Serialize rebuilds so no selection can steal another generation's launch authority. */
@@ -102,7 +105,7 @@ export class ProviderReplayDriver {
   }
 
   private async play(run: Run): Promise<void> {
-    if (!run.port || run.pacing.now() >= run.status.durationMs) await this.rebuild(run, 0);
+    if (!run.port || (run.rootSettled && run.pacing.now() >= run.status.durationMs)) await this.rebuild(run, 0);
     run.pacing.set(true);
   }
 
@@ -159,7 +162,8 @@ export class ProviderReplayDriver {
       if (!run.pacing.playing) continue;
       const end = run.status.loop?.b.offsetMs ?? run.status.durationMs;
       if (run.pacing.now() >= end) {
-        if (run.status.loop && end >= run.status.durationMs && !run.rootSettled) continue;
+        // Wall time can reach the end while startup, input gates or the writer still hold output.
+        if (end >= run.status.durationMs && !run.rootSettled) continue;
         run.pacing.seek(end);
         if (run.status.loop) {
           const a = run.status.loop.a.offsetMs;

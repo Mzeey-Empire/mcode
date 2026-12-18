@@ -17,6 +17,7 @@ import { reportLaunchMark } from "@/transport/launch-marks";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { SidebarResizeSeam } from "@/components/sidebar/SidebarResizeSeam";
 import { ChatView } from "@/features/conversation";
+import { AwaitMarkdownContent } from "@/components/chat/LazyMarkdownContent";
 import { openSubagentDetail } from "@/features/subagents";
 import { useUpdateStore } from "@/stores/updateStore";
 import type { UpdateStatus } from "@/transport/desktop-bridge";
@@ -209,7 +210,14 @@ function AppPrimarySurface(props: Pick<
       </CanvasSurface>
     );
   }
-  return <ChatView onSubagentSelect={openSubagentDetail} />;
+  // Hold the transcript until the markdown renderer is loaded: an answer that streams first paints as plain text.
+  // The own boundary keeps the sidebar and header up meanwhile.
+  return (
+    <Suspense fallback={<CanvasSurface>{null}</CanvasSurface>}>
+      <AwaitMarkdownContent />
+      <ChatView onSubagentSelect={openSubagentDetail} />
+    </Suspense>
+  );
 }
 
 function AppMainSurface(props: Pick<

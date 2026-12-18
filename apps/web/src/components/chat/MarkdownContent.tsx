@@ -1,5 +1,5 @@
 import { isHiddenPlanFenceLanguage } from "@/lib/plan-fences";
-import { memo, useMemo, useState, lazy, Suspense } from "react";
+import { createContext, memo, useContext, useMemo, useState, lazy, Suspense } from "react";
 import Markdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import { sentenceFadeMarkdown } from "@/features/conversation/narrative/sentence-fade-markdown";
 import type { SentenceFade } from "@/features/conversation/narrative/useSentenceFades";
@@ -418,9 +418,21 @@ interface MarkdownCodeProps {
   isStreaming: boolean;
   variant: "assistant" | "user";
   workspacePath: string | null;
+}
+
+interface ChatHighlightScope {
   threadId: string | null;
   chatHighlighting: boolean;
+  /** Thread whose visuals an inline image marker resolves against. */
+  ownerThreadId: string | null;
 }
+
+/**
+ * Carries chat highlighting and the owning thread down to code blocks and images. It lives in context, not in the `components` map,
+ * because a new component function remounts every block: a streamed answer would be rebuilt
+ * the moment it settles and gains a thread id and highlighting.
+ */
+const ChatHighlightScopeContext = createContext<ChatHighlightScope>({ threadId: null, chatHighlighting: false, ownerThreadId: null });
 
 interface InlineMarkdownCodeProps {
   children?: React.ReactNode;
@@ -528,9 +540,8 @@ function FencedMarkdownCode({
   className,
   isStreaming,
   isUser,
-  threadId,
-  chatHighlighting,
 }: Omit<MarkdownCodeProps, "variant" | "workspacePath"> & { isUser: boolean }) {
+  const { threadId, chatHighlighting } = useContext(ChatHighlightScopeContext);
   const langMatch = className?.match(/language-(\S+)/);
   const rawFence = langMatch ? langMatch[1] : "";
 
@@ -563,28 +574,24 @@ function MarkdownCode({
   isStreaming,
   variant,
   workspacePath,
-  threadId,
-  chatHighlighting,
 }: MarkdownCodeProps) {
   const rawContent = String(children);
   const isInline = !className && !rawContent.includes("\n");
   if (isInline) {
     return <InlineMarkdownCode children={children} rawContent={rawContent} isUser={variant === "user"} workspacePath={workspacePath} />;
   }
-  return <FencedMarkdownCode children={children} className={className} isStreaming={isStreaming} isUser={variant === "user"} threadId={threadId} chatHighlighting={chatHighlighting} />;
+  return <FencedMarkdownCode children={children} className={className} isStreaming={isStreaming} isUser={variant === "user"} />;
 }
 
 /**
  * Builds the `code` override that depends on `isStreaming`, `variant`, and workspace path.
  * Only recreated when those props change; static overrides are reused.
+ * Nothing that flips when an answer settles may be a parameter here: see `ChatHighlightScopeContext`.
  */
 function makeComponents(
   isStreaming: boolean,
   variant: "assistant" | "user",
   workspacePath: string | null,
-  threadId: string | null,
-  ownerThreadId: string | null,
-  chatHighlighting: boolean,
   componentOverrides?: Partial<Components>,
 ) {
   const codeRenderer = ({ children, className }: { children?: React.ReactNode; className?: string }) => {
@@ -596,26 +603,24 @@ function makeComponents(
         isStreaming={isStreaming}
         variant={variant}
         workspacePath={workspacePath}
-        threadId={threadId}
-        chatHighlighting={chatHighlighting}
       />
     );
   };
 
   return {
     ...makeStaticComponents(variant, workspacePath),
-    ...(variant === "assistant" && { img: makeImageRenderer(ownerThreadId) }),
+    ...(variant === "assistant" && { img: MarkdownImage }),
     ...componentOverrides,
     code: codeRenderer,
   };
 }
 
-function makeImageRenderer(threadId: string | null) {
-  return ({ src, alt, node: _node, ...rest }: React.ComponentProps<"img"> & { node?: unknown }) => {
-    const messageId = typeof src === "string" ? visualMarkerMessageId(src) : undefined;
-    if (messageId) return <InlineVisualMarker threadId={threadId} messageId={messageId} alt={alt ?? ""} />;
-    return <img src={src} alt={alt} {...rest} />;
-  };
+/** A module-level component so its identity never changes; the thread comes from context. */
+function MarkdownImage({ src, alt, node: _node, ...rest }: React.ComponentProps<"img"> & { node?: unknown }) {
+  const { ownerThreadId } = useContext(ChatHighlightScopeContext);
+  const messageId = typeof src === "string" ? visualMarkerMessageId(src) : undefined;
+  if (messageId) return <InlineVisualMarker threadId={ownerThreadId} messageId={messageId} alt={alt ?? ""} />;
+  return <img src={src} alt={alt} {...rest} />;
 }
 
 function useMarkdownTree(
@@ -657,12 +662,17 @@ export const MarkdownContent = memo(function MarkdownContent({
   // Streamed replies render without a thread id; they belong to the active thread, where their visuals live.
   const ownerThreadId = threadId ?? activeThreadId;
   const components = useMemo(
-    () => makeComponents(isStreaming, variant, workspacePath, highlightThreadId, ownerThreadId, chatHighlighting, componentOverrides),
-    [isStreaming, variant, workspacePath, highlightThreadId, ownerThreadId, chatHighlighting, componentOverrides],
+    () => makeComponents(isStreaming, variant, workspacePath, componentOverrides),
+    [isStreaming, variant, workspacePath, componentOverrides],
+  );
+  const highlightScope = useMemo(
+    () => ({ threadId: highlightThreadId, chatHighlighting, ownerThreadId }),
+    [highlightThreadId, chatHighlighting, ownerThreadId],
   );
 
   const remarkPlugins = variant === "user" ? USER_REMARK_PLUGINS : ASSISTANT_REMARK_PLUGINS;
-  return useMarkdownTree(content, sentenceFades, remarkPlugins, components);
+  const tree = useMarkdownTree(content, sentenceFades, remarkPlugins, components);
+  return <ChatHighlightScopeContext.Provider value={highlightScope}>{tree}</ChatHighlightScopeContext.Provider>;
 });
 
 export default MarkdownContent;

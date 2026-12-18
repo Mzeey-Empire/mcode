@@ -28,8 +28,6 @@ export interface CanonicalMessageProjection {
   currentTurnResponseKey: string;
   assistantResponseKeys: Record<string, string>;
   turnSummariesByMessageId: Record<string, TurnSummary>;
-  /** Answers to provider wakes, including when the opening notice is outside loaded history. */
-  providerContinuationMessageIds: ReadonlySet<string>;
 }
 
 interface CanonicalProjectionInput {
@@ -146,7 +144,7 @@ function canonicalTurnSummary(turn: AgentTurn, items: readonly AgentItem[]): Tur
       thoughts: reasoningItems.length,
       subagents: topLevelTools.filter(isSubagentLaunchCall).length,
     },
-    durationMs: canonicalTurnDuration(turn, activityItems),
+    ...canonicalTurnTiming(turn, activityItems),
     ...(outcome !== undefined && outcome !== "completed" ? { outcome } : {}),
     ...(outcomeExecutionId !== undefined ? { outcomeExecutionId } : {}),
     ...(turn.permissionMode !== "full" && { approvalReview: { mode: turn.approvalReviewMode, reason: turn.approvalReviewReason } }),
@@ -160,16 +158,21 @@ function datedItemValues(items: readonly AgentItem[], field: "createdAt" | "upda
   });
 }
 
-function canonicalTurnDuration(turn: AgentTurn, activityItems: readonly AgentItem[]): number | null {
+/** The turn's wall-clock bounds and their difference. The bounds let a replay read the duration on its transport's clock. */
+function canonicalTurnTiming(turn: AgentTurn, activityItems: readonly AgentItem[]): Pick<TurnSummary, "durationMs" | "startedAt" | "endedAt"> {
   const turnStartedAt = timestamp(turn.startedAt ?? turn.createdAt);
   const turnEndedAt = timestamp(turn.endedAt ?? turn.updatedAt);
   if (turnStartedAt !== undefined && turnEndedAt !== undefined) {
-    return Math.max(0, turnEndedAt - turnStartedAt);
+    return { durationMs: Math.max(0, turnEndedAt - turnStartedAt), startedAt: turnStartedAt, endedAt: Math.max(turnStartedAt, turnEndedAt) };
   }
   const starts = datedItemValues(activityItems, "createdAt");
   const ends = datedItemValues(activityItems, "updatedAt");
-  if (starts.length > 0 && ends.length > 0) return Math.max(0, Math.max(...ends) - Math.min(...starts));
-  return null;
+  if (starts.length > 0 && ends.length > 0) {
+    const startedAt = Math.min(...starts);
+    const endedAt = Math.max(startedAt, ...ends);
+    return { durationMs: endedAt - startedAt, startedAt, endedAt };
+  }
+  return { durationMs: null };
 }
 
 function latestAssistantMessage(items: readonly AgentItem[]): Message | undefined {
@@ -188,7 +191,27 @@ function projectedMessages(items: readonly AgentItem[]): Message[] {
 function mergedMessages(messages: readonly Message[], projected: readonly Message[]): Message[] {
   const messagesById = new Map(messages.map((message) => [message.id, message]));
   for (const message of projected) messagesById.set(message.id, message);
-  return [...messagesById.values()].sort((left, right) => left.sequence - right.sequence || left.id.localeCompare(right.id));
+  const sorted = [...messagesById.values()].sort((left, right) => left.sequence - right.sequence || left.id.localeCompare(right.id));
+  return openedTurnsFirst(sorted, projected);
+}
+
+/**
+ * A turn the provider started by itself opens with its notice, and the canonical turn records the notice before
+ * the answer. The sequence numbers of the two can disagree, because the answer can be numbered locally before the
+ * notice arrives, so the turn's own order wins. A steer is a user message too, but it belongs after the answer.
+ */
+function openedTurnsFirst(sorted: Message[], projected: readonly Message[]): Message[] {
+  const answer = projected.find((message) => message.role === "assistant");
+  if (!answer) return sorted;
+  const ordered = [...sorted];
+  for (const notice of projected.filter((message) => message.systemNotice?.kind === "provider-turn")) {
+    const noticeAt = ordered.findIndex((message) => message.id === notice.id);
+    const answerAt = ordered.findIndex((message) => message.id === answer.id);
+    if (noticeAt < 0 || answerAt < 0 || noticeAt < answerAt) continue;
+    ordered.splice(noticeAt, 1);
+    ordered.splice(answerAt, 0, notice);
+  }
+  return ordered;
 }
 
 function projectedResponse(messages: readonly Message[], projected: readonly Message[]) {
@@ -307,17 +330,13 @@ function projectedThoughtSegments(items: readonly AgentItem[], terminal: boolean
 
 function settledTurnProjection(threadTurns: readonly AgentTurn[], threadItems: readonly AgentItem[]) {
   const summaries: Record<string, TurnSummary> = {};
-  const providerContinuationMessageIds = new Set<string>();
   for (const turn of threadTurns.filter(isTerminalTurn)) {
     const turnItems = threadItems.filter((item) => item.turnId === turn.id).sort(compareItems);
     const answer = latestAssistantMessage(turnItems);
     if (!answer) continue;
     summaries[answer.id] = canonicalTurnSummary(turn, turnItems);
-    if (turnItems.some((item) => canonicalMessage(item.payload)?.systemNotice?.kind === "provider-turn")) {
-      providerContinuationMessageIds.add(answer.id);
-    }
   }
-  return { turnSummariesByMessageId: summaries, providerContinuationMessageIds };
+  return { turnSummariesByMessageId: summaries };
 }
 
 /** Project the latest canonical child turn over hydrated conversation history. */

@@ -113,10 +113,10 @@ describe("TranscriptNarrativeRow call disclosure", () => {
     expect(within(shellChild).getByRole("button", { name: /Ran command/ })).toHaveAttribute("aria-expanded", "true");
     expect(within(shellChild).getByText("first output")).toBeVisible();
 
-    const summary = screen.getByRole("button", { name: /Read 1 file, ran 1 command/ });
+    const summary = screen.getByRole("button", { name: /Read a file, ran a command/ });
     expect(summary).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(summary);
-    expect(screen.getByRole("button", { name: /Read 1 file, ran 1 command/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: /Read a file, ran a command/ })).toHaveAttribute("aria-expanded", "false");
   });
 });
 

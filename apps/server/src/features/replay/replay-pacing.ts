@@ -8,13 +8,14 @@ export class ReplayPacing {
   target: number | undefined;
   stepping = false;
   fenced = false;
-  private originMs = 0;
+  private originMicroseconds = 0;
   releasedOffset = 0;
   awaitingOutput = false;
   private outputOwner?: object;
+  private readonly lanes = new Map<object, () => number | undefined>();
 
   /** Ignore discovery and idle time before the recorded create-and-send action. */
-  origin(microseconds: number): void { this.originMs = microseconds / 1000; }
+  origin(microseconds: number): void { this.originMicroseconds = microseconds; }
 
   /** Current recording offset in milliseconds, independent of wall-clock timestamps. */
   now(): number {
@@ -55,9 +56,29 @@ export class ReplayPacing {
     this.changed();
   }
 
+  /** Let a lane report the recorded time of its next unreleased line, so the transport can wait for it. */
+  track(owner: object, next: () => number | undefined): () => void {
+    this.lanes.set(owner, next);
+    return () => { this.lanes.delete(owner); };
+  }
+
+  /**
+   * Recording offset of the earliest line no lane has released yet, or Infinity when none remain.
+   * While playing, the transport must not pass a line that is due but held (a gate, an in-flight tool
+   * call), but an idle gap before the next line is ordinary recorded time and the transport crosses it.
+   */
+  pendingOffset(): number {
+    let earliest = Infinity;
+    for (const next of this.lanes.values()) {
+      const t = next();
+      if (t !== undefined) earliest = Math.min(earliest, (t - this.originMicroseconds) / 1000);
+    }
+    return earliest;
+  }
+
   /** Remember source time even while the transport clock is pinned to a seek target. */
   released(t: number, owner: object): void {
-    this.releasedOffset = t / 1000 - this.originMs;
+    this.releasedOffset = (t - this.originMicroseconds) / 1000;
     this.awaitingOutput = this.stepping || this.target !== undefined;
     this.outputOwner = owner;
   }
@@ -75,7 +96,8 @@ export class ReplayPacing {
   /** Returns infinity for held output, zero for a prefix, or the scaled lane delay. */
   delay(t: number, approval = false): number {
     if (this.fenced) return Infinity;
-    const at = t / 1000 - this.originMs;
+    // Subtract integer source timestamps before converting, just as the catalogue does.
+    const at = (t - this.originMicroseconds) / 1000;
     if (this.awaitingOutput && !approval) return Infinity;
     if (this.stepping) { this.offset = Math.max(this.offset, at); return 0; }
     if (this.target !== undefined) return at <= this.target ? 0 : Infinity;

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { useTerminalStore } from "@/features/terminal";
 import { useProviderStatusStore } from "@/stores/providerStatusStore";
 import { ThreadTurnEndNotice } from "../ThreadTurnEndNotice";
+import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { useDevThreadTools, type DevThreadTools } from "@/stores/dev-thread-tools";
 import { TurnEndNotice } from "../TurnEndNotice";
 import type { FilledNotice } from "../turn-ending-notice";
 
@@ -155,5 +157,44 @@ describe("ThreadTurnEndNotice", () => {
 
     expect(mockTransport.resumeInterruptedTurn).toHaveBeenCalledWith({ threadId: "thread-1", turnId: "turn-1" });
     expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+describe("ThreadTurnEndNotice under a recorded thread", () => {
+  const SIGTERM: FilledNotice = { ...FAILED, title: "Claude couldn't finish this turn", detail: "Claude Code process terminated by signal SIGTERM" };
+  const owned = (retryTurn: () => Promise<unknown>, failure: DevThreadTools["failure"]): DevThreadTools => ({
+    sidebarVisible: true, generation: 1, playing: false, position: 0, now: () => 0, stamp: (ms) => ms, reached: () => true,
+    Toolbar: () => null, retryTurn, failure,
+  });
+  // Unmount first: clearing the store under a mounted notice is an update outside act.
+  afterEach(() => { cleanup(); useDevThreadTools.setState({ threads: new Map() }); });
+
+  it("answers Retry at once with a Restarting state, then restores the notice if the thread stays", async () => {
+    const restart = deferred<void>();
+    useWorkspaceStore.setState({ activeThreadId: "thread-1" });
+    vi.mocked(mockTransport.retryErroredTurn).mockClear();
+    const retryTurn = vi.fn(() => restart.promise);
+    useDevThreadTools.setState({ threads: new Map([["thread-1", owned(retryTurn, { cause: "diverged", retries: 0, failedAt: null })]]) });
+    render(<ThreadTurnEndNotice threadId="thread-1" turnId="turn-1" providerId="claude" notice={SIGTERM} />);
+    expect(screen.getByText("Replay stopped")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(retryTurn).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("status")).toHaveTextContent("Restarting replay…");
+    expect(screen.queryByText("Replay stopped")).toBeNull();
+    // Retry stays where it was, disabled but focusable, so a second click cannot restart twice.
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
+    expect(mockTransport.retryErroredTurn).not.toHaveBeenCalled();
+
+    await act(async () => { restart.resolve(); await new Promise((done) => setTimeout(done, 0)); });
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(screen.getByText("Replay stopped")).toBeVisible();
   });
 });

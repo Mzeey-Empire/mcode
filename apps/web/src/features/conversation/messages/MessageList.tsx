@@ -1,9 +1,10 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { VirtualRows } from "@/components/ui/VirtualRows";
+import { ShortTranscriptContext } from "./short-transcript";
 import { cn } from "@/lib/utils";
 import { recordThreadPositioned } from "@/lib/thread-switch-telemetry";
 import { rememberScrollTop, recallScrollPosition } from "@/components/chat/scrollPositionMemory";
-import { STICKY_USER_MESSAGE_ESTIMATED_HEIGHT } from "@/components/chat/StickyUserMessage";
+import { isShortTranscript, stickyUserMessageHeight } from "@/components/chat/StickyUserMessage";
 import { registerCommand } from "@/lib/command-registry";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
 import type { SelectedTextComment } from "@mcode/contracts/models/selected-text-comment";
@@ -20,7 +21,7 @@ import { findSelectedTextCommentContent, lastVisibleRangeRect, reconstructCanoni
 import { isMessageListPerformanceBuild, measureMessageListPerformance } from "@/performance/message-list-performance";
 import { TranscriptItemRenderer } from "./timeline/TranscriptItemRenderer";
 import { WorkFoldNote } from "../turn/WorkFold";
-import { MessageListOverlays } from "./MessageListOverlays";
+import { JUMP_TO_LATEST_CLEARANCE, MessageListOverlays } from "./MessageListOverlays";
 import type { SelectedTextCommentEditorScope } from "./selection/SelectedTextCommentControls";
 import { findViewportMessageAnchor } from "./message-list-scroll";
 import { useMessageListData, type MessageListData } from "./useMessageListData";
@@ -29,14 +30,17 @@ import { useBlockGlide } from "../narrative/useBlockGlides";
 import { useTranscriptRowGlides } from "./useTranscriptRowGlides";
 import { useTranscriptGroupExpansion } from "./useTranscriptGroupExpansion";
 import { useTranscriptParallelFold } from "./useTranscriptParallelFold";
-import { isTranscriptGroupOpen, isWorkFoldOpen, subagentDisclosureProps, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
+import { foldRowKeys, isTranscriptGroupOpen, isWorkFoldOpen, subagentDisclosureProps, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
 import { resolveUserMessagePreview } from "@/components/chat/user-message-preview";
 import { estimateMessageListItemHeight, type MessageListItem } from "./message-list-virtualization";
-import { TranscriptViewport, type TranscriptHost, type TranscriptPosition } from "./transcript-viewport";
+import { TranscriptViewport, transcriptRowElementId, type TranscriptHost, type TranscriptPosition } from "./transcript-viewport";
 import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewport";
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
+import { endCapForRows, endFloors, heldTurnLine, newAnswerLanded, shouldHoldEndRest, startsNewTurn, stillRunningLine } from "./settled-reply";
+import { runningWorkMarker, runningWorkWindow, sameRunningWorkMarker, type RunningWorkMarker } from "./running-work-marker";
+import { promptBandCover, promptBandPinned, snapPromptBandEdge } from "@/components/chat/prompt-band-edge";
 import { latestForkableReply, threadForkPoint, type ThreadForkPoint } from "./fork-point";
 import { usePlanStore } from "@/stores/planStore";
 import type { Message } from "@/transport";
@@ -52,8 +56,23 @@ const END_IN_VIEW_SLACK = 8;
 /**
  * Row edges are measured from the top inset's edge, TRANSCRIPT_TOP_GAP below the sticky message's top,
  * so a prompt whose row starts above this line is the one the sticky message stands in for.
+ * The line follows the bar's height, which shrinks in a short transcript (no Show full message row).
  */
-const STICKY_BOUNDARY = STICKY_USER_MESSAGE_ESTIMATED_HEIGHT - TRANSCRIPT_TOP_GAP;
+const stickyBoundary = (compact: boolean) => stickyUserMessageHeight(compact) - TRANSCRIPT_TOP_GAP;
+/**
+ * The pinned prompt band as laid out, which a held turn must rest below. The bar's estimate stands in while no band is up:
+ * a one-line prompt, a full bar and an opened message differ by tens of px, so a constant is right only for the case it was
+ * measured on.
+ */
+function promptBandHeight(root: HTMLElement | null, compact: boolean): number {
+  const band = root?.querySelector<HTMLElement>("[data-prompt-band]");
+  return band ? band.getBoundingClientRect().height : stickyUserMessageHeight(compact);
+}
+/** How far down the pinned prompt band hides the transcript: the band and the strip under it that keeps a cut row whole. */
+function promptBandCoverage(root: HTMLElement | null, compact: boolean): number {
+  const band = root?.querySelector<HTMLElement>("[data-prompt-band]");
+  return band ? promptBandCover(band) : stickyUserMessageHeight(compact);
+}
 const NO_CHROME: ViewportInsets = { top: 0, bottom: 0 };
 /** How far above the header's bottom edge the transcript starts to show. */
 const HEADER_EDGE_FADE_PX = 12;
@@ -398,6 +417,16 @@ function loadHistoryAtBoundary(viewport: HTMLElement, data: MessageListData, dir
   return true;
 }
 
+function isEndInView(position: TranscriptPosition, view: TranscriptViewport | null): boolean {
+  return position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK);
+}
+
+/** Applies what following the end may do now that the rows changed, see {@link endCapForRows}. */
+function capEndForRows(view: TranscriptViewport, previous: readonly MessageListItem[], next: readonly MessageListItem[], following: boolean, line: number): void {
+  const cap = endCapForRows({ previous, next, following, previousTopOf: (key) => view.rowTop(key), line });
+  if (cap !== "keep") view.capEnd(cap);
+}
+
 function findReadingUserRow(view: TranscriptViewport, rows: readonly MessageListItem[], boundary: number) {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     if ((view.rowTop(rows[index].key) ?? Infinity) <= boundary) return rows[index];
@@ -415,19 +444,31 @@ function isCallExpanded(item: TranscriptNarrativeItem | TranscriptToolItem, expa
 }
 
 const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
-  "live-turn-header": "pt-2 pb-1",
+  // One slot, three row types: the live header, the settled fold and a no-fold turn's time line share a height so settling moves nothing.
+  "live-turn-header": "",
   "work-fold": "",
   "live-work-fold": "pt-2 pb-1",
   "fold-note": "pb-3",
-  "turn-meta-line": "pt-1 pb-2",
-  // The group carries its own 20px lead, which closes up with its last tile.
-  "still-running": "p-0",
+  // Above its answer, the time takes the work fold's padding, so the header slot keeps one height.
+  "turn-meta-line": "",
+  // The group carries its own 20px lead, which closes up with its last tile. Vertical only: p-0 would also drop the
+  // row's px gutter, which sits the heading and tiles on the transcript's text column.
+  "still-running": "py-0",
 };
 
-function transcriptRowPadding(item: MessageListItem): string | undefined {
+/**
+ * The live row straight under the live header has no row above it to space from, so it takes the gap a first
+ * thought row has there: no top padding and a 24px row. Its 8px of padding and 32px row would sit the label 12px
+ * lower than "Thought for" does, and the label would move up when the first row arrives.
+ */
+const LIVE_ROW_UNDER_HEADER = "pt-0 pb-1 [&_[data-testid=live-work-block]]:h-6";
+
+function transcriptRowPadding(item: MessageListItem, beforeLiveRow: boolean, underLiveHeader: boolean): string | undefined {
   if (item.type === "narrative-row") return narrativeRowMargin(item.index);
-  // Above its answer, a continuation's time takes a work fold's lead-in instead of the closing line's trailing space.
-  if (item.type === "turn-meta-line" && item.header) return "pt-2 pb-1";
+  if (item.type === "live-work-fold" && underLiveHeader) return LIVE_ROW_UNDER_HEADER;
+  // The live row's own top padding is the one gap above it, whichever phase it shows. A row with bottom padding of
+  // its own would add to that gap, so the gap before "Answering" would run wider than the one before "Thinking".
+  if (beforeLiveRow && (ROW_PADDING_BY_TYPE[item.type] ?? "py-2") === "py-2") return "pt-2 pb-0";
   if (item.type === "tool-row") return undefined;
   return ROW_PADDING_BY_TYPE[item.type] ?? "py-2";
 }
@@ -448,7 +489,9 @@ function revealFoldHidingReadingAnchor(
   if (anchor?.type !== "narrative-row" && anchor?.type !== "tool-row") return;
   if (next.some((item) => item.key === position.key)) return;
   const previousKeys = new Set(previous.map((item) => item.key));
-  const fold = next.find((item) => item.type === "work-fold" && !previousKeys.has(item.key) && !expanded.has(item.key));
+  // A work fold appears when the turn settles; the live header turns foldable once the answer text starts.
+  const fold = next.find((item) => !expanded.has(item.key)
+    && ((item.type === "work-fold" && !previousKeys.has(item.key)) || (item.type === "live-turn-header" && item.foldable === true)));
   if (fold) open(fold.key);
 }
 
@@ -506,7 +549,14 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const turnExpandRef = useRef(new Map<string, boolean>());
   const [hosts, setHosts] = useState<readonly TranscriptHost[]>([]);
   const [endInView, setEndInView] = useState(true);
+  // A cap, not the reader, holds the view off the tail. The reader is still where following put them, so no pill.
+  const [heldByCap, setHeldByCap] = useState(false);
+  // Background work runs while its Still running block is off screen, as under a held turn at a small window.
+  const [runningWork, setRunningWork] = useState<RunningWorkMarker | null>(null);
+  // An answer landed at the tail while the reader was off it. Cleared once the end is back in view.
+  const [replyBelow, setReplyBelow] = useState(false);
   const [stickyVisible, setStickyVisible] = useState(false);
+  const [shortTranscript, setShortTranscript] = useState(false);
   const [stickyKey, setStickyKey] = useState<string>();
   const [highlightedKey, setHighlightedKey] = useState<string>();
   const { expanded: expandedGroups, present: presentGroups, entering: enteringGroups, toggle: toggleExpandedGroup } = useTranscriptGroupExpansion(() =>
@@ -526,6 +576,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     toggleExpandedGroup(key, linkedKeys);
   }, [toggleExpandedGroup, touchParallelGroup]);
   const itemsByKey = useMemo(() => new Map(items.map((item) => [item.key, item])), [items]);
+  const keysBeforeLiveRow = useMemo(() => new Set(items.flatMap((item, index) => items[index + 1]?.type === "live-work-fold" ? [item.key] : [])), [items]);
+  const foldRowIds = useMemo(() => new Map([...foldRowKeys(items)].map(([key, rows]) => [key, rows.map(transcriptRowElementId).join(" ")])), [items]);
+  const keysUnderLiveHeader = useMemo(() => new Set(items.flatMap((item, index) => item.type === "live-work-fold" && items[index - 1]?.type === "live-turn-header" ? [item.key] : [])), [items]);
   useForkPointReport(data.renderedThreadId, items, data.hasNewer, props.onForkPointChange);
   const userRows = useMemo(() => items.filter((item) =>
     item.type === "message" && item.message.role === "user" && !item.message.is_internal && !item.message.systemNotice,
@@ -533,31 +586,37 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const stickyItem = stickyKey ? itemsByKey.get(stickyKey) : undefined;
   const stickyMessage = stickyItem?.type === "message" ? stickyItem.message : undefined;
   const stickyPreview = useMemo(() => stickyMessage ? resolveUserMessagePreview(stickyMessage) : null, [stickyMessage]);
-  const latest = useRef({ data, items, userRows, expandedGroups });
+  const latest = useRef({ data, items, userRows, expandedGroups, shortTranscript, stickyVisible });
   const positionRef = useRef<TranscriptPosition>({ kind: "end" });
   revealFoldHidingReadingAnchor(latest.current.items, items, positionRef.current, expandedGroups, (key) => {
     autoOpenedFolds.current.add(key);
     toggleExpandedGroup(key);
   });
-  latest.current = { data, items, userRows, expandedGroups };
+  latest.current = { data, items, userRows, expandedGroups, shortTranscript, stickyVisible };
   const paginationDirection = useRef<"older" | "newer" | null>(null);
   const restored = useRef(false);
   // The rows last installed and the viewport that holds them. A streamed token changes row content, not row
   // identity or estimate, so the viewport is left alone until one of those moves.
   const installedRows = useRef<{ readonly view: TranscriptViewport; readonly rows: readonly VirtualRow[] } | null>(null);
+  const previousItems = useRef(items);
 
   const syncPosition = useCallback((position: TranscriptPosition) => {
     positionRef.current = position;
     const view = controllerRef.current;
     // A disclosure holds its row in place, so the reader can stop following the end while the
-    // last row stays in view. The pill appears only once rows actually sit below the edge.
-    setEndInView(position.kind === "end" || (view !== null && view.contentBelow() <= END_IN_VIEW_SLACK));
+    // last row stays in view. The pill appears only once rows actually sit below the edge, so a
+    // reader scrolled up in a finished thread always has a way back to the end.
+    const endVisible = isEndInView(position, view);
+    setEndInView(endVisible);
+    if (endVisible) setReplyBelow(false);
     if (!view) return;
+    setHeldByCap(view.isHeldAtCap());
     const current = latest.current;
-    const userRow = findReadingUserRow(view, current.userRows, STICKY_BOUNDARY);
+    const boundary = stickyBoundary(current.shortTranscript);
+    const userRow = findReadingUserRow(view, current.userRows, boundary);
     setStickyKey(userRow?.key);
     const bottom = userRow ? view.rowBottom(userRow.key) : undefined;
-    setStickyVisible((visible) => bottom !== undefined && bottom <= STICKY_BOUNDARY + (visible ? 4 : -8));
+    setStickyVisible((visible) => bottom !== undefined && promptBandPinned(bottom, boundary, visible));
     if (!current.data.renderedThreadId || !restored.current) return;
     rememberScrollTop(
       current.data.renderedThreadId,
@@ -588,8 +647,56 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const chrome = props.chromeInsets ?? NO_CHROME;
   // Runs before the rows effect so the first restore already lands clear of the chrome.
   useLayoutEffect(() => {
-    controllerRef.current?.setInsets({ top: chrome.top + TRANSCRIPT_TOP_GAP, bottom: chrome.bottom });
+    const view = controllerRef.current;
+    if (!view) return;
+    view.setInsets({ top: chrome.top + TRANSCRIPT_TOP_GAP, bottom: chrome.bottom + JUMP_TO_LATEST_CLEARANCE });
+    // Focus scrolling keeps a control clear of the header and the pinned prompt band that cover the top of the scroller.
+    view.viewport.style.scrollPaddingTop = `${chrome.top + stickyUserMessageHeight(shortTranscript)}px`;
+    view.viewport.style.scrollPaddingBottom = `${chrome.bottom + JUMP_TO_LATEST_CLEARANCE}px`;
+  }, [chrome.top, chrome.bottom, shortTranscript]);
+
+  // The pinned prompt drops its Show full message row when the transcript it covers is short, as in a zoomed window.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = () => setShortTranscript(isShortTranscript(root.clientHeight - chrome.top - chrome.bottom));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
   }, [chrome.top, chrome.bottom]);
+  // A new bar height moves the line a prompt must cross, with no scroll to say so.
+  const syncedShort = useRef(shortTranscript);
+  useLayoutEffect(() => {
+    if (syncedShort.current === shortTranscript) return;
+    syncedShort.current = shortTranscript;
+    syncPosition(positionRef.current);
+  }, [shortTranscript, syncPosition]);
+
+  // Before the rows install, so the first pass at the new rows already knows how far following the end may go.
+  useLayoutEffect(() => {
+    const before = previousItems.current;
+    previousItems.current = items;
+    const view = controllerRef.current;
+    // Rows installed for the first time land on a saved position, not on a settle.
+    if (!view || !restored.current) return;
+    // A reply held under the prompt band has had its moment once another turn begins below it. Only a hold the
+    // cap made is released: a reader who scrolled away stays where they are.
+    const followedIntoNewTurn = startsNewTurn(before, items) && view.followEndIfHeld();
+    const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
+    const following = followedIntoNewTurn || positionRef.current.kind === "end";
+    capEndForRows(view, before, items, following, line);
+    const floors = endFloors(items, line);
+    view.floorEnd(floors);
+    // These shrink rows the view follows the end over, and more rows follow: a finished tile closing up under the answer
+    // a continuation is about to follow, a live turn's status row giving way to its text, and a settled turn's live work
+    // collapsing into its fold before the work it outlived arrives. The rows are still at their old sizes here, so this
+    // captures the rest before the shrink.
+    if (shouldHoldEndRest({ previous: before, next: items, following, hasFloors: floors.length > 0, scrollTop: view.viewport.scrollTop, viewportHeight: view.viewport.clientHeight })) view.holdEndRest();
+    // A reader still off the tail is told an answer landed below, since the pill alone says nothing new.
+    if (positionRef.current.kind !== "end" && newAnswerLanded(before, items)) setReplyBelow(true);
+  }, [items]);
 
   useLayoutEffect(() => {
     const view = controllerRef.current;
@@ -608,6 +715,54 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       recordThreadPositioned(data.activeThreadId);
     }
   }, [items, data.loading, data.renderedThreadId, data.activeThreadId]);
+
+  // The pinned prompt band's edge lands between rows, so a row it reaches is hidden whole or shown whole.
+  useLayoutEffect(() => {
+    const view = controllerRef.current;
+    const root = rootRef.current;
+    if (!view || !root) return;
+    const band = root.querySelector<HTMLElement>("[data-prompt-band]");
+    if (!band) return;
+    const snap = () => snapPromptBandEdge(band, view.viewport);
+    snap();
+    // Show full message resizes the band with no scroll to say so.
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(snap);
+    observer?.observe(band);
+    const stopLayout = view.onLayout(snap);
+    return () => {
+      observer?.disconnect();
+      stopLayout();
+    };
+  }, [stickyVisible, stickyKey, shortTranscript]);
+
+  const syncRunningWork = useCallback(() => {
+    const view = controllerRef.current;
+    if (!view || !restored.current) return;
+    const { items: rows, shortTranscript: compact, stickyVisible: bandUp } = latest.current;
+    const next = runningWorkMarker({
+      items: rows,
+      edgesOf: (key) => {
+        const top = view.rowTop(key);
+        const bottom = view.rowBottom(key);
+        return top === undefined || bottom === undefined ? undefined : { top, bottom };
+      },
+      // Rows pass under the pinned prompt band, so what it covers is not in view. That is the band and the solid strip
+      // under it that hides a cut row whole: a Still running block resting there is blank on screen.
+      window: runningWorkWindow({ bandCover: bandUp ? promptBandCoverage(rootRef.current, compact) : undefined, insetGap: TRANSCRIPT_TOP_GAP, visibleHeight: view.visibleHeight() }),
+    });
+    setRunningWork((previous) => sameRunningWorkMarker(previous, next) ? previous : next);
+  }, []);
+  // After the rows install, so it reads their new places. The viewport's layout frames cover scrolls and resizes.
+  useLayoutEffect(() => {
+    syncRunningWork();
+    return controllerRef.current?.onLayout(syncRunningWork);
+  }, [items, stickyVisible, shortTranscript, chrome.top, chrome.bottom, syncRunningWork]);
+  const showRunningWork = useCallback(() => {
+    if (!runningWork) return;
+    // Lands the block where a held turn rests, a gap below the pinned prompt, so it is not behind the band.
+    const line = heldTurnLine(promptBandHeight(rootRef.current, latest.current.shortTranscript), TRANSCRIPT_TOP_GAP);
+    controllerRef.current?.moveTo({ kind: "reading", key: runningWork.rowKey, offset: -stillRunningLine(line) }, true);
+  }, [runningWork]);
 
   const fillPages = useRef(0);
   const fillOldestSequence = useRef<number | undefined>(undefined);
@@ -729,12 +884,14 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   }, [sourceTarget, sourceCallbacks, items, data.hasMore, data.hasNewer, data.isLoadingMore, data.isLoadingNewer, data.loadOlderMessages, data.loadNewerMessages, data.renderedThreadId]);
 
   return (
+    <ShortTranscriptContext.Provider value={shortTranscript}>
     <div ref={rootRef} className="relative h-full" data-testid="message-list">
       {/* Rows fade out across the header's bottom edge and stay visible around the composer card. A fade spanning
           the whole header left text half-visible in the gaps between its controls. */}
       <div
         ref={containerRef}
-        className="h-full"
+        // The scrollbar track is always reserved, so the column does not shift sideways when the transcript starts to overflow.
+        className="h-full [&_.transcript-viewport]:[scrollbar-gutter:stable]"
         style={{
           maskImage: `linear-gradient(to bottom, transparent ${Math.max(0, chrome.top - HEADER_EDGE_FADE_PX)}px, black ${chrome.top}px)`,
         }}
@@ -742,12 +899,16 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       <SubagentPreviewScope guard={previewGuard} rootRef={rootRef}>
       <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
-          <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))}>
-            <div className="w-full overflow-x-clip" style={{ paddingRight: props.contentPaddingRight }}>
+          <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item, keysBeforeLiveRow.has(item.key), keysUnderLiveHeader.has(item.key)), "has-[[data-reveal-empty]]:py-0")}>
+            <div className="w-full" style={{ paddingRight: props.contentPaddingRight }}>
             <div
-              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip", highlightedKey === id && "animate-flash-highlight")}
+              className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0", highlightedKey === id && "animate-flash-highlight")}
               onAnimationEnd={(event) => { if (event.target === event.currentTarget) setHighlightedKey(undefined); }}
             >
+            {/* Wide content is clipped at the rail, but the clip starts 6px left of it: overflow-clip-margin does not
+                hold in Electron, and a row's keyboard focus ring sits that far outside its label. The negative margin
+                cancels the padding, so every row keeps its x position. */}
+            <div className="-ml-1.5 w-[calc(100%+6px)] min-w-0 overflow-x-clip pl-1.5">
               {item.type === "leading-content" || item.type === "after-first-user-content" ? (
                 <div data-testid="message-list-leading-content">{item.content}</div>
               ) : item.type === "fold-note" ? (
@@ -755,8 +916,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
               ) : item.type === "narrative-row" || item.type === "tool-row" ? (
                 <TranscriptNarrativeRow row={item} threadId={data.renderedThreadId} expanded={isTranscriptGroupOpen(item, expandedGroups)} callExpanded={isCallExpanded(item, expandedGroups)} {...subagentDisclosureProps(item, expandedGroups)} entering={enteringGroups.has(transcriptGroupKey(item))} onToggle={toggleGroup} onSubagentSelect={props.onSubagentSelect} />
               ) : (
-                <TranscriptItemRenderer item={item} expanded={isWorkFoldOpen(item, expandedGroups)} onToggleGroup={toggleGroup} turnExpandRef={turnExpandRef} onBranch={props.onBranch} onSubagentSelect={props.onSubagentSelect} onScrollToMessage={scrollToMessage} currentTurnMessageIdByThread={data.currentTurnMessageIdByThread} threadId={data.renderedThreadId} showParentAgentProvenance={props.showParentAgentProvenance ?? true} />
+                <TranscriptItemRenderer item={item} expanded={isWorkFoldOpen(item, expandedGroups)} ownedRowIds={foldRowIds.get(item.key)} onToggleGroup={toggleGroup} turnExpandRef={turnExpandRef} onBranch={props.onBranch} onSubagentSelect={props.onSubagentSelect} onScrollToMessage={scrollToMessage} currentTurnMessageIdByThread={data.currentTurnMessageIdByThread} threadId={data.renderedThreadId} showParentAgentProvenance={props.showParentAgentProvenance ?? true} />
               )}
+            </div>
             </div>
             </div>
           </GlidingRow>
@@ -770,10 +932,14 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         onSelectedTextCommentEditorChange={props.onSelectedTextCommentEditorChange} onOpenSelectedTextCommentEditor={props.onOpenSelectedTextCommentEditor}
         selectedTextCommentEditor={props.selectedTextCommentEditor} selectedTextCommentEditorScope={props.selectedTextCommentEditorScope}
         viewportRef={viewportRef} renderedThreadId={data.renderedThreadId} stickyPreview={stickyPreview}
-        isStickyVisible={stickyVisible} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
-        showJumpToLatest={!endInView}
+        isStickyVisible={stickyVisible} compactSticky={shortTranscript} onJumpToUserMessage={jumpToUser} chromeInsets={chrome}
+        showJumpToLatest={!endInView && !heldByCap}
+        runningWork={runningWork}
+        onShowRunningWork={showRunningWork}
+        newReplyBelow={replyBelow}
         onJumpToLatest={() => controllerRef.current?.moveTo({ kind: "end" }, true)}
       />
     </div>
+    </ShortTranscriptContext.Provider>
   );
 }

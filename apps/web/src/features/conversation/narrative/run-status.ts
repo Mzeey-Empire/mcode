@@ -2,14 +2,14 @@ import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import type { ToolIdentity } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall } from "@/transport/types";
 import { statusPhrase } from "../turn-ending/provider-retry";
-import { runningActivityKind, runningActivityLabel, runningActivityTool, toolActivityLabel } from "./activity-label";
+import { pendingStepLabel, runningActivityKind, runningActivityLabel, runningActivityTool, toolActivityLabel } from "./activity-label";
 import type { ThoughtSegment } from "./types";
 
 /** Single source for the status line label and icon. `dot` marks a turn held on the user, with no step count or clock. */
 export type RunStatus = {
   label: string;
   icon: "layers" | "spinner" | "dot";
-  kind?: ToolKind | "tool" | "thinking";
+  kind?: ToolKind | "tool" | "thinking" | "answering";
   /** The one tool every running call is, whose own icon can differ from its kind's, as task_status does. */
   tool?: ToolIdentity;
 };
@@ -63,12 +63,30 @@ function retryLabel(retry: RunRetry): string {
 
 const WAITING_LABELS = { approval: "Waiting for approval", answers: "Waiting for your answers" } as const;
 
+/** The status of a reply that has painted and has no later reasoning or tool event after it. */
+export const ANSWERING_STATUS: RunStatus = { label: "Answering", icon: "layers", kind: "answering" };
+
+/**
+ * The held label, naming the step an approval holds: the call that waits, or the one running call when none is
+ * marked. Several calls with none marked name nothing, because a guess could point at the wrong one.
+ */
+function waitingLabel(input: RunStatusInput): string | undefined {
+  if (!input.waitingFor) return undefined;
+  const label = WAITING_LABELS[input.waitingFor];
+  if (input.waitingFor !== "approval") return label;
+  const tools = runningTools(input);
+  const pending = tools.find((tool) => tool.status === "waiting") ?? (tools.length === 1 ? tools[0] : undefined);
+  const step = pending && pendingStepLabel(pending);
+  // One state, not two: the step is named in its not-yet-started form after a colon, never as "Running".
+  return step ? `${label}: ${step}` : label;
+}
+
 /** Precedence order is the product decision; the first rule with a label wins, else the default row. */
 const RUN_STATUS_RULES: readonly RunStatusRule[] = [
   { icon: "spinner", label: (input) => (input.stopPending ? "Stopping" : undefined) },
   { icon: "spinner", label: (input) => (input.compacting ? "Compacting context" : undefined) },
   { icon: "spinner", label: (input) => (input.retry ? retryLabel(input.retry) : undefined) },
-  { icon: "dot", label: (input) => (input.waitingFor ? WAITING_LABELS[input.waitingFor] : undefined) },
+  { icon: "dot", label: waitingLabel },
   {
     icon: "layers",
     kind: (input) => runningActivityKind(runningTools(input)),
@@ -77,7 +95,7 @@ const RUN_STATUS_RULES: readonly RunStatusRule[] = [
   },
   { icon: "layers", kind: () => "subagent", label: (input) => (input.subagentsRunning ? "Waiting on subagents" : undefined) },
   { icon: "layers", label: (input) => (input.planning ? "Planning" : undefined) },
-  { icon: "layers", label: (input) => (input.answering ? "Answering" : undefined) },
+  { icon: "layers", kind: () => "answering", label: (input) => (input.answering ? ANSWERING_STATUS.label : undefined) },
 ];
 
 /**

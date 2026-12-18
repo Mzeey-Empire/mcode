@@ -76,6 +76,14 @@ describe("useOutlivedWork", () => {
     expect(ids(result.current)).toEqual(["call:early", "build", "call:late"]);
   });
 
+  it("appends work that arrives later below the rows already shown, even when it started earlier", () => {
+    seed([entry("sleep", { startedAt: "2026-10-10T10:00:30.000Z" })]);
+    const { result } = renderHook(() => useOutlivedWork(input()));
+    expect(ids(result.current)).toEqual(["call:sleep"]);
+    act(() => { seed([entry("sleep", { startedAt: "2026-10-10T10:00:30.000Z" }), entry("child", { startedAt: "2026-10-10T10:00:10.000Z" })]); });
+    expect(ids(result.current)).toEqual(["call:sleep", "call:child"]);
+  });
+
   it("takes a running command of the settled current turn from its live calls", () => {
     seedCommands([createMockBackgroundCommand({ toolCallId: "live-build" })]);
     const currentTurn = { messageId: "message", toolCalls: [{ id: "live-build", toolName: "Bash", toolInput: {}, output: "", isError: false, isComplete: false }] };
@@ -96,6 +104,119 @@ describe("useOutlivedWork", () => {
     act(() => { vi.advanceTimersByTime(FADE_MS); });
     expect(result.current["message"]?.[0]?.exit).toBe("close");
     act(() => { vi.advanceTimersByTime(CLOSE_MS); });
+    expect(result.current).toEqual({});
+  });
+
+  // A continuation turn arriving keeps the main thread busy, so timers set up front all come due at once and the fade
+  // and the close never paint: the row vanished in one frame. Each beat must wait for the one before it.
+  it("spaces the fade, the close and the drop out when a stalled main thread runs every due timer at once", () => {
+    seed([entry("agent-1")]);
+    const { result } = renderHook(() => useOutlivedWork(input()));
+    act(() => seed([entry("agent-1", finished)], 2));
+
+    act(() => { vi.runOnlyPendingTimers(); });
+    expect(result.current["message"]?.[0]?.exit).toBe("fade");
+    act(() => { vi.runOnlyPendingTimers(); });
+    expect(result.current["message"]?.[0]?.exit).toBe("close");
+    act(() => { vi.runOnlyPendingTimers(); });
+    expect(result.current).toEqual({});
+  });
+
+  // The tile closing a beat after a continuation's answer landed slid that answer up by the tile's height. A tile still
+  // held when the answer settles ends in that render instead, so the answer paints where it will rest.
+  describe("when a newer answer settles below a held tile", () => {
+    type Props = { readonly messages: ReturnType<typeof answer>[]; readonly running?: string; readonly liveAnswer?: boolean };
+    const first = answer("message");
+    const next = answer("next");
+    const mountHeld = () => {
+      seed([entry("agent-1")]);
+      const hook = renderHook(({ messages, running, liveAnswer }: Props) => useOutlivedWork(input({ messages, runningTurnMessageId: running, liveAnswer })), {
+        initialProps: { messages: [first] } as Props,
+      });
+      act(() => seed([entry("agent-1", finished)], 2));
+      return hook;
+    };
+
+    it("ends the tile in that render, with no fade or close beat, and drops it right after", () => {
+      const { result, rerender } = mountHeld();
+      act(() => { vi.advanceTimersByTime(FINISHED_HOLD_MS / 2); });
+      rerender({ messages: [first, next], running: "next" });
+      expect(result.current["message"]?.[0]?.exit).toBeUndefined();
+
+      rerender({ messages: [first, next] });
+      expect(result.current["message"]?.[0]?.exit).toBe("cut");
+      act(() => { vi.advanceTimersByTime(0); });
+      expect(result.current).toEqual({});
+      act(() => { vi.advanceTimersByTime(FINISHED_HOLD_MS + FADE_MS + CLOSE_MS); });
+      expect(result.current).toEqual({});
+    });
+
+    it("cuts a tile that is already fading, so a close cannot start under the answer", () => {
+      const { result, rerender } = mountHeld();
+      act(() => { vi.advanceTimersByTime(FINISHED_HOLD_MS); });
+      expect(result.current["message"]?.[0]?.exit).toBe("fade");
+
+      rerender({ messages: [first, next] });
+      expect(result.current["message"]?.[0]?.exit).toBe("cut");
+      act(() => { vi.advanceTimersByTime(0); });
+      expect(result.current).toEqual({});
+    });
+
+    it("does not cut for an answer that arrives already settled, nor for one that has no text yet", () => {
+      const { result, rerender } = mountHeld();
+      rerender({ messages: [first, next], running: "next" });
+      rerender({ messages: [first, next], running: "next" });
+      expect(result.current["message"]?.[0]?.exit).toBeUndefined();
+    });
+
+    // The live answer row paints with its first text; settling comes later, so waiting for it moves that text.
+    it("ends the tile in the render where the live answer first shows text", () => {
+      const { result, rerender } = mountHeld();
+      rerender({ messages: [first, next], running: "next" });
+      expect(result.current["message"]?.[0]?.exit).toBeUndefined();
+
+      rerender({ messages: [first, next], running: "next", liveAnswer: true });
+      expect(result.current["message"]?.[0]?.exit).toBe("cut");
+      act(() => { vi.advanceTimersByTime(0); });
+      expect(result.current).toEqual({});
+    });
+
+    it("ends work that finishes while the live answer shows with no glide under it", () => {
+      seed([entry("agent-1")]);
+      const { result } = renderHook(() => useOutlivedWork(input({ messages: [first, next], runningTurnMessageId: "next", liveAnswer: true })));
+      expect(ids(result.current)).toEqual(["call:agent-1"]);
+      act(() => seed([entry("agent-1", finished)], 2));
+      expect(result.current["message"]?.[0]?.exit).toBe("cut");
+    });
+
+    it("leaves a tile that finishes after the answer on the usual timeline", () => {
+      seed([entry("agent-1")]);
+      const { result } = renderHook(() => useOutlivedWork(input({ messages: [first, next] })));
+      act(() => seed([entry("agent-1", finished)], 2));
+      act(() => { vi.advanceTimersByTime(FINISHED_HOLD_MS - 1); });
+      expect(result.current["message"]?.[0]?.exit).toBeUndefined();
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(result.current["message"]?.[0]?.exit).toBe("fade");
+    });
+  });
+
+  it("holds a finished agent as long as a finished command, even when the agent's result already shows as a wake-up", () => {
+    seed([entry("call-1", { id: "task:t1" })]);
+    seedCommands([createMockBackgroundCommand({ toolCallId: "build" })]);
+    const wake = createMockMessage({
+      id: "wake", role: "user", thread_id: "parent", content: "Reports from delegated agents follow.",
+      systemNotice: { kind: "delegated-task", presentation: "timeline",
+        delegatedTasks: [{ taskId: "t1", threadId: "child", title: "Replay child", providerId: "claude", status: "completed" }] },
+    });
+    const messages = [answer("message"), wake];
+    const { result } = renderHook(() => useOutlivedWork(input({ messages, persistedNarrativeByMessage: { message: recordWith("build") } })));
+    act(() => { seed([entry("call-1", { id: "task:t1", ...finished })], 2); seedCommands([]); });
+    act(() => { vi.advanceTimersByTime(FINISHED_HOLD_MS - 1); });
+    expect((result.current["message"] ?? []).map((member) => [member.id, member.finishedAt !== undefined, member.exit]))
+      .toEqual(expect.arrayContaining([["task:t1", true, undefined], ["build", true, undefined]]));
+    act(() => { vi.advanceTimersByTime(1); });
+    expect((result.current["message"] ?? []).map((member) => member.exit)).toEqual(["fade", "fade"]);
+    act(() => { vi.advanceTimersByTime(FADE_MS + CLOSE_MS); });
     expect(result.current).toEqual({});
   });
 

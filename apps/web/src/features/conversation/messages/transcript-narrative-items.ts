@@ -1,13 +1,15 @@
 import type { Message, ToolCall } from "@/transport/types";
 import { buildNarrativeItems } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
+import { ANSWERING_STATUS } from "../narrative/run-status";
 import type { NarrativeItem } from "../narrative/types";
 import { parallelPhase, type ParallelPhase } from "../narrative/parallel-calls";
 import { stepChildren, type StepChild } from "../narrative/step-children";
+import { isSubagentLaunchCall } from "../narrative/narrative-builder-helpers";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
 import type { MessageListItem } from "./message-list-virtualization";
 import type { ToolCallTransition } from "./useToolCallTransitions";
-import { isAgentDisplayActive, liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
+import { isAgentDisplayActive, liveAnswerShows, liveFinalResponseItemKey, liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
 const PERSISTED_NARRATIVE_VISIBLE_TOOL_LIMIT = 32;
 
@@ -230,7 +232,65 @@ function placeSettledHeader(items: readonly ChatVirtualItem[], currentTurn?: Cur
   return [...rest.slice(0, firstMessageIndex), header, ...(flow ? [flow] : []), ...rest.slice(firstMessageIndex)];
 }
 
-function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
+/** The rows the live row opens: finished work, without a reasoning block that is still streaming. */
+function currentWorkItems(live: NarrativeFlowVirtualItem) {
+  return buildNarrativeItems({
+    ...live,
+    thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
+  }).items;
+}
+
+/**
+ * The streaming answer and a turn's hooks are not rows of their own, and a running turn's subagent groups stay
+ * outside its folds, so only other rows make a header worth opening.
+ */
+function hasWorkRows(items: readonly { type: string }[]): boolean {
+  return items.some((row) => row.type !== "hook" && row.type !== "delta" && row.type !== "subagent");
+}
+
+function withoutSubagents(items: readonly NarrativeItem[]): readonly NarrativeItem[] {
+  return items.filter((item) => item.type !== "subagent");
+}
+
+/**
+ * A running turn's subagent groups, from the whole turn so a group never splits where the answer begins.
+ * They render under the live row whether its fold is open or closed, so the user sees who is working without
+ * opening anything. Once the turn settles its fold owns them again, like every other step.
+ */
+function pinnedSubagentRows(flow: NarrativeFlowVirtualItem | undefined, prefix: string): TranscriptNarrativeItem[] {
+  if (!flow?.toolCalls.some(isSubagentLaunchCall)) return [];
+  const { items } = buildNarrativeItems({ ...flow, committedAssistantBody: flow.isAgentRunning ? undefined : flow.committedAssistantBody });
+  return narrativeRows(prefix, items.filter((item) => item.type === "subagent"));
+}
+
+/**
+ * The live row's status under a reply that has painted from a saved message of this turn. The streaming answer slot
+ * is empty then, so the status would read "Thinking" under text the reader can already see. It reads "Answering"
+ * until reasoning or a tool call starts after the reply was saved, which is the model working again. A reply
+ * that streams has no save time, and its own status already says "Answering".
+ */
+function statusUnderReply(
+  indicator: Extract<ChatVirtualItem, { type: "narrative-indicator" }>,
+  paintedReplies: readonly Extract<ChatVirtualItem, { type: "message" }>[],
+  flow: NarrativeFlowVirtualItem,
+): Pick<typeof indicator, "status" | "lastStep"> {
+  const savedAt = paintedReplies.reduce((latest, item) => Math.max(latest, Date.parse(item.message.timestamp) || 0), 0);
+  if (indicator.status.kind !== "thinking" || savedAt === 0) return indicator;
+  const startedLater = flow.thoughtSegments.some((segment) => segment.kind === "reasoning" && segment.startedAt > savedAt)
+    || flow.toolCalls.some((call) => call.parentToolCallId == null && (call.startedAt ?? 0) > savedAt);
+  return startedLater ? indicator : { status: ANSWERING_STATUS };
+}
+
+/**
+ * Joins a running turn's rows into one block. Once the answer text streams, the work above it folds under the
+ * header, so the reader's text does not move when the turn settles and only the header's label changes.
+ * The store cannot always tell at that moment that the text is the final answer: a tool may still close it as
+ * narration. The signal it has is the live response row, which is what the answer slot already shows, so the fold
+ * follows that row. If a tool then demotes the text, the work returns above it, as it was before the text began.
+ * Until the row paints its first sentence the work, with the commentary the agent wrote beside it, stays in view:
+ * folding earlier would leave a blank gap before the answer.
+ */
+function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: ReadonlySet<string>, currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
   const fold = items.find((item) => item.type === "live-work-fold");
   const indicator = items.find((item) => item.type === "narrative-indicator");
   if (!fold) return placeSettledHeader(items, currentTurn);
@@ -242,11 +302,13 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: Cur
   });
   const boundary = bodySegments.at(-1);
   const itemsAfterFlow = items.slice(items.indexOf(flow) + 1, items.indexOf(indicator));
-  const hasReply = itemsAfterFlow.some((item) => {
-    return item.type === "message" && item.message.role === "assistant"
-      && item.message.content.trim().length > 0
-      && !bodySegments.some((segment) => segment.text.trim() === item.message.content.trim());
+  const replies = itemsAfterFlow.filter((item): item is Extract<ChatVirtualItem, { type: "message" }> => {
+    return item.type === "message" && item.message.role === "assistant" && item.message.content.trim().length > 0
+      // The live row mounts with the first chunk but paints nothing yet, so it is not an answer the reader can see.
+      && (!isLiveResponseRow(item, currentTurn) || liveAnswerShows(item.message.content, item.textIsStreaming, item.agentDisplayState));
   });
+  const hasReply = replies.some((item) => !bodySegments.some((segment) => segment.text.trim() === item.message.content.trim()));
+  const answerIsStreaming = hasReply || replies.some((item) => isLiveResponseRow(item, currentTurn));
   const beforeBoundary = (startedAt: number | undefined): boolean => {
     if (hasReply) return true;
     if (!boundary || startedAt === undefined) return false;
@@ -265,19 +327,28 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: Cur
     approvals: flow.approvals?.filter((receipt) => beforeBoundary(receipt.decidedAt) === earlier),
     streamingText: "",
   });
+  const headerKey = `turn-header:${fold.key}`;
+  const earlierWork = chunk(true);
+  // The streaming answer is not a row of its own, so only real rows make the header worth opening.
+  const foldable = answerIsStreaming && hasWorkRows(buildNarrativeItems({ ...earlierWork, committedAssistantBody: undefined }).items);
+  const earlier = foldable && !expandedFolds.has(headerKey) ? { ...earlierWork, toolCalls: [], thoughtSegments: [], notices: [], approvals: [] } : earlierWork;
   const firstMessageIndex = items.findIndex((item) => item.type === "message" && item.message.role === "assistant"
     && item.message.thread_id === currentTurn?.threadId
     && currentTurn.messageIds?.includes(item.message.id));
   const headerIndex = firstMessageIndex < 0 ? items.indexOf(fold) : Math.min(firstMessageIndex, items.indexOf(fold));
   return items.flatMap((item, index): ChatVirtualItem[] => {
     const header: ChatVirtualItem[] = index === headerIndex
-      ? [{ type: "live-turn-header", key: `turn-header:${fold.key}`, startTime: fold.startTime }]
+      ? [{ type: "live-turn-header", key: headerKey, startTime: fold.startTime, ...(foldable ? { foldable: true as const } : {}) }]
       : [];
     if (item === fold) return header;
     if (header.length > 0) return [...header, item];
-    if (item === flow) return [chunk(true)];
+    if (item === flow) return [earlier];
     if (item !== indicator) return [item];
-    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status }, chunk(false)];
+    // The count is the turn's top-level calls, the rule the settled footer uses, not the rows of this chunk: a Thinking row is not a step.
+    const current = chunk(false);
+    // The chevron follows the rows this row would open, not the turn's step count: steps folded under the header open there.
+    const { status, lastStep } = statusUnderReply(indicator, replies, flow);
+    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status, stepCount: indicator.stepCount, lastStep, canOpen: hasWorkRows(currentWorkItems(current)) }, current];
   });
 }
 
@@ -286,6 +357,32 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: Cur
  */
 export function isWorkFoldOpen(item: ChatVirtualItem, toggled: ReadonlySet<string>): boolean {
   return toggled.has(item.key);
+}
+
+/**
+ * The rows each open fold or live-turn header holds, by the header's key. The rows are siblings of the header in the
+ * list, so this names which of them the header's disclosure opened: the run of work rows right after it, up to the
+ * answer or the next header. Work the live row opens sits before that row and is not counted.
+ */
+export function foldRowKeys(items: readonly MessageListItem[]): ReadonlyMap<string, readonly string[]> {
+  const owned = new Map<string, string[]>();
+  let current: string[] | undefined;
+  for (const item of items) {
+    if (item.type === "work-fold" || item.type === "live-turn-header") {
+      current = [];
+      owned.set(item.key, current);
+    } else if (isFoldRow(item)) {
+      current?.push(item.key);
+    } else {
+      current = undefined;
+    }
+  }
+  return new Map([...owned].filter(([, rows]) => rows.length > 0));
+}
+
+function isFoldRow(item: MessageListItem): boolean {
+  if (item.type === "fold-note") return true;
+  return (item.type === "narrative-row" || item.type === "tool-row") && !item.inLiveWork;
 }
 
 /**
@@ -301,17 +398,19 @@ export function expandTranscriptNarrative(
   currentTurn?: CurrentTurnResponseIdentity,
   transitions: ReadonlyMap<string, ToolCallTransition> = new Map(),
 ): ExpandedTranscriptItem[] {
+  const merged = mergeLiveWorkBlock(items, expandedFolds, currentTurn);
   const context: ExpansionContext = {
     recordsByMessage,
     expandedFolds,
     transitions,
     livePrefix: liveTurnPrefix(currentTurn),
     liveFlow: items.find((item) => item.type === "narrative-flow"),
+    // A live row with its work after it holds the turn's subagent groups outside every fold, see pinnedSubagentRows.
+    pinsSubagents: merged.some((item, index) => item.type === "live-work-fold" && merged[index + 1]?.type === "narrative-flow"),
     currentTurn,
     messages: new Map(items.flatMap((item) => item.type === "message" ? [[item.message.id, item.message] as const] : [])),
   };
   const expanded: ExpandedTranscriptItem[] = [];
-  const merged = mergeLiveWorkBlock(items, currentTurn);
   for (let index = 0; index < merged.length; index += 1) {
     const item = merged[index]!;
     const next = merged[index + 1];
@@ -328,30 +427,43 @@ interface ExpansionContext {
   transitions: ReadonlyMap<string, ToolCallTransition>;
   livePrefix: string;
   liveFlow: NarrativeFlowVirtualItem | undefined;
+  /** Whether a running turn keeps its subagent groups under its live row, so no fold lists them. */
+  pinsSubagents: boolean;
   currentTurn: CurrentTurnResponseIdentity | undefined;
   messages: ReadonlyMap<string, Message>;
 }
 
+/** Whether a message row is the current turn's response, by its own key or by the key its saved message was mapped to. */
+function isLiveResponseRow(item: Extract<ChatVirtualItem, { type: "message" }>, currentTurn: CurrentTurnResponseIdentity | undefined): boolean {
+  const threadId = currentTurn?.threadId ?? "__active_thread__";
+  // Saving the answer rotates the turn's response key, so the saved message is recognised by the key it was mapped to.
+  const mappedKey = currentTurn?.responseKeysByMessageId?.[item.message.id];
+  return item.key === liveFinalResponseItemKey(threadId, currentTurn?.responseKey)
+    || (mappedKey !== undefined && item.key === liveFinalResponseItemKey(threadId, mappedKey));
+}
+
+/**
+ * Where an assistant message goes among a live turn's rows. The live answer is a message row under the
+ * response key from its first delta, and its saved message carries that key, so settling never changes the
+ * row. Any other prose that arrives while the turn runs is narration, and is dropped when a segment repeats it.
+ */
 function assistantProseRows(item: Extract<ChatVirtualItem, { type: "message" }>, context: ExpansionContext): ExpandedTranscriptItem[] {
   const flow = context.liveFlow;
   if (item.message.role !== "assistant" || !flow) return [item];
-  const segment = flow.thoughtSegments.filter((thought) => (
+  if (!isAgentDisplayActive(item.agentDisplayState)) return [item];
+  if (isLiveResponseRow(item, context.currentTurn)) return [item];
+  const repeated = flow.thoughtSegments.some((thought) => (
     thought.kind !== "reasoning" && thought.text.trim() === item.message.content.trim()
-  )).at(-1);
-  const running = isAgentDisplayActive(item.agentDisplayState);
-  if (running) {
-    if (segment) return [];
-    return [{
-      type: "narrative-row", key: item.key, index: 0,
-      item: {
-        type: "thought",
-        segment: { text: item.message.content, startedAt: flow.startTime ?? 0 },
-        isActive: item.textIsStreaming !== false,
-      },
-    }];
-  }
-  const current = context.currentTurn !== undefined && (item.message.id === context.currentTurn.messageId || item.key === context.currentTurn.responseKey);
-  return current && segment ? [{ ...item, key: `narrative:${context.livePrefix}:thought:${segment.startedAt}:0` }] : [item];
+  ));
+  if (repeated) return [];
+  return [{
+    type: "narrative-row", key: item.key, index: 0,
+    item: {
+      type: "thought",
+      segment: { text: item.message.content, startedAt: flow.startTime ?? 0 },
+      isActive: item.textIsStreaming !== false,
+    },
+  }];
 }
 
 function expandItem(
@@ -360,17 +472,13 @@ function expandItem(
   context: ExpansionContext,
 ): ExpandedTranscriptItem[] {
   if (item.type === "message") return assistantProseRows(item, context);
-  if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
+  if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions, context.pinsSubagents);
   if (item.type === "live-work-fold") {
     if (!live) return [item];
-    const currentWork = {
-      ...live,
-      thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
-    };
-    const rows = narrativeRows(context.livePrefix, buildNarrativeItems(currentWork).items);
-    const fold = { ...item, stepCount: rows.length };
-    if (!isWorkFoldOpen(fold, context.expandedFolds)) return [fold];
-    return [...rows.map((row) => ({ ...row, inLiveWork: true })), fold];
+    const pinned = pinnedSubagentRows(context.liveFlow ?? live, context.livePrefix);
+    if (!isWorkFoldOpen(item, context.expandedFolds)) return [item, ...pinned];
+    const rows = narrativeRows(context.livePrefix, withoutSubagents(currentWorkItems(live)));
+    return [...rows.map((row) => ({ ...row, inLiveWork: true })), item, ...pinned];
   }
   if (item.type !== "work-fold") return [item];
   return context.expandedFolds.has(item.key) ? [item, ...foldChildren(item, live, context)] : [item];
@@ -411,15 +519,13 @@ function liveNarrativeRows(
   item: NarrativeFlowVirtualItem,
   prefix: string,
   transitions: ReadonlyMap<string, ToolCallTransition>,
+  omitSubagents = false,
 ): TranscriptNarrativeItem[] {
-  // A quiet stream is not a final-answer boundary. Keep prose on the narrative tape until the turn ends.
-  const thoughtSegments = item.isAgentRunning
-    ? item.thoughtSegments.map((segment) => ({ ...segment, isExplicitNonFinal: true }))
-    : item.thoughtSegments;
-  const rows = narrativeRows(prefix, buildNarrativeItems({
-    ...item, thoughtSegments,
+  const built = buildNarrativeItems({
+    ...item,
     committedAssistantBody: item.isAgentRunning ? undefined : item.committedAssistantBody,
-  }).items);
+  }).items;
+  const rows = narrativeRows(prefix, omitSubagents ? withoutSubagents(built) : built);
   return rows.map((row) => {
     const lead = row.item.type === "tool-group" ? row.item.group.calls[0] : undefined;
     return lead && transitions.get(lead.id)?.phase === "entering" ? { ...row, transition: "entering" } : row;

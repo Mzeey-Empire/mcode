@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTurnEnding, InterruptionCause, PersistedTurnFailure } from "@mcode/contracts/compat/agent-model";
-import { fileEvidenceNotice, turnEndingView, type TurnEndingInput } from "../turn-ending-notice";
+import { fileEvidenceNotice, replayFailureNotice, turnEndingView, type FilledNotice, type TurnEndingInput } from "../turn-ending-notice";
 
 const STARTED = "2026-10-11T10:00:00.000Z";
 
@@ -199,5 +199,48 @@ describe("fileEvidenceNotice", () => {
   it("shows nothing for untracked or recorded evidence", () => {
     expect(fileEvidenceNotice({ state: "untracked" })).toBeNull();
     expect(fileEvidenceNotice({ state: "recorded", filesChanged: [] })).toBeNull();
+  });
+});
+
+describe("replayFailureNotice", () => {
+  const SIGTERM: FilledNotice = {
+    style: "filled", icon: "failed", title: "Claude couldn't finish this turn", detail: "Claude Code process terminated by signal SIGTERM",
+    details: "Claude Code process terminated by signal SIGTERM\nturn exec1234", primary: { action: "retry", label: "Retry" },
+  };
+  const at = (hour: number, minute: number, second: number) => new Date(2026, 9, 11, hour, minute, second).getTime();
+
+  it("says in plain words that the input no longer matches, keeping the process error behind Details", () => {
+    const notice = replayFailureNotice(SIGTERM, { cause: "diverged", retries: 0, failedAt: at(14, 2, 7) }) as FilledNotice;
+    expect(notice.title).toBe("Replay stopped");
+    expect(notice.detail).toBe("The input no longer matches the recording. Retry restarts it, or choose another recording.");
+    expect(notice.details).toBe(SIGTERM.details);
+    expect(notice.primary).toEqual(SIGTERM.primary);
+    expect(`${notice.title} ${notice.detail}`).not.toMatch(/SIGTERM/);
+  });
+
+  it("marks a failure that follows a Retry on the detail line, so the title never changes width", () => {
+    const first = replayFailureNotice(SIGTERM, { cause: "diverged", retries: 1, failedAt: at(14, 2, 7) }) as FilledNotice;
+    const second = replayFailureNotice(SIGTERM, { cause: "diverged", retries: 2, failedAt: at(14, 2, 19) }) as FilledNotice;
+    const cause = "The input no longer matches the recording. Retry restarts it, or choose another recording.";
+    expect(first.title).toBe("Replay stopped again");
+    expect(second.title).toBe("Replay stopped again");
+    expect(first.detail).toBe(`14:02:07 · ${cause}`);
+    expect(second.detail).toBe(`Retry 2 · 14:02:19 · ${cause}`);
+    expect(first.detail).not.toBe(second.detail);
+  });
+
+  it("keeps a failure of unknown cause's own words, and still marks the repeat", () => {
+    expect(replayFailureNotice(SIGTERM, { cause: null, retries: 0, failedAt: at(9, 5, 1) })).toBe(SIGTERM);
+    const again = replayFailureNotice(SIGTERM, { cause: null, retries: 1, failedAt: at(9, 5, 1) }) as FilledNotice;
+    expect(again.title).toBe("Claude couldn't finish this turn again");
+    expect(again.detail).toBe(`09:05:01 · ${SIGTERM.detail}`);
+  });
+
+  it("leaves quiet and interrupted notices alone", () => {
+    const quiet = { style: "quiet", title: "You stopped" } as const;
+    const interrupted: FilledNotice = { ...SIGTERM, icon: "interrupted", title: "Interrupted" };
+    for (const notice of [quiet, interrupted]) {
+      expect(replayFailureNotice(notice, { cause: "diverged", retries: 2, failedAt: at(9, 5, 1) })).toBe(notice);
+    }
   });
 });

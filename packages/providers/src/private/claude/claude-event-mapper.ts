@@ -3,6 +3,8 @@ import { AgentEventType, type AgentEvent } from "@mcode/contracts/events/agent-e
 import { type ProviderBillingMode } from "@mcode/contracts/providers/usage";
 import { type ProviderIdentity } from "@mcode/contracts/compat/agent-model";
 import { type TurnFailure } from "@mcode/contracts/models/turn-failure";
+import { legacyToolKind } from "@mcode/contracts/compat/tool-kind";
+import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import { logger } from "@mcode/shared";
 import { parseClaudeFastModeStatus } from "./fast-mode-status.js";
 import type { ProviderBackgroundToolSettlement } from "../../host-ports.js";
@@ -153,6 +155,8 @@ export class ClaudeEventMapper {
   private lastContextWindow: { model: string | undefined; tokens: number } | undefined;
   private compacting = false;
   private readonly toolUseIds = new Set<string>();
+  /** Tools named at content_block_start whose input is still streaming; the assistant message completes them. */
+  private readonly announcedToolIds = new Set<string>();
   private readonly toolParents = new Map<string, ClaudeParentEvidence>();
   /** Agent calls by id, with the run settings already reported for each. */
   private readonly subagentRuns = new Map<string, { parentToolCallId: string | undefined; model?: string; reasoningEffort?: string }>();
@@ -253,6 +257,7 @@ export class ClaudeEventMapper {
     this.commandCalls.clear();
     this.deniedCommands.clear();
     this.toolUseIds.clear();
+    this.announcedToolIds.clear();
     this.toolParents.clear();
     this.subagentRuns.clear();
     this.reasoningItemByBlock.clear();
@@ -573,6 +578,7 @@ export class ClaudeEventMapper {
     if (!validIdentity(id)) throw new Error("Invalid Claude native tool identity");
     if (this.toolUseIds.size >= MAX_TRACKED_TOOLS) throw new Error("Claude native tool identity bound exceeded");
     this.toolUseIds.add(id);
+    this.announcedToolIds.delete(id);
     const session = this.callbacks.getSession();
     if (!session) return;
     session.pendingToolUses.add(id);
@@ -905,7 +911,10 @@ export class ClaudeEventMapper {
     if (event.type === "message_start") this.startReasoningMessage(event);
     if (event.type === "message_start" && usage)
       this.emitContextEstimate(usage);
-    if (event.type === "content_block_start") this.openReasoningBlock(event);
+    if (event.type === "content_block_start") {
+      this.openReasoningBlock(event);
+      this.announceToolUse(event, parentId(message));
+    }
     if (event.type === "content_block_delta")
       this.emitDelta(objectValue(event.delta), event.index);
     if (event.type === "content_block_stop") this.closeReasoningBlock(event.index);
@@ -929,6 +938,28 @@ export class ClaudeEventMapper {
     const reasoningItemId = `${this.reasoningMessageKey}:thinking:${event.index}`;
     this.reasoningItemByBlock.set(event.index, reasoningItemId);
     this.emitReasoningDelta("", reasoningItemId);
+  }
+  /**
+   * The API names a tool at content_block_start, but the assistant message that carries its input
+   * arrives only after the input JSON has streamed, which for a Write or a long command takes seconds.
+   * Announcing the call here lets the live row name it from its start; `emitToolUse` completes the
+   * same call, and the server and renderer merge a repeated id while its input is still empty.
+   * Kinds that read their input to build their row (subagent, task list, plan) wait for the full call.
+   */
+  private announceToolUse(event: Message, parentToolCallId: string | undefined): void {
+    const block = objectValue(event.content_block);
+    if (block.type !== "tool_use") return;
+    const toolCallId = validIdentity(block.id);
+    const toolName = validIdentity(block.name);
+    if (!toolCallId || !toolName || this.toolUseIds.has(toolCallId) || this.announcedToolIds.has(toolCallId)) return;
+    if (WAITS_FOR_INPUT.has(legacyToolKind(toolName))) return;
+    if (this.announcedToolIds.size >= MAX_TRACKED_TOOLS) throw new Error("Claude native tool identity bound exceeded");
+    // Text streamed before this tool is narration that led to it. Its message is still awaiting a stop reason,
+    // so settle it first; otherwise the tool row lands ahead of the sentence that introduced it.
+    if (!parentToolCallId) this.emitPendingBoundary(false);
+    this.announcedToolIds.add(toolCallId);
+    this.rememberToolParent(toolCallId);
+    this.emit({ type: AgentEventType.ToolUse, threadId: this.threadId, toolCallId, toolName, toolInput: {}, parentToolCallId });
   }
   private closeReasoningBlock(index: unknown): void {
     if (typeof index !== "number") return;
@@ -1142,6 +1173,8 @@ function numberValue(value: unknown): number | undefined {
 function numberOrNull(value: unknown): number | null {
   return typeof value === "number" ? value : null;
 }
+const WAITS_FOR_INPUT: ReadonlySet<ToolKind> = new Set(["subagent", "task-list", "plan", "approval-review"]);
+
 /** Claude names an Agent's type `subagent_type`; the shared tool input contract reads `subagentType`. */
 function canonicalToolInput(toolName: string, input: Message): Message {
   const subagentType = toolName === "Agent" ? validIdentity(input.subagent_type) : undefined;

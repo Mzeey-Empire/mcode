@@ -1361,7 +1361,10 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
         const rec = getThreadRecord(records, tid);
         const projected = projectPendingTextChunks(rec, chunks, textEncoder,
           streamingTextByteSizes.get(tid) ?? textEncoder.encode(rec.streaming).byteLength);
-        records = patchThreadRecord(records, tid, projected.patch);
+        // A canonical frame can mark the turn running before turnStarted, which then returns early and mints no
+        // key. Without one the answer streams under the shared pending row key and moves to a new row when saved.
+        const liveKey = rec.currentTurnResponseKey ? {} : { currentTurnResponseKey: createTurnResponseKey(tid) };
+        records = patchThreadRecord(records, tid, { ...projected.patch, ...liveKey });
         streamingTextByteSizes.set(tid, projected.bytes);
         flushedTextByteSizes.set(tid, projected.bytes);
       }
@@ -1827,10 +1830,10 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
         && message.content === notice,
   );
 
-  const closeOpenThoughtSegment = (segments: ThreadRecord["thoughtSegments"]) => {
+  const closeOpenThoughtSegment = (segments: ThreadRecord["thoughtSegments"], byTool = false) => {
     const last = segments.at(-1);
     if (!last || last.endedAt !== undefined) return segments;
-    return [...segments.slice(0, -1), { ...last, endedAt: Date.now() }];
+    return [...segments.slice(0, -1), { ...last, endedAt: Date.now(), ...(byTool ? { closedByTool: true } : {}) }];
   };
 
   const systemNoticeFor = (subtype: string, message: string | undefined): string | null => {
@@ -2226,7 +2229,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
   const appendToolCall = (threadId: string, toolCall: ToolCall): void => {
     patchRec(threadId, (record) => ({
       toolCalls: [...record.toolCalls, toolCall],
-      thoughtSegments: closeOpenThoughtSegment(record.thoughtSegments),
+      thoughtSegments: closeOpenThoughtSegment(record.thoughtSegments, true),
     }));
   };
 
@@ -2244,6 +2247,20 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
       : call) }));
   };
 
+  /** A status update on a call still running. It may also complete a call Claude named before its input streamed. */
+  const updateRunningToolUse = (
+    event: Extract<AgentEvent, { type: "toolUse" }>,
+    existing: ToolCall,
+    status: NonNullable<ToolCall["status"]>,
+    toolName: string,
+    toolInput: Record<string, unknown>,
+  ): void => {
+    patchRec(event.threadId, (record) => ({ toolCalls: record.toolCalls.map((call) => call.id === event.toolCallId
+      ? { ...(status === "running" && call.status !== "running" ? restartedToolCall(call, event) : call), status }
+      : call) }));
+    if (shouldMergeToolUse(existing, { kind: event.kind, toolName })) mergeToolUse(event, existing, toolName, toolInput);
+  };
+
   const handleToolUse = (
     event: Extract<AgentEvent, { type: "toolUse" }>,
     runtime: { isActiveThread: boolean },
@@ -2255,9 +2272,7 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
     const status = toolUseStatus(event);
     applyToolMetadata(event, existing);
     if (existing && status && !existing.isComplete) {
-      patchRec(event.threadId, (record) => ({ toolCalls: record.toolCalls.map((call) => call.id === event.toolCallId
-        ? { ...(status === "running" && call.status !== "running" ? restartedToolCall(call, event) : call), status }
-        : call) }));
+      updateRunningToolUse(event, existing, status, toolName, toolInput);
       return;
     }
     if (existing && shouldMergeToolUse(existing, { kind: event.kind, toolName })) {

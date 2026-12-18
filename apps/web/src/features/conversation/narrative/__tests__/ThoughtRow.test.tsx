@@ -41,6 +41,12 @@ describe("ThoughtRow", () => {
     expect(screen.getByRole("button")).toHaveTextContent(/^Thought for 1m 5sWeighing options\.$/);
   });
 
+  it("reads in the work fold's muted small type, so it never outranks the fold above it", () => {
+    render(<ThoughtRow segment={reasoning({ endedAt: 2_000 })} isActive={false} />);
+
+    expect(screen.getByText("Thought for 1s")).toHaveClass("text-body-small", "text-muted");
+  });
+
   it("rounds a sub-second thought up to one second", () => {
     render(<ThoughtRow segment={reasoning({ endedAt: 1_300 })} isActive={false} />);
 

@@ -11,6 +11,20 @@ describe("tool activity label", () => {
     expect(toolActivityLabel(tool({ toolName, toolInput: { command: "bun run\n  lint", description: "Lint the web app" } }))).toBe("Lint the web app");
   });
 
+  it("gives well-known tools a verb and keeps unknown ones as words", () => {
+    expect(toolActivityLabel(tool({ toolName: "ToolSearch" }))).toBe("Loading tools");
+    expect(toolActivityLabel(tool({ toolName: "mcp__acme__ToolSearch" }))).toBe("Loading tools");
+    expect(toolActivityLabel(tool({ toolName: "FrobnicateWidgets" }))).toBe("Running FrobnicateWidgets");
+    // A tool with a wording of its own keeps it.
+    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_get", kind: "read" }))).toBe("Reading a thread");
+  });
+
+  it("names a Codex command, or says it waits for approval", () => {
+    const codex = { toolName: "command_execution", kind: "shell" as const, subject: { command: "pwsh -Command \"Set-Content a.txt hi\"" } };
+    expect(toolActivityLabel(tool({ ...codex, status: "running" }))).toBe("Running Set-Content a.txt hi");
+    expect(toolActivityLabel(tool({ ...codex, status: "waiting" }))).toBe("Waiting for approval");
+  });
+
   it("falls back when a shell call has no command", () => {
     expect(toolActivityLabel(tool({ toolName: "Bash" }))).toBe("Running command");
   });
@@ -24,7 +38,7 @@ describe("tool activity label", () => {
   });
 
   it("does not read a recovered Mcode thread read's summary as a file", () => {
-    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_get", kind: "read", toolInput: { _summary: '{"threadId":"thread-1"}' } }))).toBe("Working");
+    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_get", kind: "read", toolInput: { _summary: '{"threadId":"thread-1"}' } }))).toBe("Reading a thread");
   });
 
   it("names the file for Read, Edit and Write", () => {
@@ -38,7 +52,13 @@ describe("tool activity label", () => {
     expect(toolActivityLabel(tool({ toolName: "Grep" }))).toBe("Searching the codebase");
     expect(toolActivityLabel(tool({ toolInput: { description: {} } }))).toBe("Reading files");
     expect(toolActivityLabel(tool({ toolName: "file_change" }))).toBe("Making changes");
-    expect(toolActivityLabel(tool({ toolName: "mystery" }))).toBe("Working");
+    expect(toolActivityLabel(tool({ toolName: "mystery" }))).toBe("Running mystery");
+  });
+
+  it("names a running tool of any provider, Mcode's own and a plain MCP tool included, instead of falling back to Working", () => {
+    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_target_list", toolInput: {} }))).toBe("Listing targets");
+    expect(toolActivityLabel(tool({ toolName: "mcp__github__create_issue", toolInput: {} }))).toBe("Running mcp__github__create_issue");
+    expect(toolActivityLabel(tool({ toolName: "ToolSearch", toolInput: { query: "select:x" } }))).toBe("Loading tools");
   });
 
   it("bounds labels with a hard cut and removes control characters", () => {
@@ -46,6 +66,34 @@ describe("tool activity label", () => {
     const long = toolActivityLabel(tool({ toolName: "Bash", toolInput: { command: "x".repeat(5000) } }));
     expect(long).toBe(`Running ${"x".repeat(112)}`);
     expect(long).not.toContain("…");
+  });
+});
+
+describe("live command label", () => {
+  const command = (text: string) => toolActivityLabel(tool({ toolName: "command_execution", toolInput: { command: text } }));
+
+  it("names a shell's script, not the shell's path or flags", () => {
+    expect(command(String.raw`"C:/Program Files/PowerShell/7/pwsh.exe" -Command "Set-Content -LiteralPath 'codex-replay.txt' -Value 'X' -NoNewline; Get-Content 'codex-replay.txt'"`))
+      .toBe("Running Set-Content -LiteralPath 'codex-replay.txt' -Value 'X' -NoNewline");
+    expect(command('bash -lc "bun run lint && bun test"')).toBe("Running bun run lint");
+    expect(command('cmd.exe /c "dir /b"')).toBe("Running dir /b");
+  });
+
+  it("opens with the program's own name when it is not a shell", () => {
+    expect(command("C:\\tools\\bun.exe run lint")).toBe("Running bun run lint");
+    expect(command("/usr/local/bin/rg -n TODO src")).toBe("Running rg -n TODO src");
+  });
+
+  it("cuts a long absolute path in the middle so its end stays visible", () => {
+    const label = command("cat C:/Users/someone/.claude/workflow-runs/replay-layout-build/worktrees/answer-settling/.dev/verify/run/f004.png");
+    expect(label).toBe("Running cat C:/…/.dev/verify/run/f004.png");
+    expect(label.length).toBeLessThan(60);
+    expect(command("rg TODO src/features/conversation/narrative/activity-label.ts")).toBe("Running rg TODO src/features/conversation/narrative/activity-label.ts");
+  });
+
+  it("keeps the readable end of one path longer than the budget", () => {
+    const file = `/${"d".repeat(60)}/${"f".repeat(45)}.ts`;
+    expect(command(`cat ${file}`)).toBe(`Running cat …${file.slice(-39)}`);
   });
 });
 
@@ -61,6 +109,14 @@ describe("live command sentence", () => {
     expect(toolActivityLabel(command, [{ ...summary, startedAt: 100 }])).toBe("Running bun run lint");
     expect(toolActivityLabel(command, [{ ...summary, kind: "narration" }])).toBe("Running bun run lint");
     expect(toolActivityLabel(command, [{ ...summary, text: "" }])).toBe("Running bun run lint");
+  });
+  it("names simultaneous tools that differ, the way Claude's own tool phases read", () => {
+    const bash = tool({ id: "bash", toolName: "Bash" });
+    expect(runningActivityLabel([bash, tool({ id: "search", toolName: "ToolSearch" })])).toBe("Running Bash, ToolSearch");
+    expect(runningActivityLabel([bash, tool({ id: "again", toolName: "Bash" }), tool({ id: "mcp", toolName: "mcp__github__create_issue" })])).toBe("Running Bash, create issue");
+    expect(runningActivityLabel([tool({ id: "cmd", toolName: "command_execution" }), tool({ id: "edit", toolName: "file_change" })])).toBe("Running command execution, file change");
+    const four = ["Bash", "Read", "Grep", "ToolSearch"].map((toolName) => tool({ id: toolName, toolName }));
+    expect(runningActivityLabel(four)).toBe("Running Bash, Read, Grep +1");
   });
   it("summarizes parallel commands in one sentence", () => {
     expect(runningActivityLabel([command, { ...command, id: "second" }, { ...command, id: "third" }], [summary])).toBe("Running 3 commands at once");

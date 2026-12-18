@@ -1,43 +1,41 @@
-import { WORK_HEADER_ROW_CLASS, workFoldLabel } from "./WorkFold";
+import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
+import { WORK_HEADER_ROW_CLASS, WorkClock, workFoldLabel } from "./WorkFold";
 
-/** Props for {@link TurnMetaLine}. */
-export interface TurnMetaLineProps {
+/** The step and sub-agent counts a settled turn reports, as one count rule for the live and the settled turn. */
+export interface TurnCounts {
   /** Top-level tool calls in the turn. Sub-agents count as steps too. */
   steps: number;
   /** Top-level Agent tool calls in the turn. */
   subagents: number;
-  /** Elapsed work for a provider continuation with no tool steps. */
-  durationMs?: number;
-  /** The variant above the answer: it carries a tool-free continuation's time, never counts. */
-  header?: boolean;
 }
 
-/** Formats "7 steps · 1 sub-agent", omitting zero counts, or "Worked for 3s" for the header variant. */
-export function turnMetaLabel({ steps, subagents, durationMs, header }: TurnMetaLineProps): string {
+/** Formats "7 steps · 1 sub-agent", omitting zero counts. Empty when the turn made no calls. */
+export function turnCountsLabel({ steps, subagents }: TurnCounts): string {
   const labels: string[] = [];
-  if (durationMs !== undefined) labels.push(workFoldLabel("completed", durationMs));
-  if (header) return labels.join(" · ");
   if (steps > 0) labels.push(`${steps} ${steps === 1 ? "step" : "steps"}`);
   if (subagents > 0) labels.push(`${subagents} ${subagents === 1 ? "sub-agent" : "sub-agents"}`);
   return labels.join(" · ");
 }
 
-/** Closes a worked turn with its counts, or, as the header variant, opens a tool-free continuation with its time in the work header's style. */
-export function TurnMetaLine(props: TurnMetaLineProps) {
-  const label = turnMetaLabel(props);
-  if (!label) return null;
+/** Props for {@link TurnMetaLine}. */
+export interface TurnMetaLineProps {
+  /** Elapsed work for a turn with no tool steps; absent while the current turn's time is unknown. */
+  durationMs?: number;
+  /** How the turn ended, for the label: a stopped answer reads "Stopped after 4s", not "Worked". */
+  outcome?: TurnOutcome;
+  /** A replay has not yet reported where the turn ended: the start to keep the live "Working for" clock counting from. */
+  countingFrom?: number;
+}
+
+/**
+ * Opens a turn with nothing to fold with its time in the work header's style. A header without a time yet
+ * reads "Worked", as a fold does until its time arrives. The turn's counts live in the answer's action row.
+ */
+export function TurnMetaLine({ durationMs, outcome, countingFrom }: TurnMetaLineProps) {
   // The header stands where a running turn's "Working for" row stood, so it shares that row's markup.
-  if (props.header) {
-    return (
-      <div className={WORK_HEADER_ROW_CLASS} data-testid="turn-meta-line">
-        <span>{label}</span>
-      </div>
-    );
-  }
   return (
-    <div className="flex h-6 items-center gap-3" data-testid="turn-meta-line">
-      <span className="shrink-0 font-mono text-caption text-muted">{label}</span>
-      <span className="h-px flex-1 bg-border" aria-hidden="true" />
+    <div className={WORK_HEADER_ROW_CLASS} data-testid="turn-meta-line">
+      <span>{countingFrom !== undefined ? <WorkClock startTime={countingFrom} /> : workFoldLabel(outcome ?? "completed", durationMs ?? null)}</span>
     </div>
   );
 }

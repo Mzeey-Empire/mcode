@@ -31,8 +31,6 @@ export interface QuietNotice {
   icon?: "paused" | "files";
   title: string;
   detail?: string;
-  /** Appears only after a short delay, so a state that resolves quickly never flashes. */
-  delayed?: true;
 }
 
 /** A filled ending with a cause, optional raw Details, and actions. */
@@ -63,7 +61,7 @@ export function sameTurnEndNotice(left: TurnEndNoticeView, right: TurnEndNoticeV
 }
 
 function noticeFields(notice: TurnEndNoticeView): ReadonlyArray<string | undefined> {
-  if (notice.style === "quiet") return [notice.style, notice.icon, notice.title, notice.detail, notice.delayed ? "delayed" : undefined];
+  if (notice.style === "quiet") return [notice.style, notice.icon, notice.title, notice.detail];
   return [notice.style, notice.icon, notice.title, notice.detail, notice.details, notice.primary?.action, notice.primary?.label];
 }
 
@@ -77,9 +75,13 @@ const UNAVAILABLE_REASONS: Readonly<Record<Extract<TurnFileEvidence, { state: "u
 /**
  * The notice an ended turn's file evidence shows, or null when the changes bar
  * (recorded) or nothing (untracked) already tells the truth.
+ *
+ * Tracking shows nothing. The server resolves every execution, but the client learns the result from one
+ * subscription-scoped push, so a client that missed it holds `tracking` for good. A row that claims work
+ * is in progress then lingers under finished turns, and it would read the same on turns that used no tools.
+ * The result row or the changes bar appears when the evidence lands.
  */
 export function fileEvidenceNotice(evidence: TurnFileEvidence, hasChangesBar = true): QuietNotice | null {
-  if (evidence.state === "tracking") return { style: "quiet", icon: "files", title: "Checking changed files", delayed: true };
   if (evidence.state === "recorded" && !hasChangesBar && evidence.filesChanged.length > 0) {
     const count = evidence.filesChanged.length;
     return { style: "quiet", icon: "files", title: `Changed ${count} ${count === 1 ? "file" : "files"}` };
@@ -108,6 +110,45 @@ const MCODE_STOP_NOTICES: Readonly<Record<Exclude<SystemStopReason, "thread_dele
   approval_unanswerable: { style: "quiet", title: "Stopped by Mcode", detail: "Mcode couldn't answer an approval request" },
   thread_control: { style: "quiet", title: "Stopped by another thread" },
 };
+
+/** What a recording's owner knows about a failed turn that the persisted failure does not say. */
+export interface ReplayFailureContext {
+  /** Why playback stopped. "diverged" means the input no longer matches the recording. */
+  cause: "diverged" | null;
+  /** Retry restarts that led to this run; 0 for a first run. */
+  retries: number;
+  /** Wall time the failure was first seen, in epoch milliseconds. */
+  failedAt: number | null;
+}
+
+/** Zero-padded local 24-hour time, so two failures a few seconds apart read differently. */
+function clockTime(epochMs: number): string {
+  const at = new Date(epochMs);
+  return [at.getHours(), at.getMinutes(), at.getSeconds()].map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+/**
+ * A failed turn's notice told from a recording's side. A divergence says why playback stopped in plain words
+ * and keeps the process error behind Details. A turn that failed after a Retry says so, with the retry count and
+ * time at the head of the detail line, so a repeat of the same failure is not mistaken for a Retry that did
+ * nothing. The title stays the same across retries, so it does not reflow or reword.
+ */
+export function replayFailureNotice(notice: TurnEndNoticeView, replay: ReplayFailureContext): TurnEndNoticeView {
+  if (notice.style !== "filled" || notice.icon !== "failed") return notice;
+  const diverged = replay.cause === "diverged";
+  if (!diverged && replay.retries === 0) return notice;
+  const base = diverged ? "Replay stopped" : notice.title;
+  const cause = diverged ? "The input no longer matches the recording. Retry restarts it, or choose another recording." : notice.detail;
+  const detail = replay.retries > 0 ? [repeatLead(replay), cause].filter((part) => part).join(" · ") : cause;
+  return { ...notice, title: replay.retries > 0 ? `${base} again` : base, ...(detail ? { detail } : {}) };
+}
+
+/** "Retry 2 · 21:55:37", or the time alone after the first Retry. */
+function repeatLead(replay: ReplayFailureContext): string {
+  const retry = replay.retries > 1 ? `Retry ${replay.retries}` : null;
+  const time = replay.failedAt === null ? null : clockTime(replay.failedAt);
+  return [retry, time].filter((part) => part !== null).join(" · ");
+}
 
 const HIDDEN: TurnEndingView = { foldLabel: null, notice: null };
 
