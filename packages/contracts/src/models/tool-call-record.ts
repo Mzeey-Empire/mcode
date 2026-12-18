@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ToolKindSchema, ToolSubjectSchema } from "./tool-kind.js";
 import { lazySchema } from "../utils/lazySchema.js";
 
 /** Provider-neutral classification of a call that outlives its launching turn. */
@@ -295,6 +296,8 @@ export const ToolCallRecordSchema = lazySchema(() => z.object({
   message_id: z.string(),
   parent_tool_call_id: z.string().nullable(),
   tool_name: z.string(),
+  kind: ToolKindSchema.optional(),
+  subject: ToolSubjectSchema().optional(),
   display_name: z.string().max(SUBAGENT_DISPLAY_NAME_MAX_LENGTH).nullable().optional(),
   provider_agent_key: z.string().max(PROVIDER_AGENT_KEY_MAX_LENGTH).nullable().optional(),
   subagent_identity_key: z.string().max(SUBAGENT_IDENTITY_KEY_MAX_LENGTH).nullable().optional(),

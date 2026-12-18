@@ -143,7 +143,7 @@ export class CodexLiveEventEffects {
     const event = intent.event;
     const bufferedCalls = [...this.calls.values()];
     const taskIntents = event.type === "toolUse"
-      ? taskToolWriteIntents({ kind: "tool-use", ...event, bufferedCalls })
+      ? taskToolWriteIntents({ ...event, kind: "tool-use", bufferedCalls })
       : event.type === "toolResult"
         ? taskToolWriteIntents({ kind: "tool-result", ...event, bufferedCalls }) : [];
     return taskIntents.length ? { ...effects, taskIntents } : effects;

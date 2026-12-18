@@ -86,7 +86,7 @@ import { AttachmentMetaSchema } from "../models/attachment.js";
 import { PullRequestStageAttachmentRequestSchema, PullRequestStageAttachmentResultSchema } from "../pull-request-attachments.js";
 import { StagedDraftImageSchema } from "../models/next-message-draft.js";
 import { MAX_ATTACHMENTS } from "../models/file-types.js";
-import { BackgroundCommandSchema, ToolCallRecordSchema } from "../models/tool-call-record.js";
+import { BackgroundCommandSchema, ToolCallRecordSchema, type ToolCallRecord } from "../models/tool-call-record.js";
 import { NarrativeEntrySchema, TurnRangeSchema } from "../models/narrative-entry.js";
 import { WorktreeSchema, BranchComparisonSchema, GitRefNameSchema, GitRemoteUrlSchema, GitBranchNameSchema, GitRefsListParamsSchema, GitRefsListResultSchema } from "../git.js";
 import { GitCommitSchema } from "../models/git-commit.js";
@@ -764,6 +764,7 @@ export type FilesystemBrowseResult = z.infer<ReturnType<typeof FilesystemBrowseR
 const threadResultSchema: () => z.ZodType<import("../models/thread.js").Thread, z.ZodTypeDef, z.input<ReturnType<typeof ThreadSchema>>> = lazySchema(() => ThreadSchema());
 const threadMoveInputSchema: () => z.ZodType<ThreadMoveInput> = ThreadMoveInputSchema;
 const threadMoveResultSchema: () => z.ZodType<ThreadMoveResult, z.ZodTypeDef, z.input<ReturnType<typeof ThreadMoveResultSchema>>> = ThreadMoveResultSchema;
+const toolCallRecordListResultSchema: () => z.ZodType<ToolCallRecord[], z.ZodTypeDef, z.input<ReturnType<typeof ToolCallRecordSchema>>[]> = lazySchema(() => z.array(ToolCallRecordSchema()));
 const messageListResultSchema: () => z.ZodType<PaginatedMessages, z.ZodTypeDef, z.input<ReturnType<typeof PaginatedMessagesSchema>>> = PaginatedMessagesSchema;
 
 /**
@@ -1732,11 +1733,11 @@ export const WS_METHODS = lazySchema(() => ({
   },
   "toolCallRecord.list": {
     params: z.object({ messageId: z.string() }),
-    result: z.array(ToolCallRecordSchema()),
+    result: toolCallRecordListResultSchema(),
   },
   "toolCallRecord.listByParent": {
     params: z.object({ parentToolCallId: z.string() }),
-    result: z.array(ToolCallRecordSchema()),
+    result: toolCallRecordListResultSchema(),
   },
   /**
    * Single-source hydration for a thread's persisted narrative: returns one
