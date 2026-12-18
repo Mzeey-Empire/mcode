@@ -1,6 +1,8 @@
 import { isHiddenPlanFenceLanguage } from "@/lib/plan-fences";
 import { memo, useMemo, useState, lazy, Suspense } from "react";
-import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
+import { sentenceFadeMarkdown } from "@/features/conversation/narrative/sentence-fade-markdown";
+import type { SentenceFade } from "@/features/conversation/narrative/useSentenceFades";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Globe } from "lucide-react";
@@ -31,7 +33,7 @@ import { PullRequestToken } from "@/features/pull-requests/tokens/PullRequestTok
 import { openLink } from "@/features/links/open-link";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { EntityToken, type EntityKind } from "./EntityToken";
-import { MarkdownTreeCache } from "./markdown-tree-cache";
+import { MarkdownTreeCache, type MarkdownRemarkPlugins } from "./markdown-tree-cache";
 import { InlineVisualMarker } from "@/features/conversation/html-visual/InlineVisualMarker";
 import { visualMarkerMessageId } from "@/features/conversation/html-visual/visual-marker";
 
@@ -47,6 +49,8 @@ const markdownUrlTransform: UrlTransform = (value, key) => {
 interface MarkdownContentProps {
   /** Raw markdown string to render. */
   content: string;
+  /** Active sentence ranges, in Markdown source offsets. */
+  sentenceFades?: readonly SentenceFade[];
   /** When true, code blocks skip syntax highlighting. Defaults to false. */
   isStreaming?: boolean;
   /**
@@ -614,9 +618,26 @@ function makeImageRenderer(threadId: string | null) {
   };
 }
 
+function useMarkdownTree(
+  content: string,
+  sentenceFades: readonly SentenceFade[] | undefined,
+  remarkPlugins: MarkdownRemarkPlugins,
+  components: Components,
+) {
+  // Only the text a block mounted with is stored: a remount (thread switch, virtual scroll)
+  // repeats it, while each streamed update replaces the last and would only evict settled trees.
+  const [mountedContent] = useState(content);
+
+  if (sentenceFades?.length) {
+    return Markdown({ children: content, remarkPlugins, components, urlTransform: markdownUrlTransform, rehypePlugins: [sentenceFadeMarkdown(sentenceFades, content)] });
+  }
+  return markdownTreeCache.render({ content, remarkPlugins, components, admit: content === mountedContent });
+}
+
 /** Renders a markdown string with GFM support. Memoized to skip re-renders when content is unchanged. */
 export const MarkdownContent = memo(function MarkdownContent({
   content,
+  sentenceFades,
   isStreaming = false,
   variant = "assistant",
   componentOverrides,
@@ -641,11 +662,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   );
 
   const remarkPlugins = variant === "user" ? USER_REMARK_PLUGINS : ASSISTANT_REMARK_PLUGINS;
-  // Only the text a block mounted with is stored: a remount (thread switch, virtual scroll)
-  // repeats it, while each streamed update replaces the last and would only evict settled trees.
-  const [mountedContent] = useState(content);
-
-  return markdownTreeCache.render({ content, remarkPlugins, components, admit: content === mountedContent });
+  return useMarkdownTree(content, sentenceFades, remarkPlugins, components);
 });
 
 export default MarkdownContent;

@@ -90,6 +90,7 @@
   --duration-fast: 120ms;
   --duration-standard: 180ms;
   --glide-dur: 200ms;
+  --chunk-dur: 280ms;
   --duration-overlay: 240ms;
   --layer-base: 0;
   --layer-sticky: 10;
@@ -556,6 +557,28 @@
   from, to { mask-image: linear-gradient(to bottom, black calc(100% - var(--spacing-text-fade)), transparent); }
 }
 
+
+@keyframes block-glide {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes sentence-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@utility animate-block-glide {
+  animation: block-glide var(--glide-dur) var(--ease-standard) both;
+}
+
+@utility animate-sentence-fade {
+  animation: sentence-fade var(--chunk-dur) var(--ease-standard) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-block-glide, .animate-sentence-fade { animation: none; }
+}
 
 @keyframes fade-up-in {
   from { opacity: 0; transform: translateY(4px); }
