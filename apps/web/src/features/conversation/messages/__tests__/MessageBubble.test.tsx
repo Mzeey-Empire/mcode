@@ -405,12 +405,13 @@ describe("MessageBubble user messages", () => {
     expect(container.querySelector("[role='note']")).toBeNull();
   });
 
-  it("renders a provider-started turn's opening line as a timeline note, not a user bubble", () => {
-    const { container, getByRole } = render(
+  it("renders a provider-started turn's opening line as a tool row, not a hairline note or a user bubble", () => {
+    const { container, getByText, queryByRole } = render(
       <MessageBubble message={{ ...makeMessage("Background command \"sleep 20\" completed"), systemNotice: { kind: "provider-turn", presentation: "timeline" } }} />,
     );
 
-    expect(getByRole("note")).toHaveTextContent("Background command \"sleep 20\" completed");
+    expect(getByText("Background command \"sleep 20\" completed")).toBeInTheDocument();
+    expect(queryByRole("note")).toBeNull();
     expect(container.querySelector("[data-testid='markdown-content']")).toBeNull();
   });
 

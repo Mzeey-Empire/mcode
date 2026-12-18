@@ -50,7 +50,7 @@ export function NarrationLine({ text, isStreaming, revealKey }: NarrationLinePro
   const { revealed, finish } = useRevealedNarration(text, isStreaming, revealKey);
 
   return (
-    <div className="min-w-0 max-w-full break-words text-body-small text-ink" onClick={finish}>
+    <div className="min-w-0 max-w-full break-words text-prose text-ink" onClick={finish}>
       {revealed}
     </div>
   );
