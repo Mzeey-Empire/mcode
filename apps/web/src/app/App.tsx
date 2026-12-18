@@ -1,4 +1,7 @@
 import { startVisualPreviewHost } from "@/features/conversation/html-visual/visual-preview-host";
+const ReplayRecordingPicker = import.meta.env.DEV
+  ? lazy(() => import("@/features/replay/replay-application").then((module) => ({ default: module.ReplayRecordingPicker })))
+  : null;
 import {
   useCallback,
   useEffect,
@@ -220,10 +223,11 @@ function AppMainSurface(props: Pick<
     // panel past the row's edge between the narrow posture and the width that leaves the composer its minimum.
     <main
       ref={props.mainRef}
-      className="flex-1 overflow-hidden bg-background"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
       style={{ minWidth: useFlexibleWidth ? 0 : `min(100%, ${DOCKED_CONVERSATION_MIN_WIDTH}px)` }}
     >
-      <AppPrimarySurface {...props} />
+      {ReplayRecordingPicker && <Suspense fallback={null}><ReplayRecordingPicker /></Suspense>}
+      <div className="min-h-0 flex-1"><AppPrimarySurface {...props} /></div>
     </main>
   );
 }

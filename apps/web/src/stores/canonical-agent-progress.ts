@@ -103,15 +103,23 @@ function contiguousSavedPrefix(from: number, frame: Extract<CanonicalAgentProgre
   return positions.length === frame.through - from && positions.every((sequence, index) => sequence === from + index + 1);
 }
 
+function replayRecoveryBase(current: CanonicalAgentReplica, frame: CanonicalAgentProgressRecovery): CanonicalAgentReplica {
+  // Rebuilding a replay replaces its history; saved revisions only order snapshots within that epoch.
+  const rebuiltReplay = frame.replay !== undefined && frame.durable.mode === "snapshot"
+    && current.progress?.epoch !== frame.epoch;
+  return rebuiltReplay ? { ...current, revision: { conversationRevision: 0, rosterRevision: 0 },
+    interruptedTurnIds: [], lostProgress: false } : current;
+}
+
 function recovery(current: CanonicalAgentReplica, frame: CanonicalAgentProgressRecovery): CanonicalProgressUpdate {
-  const durable = applyCanonicalReconnectRecovery(current, frame.durable);
+  const durable = applyCanonicalReconnectRecovery(replayRecoveryBase(current, frame), frame.durable);
   if (durable.outcome === "recovery-required") return { ...durable, publications: [] };
   if (durable.outcome === "ignored" && frame.durable.mode === "snapshot") return result(current, "ignored");
   const recovered = {
     ...durable.replica,
     progress: recoveredProgress(current, frame),
     retiredEpochs: current.progress && current.progress.epoch !== frame.epoch ? [...current.retiredEpochs, current.progress.epoch].slice(-8) : current.retiredEpochs,
-    lostProgress: current.lostProgress || frame.loss === "runtime-restarted",
+    lostProgress: durable.replica.lostProgress || frame.loss === "runtime-restarted",
     interruptedTurnIds: interruptedTurns(durable.replica, frame),
     recoveryRequired: false,
   };

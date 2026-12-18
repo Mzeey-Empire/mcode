@@ -37,6 +37,24 @@ import { RealGitExecutor } from "../../../features/projects/git/execution/real-g
 const PROBE_KEYS = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"] as const;
 
 describe("interactive process worker sessions", () => {
+  it("blocks replay provider probes and catalog launches before starting a worker, while git still runs", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MCODE_PROVIDER_REPLAY_MODE", "replay");
+    try {
+      const factory = vi.fn(() => { throw new Error("worker must not start"); });
+      const blocked = new ProcessStartWorkerClient(factory);
+      for (const command of ["codex", "C:\\tools\\claude.exe", "C:\\tools\\codex.cmd"]) {
+        const request = { command, args: ["--version"], timeout: 1000 };
+        expect(() => blocked.run(request)).toThrow(/ReplayLaunchForbidden/);
+        expect(() => blocked.open(request, {})).toThrow(/ReplayLaunchForbidden/);
+      }
+      expect(() => blocked.run({ command: "node", args: ["C:\\node_modules\\@openai\\codex\\bin\\codex.js"], timeout: 1000 })).toThrow(/ReplayLaunchForbidden/);
+      expect(factory).not.toHaveBeenCalled();
+      const result = await new ProcessStartWorkerClient().run({ command: "git", args: ["--version"], timeout: 10_000 });
+      expect(result.stdout).toMatch(/^git version /);
+      expect(result.stderr).toBe("");
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("reports a live pid and the process exit code", async () => {
     let pid: number | undefined;
     const exits: unknown[] = [];

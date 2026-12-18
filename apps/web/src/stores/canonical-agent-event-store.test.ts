@@ -4,10 +4,12 @@ import { type Message } from "@mcode/contracts/models/message";
 import { CanonicalAgentProgressFrameSchema } from "@mcode/contracts/models/canonical-agent-progress";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
+// The thread store must load first. Every module loaded while the mock below is still importing the real transport
+// receives that real transport, and the projection import reaches the store through a UI hook.
+import { useThreadStore } from "./threadStore";
+import { resetThreadStoreForTests } from "./thread-store-test-utils";
 import { getConversationResidency } from "@/features/conversation/residency/conversation-residency";
 import { projectCanonicalMessageList } from "@/features/conversation/messages/canonical-message-projection";
-import { resetThreadStoreForTests } from "./thread-store-test-utils";
-import { useThreadStore } from "./threadStore";
 
 const loadConversationPage = vi.mocked(mockTransport.loadConversationPage);
 

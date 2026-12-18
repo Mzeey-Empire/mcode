@@ -6,6 +6,8 @@ Run dependencies before setup. With the runtime stopped, `bun run agent:setup` c
 
 Use `bun run --shell system agent:up` for detached startup, then `bun run agent:ready`. Select desktop or server mode when the task needs it. Use `bun run --shell system` so Windows preserves the startup contract. Stop before changing runtime modes or rebuilding bundled server and desktop code.
 
+Start with `bun run --shell system agent:up --replay` to play committed provider recordings through the real adapters without launching a provider. Select a recording in the picker, or list and play recordings with `bun run agent:replay [recording-id]`. Local recordings live in `.dev/replays/recordings`; replay databases are isolated under `.dev/replays/run`.
+
 Read the runtime contract from `.dev/ports.json` rather than recomputing ports. Treat seeded credentials and instance tokens as secrets; never print the whole contract.
 
 Write runtime state only in this worktree. Mutate only the fixture project in product tests. Stop via `bun run --shell system agent:down`; kill only captured PIDs or port owners confirmed to belong to this worktree. Edit environment files only when the task requires it.

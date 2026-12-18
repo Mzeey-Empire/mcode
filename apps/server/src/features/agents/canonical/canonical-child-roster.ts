@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentItemIdSchema, AgentThreadActivityStateSchema, AgentThreadIdSchema, AgentTurnStatusSchema, CanonicalTimestampSchema, ProviderIdentitySchema, type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
-import { ProviderIdSchema } from "@mcode/contracts/models/settings";
+import { SubagentRosterProviderSchema } from "@mcode/contracts/models/subagent-roster";
 import { lazySchema } from "@mcode/contracts/utils/lazySchema";
 import { CANONICAL_SUBAGENT_ROSTER_MAX_CHILDREN, CANONICAL_SUBAGENT_LINEAGE_MAX_DEPTH, CANONICAL_SUBAGENT_TASK_MAX_LENGTH, CanonicalSubagentTerminalOutcomeSchema } from "@mcode/contracts/models/canonical-subagent-roster";
 
@@ -19,7 +19,7 @@ export const CanonicalChildRosterRequestSchema = lazySchema(() =>
 export const CanonicalChildRowSchema = lazySchema(() =>
   z.object({
     id: AgentThreadIdSchema,
-    provider: ProviderIdSchema,
+    provider: SubagentRosterProviderSchema,
     stepCount: z.number().int().nonnegative(),
     parentThreadId: AgentThreadIdSchema,
     rootThreadId: AgentThreadIdSchema,

@@ -20,6 +20,7 @@ import type { GitWorktreeService } from "../../projects/git/git-worktree-service
 import type { WorkspaceService } from "../../projects/lifecycle/workspace-service.js";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import { buildProviderCatalogSnapshot } from "./provider-catalog.js";
+import { providerReplayMode } from "../../replay/provider-replay-runtime.js";
 
 type ProviderRpcMethod = Extract<
   WsMethodName,
@@ -124,6 +125,9 @@ function routeProviderCatalog(
   params: ProviderCatalogRequest,
 ) {
   const { cwd, context } = resolveProviderCatalogContext(deps, params);
+  if (providerReplayMode === "replay" && !deps.providerRegistry.resolveAll().some((provider) => provider.id === params.providerId)) {
+    return buildProviderCatalogSnapshot({ providerId: params.providerId, context, skills: [] });
+  }
   const workspaceRoot = params.workspaceId
     ? deps.workspaceService.findById(params.workspaceId)?.path
     : undefined;

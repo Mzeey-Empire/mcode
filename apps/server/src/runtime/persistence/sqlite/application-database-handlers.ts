@@ -84,7 +84,7 @@ export function applicationDatabaseHandlers(db: Database): ReadonlyMap<string, (
     ...buildThreadControlApprovalStoreWriteHandlers(db),
     ...buildThreadControlAuditStoreWriteHandlers(db),
     ...buildExternalThreadControlPairingStoreWriteHandlers(db),
-    [operations.create.name, databaseWriteHandler(operations.create, (input) => workspace.create(...input))],
+    [operations.create.name, databaseWriteHandler(operations.create, ([name, path, isGitRepo, id]) => workspace.create(name, path, isGitRepo, "project", id))],
     [operations.createNoProject.name, databaseWriteHandler(operations.createNoProject, (input) => workspace.createNoProject(...input))],
     [operations.retainMovedOutNoProject.name, databaseWriteHandler(operations.retainMovedOutNoProject, (input) => workspace.retainMovedOutNoProject(...input))],
     [operations.deleteRemovableNoProject.name, databaseWriteHandler(operations.deleteRemovableNoProject, (input) => workspace.deleteRemovableNoProject(...input))],

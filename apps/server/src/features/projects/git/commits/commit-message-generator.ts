@@ -62,7 +62,7 @@ export class CommitMessageGenerator {
       timer = setTimeout(() => resolve(failed("timeout", `The model did not answer within ${timeoutMs / 1000}s.`)), timeoutMs);
     });
     try {
-      return await Promise.race([this.completion.complete(prompt, cwd), timeout]);
+      return await Promise.race([this.completion.complete(prompt, cwd, { purpose: "commit-message" }), timeout]);
     } catch (error) {
       if (isProviderAvailabilityError(error) || error instanceof NoCompletionProviderError) {
         return failed("provider-unavailable", error.message);

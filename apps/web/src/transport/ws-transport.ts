@@ -56,7 +56,7 @@ import type { ConversationTail } from "@mcode/contracts/models/conversation-tail
 import type { SubagentRoster, SubagentDetail } from "@mcode/contracts/models/subagent-roster";
 import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canonical-subagent-roster";
 import type { BackgroundCommand } from "@mcode/contracts/models/tool-call-record";
-import type { SetThreadSubscriptionsInput, SetThreadSubscriptionsResult } from "@mcode/contracts/ws/methods";
+import type { SetThreadSubscriptionsInput } from "@mcode/contracts/ws/methods";
 import type { TurnSnapshot } from "@mcode/contracts/models/turn-snapshot";
 import type { PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
 import type { ProviderUsageInfo } from "@mcode/contracts/providers/usage";
@@ -75,6 +75,7 @@ import type {
   TerminalClientSubscription,
 } from "@/features/terminal/adapters/terminal-client";
 import { TerminalRpcError } from "./terminal-rpc-error";
+import type { ReplayClient } from "@/features/replay/replay-client";
 
 /** Minimum reconnect delay in milliseconds. */
 const MIN_RECONNECT_MS = 1000;
@@ -344,6 +345,19 @@ export function createWsTransport(
   let idCounter = 0;
   let pending = new Map<string, PendingCall>();
   let lateResponseHandlers = new Map<string, LateResponseHandler>();
+  let disposeDevelopmentTools: (() => void) | undefined;
+  // Until the lazy module loads no replay generation is known, so inbound messages
+  // need no fencing and must keep the same synchronous order as a production build.
+  let loadedReplayClient: ReplayClient | undefined;
+  const replayClient = import.meta.env.DEV
+    ? Promise.all([import("@/features/replay/replay-client"), import("@/features/replay/replay-application")])
+      .then(([{ createReplayClient }, { installReplayClient }]) => {
+        const client = createReplayClient((method, params) => rpc<unknown>(method, params));
+        if (!closed) disposeDevelopmentTools = installReplayClient(client);
+        loadedReplayClient = client;
+        return client;
+      })
+    : null;
   // Each reservation holds a terminal create until it either resolves or its
   // late response can clean up the unknown terminal. The cap bounds a stalled
   // server while allowing normal retries after one visible timeout.
@@ -470,6 +484,30 @@ export function createWsTransport(
     emitPushMessage(message);
   }
 
+  function rejectStaleReplayReply(responseId: unknown): void {
+    if (typeof responseId !== "string") return;
+    const call = pending.get(responseId);
+    pending.delete(responseId);
+    call?.reject(new Error("Replay generation changed"));
+    lateResponseHandlers.delete(responseId);
+  }
+
+  function handleDevelopmentMessage(client: ReplayClient, data: unknown): void {
+    // Terminal output travels on the data socket; this socket carries only JSON.
+    if (typeof data !== "string") return;
+    const message = parseSocketMessage(data);
+    if (!message) return;
+    if (!client.acceptsReply(message.replay)) {
+      rejectStaleReplayReply(message.id);
+      return;
+    }
+    if (message.type === "push") {
+      if (!client.acceptsPush(message.channel, message.data)) return;
+      if (client.handlePush(message.channel, message.data)) return;
+    }
+    if (!handleRpcResponse(message)) emitPushMessage(message);
+  }
+
   function connect(targetUrl?: string) {
     freshTurnDiffThreads.clear();
     resetReady();
@@ -485,6 +523,11 @@ export function createWsTransport(
       consecutiveAuthFailures = 0;
       setAttachmentTransportWsUrl(url);
       resolveReady();
+      if (replayClient) {
+        void replayClient.then((client) => client.connect()).catch(() => {
+          console.warn("[replay] Could not load recordings");
+        });
+      }
       options?.onStatusChange?.("connected");
       startHeartbeat();
       invalidateLiveTurnDiff();
@@ -548,7 +591,15 @@ export function createWsTransport(
         lastInboundAt = performance.now();
         wakeGraceUsed = false;
       }
-      handleSocketMessage(event.data);
+      if (loadedReplayClient) {
+        try {
+          handleDevelopmentMessage(loadedReplayClient, event.data);
+        } catch {
+          console.warn("[replay] Invalid development message");
+        }
+      } else {
+        handleSocketMessage(event.data);
+      }
     };
 
     ws.onclose = (event: CloseEvent) => {
@@ -1244,8 +1295,17 @@ export function createWsTransport(
     listRunning: () => rpc<import("@mcode/contracts/models/turn-runtime").TurnRuntimeSnapshot[]>("agent.listRunning", {}),
     subscribeThread: (threadId) => rpc<void>("push.subscribeThread", { threadId }),
     unsubscribeThread: (threadId) => rpc<void>("push.unsubscribeThread", { threadId }),
-    setThreadSubscriptions: (input: SetThreadSubscriptionsInput) =>
-      rpc<SetThreadSubscriptionsResult>("push.setThreadSubscriptions", input),
+    setThreadSubscriptions: async (input: SetThreadSubscriptionsInput) => {
+      const result = WS_METHODS()["push.setThreadSubscriptions"].result.parse(
+        await rpc<unknown>("push.setThreadSubscriptions", input),
+      );
+      const client = await replayClient;
+      // One subscription reply can contain several replay families, each with its own generation.
+      if (client && result.canonicalRecoveries.some((recovery) => !client.acceptsReply(recovery.replay))) {
+        throw new Error("Replay generation changed");
+      }
+      return result;
+    },
     getThreadGoal: (threadId) =>
       rpc<GoalLookupResult>("thread.goal.get", { threadId }),
     clearThreadGoal: (threadId) =>
@@ -1591,6 +1651,7 @@ export function createWsTransport(
     // Lifecycle
     close: () => {
       closed = true;
+      disposeDevelopmentTools?.();
       stopHeartbeat();
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);

@@ -5,13 +5,21 @@
  */
 
 import type { WebSocket } from "ws";
+import { listProviderRecordings, providerReplayMode, selectProviderRecording, providerApprovalDriver, selectedProviderPlayback, retireProviderReplayThreads } from "../../features/replay/provider-replay-runtime.js";
+import { ProviderReplayDriver } from "../../features/replay/provider-replay-driver.js";
+import { providerReplayGeneration } from "../../features/replay/provider-replay-generations.js";
+import { subscribeCommittedCanonicalEvents } from "../../features/agents/canonical/committed-canonical-events.js";
+import { ReplayMethods } from "@mcode/contracts/ws/methods";
+import { ReplayChannels } from "@mcode/contracts/ws/channels";
+import { REPLAY_WORKSPACE_ID } from "@mcode/contracts/models/replay";
+import { broadcast, registerReplayChannels } from "./push.js";
 import type { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
 import type { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
 import * as NodeHTTP from "node:http";
 import type { z } from "zod";
 
 import { TERMINAL_V1_METHODS, TERMINAL_RPC_MAX_BYTES } from "@mcode/contracts/ws/terminal";
-import { WS_METHODS, type WsMethodName } from "@mcode/contracts/ws/methods";
+import { ProviderReplayMethods, WS_METHODS, type WsMethodName } from "@mcode/contracts/ws/methods";
 import { WebSocketRequestSchema, type WebSocketRequest, type WebSocketResponse } from "@mcode/contracts/ws/protocol";
 import { type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
 import { workspaceEnvironmentValidationIssues } from "@mcode/contracts/models/workspace-environment";
@@ -398,6 +406,21 @@ export async function routeMessage(
   if (!parsedRequest.ok) return parsedRequest.response;
   const request = parsedRequest.request;
 
+  if (request.method.startsWith("replay.")) {
+    if (providerReplayMode === "replay") return routeProviderTransport(request, deps);
+    return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Replay requires --replay" } };
+  }
+  if (request.method.startsWith("providerReplay.")) return routeProviderReplayRequest(request, deps);
+
+  return routeStandardRequest(request, deps, context, receivedAt);
+}
+
+async function routeStandardRequest(
+  request: WebSocketRequest,
+  deps: RouterDeps,
+  context: { client?: WebSocket; connection?: { conn: string; client: string }; browserAutomationAuthorization?: BrowserAutomationHostConnectionAuthorization | null },
+  receivedAt: number,
+): Promise<WebSocketResponse> {
   if (isTerminalDiagnosticsMethod(request.method)) {
     return routeTerminalDiagnostics(
       request.id,
@@ -422,6 +445,7 @@ export async function routeMessage(
   if (!validatedParams.ok) return validatedParams.response;
 
   try {
+    const replay = requestProviderGeneration(validatedParams.params);
     const result = await dispatch(
       request.method as WsMethodName,
       validatedParams.params,
@@ -443,7 +467,7 @@ export async function routeMessage(
         receivedAt, ms: Date.now() - receivedAt, outcome: "ok",
       });
     }
-    return { id: request.id, result };
+    return { id: request.id, result, replay };
   } catch (error) {
     const response = mapRouteError(request, error);
     if (context.connection) {
@@ -459,6 +483,94 @@ export async function routeMessage(
 type ParsedWebSocketRequest =
   | { ok: true; request: WebSocketRequest }
   | { ok: false; response: WebSocketResponse };
+
+let providerReplayPlaying = false;
+function requestProviderGeneration(params: unknown) {
+  if (!params || typeof params !== "object") return undefined;
+  const id = Reflect.get(params, "threadId");
+  return typeof id === "string" ? providerReplayGeneration(id) : undefined;
+}
+let providerDriver: ProviderReplayDriver | undefined;
+
+async function routeProviderTransport(request: WebSocketRequest, deps: RouterDeps): Promise<WebSocketResponse> {
+  if (!providerDriver) {
+    registerReplayChannels(ReplayChannels());
+    providerDriver = new ProviderReplayDriver({
+      list: listProviderRecordings,
+      start: async (id, pacing, generation) => {
+        const recorded = await selectProviderRecording(id, pacing, generation);
+        const port = selectedProviderPlayback();
+        providerApprovalDriver(async (answer) => WS_METHODS()["approval.respond"].result.parse(await routeAgentRpc("approval.respond", answer, deps)));
+        const thread = WS_METHODS()["agent.createAndSend"].result.parse(await routeAgentRpc("agent.createAndSend", {
+          ...recorded, workspaceId: REPLAY_WORKSPACE_ID, mode: "direct", existingWorktreePath: undefined,
+        }, deps));
+        return { threadId: thread.id, port };
+      },
+      retire: async (ids) => {
+        // Teardown every child before deletion can detach an active descendant.
+        for (const id of [...ids].reverse()) {
+          const started = performance.now();
+          await deps.agentService.teardownSession(id);
+          logger.info("Provider replay seek teardown", { threadId: id, elapsedMs: performance.now() - started });
+        }
+        for (const id of [...ids].reverse()) await deps.threadService.delete(id, false);
+        retireProviderReplayThreads(ids);
+      },
+      children: (id) => deps.threadRepo.listDelegatedChildren(id).map((child) => child.id),
+      publish: (status) => broadcast("replay.status", status),
+    });
+    const driver = providerDriver;
+    subscribeCommittedCanonicalEvents((events) => {
+      for (const id of new Set(events.map((event) => event.routing.threadId))) {
+        const batch = events.filter((event) => event.routing.threadId === id);
+        const state = [...batch].reverse().find((event) => event.payload.type === "turn.started"
+          || (event.payload.type === "publication.recorded" && event.payload.event.type === "ended"));
+        const failure = batch.find((event) => event.payload.type === "turn.errored");
+        driver.committed(id, batch.length, state ? state.payload.type !== "turn.started" : undefined,
+          failure?.payload.type === "turn.errored" ? failure.payload.error : undefined);
+      }
+    }, { includeReplays: true });
+  }
+  try {
+    switch (request.method) {
+      case "replay.list":
+        ReplayMethods()["replay.list"].params.parse(request.params);
+        return { id: request.id, result: await providerDriver.list() };
+      case "replay.status": {
+        const params = ReplayMethods()["replay.status"].params.parse(request.params);
+        return { id: request.id, result: providerDriver.status(params.fixtureId) };
+      }
+      case "replay.command": {
+        const params = ReplayMethods()["replay.command"].params.parse(request.params);
+        return { id: request.id, result: await providerDriver.command(params.fixtureId, params.command) };
+      }
+      default: return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Unknown replay method" } };
+    }
+  } catch (error) { return mapRouteError(request, error); }
+}
+
+async function routeProviderReplayRequest(request: WebSocketRequest, deps: RouterDeps): Promise<WebSocketResponse> {
+  if (providerReplayMode !== "replay") return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Provider playback requires --replay" } };
+  try {
+    if (request.method === "providerReplay.list") {
+      ProviderReplayMethods()["providerReplay.list"].params.parse(request.params);
+      return { id: request.id, result: await listProviderRecordings() };
+    }
+    if (request.method !== "providerReplay.play") return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Unknown provider replay method" } };
+    const params = ProviderReplayMethods()["providerReplay.play"].params.parse(request.params);
+    if (providerReplayPlaying) throw new Error("A provider replay play is already in progress");
+    providerReplayPlaying = true;
+    try {
+      const recorded = await selectProviderRecording(params.id);
+      providerApprovalDriver(async (answer) => WS_METHODS()["approval.respond"].result.parse(await routeAgentRpc("approval.respond", answer, deps)));
+      const result = await routeAgentRpc("agent.createAndSend", {
+        ...recorded, workspaceId: params.workspaceId,
+        mode: "direct", existingWorktreePath: undefined,
+      }, deps);
+      return { id: request.id, result };
+    } finally { providerReplayPlaying = false; }
+  } catch (error) { return mapRouteError(request, error); }
+}
 
 type ValidatedRpcParameters =
   | { ok: true; params: unknown }

@@ -69,6 +69,12 @@ await recording.stop();
 - UI pull requests embed Electron captures when check:changed names verify-mcode-desktop. Attach them with `gh pr create --attach`. Local `.dev/` paths are not evidence.
 - Never print runtime tokens or seeded credentials.
 
+## Replay a recorded thread
+
+For thread, timeline or subagent UI checks without launching a provider, start with `bun run --shell system agent:up --replay` (add `--desktop` for Electron), then `bun run agent:ready`. Select a committed or local provider recording in the replay picker and use Play recording. Playback runs through the real adapters in an isolated database under `.dev/replays/run`.
+
+The CLI is `scripts/agent/provider-replay.mjs`: `bun run agent:replay` lists recordings; `bun run agent:replay <recording-id>` plays one into a fresh thread. The recording id is its only argument; there are no list, seek, step or status subcommands. Label replay captures fixture-driven and use the playback controls in the app.
+
 ## Cleanup
 
 - `await desktop.close()` disconnects Playwright. It leaves Electron running.

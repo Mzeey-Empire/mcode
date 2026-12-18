@@ -89,7 +89,7 @@ export class PrDraftService {
     }
 
     try {
-      return await this.generateWithAI(context);
+      return await this.generateWithAI(context, threadId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (isNonRecoverableDraftError(message)) {
@@ -167,7 +167,7 @@ export class PrDraftService {
   }
 
   /** Call the configured provider's one-shot completion and parse the structured result. */
-  private async generateWithAI(context: DraftContext): Promise<PrDraft> {
+  private async generateWithAI(context: DraftContext, threadId: string): Promise<PrDraft> {
     const formatInstruction = context.repoTemplate
       ? `Follow this PR template structure from the repository:\n\n${context.repoTemplate}`
       : `Use this structure:\n\n${DEFAULT_FORMAT}`;
@@ -190,7 +190,7 @@ export class PrDraftService {
       context.conversationSummary || "(no conversation history)",
     ].join("\n\n");
 
-    const { text } = await this.utilityCompletion.complete(prompt, context.repoPath);
+    const { text } = await this.utilityCompletion.complete(prompt, context.repoPath, { purpose: "pr-draft", threadId });
     return parseCompletionDraft(text);
   }
 

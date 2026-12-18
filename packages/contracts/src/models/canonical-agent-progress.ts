@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReplayGenerationSchema } from "./replay.js";
 import { AgentEventDelivery, agentEventDelivery, AgentEventSchema } from "../events/agent-event.js";
 import { AcceptedCanonicalAgentEventEnvelopeSchema, CanonicalAgentEventEnvelopeSchema } from "../compat/agent-model.js";
 import { CanonicalAgentReconnectRecoverySchema, CanonicalAgentRevisionSchema } from "./canonical-agent-reconnect.js";
@@ -10,6 +11,7 @@ export const CANONICAL_AGENT_PROGRESS_BATCH_MAX = 256;
 export const CANONICAL_AGENT_PROGRESS_RECOVERY_MAX = 8_192;
 
 const identity = {
+  replay: ReplayGenerationSchema().optional(),
   threadId: z.string().min(1).max(256),
   ownerThreadId: z.string().min(1).max(256).optional(),
   epoch: z.string().min(1).max(256),

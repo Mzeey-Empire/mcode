@@ -1,6 +1,7 @@
 import { Lifecycle, type DependencyContainer } from "tsyringe";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
+import { providerRecordingProcesses } from "../../replay/provider-replay-runtime.js";
 
 import { ProviderRegistry } from "./provider-registry.js";
 import { createProviderHostPorts, PROVIDER_TURN_PORT, type HostTurnSink } from "./provider-host-ports.js";
@@ -38,7 +39,8 @@ export function registerProviderAdapters(container: DependencyContainer): void {
     useFactory: (c) => c.resolve(ProviderRegistry),
   });
   container.register("ProviderHostPorts", {
-    useFactory: (c) => createProviderHostPorts({
+    useFactory: (c) => {
+      const host = createProviderHostPorts({
       occupancy: c.resolve(SessionOccupancyRegistry),
       runtime: hostRuntime,
       envService: c.resolve(EnvService),
@@ -54,6 +56,9 @@ export function registerProviderAdapters(container: DependencyContainer): void {
       ingress: c.resolve(ProviderEventIngress),
       eventOwnership: c.resolve(WorkerOwnedTurnRuntime).providerEvents,
       turns: () => c.resolve<HostTurnSink>(PROVIDER_TURN_PORT),
-    }),
+      });
+      host.processes = providerRecordingProcesses(host.processes);
+      return host;
+    },
   });
 }

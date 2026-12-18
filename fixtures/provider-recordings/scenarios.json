@@ -1,0 +1,45 @@
+{
+  "claude-text": {
+    "id": "8ce40024-3764-4688-9a25-e1632752abf4",
+    "params": {
+      "provider": "claude",
+      "model": "claude-haiku-4-5",
+      "mode": "direct",
+      "thinking": false,
+      "content": "Without using any tools, write three short paragraphs about why replaying a recording helps test software. Begin with Replay fidelity."
+    }
+  },
+  "claude-approval": {
+    "id": "7b26b391-7810-4f63-b8ca-58616c72645e",
+    "params": {
+      "provider": "claude",
+      "model": "claude-haiku-4-5",
+      "mode": "direct",
+      "permissionMode": "supervised",
+      "thinking": false,
+      "content": "Use the Write tool to create replay-approval.txt containing exactly Replay approval fidelity. Then use the Read tool to read that file back. Do not use Bash, MCP tools, or any other tools. Finish by quoting the file contents in one sentence."
+    }
+  },
+  "claude-child": {
+    "id": "78c32fe8-c862-4c89-b018-c692032522f0",
+    "params": {
+      "provider": "claude",
+      "model": "claude-haiku-4-5",
+      "mode": "direct",
+      "permissionMode": "full",
+      "thinking": false,
+      "content": "This is a provider replay fidelity fixture. Do exactly this with minimal prose. First call Bash with run_in_background:true to execute: sleep 50; echo REPLAY_BACKGROUND_FINISHED. Next use the Mcode MCP thread_target_list tool to find Claude Haiku (claude-haiku-4-5), then Mcode MCP delegate_task with isolation shared, providerId claude, modelId claude-haiku-4-5, title Replay child, and prompt: \"Call Bash with run_in_background:true to execute: sleep 20; echo REPLAY_CHILD_FINISHED. End this first answer immediately. Only after the background completion wakes you, reply exactly CHILD DONE. Do not delegate.\" Do not use native Task subagents. Immediately after delegate_task returns, end your answer with exactly BACKGROUND STARTED. Do not wait, poll, call task_status, or read background output before ending this first answer. When the background Bash completion wakes you, acknowledge it with exactly BACKGROUND FINISHED. When the delegated child completion wakes you, acknowledge it with exactly CHILD RECEIVED. Do not run additional tools or modify files."
+    }
+  },
+  "codex-approval": {
+    "id": "9e23047c-924f-4318-884d-0bb025246e17",
+    "params": {
+      "provider": "codex",
+      "model": "gpt-5.6-luna",
+      "mode": "direct",
+      "permissionMode": "supervised",
+      "reasoningLevel": "low",
+      "content": "This is a replay fidelity fixture. Run one shell command that writes exactly CODEX REPLAY FIDELITY followed by a newline to codex-replay.txt and reads the file back. Request approval for the command. Do not use any other tools, MCP, subagents, or network access. Finish with exactly: The file contains CODEX REPLAY FIDELITY."
+    }
+  }
+}

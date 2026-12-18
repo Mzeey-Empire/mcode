@@ -25,6 +25,7 @@ import {
 } from "./codex-custom-prompt-service.js";
 import type { JobObject } from "../../../runtime/process/containment/job-object.js";
 import { sharedProcessStartWorkerClient } from "../../../runtime/process/process-start-worker-client.js";
+import { providerReplayMode, providerRecordedCodexModels } from "../../replay/provider-replay-runtime.js";
 
 const CODEX_CATALOG_IDLE_TTL_MS = 60_000;
 const CODEX_CATALOG_MAX_CONTEXTS = 64;
@@ -494,6 +495,10 @@ export class CodexCatalogService {
 
   /** Refreshes native Skills, plugins, custom prompts, and selectable agents for one context. */
   async refresh(cwd?: string): Promise<CodexCatalogRefreshResult> {
+    if (providerReplayMode === "replay") {
+      return { skills: [], plugins: [], prompts: [], agents: [], diagnostics: [],
+        freshness: { status: "fresh", fetchedAt: new Date().toISOString() }, skillsAvailable: false, promptsAvailable: false };
+    }
     this.rememberContext(cwd);
     this.armIdleTimer();
     return this.refreshContext(cwd, false);
@@ -675,6 +680,10 @@ export class CodexCatalogService {
 
   /** Reads live models through the shared catalog connection. */
   async listModels(): Promise<import("@mcode/contracts/providers/models").ProviderModelInfo[]> {
+    return providerRecordedCodexModels(() => this.listLiveModels());
+  }
+
+  private async listLiveModels(): Promise<import("@mcode/contracts/providers/models").ProviderModelInfo[]> {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     try {
       const { client } = await this.acquireClient();

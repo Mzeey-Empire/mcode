@@ -5,6 +5,11 @@ import type { CompletionOptions, IProviderRegistry, ProviderId } from "@mcode/co
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import { SettingsService } from "../../features/settings/settings-service.js";
 import { ProviderAvailabilityService } from "../../features/providers/availability/provider-availability-service.js";
+import type { RecordedCompletionContext } from "@mcode/contracts/models/provider-recording";
+import { providerRecordedCompletion } from "../../features/replay/provider-replay-runtime.js";
+
+/** Utility request identity used only at the server's recording boundary. */
+export type UtilityCompletionOptions = CompletionOptions & Partial<RecordedCompletionContext>;
 
 interface UtilityModelDefault {
   readonly id: string;
@@ -54,7 +59,12 @@ export class UtilityCompletionService {
    * Run a one-shot completion using the configured utility model.
    * Returns the generated text and the provider and model ID that produced it.
    */
-  async complete(prompt: string, cwd: string, options: CompletionOptions = {}): Promise<UtilityCompletion> {
+  async complete(prompt: string, cwd: string, options: UtilityCompletionOptions = {}): Promise<UtilityCompletion> {
+    const { purpose = "completion", threadId, ...providerOptions } = options;
+    return providerRecordedCompletion({ purpose, threadId }, () => this.completeLive(prompt, cwd, providerOptions));
+  }
+
+  private async completeLive(prompt: string, cwd: string, options: CompletionOptions): Promise<UtilityCompletion> {
     const settings = this.settingsService.get();
     const { provider: resolvedProvider, model: resolvedModel } =
       this.resolveProviderAndModel(settings);

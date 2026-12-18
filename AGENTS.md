@@ -31,6 +31,7 @@ Other agents and dev servers run on this machine.
 
 ## Verifying
 
+- To check thread, timeline or subagent UI without a live provider, start with `bun run --shell system agent:up --replay` and select a recording in the picker. `bun run agent:replay` lists provider recordings; pass a recording id to play it.
 - Read [docs/internals/testing/writing-tests.md](docs/internals/testing/writing-tests.md) before you write or keep a test.
 - Before you commit, run `bun run check:changed` and act on the notes it prints. It runs the change's own tests, typecheck, and lint, and lists the tests it leaves to CI. Run it once per change; the full suite runs in CI, not locally. Rerun chosen tests with `bun run test:files <path>...`; typecheck one workspace with `bun run --cwd <workspace> typecheck`.
 - Lint rules carry the UI and test conventions; their messages name the fix.

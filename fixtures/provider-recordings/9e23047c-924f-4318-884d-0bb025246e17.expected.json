@@ -1,0 +1,65 @@
+[
+  {
+    "provider": "codex",
+    "model": "gpt-5.6-luna",
+    "turns": [
+      "Completed"
+    ],
+    "items": [
+      {
+        "kind": "message",
+        "role": "user",
+        "text": "This is a replay fidelity fixture. Run one shell command that writes exactly CODEX REPLAY FIDELITY followed by a newline to codex-replay.txt and reads the file back. Request approval for the command. Do not use any other tools, MCP, subagents, or network access. Finish with exactly: The file contains CODEX REPLAY FIDELITY."
+      },
+      {
+        "kind": "reasoning",
+        "text": ""
+      },
+      {
+        "kind": "reasoning",
+        "text": "I’m requesting approval to run the single PowerShell command that writes the requested content and reads it back."
+      },
+      {
+        "kind": "tool-call",
+        "name": "command_execution",
+        "toolKind": "shell",
+        "subject": {
+          "command": "\"$ABSOLUTE_PATH_a8c5340b2ae4\" -Command \"Set-Content -LiteralPath 'codex-replay.txt' -Value 'CODEX REPLAY FIDELITY' -NoNewline; Add-Content -LiteralPath 'codex-replay.txt' -Value \\\"\"'`n\" -NoNewline; Get-Content -LiteralPath '\"'codex-replay.txt'\""
+        },
+        "phase": null,
+        "background": false,
+        "backgroundKind": null,
+        "status": "completed",
+        "input": "\"$ABSOLUTE_PATH_a8c5340b2ae4\" -Command \"Set-Content -LiteralPath 'codex-replay.txt' -Value 'CODEX REPLAY FIDELITY' -NoNewline; Add-Content -LiteralPath 'codex-replay.txt' -Value \\\"\"'`n\" -NoNewline; Get-Content -LiteralPath '\"'codex-replay.txt'\"",
+        "output": "CODEX REPLAY FIDELITY\r\n",
+        "exitCode": 0
+      },
+      {
+        "kind": "reasoning",
+        "text": ""
+      },
+      {
+        "kind": "message",
+        "text": "The file contains CODEX REPLAY FIDELITY."
+      },
+      {
+        "kind": "message",
+        "role": "assistant",
+        "text": "The file contains CODEX REPLAY FIDELITY."
+      }
+    ],
+    "usage": [
+      {
+        "type": "turnComplete",
+        "reason": "end_turn",
+        "costUsd": null,
+        "tokensIn": 20043,
+        "tokensOut": 336,
+        "totalProcessedTokens": 34470,
+        "cacheReadTokens": 22792,
+        "contextWindow": 258400,
+        "providerId": "codex"
+      }
+    ]
+  }
+]

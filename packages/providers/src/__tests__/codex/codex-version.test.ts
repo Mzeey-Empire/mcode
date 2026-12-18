@@ -1,19 +1,52 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("node:child_process", () => ({
   spawnSync: vi.fn(),
 }));
 
 import * as NodeChildProcess from "node:child_process";
-import { checkCodexVersion, clearVersionCache } from "../../private/codex/codex-version.js";
+import { checkCodexVersion, clearVersionCache, currentCodexVersion, warmCodexVersionCache } from "../../private/codex/codex-version.js";
 
 const mockSpawnSync = vi.mocked(NodeChildProcess.spawnSync);
 
 
 describe("checkCodexVersion error messages", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses the replay probe cache and forbids an uncached synchronous launch", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MCODE_PROVIDER_REPLAY_MODE", "replay");
+    expect(checkCodexVersion("codex").ok).toBe(false);
+    expect(mockSpawnSync).not.toHaveBeenCalled();
+    await warmCodexVersionCache("codex", async () => ({ stdout: "codex-cli 0.118.0", stderr: "" }));
+    expect(checkCodexVersion("codex")).toEqual({ ok: true, version: "0.118.0" });
+    expect(mockSpawnSync).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     clearVersionCache();
+  });
+
+  it("replaces the selected recording version for every CLI path and fails closed on a missing version", async () => {
+    await warmCodexVersionCache("/custom/codex", async () => ({ stdout: "codex-cli 0.99.0", stderr: "" }));
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MCODE_PROVIDER_REPLAY_MODE", "replay");
+    for (const version of ["0.118.0", "0.178.0"]) {
+      await warmCodexVersionCache("codex", async () => ({ stdout: `codex-cli ${version}`, stderr: "" }));
+      expect(checkCodexVersion("codex")).toEqual({ ok: true, version });
+      expect(checkCodexVersion("/custom/codex")).toEqual({ ok: true, version });
+      expect(currentCodexVersion("/custom/codex")).toBe(version);
+    }
+    for (const probe of [async () => ({ stdout: "missing", stderr: "" }), async () => { throw new Error("missing probe"); }]) {
+      await warmCodexVersionCache("codex", probe);
+      expect(checkCodexVersion("codex").ok).toBe(false);
+      expect(checkCodexVersion("/custom/codex").ok).toBe(false);
+      expect(currentCodexVersion("/custom/codex")).toBeNull();
+    }
+    expect(mockSpawnSync).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+    expect(checkCodexVersion("/custom/codex")).toEqual({ ok: true, version: "0.99.0" });
   });
 
   it("default path error contains 'CLI not found'", () => {

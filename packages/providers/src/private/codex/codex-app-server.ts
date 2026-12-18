@@ -18,7 +18,7 @@ import { type TurnFailureKind } from "@mcode/contracts/compat/agent-model";
 import { type TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
 import { logger } from "@mcode/shared";
 import type { McodeInstructionSection } from "@mcode/thread-orchestration";
-import type { ProviderProcessOpener } from "../../host-ports.js";
+import type { ProviderProcessOpener, StdioChild } from "../../host-ports.js";
 import { SessionResumeUnavailableError } from "../../provider-turn-error.js";
 import { CodexRpcClient, CodexRpcResponseError, CodexTransportError } from "./codex-rpc-client.js";
 import { listCodexModels } from "./codex-models.js";
@@ -242,11 +242,14 @@ export interface CodexApprovalRequest {
 export type CodexApprovalHandler = (request: CodexApprovalRequest) => Promise<unknown>;
 
 /** Process transport used by the app-server, independent of its owning thread. */
-export interface CodexAppServerProcess extends NodeEvents.EventEmitter {
+export interface CodexAppServerProcess extends Pick<StdioChild, "on"> {
   readonly pid?: number;
   readonly stdin: NodeStream.Writable;
   readonly stdout: NodeStream.Readable;
   readonly stderr: NodeStream.Readable;
+  once(event: "spawn", listener: () => void): void;
+  once(event: "error", listener: (error: Error) => void): void;
+  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
   kill(signal?: NodeJS.Signals): boolean;
   terminate?(): Promise<void>;
 }
@@ -1075,6 +1078,9 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
         env: this.options.getSpawnEnv ? this.options.getSpawnEnv() : flattenProcessEnvironment(process.env),
       });
     }
+    if (process.env.NODE_ENV === "development" && process.env.MCODE_PROVIDER_REPLAY_MODE === "replay") {
+      throw new Error("ReplayLaunchForbidden: Codex requires the recorded process port");
+    }
     return NodeChildProcess.spawn(command.cliPath, ["app-server", ...configArgs], {
       stdio: ["pipe", "pipe", "pipe"],
       shell: command.needsShell,
@@ -1085,7 +1091,10 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   private wireRpc(): void {
-    this.rpc.on("notification", (notification) => this.handleNotification(notification));
+    this.rpc.on("notification", (notification) => {
+      try { this.handleNotification(notification); }
+      finally { this.emit("outputProcessed"); }
+    });
     this.rpc.on("serverRequest", (request) => this.handleServerRequest(request));
   }
 
@@ -1247,7 +1256,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
 
   private async terminateWindowsChild(child: CodexAppServerProcess): Promise<void> {
     if (child.pid == null) {
-      logger.warn("CodexAppServer: child process has no PID, cannot taskkill", { cliPath: this.cliPath });
+      child.kill("SIGTERM");
       return;
     }
     const { execFile } = await import("node:child_process");
