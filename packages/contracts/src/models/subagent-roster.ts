@@ -2,6 +2,9 @@ import { z } from "zod";
 import { lazySchema } from "../utils/lazySchema.js";
 import { ProviderIdSchema } from "./settings.js";
 
+/** Recorded children may belong to the replay provider without making it a selectable live provider. */
+export const SubagentRosterProviderSchema = ProviderIdSchema.or(z.literal("replay"));
+
 /**
  * One normalized subagent state shared by every surface, in thread-row words.
  * `needs-you` is a live child blocked on the user's answer; `setting-up` is a
@@ -36,7 +39,7 @@ export type SubagentDetailTier = z.infer<typeof SubagentDetailTierSchema>;
 /** Stable server projection of one delegated Agent call or canonical child. */
 export const SubagentRosterEntrySchema = lazySchema(() => z.object({
   id: z.string().min(1),
-  provider: ProviderIdSchema,
+  provider: SubagentRosterProviderSchema,
   title: z.string(),
   prompt: z.string().nullable(),
   subagentType: z.string().nullable(),

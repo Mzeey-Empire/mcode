@@ -1670,6 +1670,9 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
         ? (request) => this.handleApprovalRequest(context.sessionId, context.threadId, request)
         : undefined,
       processAttachment: this.host.processes,
+      processLauncher: (command, args, options) => this.host.processes.spawnStdio({
+        command, args, ...options, provider: "codex", purpose: "session", threadId: context.threadId,
+      }),
       getSpawnEnv: () => ({ ...context.spawnEnv }),
       configOverrides: this.codexAppServerConfigOverrides(context),
     });
@@ -1706,6 +1709,14 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   private attachCodexServerEvents(context: CodexSpawnContext, server: CodexAppServer, mapper: CodexEventMapper): void {
+    if (this.host.processes.acknowledgeOutput) {
+      server.on("outputProcessed", () => {
+        void this.host.processes.acknowledgeOutput?.(context.threadId, () => {
+          const routing = this.canonicalTurnRoutingsByThread.get(context.threadId)?.routing;
+          return routing ? this.canonicalEventPublisher.waitForExecution(routing) : Promise.resolve();
+        })?.catch((error: unknown) => logger.error("Replay output acknowledgement failed", { error: String(error) }));
+      });
+    }
     server.on("invalidNotification", () => {
       if (!this.routesCodexServerOutput(context.sessionId, server)) return;
       for (const event of mapper.mapNotification(undefined)) this.emitRuntimeEvent(event);

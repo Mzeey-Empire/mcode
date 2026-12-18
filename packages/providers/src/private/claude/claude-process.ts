@@ -1,4 +1,3 @@
-import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
 import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderProcessPort } from "../../host-ports.js";
@@ -23,12 +22,14 @@ export class ClaudeOwnedProcess {
 
   /** SDK transport callback preserving its forwarded cancellation signal and pipes. */
   spawn = (options: SpawnOptions): SpawnedProcess => {
-    const child = NodeChildProcess.spawn(options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      signal: options.signal,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
+    let purpose: "session" | "completion" | "models" = "completion";
+    if (this.threadId !== undefined) purpose = "session";
+    else if (this.description === "Claude model discovery") purpose = "models";
+    const child = this.port.spawnStdio({
+      ...options,
+      provider: "claude",
+      purpose,
+      threadId: this.threadId,
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => this.stderr(chunk));
@@ -62,6 +63,11 @@ export class ClaudeOwnedProcess {
       }
     })(), { highWaterMark: 1, objectMode: false });
     child.once("exit", () => this.releaseOutput());
+    // Replay transports have no PID, but still own timers and pending approval gates.
+    if (child.pid === undefined) {
+      this.outputRelease.signal.addEventListener("abort", () => child.kill("SIGTERM"), { once: true });
+      if (this.retired) child.kill("SIGTERM");
+    }
     return Object.assign(child, { stdout });
   };
 

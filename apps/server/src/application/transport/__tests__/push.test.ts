@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { diag, parseDiagLine, threadRecordingFileId } from "@mcode/shared/diagnostics";
 import { createMockApproval } from "@mcode/contracts/testing";
 import { WebSocket } from "ws";
+import { bindProviderReplayGeneration, fenceProviderReplayGeneration } from "../../../features/replay/provider-replay-generations.js";
 import {
   addClient,
   broadcast,
@@ -69,6 +70,24 @@ function fakeOpenSocket(received: Array<{ buf: Buffer; binary: boolean }>, compl
   };
   return ws as WebSocket;
 }
+
+it("drops a fenced family's canonical output but delivers its authoritative sidebar deletion without the old generation tag", () => {
+  _resetForTest();
+  const received: Array<{ buf: Buffer; binary: boolean }> = [];
+  const ws = fakeOpenSocket(received);
+  addClient(ws);
+  const threadId = crypto.randomUUID();
+  const tag = { fixtureId: crypto.randomUUID(), generation: 1 };
+  bindProviderReplayGeneration(threadId, tag);
+  subscribeClientToThread(ws, threadId);
+  fenceProviderReplayGeneration(tag);
+  broadcast("agent.canonical", canonicalBatch(threadId));
+  broadcast("thread.deleted", { threadId });
+  expect(received.map(({ buf }) => JSON.parse(buf.toString()))).toEqual([
+    { type: "push", channel: "thread.deleted", data: { threadId } },
+  ]);
+  removeClient(ws);
+});
 
 /** A push of about 1 MiB, to fill a client's push budget in a few sends. */
 function broadcastLargePush(): void {

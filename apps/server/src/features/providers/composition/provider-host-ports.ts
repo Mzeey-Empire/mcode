@@ -7,6 +7,7 @@ import type {
   ProviderEventSubmissionReceipt,
   ProviderTurnPort,
 } from "@mcode/providers";
+import * as NodeChildProcess from "node:child_process";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import type { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 import { diag } from "@mcode/shared/diagnostics";
@@ -86,6 +87,14 @@ export function createProviderHostPorts(
       snapshot: () => dependencies.envService.getEnv(),
     },
     processes: {
+      spawnStdio: (request) => NodeChildProcess.spawn(request.command, [...request.args], {
+        shell: request.shell,
+        cwd: request.cwd,
+        env: request.env,
+        signal: request.signal,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      }),
       run: sharedProcessStartWorkerClient().run,
       open: sharedProcessStartWorkerClient().open,
       attach: (pid, description) => {

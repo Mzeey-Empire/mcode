@@ -95,6 +95,7 @@ describe("PrDraftService", () => {
     expect(mockUtilityCompletion.complete).toHaveBeenCalledWith(
       expect.stringContaining("Generate a pull request title"),
       "/repo",
+      { purpose: "pr-draft", threadId: "thread-1" },
     );
   });
 
@@ -194,7 +195,7 @@ describe("PrDraftService", () => {
     expect(mockGitService.getCurrentBranchAt).toHaveBeenCalledWith(worktreePath);
     expect(mockGitService.readBranchComparisonDiffStat).toHaveBeenCalledWith(worktreePath, "main", "feat/my-feature");
     // complete() must also receive the worktree path as cwd
-    expect(mockUtilityCompletion.complete).toHaveBeenCalledWith(expect.any(String), worktreePath);
+    expect(mockUtilityCompletion.complete).toHaveBeenCalledWith(expect.any(String), worktreePath, { purpose: "pr-draft", threadId: "thread-wt" });
   });
 
   it("uses workspace root for git operations when thread is in direct mode", async () => {
@@ -243,7 +244,7 @@ describe("PrDraftService", () => {
 
   it("delegates provider and model resolution to UtilityCompletionService", async () => {
     // Provider/model resolution is entirely owned by UtilityCompletionService.
-    // PrDraftService should call utilityCompletion.complete() with the prompt and cwd only.
+    // Utility request identity belongs to the server, independently of the selected provider.
     mockWorkspaceRepo.findById.mockReturnValue({ path: "/repo" });
     mockGitService.listCommits.mockResolvedValue([{ message: "feat: thing", sha: "aaa" }]);
     mockGitService.readBranchComparisonDiffStat.mockResolvedValue("1 file changed");
@@ -255,6 +256,7 @@ describe("PrDraftService", () => {
     expect(mockUtilityCompletion.complete).toHaveBeenCalledWith(
       expect.stringContaining("Generate a pull request title"),
       "/repo",
+      { purpose: "pr-draft", threadId: "thread-1" },
     );
   });
 

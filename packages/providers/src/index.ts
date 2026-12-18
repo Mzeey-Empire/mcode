@@ -95,6 +95,7 @@ export {
   type OpenCodeNativeTurnDiffResult,
 } from "./private/opencode/opencode-native-turn-diff.js";
 export { approvalChoice, approvalOutcome } from "./approval-scope.js";
+export type { StdioChild, StdioSpawnRequest } from "./host-ports.js";
 export { isNewer, isSemver, meetsMinVersion } from "./version-policy.js";
 export { approvalReceipt } from "./approvals/approval-receipt.js";
 export { captureOwnedPlanFile, deleteOwnedPlanFile } from "./plan/owned-plan-file.js";
@@ -120,3 +121,4 @@ export {
   describeOpenCodeAuth,
   type CopilotAuthStatus,
 } from "./private/status/provider-auth-checks.js";
+export { projectRecordingMetadata } from "./conformance/recording-privacy.js";

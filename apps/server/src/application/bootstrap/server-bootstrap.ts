@@ -4,6 +4,7 @@
  */
 
 import { setupContainer } from "../composition/container.js";
+import { assertProviderReplayMutable, initializeProviderReplay, flushProviderRecording, providerReplayMode, providerApprovalRequested, bindProviderReplayStartups } from "../../features/replay/provider-replay-runtime.js";
 import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
 import { PullRequestWakeService } from "../../features/pull-requests/status/pull-request-wake-service.js";
@@ -198,6 +199,7 @@ import type { CursorProviderBoundary } from "@mcode/providers";
 import { ModelCacheService, startupModelProviderIds } from "../../features/providers/models/model-cache-service.js";
 import { RecapService } from "../../features/agents/recap/recap-service.js";
 import { seedAgentRuntimeWorkspace } from "../../runtime/startup/dev-agent-seed.js";
+import { ensureReplayWorkspaceInReplayMode } from "../../features/replay/replay-workspace.js";
 import { WebSocket } from "ws";
 import { resolveGracePeriodMs, shouldShutdownOnIdle } from "../../runtime/lifecycle/grace-period-ms.js";
 import { createGraceController } from "../../runtime/lifecycle/grace-controller.js";
@@ -367,6 +369,7 @@ const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
+await initializeProviderReplay();
 const container = await runStartupOrExit(() => setupContainer(getMcodeDir(), {
   authToken: AUTH_TOKEN,
   singleInstance: SINGLE_INSTANCE,
@@ -424,6 +427,7 @@ const threadControlService = container.resolve(ThreadControlService);
 const delegatedTaskService = container.resolve(DelegatedTaskService);
 const threadLaunchService = container.resolve(ThreadLaunchService);
 const threadStartupService = container.resolve(ThreadStartupService);
+bindProviderReplayStartups(threadStartupService);
 const stopObservingDelegatedRosters = subagentRosterService.bindDelegatedTasks(delegatedTaskService);
 subagentRosterService.bindPendingInput(approvalService, container.resolve(ThreadControlApprovalRepo));
 const stopObservingBackgroundRosters = subagentRosterService.observeWorkload(agentWorkload);
@@ -577,6 +581,8 @@ await seedAgentRuntimeWorkspace({
 }, {
   workspaceRepo,
 });
+// The Replays workspace must exist before any play so the web picker has a workspace to appear in.
+await ensureReplayWorkspaceInReplayMode(providerReplayMode, { workspaceRepo });
 
 /** Tracks CLI path edits so model catalog caches refresh when a different binary is targeted. */
 let lastCliPathsForModelCache = settingsService.get().provider.cli;
@@ -613,6 +619,7 @@ let warmedCodexPath: string | null = null;
  * No-op when the provider is disabled or the CLI path has not changed.
  */
 function warmCodexVersionGate(s = settingsService.get()): void {
+  if (providerReplayMode === "replay") return;
   if (!s.provider.enabled.codex) return;
   const cliPath = s.provider.cli.codex || "codex";
   if (cliPath === warmedCodexPath) return;
@@ -1043,6 +1050,7 @@ codexCatalogService.onSkillsChanged((cwd) => {
 });
 
 // Create and start HTTP + WS server
+agentService.bindThreadMutationGuard(assertProviderReplayMutable);
 const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   threadAttentionService,
   backgroundCommands,
@@ -1297,6 +1305,7 @@ async function bootstrapServer(): Promise<void> {
         nudgeCoordinatorForThread(request.threadId);
         descendantInputChanged(request.threadId);
         portPush.send("approval.requested", request);
+        providerApprovalRequested(request);
       },
       publishApprovalResolved: (payload) => {
         broadcast("approval.resolved", payload);
@@ -1562,6 +1571,7 @@ async function shutdown(): Promise<void> {
 
   shutdownCoordinator.setPhase("drain diagnostics warnings");
   await disposeServerDiagnostics();
+  await flushProviderRecording();
   shutdownCoordinator.setPhase("complete shutdown");
   logger.info("Shutdown complete");
   process.exit(0);

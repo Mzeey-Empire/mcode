@@ -5,6 +5,7 @@
 
 import { injectable, injectAll } from "tsyringe";
 import type { IAgentProvider, IProviderRegistry, ProviderId } from "@mcode/contracts/providers/interfaces";
+import { providerReplayMode } from "../../replay/provider-replay-runtime.js";
 
 /** Resolves registered provider instances by their ProviderId. */
 @injectable()
@@ -16,7 +17,7 @@ export class ProviderRegistry implements IProviderRegistry {
     registeredProviders: IAgentProvider[],
   ) {
     this.providers = new Map(
-      registeredProviders.map((p) => [p.id, p]),
+      registeredProviders.filter((p) => providerReplayMode !== "replay" || p.id === "claude" || p.id === "codex").map((p) => [p.id, p]),
     );
   }
 

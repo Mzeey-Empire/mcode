@@ -2,6 +2,7 @@ import { inject, injectable } from "tsyringe";
 import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
 import { logger } from "@mcode/shared";
 import { SettingsService } from "../../settings/settings-service.js";
+import { providerReplayMode } from "../../replay/provider-replay-runtime.js";
 
 interface WarmableUsageProvider extends IAgentProvider {
   warmUsageCache?: (force?: boolean) => Promise<unknown>;
@@ -20,6 +21,8 @@ export class ProviderUsageWarmupService {
 
   /** Refreshes usage for each enabled provider that exposes it, concurrently. Resolves once every refresh settles. */
   async warmEnabledProviders(force = false): Promise<void> {
+    // Usage is served from recordings; warming Codex would open an unrecorded catalog process.
+    if (providerReplayMode === "replay") return;
     const enabled = this.settings.get().provider.enabled;
     const warmups = this.registry.resolveAll()
       .filter((provider) => enabled[provider.id] && provider.getUsage)

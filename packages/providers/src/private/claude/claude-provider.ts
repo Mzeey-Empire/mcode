@@ -1427,7 +1427,7 @@ export class ClaudeProvider
     const sdk = {
       cwd: context.cwd,
       model: context.model,
-      settingSources: ["user", "project", "local"],
+      settingSources: this.host.environment.snapshot().MCODE_FIXTURE_RECORDER === "auth-only-v1" ? [] : ["user", "project", "local"],
       systemPrompt: { type: "preset", preset: "claude_code" },
       tools: { type: "preset", preset: "claude_code" },
       mcpServers: claudeMcodeMcpServers(mcode),
@@ -2167,6 +2167,9 @@ export class ClaudeProvider
         const current = this.runtime.get(sessionId);
         if (this.suppressEndedQueries.has(q) || this.isSupersededClaudeStream(current, q)) break;
         if (!(await this.handleClaudeStreamMessage(sessionId, state, raw as Record<string, unknown>))) break;
+        const acknowledgement = this.host.processes.acknowledgeOutput?.(state.threadId,
+          () => this.canonicalEventPublisher.flushForExecution(state.currentRouting));
+        if (acknowledgement) await acknowledgement;
         await this.canonicalEventPublisher.waitForCapacity(state.threadId, release.signal);
       }
     } catch (error: unknown) {

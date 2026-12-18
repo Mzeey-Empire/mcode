@@ -226,6 +226,20 @@ async function buildService({
 }
 
 describe("AgentService.sendMessage — admission gates", () => {
+  it("blocks user edits to a replay thread but admits its server-authored delegated continuation", async () => {
+    const { svc, messageRepo, providerStub } = await buildService();
+    svc.bindThreadMutationGuard(() => { throw new Error("Replay threads cannot be edited"); });
+    const command = { threadId: THREAD_ID, content: "CHILD DONE", permissionMode: "full" as const,
+      provider: "codex" as const, model: "claude-sonnet-4-6", attachments: [] };
+    expect(() => svc.sendMessage(command)).toThrow(/Replay threads/);
+    expect(messageRepo.listByThread(THREAD_ID, 100).messages).toEqual([]);
+    await svc.sendMessage({ ...command, delegationWake: true,
+      systemNotice: { kind: "delegated-task", presentation: "timeline" } });
+    expect(messageRepo.listByThread(THREAD_ID, 100).messages).toEqual([
+      expect.objectContaining({ role: "user", content: "CHILD DONE", sequence: 1 }),
+    ]);
+    expect(providerStub.sendTurn).toHaveBeenCalledTimes(1);
+  });
   beforeEach(() => {
     vi.clearAllMocks();
   });

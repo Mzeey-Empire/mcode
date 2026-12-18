@@ -17,7 +17,7 @@ import { AgentEventPublicationRuntimePort } from "../agent-runtime-internal-port
 import { AgentEventPublicationService } from "../agent-event-publication-service.js";
 import { broadcast } from "../../../../application/transport/push.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { IAgentProvider, IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
 import type { ProviderHostPorts } from "@mcode/providers";
 import { setupContainer } from "../../../../application/composition/container.js";
 import { ApplicationDatabaseWriter, type DatabaseWriterWorker } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -57,7 +57,7 @@ async function openFixtureThread(threads: ThreadRepo, directory: string, provide
 
 /** Open the real worker composition with a scripted provider and optional writer faults. */
 export async function openWorkerServiceFixture(providerId: ProviderId = "codex", restart?: WorkerFixtureRestart,
-  createDatabaseWriterWorker?: () => DatabaseWriterWorker) {
+  createDatabaseWriterWorker?: () => DatabaseWriterWorker, createProvider?: (host: ProviderHostPorts, directory: string) => IAgentProvider) {
   container.reset();
   const directory = restart?.directory ?? NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worker-turn-"));
   const previousDatabasePath = process.env.MCODE_DB_PATH;
@@ -105,8 +105,9 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
       await drain();
     },
   });
+  let activeProvider: IAgentProvider = provider;
   const providerRegistry: IProviderRegistry = {
-    resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined,
+    resolve: () => activeProvider, resolveAll: () => [activeProvider], shutdown: async () => undefined,
   };
   container.registerInstance("IProviderRegistry", providerRegistry);
   vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
@@ -127,6 +128,7 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
   const { workspace, thread } = await openFixtureThread(threads, directory, providerId, restart);
   const service = container.resolve(AgentService);
   const host = container.resolve<ProviderHostPorts>("ProviderHostPorts");
+  if (createProvider) activeProvider = createProvider(host, directory);
   let sequence = 0;
   const messages = container.resolve(MessageRepo);
   const tools = container.resolve(ToolCallRecordRepo);

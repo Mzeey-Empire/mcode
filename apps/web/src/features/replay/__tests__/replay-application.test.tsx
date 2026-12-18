@@ -1,0 +1,273 @@
+// @vitest-environment jsdom
+import { mockTransport } from "@/__tests__/mocks/transport";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMockMessage, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { REPLAY_WORKSPACE_ID, type ReplayStatus } from "@mcode/contracts/models/replay";
+import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { useThreadStore } from "@/stores/threadStore";
+import { createEmptyThreadRecord } from "@/stores/thread-record";
+import { useNow } from "@/features/subagents/live-duration";
+import { installReplayClient, ReplayRecordingPicker } from "../replay-application";
+import { createReplayClient } from "../replay-client";
+import { useSidebarModel } from "@/features/projects/sidebar/use-sidebar-model";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { createAgentModelState, reduceAgentEventBatch, type AgentTurn, type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import { CanonicalAgentProgressRecoverySchema } from "@mcode/contracts/models/canonical-agent-progress";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
+import { useChatViewState } from "@/features/conversation/messages/chat-view/useChatViewState";
+import { useThreadSubscriptionReconciler } from "@/features/conversation/subscriptions/useThreadSubscriptionReconciler";
+import { useMessageListData } from "@/features/conversation/messages/useMessageListData";
+
+vi.mock("@/transport", async (original) => ({
+  ...await original<typeof import("@/transport")>(), getTransport: () => mockTransport,
+}));
+
+const recordedAt = "2000-01-01T00:00:01.000Z";
+const status: ReplayStatus = {
+  fixtureId: "fixture", title: "Recording", rootThreadId: "root", threadIds: ["root", "child"],
+  generation: 1, cursor: 3, eventCount: 10, offsetMs: 1_000, durationMs: 60_000, playing: false,
+  speed: 2, loop: null, error: null,
+};
+
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it("renders replay publications without a seek, including after replacing the generation", async () => {
+  resetThreadStoreForTests({ currentThreadId: "root" });
+  useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
+  const client = createReplayClient(async () => [status]);
+  const dispose = installReplayClient(client);
+  await client.connect();
+  function Transcript() {
+    const data = useMessageListData("root");
+    return <ol aria-label="Replay rows">{data.thoughtSegments.map((segment) => <li key={segment.id}>{segment.text}</li>)}</ol>;
+  }
+  render(<Transcript />);
+  try {
+    for (const generation of [1, 2]) {
+      act(() => { client.handlePush("replay.status", { ...status, generation, playing: true }); });
+      const epoch = `replay:fixture:${generation}`;
+      const executionId = `00000000-0000-4000-8000-00000000000${generation}`;
+      let revision = 0;
+      const event = (payload: CanonicalAgentEventEnvelope["payload"]): CanonicalAgentEventEnvelope => ({
+        eventId: `${generation}:${++revision}`, routing: { threadId: "root", executionId,
+          ...(payload.type === "thread.recorded" ? {} : { turnId: "turn" }),
+          ...(payload.type === "item.recorded" ? { itemId: payload.item.id } : {}),
+        },
+        sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: revision, durableRevision: revision,
+        serverTimestamps: { acceptedAt: recordedAt, persistedAt: recordedAt }, payload,
+      });
+      const narration = (text: string): CanonicalAgentEventEnvelope["payload"] => ({ type: "item.recorded", item: {
+        id: "narration", threadId: "root", turnId: "turn", kind: "reasoning", providerIdentities: [],
+        createdAt: recordedAt, updatedAt: recordedAt,
+        payload: { projection: "narrativeRecovery", narrative: { kind: "narrationSegment", record: {
+          id: "narration", message_id: "answer", text, sort_order: 0, started_at: recordedAt,
+          ended_at: null, is_final_response: 0,
+        } } },
+      } });
+      const deliver = (events: CanonicalAgentEventEnvelope[]) => act(() => {
+        const positioned = events.map((event, index) => ({ ...event, progressPosition: { epoch, sequence: index + 1 } }));
+        useThreadStore.getState().handleCanonicalProgress({ phase: "accepted", threadId: "root", epoch,
+          from: 0, through: positioned.length, replay: { fixtureId: "fixture", generation },
+          events: positioned.map(({ durableRevision: _revision, rosterRevision: _roster, ...accepted }) => accepted) });
+        useThreadStore.getState().handleCanonicalProgress({ phase: "saved", threadId: "root", epoch, through: positioned.length,
+          replay: { fixtureId: "fixture", generation }, revision: { conversationRevision: revision, rosterRevision: 0 }, events: positioned });
+      });
+      const initial = [
+        event({ type: "thread.recorded", thread: { id: "root", workspaceId: "project", rootThreadId: "root",
+          providerId: "codex", providerIdentities: [], activityState: "Active", conversationRevision: 1, rosterRevision: 0,
+          createdAt: recordedAt, updatedAt: recordedAt } }),
+        event({ type: "turn.created", turn: { id: "turn", threadId: "root", executionId, status: "Pending",
+          trigger: { kind: "user" }, permissionMode: "full", approvalReviewMode: "manual", approvalReviewReason: "manual-requested",
+          attemptOf: null, providerIdentities: [], startedAt: null, providerStartedAt: null, ending: null, endedAt: null,
+          createdAt: recordedAt, updatedAt: recordedAt } }),
+        event({ type: "turn.started", startedAt: recordedAt }), event(narration("Inspecting files")),
+      ];
+      const reduced = reduceAgentEventBatch(createAgentModelState(), initial);
+      if (reduced.outcome !== "applied") throw new Error("Invalid running replay fixture");
+      act(() => useThreadStore.getState().handleCanonicalProgress({ phase: "recovery", threadId: "root", epoch,
+        acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none", durable: { mode: "snapshot", threadId: "root",
+          snapshot: { revision: { conversationRevision: revision, rosterRevision: 0 }, state: reduced.state } } }));
+      await waitFor(() => expect(screen.getByRole("list", { name: "Replay rows" })).toHaveTextContent("Inspecting files"));
+      deliver([event(narration("Inspecting files and dependencies")), event({ type: "publication.recorded", publicationId: "1",
+        event: { type: "textDelta", threadId: "root", turnExecutionId: executionId,
+          delta: " and dependencies", isFinalResponse: false } })]);
+      await waitFor(() => expect(screen.getByRole("listitem")).toHaveTextContent(/^Inspecting files and dependencies$/));
+    }
+  } finally {
+    cleanup();
+    dispose();
+    resetThreadStoreForTests();
+  }
+});
+
+it("restores the running turn after successive seeks without reconnecting", async () => {
+  const actualTransport = await vi.importActual<typeof import("@/transport")>("@/transport");
+  const transport = vi.spyOn(actualTransport, "getTransport").mockReturnValue(mockTransport);
+  const workspace = createMockWorkspace({ id: "project", name: "Replays" });
+  useWorkspaceStore.setState({ workspaces: [workspace], activeWorkspaceId: workspace.id, activeThreadId: "root",
+    threads: [createMockThread({ id: "root", workspace_id: workspace.id })] });
+  resetThreadStoreForTests({ currentThreadId: "root" });
+  useConnectionStore.setState({ status: "connected" });
+  let running = true;
+  let recoveryGate = Promise.resolve();
+  const answer = createMockMessage({ id: "answer", thread_id: "root", role: "assistant", content: "Inspection in progress" });
+  const page = vi.mocked(mockTransport.loadConversationPage);
+  const previousPage = page.getMockImplementation();
+  page.mockResolvedValue({ messages: [answer], hasMore: false, narrativeByMessage: {} });
+  const subscribe = vi.mocked(mockTransport.setThreadSubscriptions!);
+  subscribe.mockImplementation(async () => {
+    await recoveryGate;
+    const state = createAgentModelState();
+    state.turns.turn = {
+      id: "turn", threadId: "root", executionId: "00000000-0000-4000-8000-000000000042", status: running ? "Running" : "Completed",
+      trigger: { kind: "user" }, permissionMode: "full", approvalReviewMode: "manual", approvalReviewReason: "manual-requested",
+      attemptOf: null, providerIdentities: [], startedAt: recordedAt, providerStartedAt: null,
+      ending: null, endedAt: running ? null : recordedAt, createdAt: recordedAt, updatedAt: recordedAt,
+    } satisfies AgentTurn;
+    return { canonicalRecoveries: [CanonicalAgentProgressRecoverySchema().parse({ phase: "recovery", threadId: "root", epoch: "replay",
+      acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none",
+      durable: { mode: "snapshot", threadId: "root", snapshot: { revision: { conversationRevision: 1, rosterRevision: 0 }, state } },
+    })] };
+  });
+  const client = createReplayClient(async () => [status]);
+  const dispose = installReplayClient(client);
+  await client.connect();
+  const view = renderHook(() => {
+    const chat = useChatViewState();
+    useThreadSubscriptionReconciler(chat);
+    return useMessageListData("root");
+  });
+  try {
+    await waitFor(() => expect(view.result.current.isAgentRunning).toBe(true));
+    for (const generation of [2, 3]) {
+      let releaseRecovery = () => {};
+      recoveryGate = new Promise<void>((resolve) => { releaseRecovery = resolve; });
+      act(() => { client.handlePush("replay.status", { ...status, generation }); });
+      await act(async () => {});
+      // History must not make a running answer look settled while its replacement runtime is still in flight.
+      expect(view.result.current.messages.map((message) => message.id)).toEqual([]);
+      await act(async () => { releaseRecovery(); });
+      await waitFor(() => expect(view.result.current.isAgentRunning).toBe(true));
+      await waitFor(() => expect(view.result.current.messages.map((message) => message.id)).toEqual(["answer"]));
+      expect(useThreadStore.getState().runningThreadIds.has("root")).toBe(true);
+    }
+    running = false;
+    act(() => { client.handlePush("replay.status", { ...status, generation: 4 }); });
+    await waitFor(() => expect(view.result.current.agentDisplayState).toEqual({ phase: "completed" }));
+    expect(useThreadStore.getState().runningThreadIds.has("root")).toBe(false);
+  } finally {
+    cleanup();
+    dispose();
+    subscribe.mockReset();
+    page.mockReset();
+    if (previousPage) page.mockImplementation(previousPage);
+    transport.mockRestore();
+  }
+});
+
+it("keeps one fixture root in the active sidebar and leaves children in the conversation", async () => {
+  const workspace = createMockWorkspace({ id: "project", name: "Replays" });
+  useWorkspaceStore.setState({ workspaces: [workspace], activeThreadId: null, threads: [
+    createMockThread({ id: "root", workspace_id: workspace.id, created_at: "2000-01-01T00:00:00.000Z", last_activity_at: "2000-01-01T00:00:00.000Z" }),
+    createMockThread({ id: "child", workspace_id: workspace.id, created_at: "2000-01-01T00:00:00.000Z", last_activity_at: "2000-01-01T00:00:00.000Z" }),
+  ] });
+  useSettingsStore.setState((state) => ({ settings: { ...state.settings, thread: { ...state.settings.thread, olderAfterDays: 7 } } }));
+  const client = createReplayClient(async () => [status]);
+  const dispose = installReplayClient(client);
+  await client.connect();
+  const view = renderHook(() => useSidebarModel());
+  expect(view.result.current.model.items.filter((item) => item.kind === "thread").map((item) => item.threadId)).toEqual(["root"]);
+  expect([...view.result.current.model.olderIds]).toEqual([]);
+  cleanup();
+  dispose();
+});
+
+it("invalidates the actual cached family once and keeps the selected child", async () => {
+  const workspace = createMockWorkspace({ id: "dev:recorded-replays", name: "Replays" });
+  useWorkspaceStore.setState({ workspaces: [workspace], activeWorkspaceId: workspace.id, activeThreadId: "child",
+    threads: [createMockThread({ id: "root", workspace_id: workspace.id }), createMockThread({ id: "child", workspace_id: workspace.id })] });
+  const client = createReplayClient(async () => [status]);
+  const dispose = installReplayClient(client);
+  await client.connect();
+  useThreadStore.setState({ currentThreadId: "child", records: new Map([
+    ["root", { ...createEmptyThreadRecord(), error: "old root" }],
+    ["child", { ...createEmptyThreadRecord(), error: "old child" }],
+    ["normal", { ...createEmptyThreadRecord(), error: "keep" }],
+  ]) });
+  client.handlePush("replay.status", { ...status, generation: 2, cursor: 0, offsetMs: 0 });
+  expect(useThreadStore.getState().records.get("child")?.error ?? null).toBeNull();
+  expect(useThreadStore.getState().records.get("root")?.error ?? null).toBeNull();
+  expect(useThreadStore.getState().records.get("normal")?.error).toBe("keep");
+  expect(useWorkspaceStore.getState().activeThreadId).toBe("child");
+  expect(client.acceptsReply({ fixtureId: "fixture", generation: 1 })).toBe(false);
+  useThreadStore.setState((state) => ({ records: new Map(state.records).set("root", { ...createEmptyThreadRecord(), error: "new generation" }) }));
+  client.handlePush("replay.status", { ...status, generation: 2 });
+  expect(useThreadStore.getState().records.get("root")?.error).toBe("new generation");
+  dispose();
+});
+
+it("keeps replay and normal thread clocks on wall time while paused or playing", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+  const client = createReplayClient(async () => [status]);
+  const dispose = installReplayClient(client);
+  await client.connect();
+  function Clocks() {
+    const child = useNow(true, "child");
+    const normal = useNow(true, "normal");
+    return <><output aria-label="Child clock">{child}</output><output aria-label="Normal clock">{normal}</output></>;
+  }
+  render(<Clocks />);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(screen.getByLabelText("Child clock")).toHaveTextContent("1767225605000");
+  expect(screen.getByLabelText("Normal clock")).toHaveTextContent("1767225605000");
+  act(() => client.handlePush("replay.status", { ...status, playing: true }));
+  act(() => vi.advanceTimersByTime(2_000));
+  expect(screen.getByLabelText("Child clock")).toHaveTextContent("1767225607000");
+  expect(screen.getByLabelText("Normal clock")).toHaveTextContent("1767225607000");
+  cleanup();
+  dispose();
+});
+
+describe("recording picker scope", () => {
+  async function mountPicker(view: { activeWorkspaceId: string | null; activeThreadId: string | null; threads?: ReturnType<typeof createMockThread>[] }) {
+    useWorkspaceStore.setState({ workspaces: [], threads: [], ...view });
+    const client = createReplayClient(async () => [status]);
+    const dispose = installReplayClient(client);
+    render(<ReplayRecordingPicker />);
+    await act(() => client.connect());
+    // Unmount first: disposing the client updates the store, and a mounted picker would update outside act.
+    return () => { cleanup(); dispose(); };
+  }
+  const picker = () => screen.queryByRole("button", { name: "Refresh recordings" });
+
+  it("is hidden in another workspace's threadless view", async () => {
+    const dispose = await mountPicker({ activeWorkspaceId: "project", activeThreadId: null });
+    expect(picker()).toBeNull();
+    dispose();
+  });
+
+  it("is shown in the Replays workspace's threadless view", async () => {
+    const dispose = await mountPicker({ activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: null });
+    expect(picker()).not.toBeNull();
+    dispose();
+  });
+
+  it("is shown for a Replays thread even when the active workspace is unset or another", async () => {
+    const threads = [createMockThread({ id: "root", workspace_id: REPLAY_WORKSPACE_ID })];
+    for (const activeWorkspaceId of [null, "project"]) {
+      const dispose = await mountPicker({ activeWorkspaceId, activeThreadId: "root", threads });
+      expect(picker()).not.toBeNull();
+      dispose();
+    }
+  });
+
+  it("is hidden for another workspace's thread while the active workspace is Replays", async () => {
+    const threads = [createMockThread({ id: "elsewhere", workspace_id: "project" })];
+    const dispose = await mountPicker({ activeWorkspaceId: REPLAY_WORKSPACE_ID, activeThreadId: "elsewhere", threads });
+    expect(picker()).toBeNull();
+    dispose();
+  });
+});

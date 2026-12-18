@@ -58,9 +58,8 @@ export class WorkspaceStore {
     this.orm = drizzle(db);
   }
 
-  /** Create a new workspace and return the fully-populated record. */
-  create(name: string, path: string, isGitRepo = true, kind: Workspace["kind"] = "project"): Workspace {
-    const id = NodeCrypto.randomUUID();
+  /** Create a new workspace and return the fully-populated record. A caller that needs a stable identity passes `id`. */
+  create(name: string, path: string, isGitRepo = true, kind: Workspace["kind"] = "project", id: string = NodeCrypto.randomUUID()): Workspace {
     const now = new Date().toISOString();
 
     return this.orm.transaction((tx) => {

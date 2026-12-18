@@ -1,0 +1,43 @@
+[
+  {
+    "provider": "claude",
+    "model": "claude-haiku-4-5",
+    "turns": [
+      "Completed"
+    ],
+    "items": [
+      {
+        "kind": "message",
+        "role": "user",
+        "text": "Without using any tools, write three short paragraphs about why replaying a recording helps test software. Begin with Replay fidelity."
+      },
+      {
+        "kind": "reasoning",
+        "text": ""
+      },
+      {
+        "kind": "message",
+        "text": "**Replay Fidelity**\n\nReplay fidelity refers to how accurately a recording captures and reproduces the exact conditions of the original execution. When a recording faithfully captures user interactions, network responses, timing, and system state, replaying it creates a deterministic test that behaves identically every time. This eliminates the flakiness that plagues many software tests, where non-deterministic factors like timing, network latency, or concurrent operations cause inconsistent failures. High-fidelity replay transforms unreliable behavior into predictable, repeatable scenarios that developers can confidently test against.\n\n**Reproducibility and Debugging**\n\nReplay recordings create a perfect reproduction of the conditions that led to a bug, making debugging far more efficient than trying to manually recreate complex interactions. Rather than spending hours attempting to trigger an elusive issue through trial and error, developers can replay the exact sequence of events that caused the failure. This deterministic replay allows debugging tools to step through execution predictably, inspect state at any point, and understand root causes without worrying that the bug will disappear when test conditions change slightly.\n\n**Capturing Real-World Complexity**\n\nRecorded replays naturally capture the messy reality of production: unexpected network delays, partial failures, real user behavior patterns, and edge cases that developers wouldn't anticipate when writing synthetic tests. This creates a living test suite that reflects what actually happens in the field rather than what developers think should happen. When these recordings are replayed in test environments, they validate that the system handles the genuine complexity of real-world usage, catching regressions and behavioral changes that traditional unit or integration tests might miss."
+      },
+      {
+        "kind": "message",
+        "role": "assistant",
+        "text": "**Replay Fidelity**\n\nReplay fidelity refers to how accurately a recording captures and reproduces the exact conditions of the original execution. When a recording faithfully captures user interactions, network responses, timing, and system state, replaying it creates a deterministic test that behaves identically every time. This eliminates the flakiness that plagues many software tests, where non-deterministic factors like timing, network latency, or concurrent operations cause inconsistent failures. High-fidelity replay transforms unreliable behavior into predictable, repeatable scenarios that developers can confidently test against.\n\n**Reproducibility and Debugging**\n\nReplay recordings create a perfect reproduction of the conditions that led to a bug, making debugging far more efficient than trying to manually recreate complex interactions. Rather than spending hours attempting to trigger an elusive issue through trial and error, developers can replay the exact sequence of events that caused the failure. This deterministic replay allows debugging tools to step through execution predictably, inspect state at any point, and understand root causes without worrying that the bug will disappear when test conditions change slightly.\n\n**Capturing Real-World Complexity**\n\nRecorded replays naturally capture the messy reality of production: unexpected network delays, partial failures, real user behavior patterns, and edge cases that developers wouldn't anticipate when writing synthetic tests. This creates a living test suite that reflects what actually happens in the field rather than what developers think should happen. When these recordings are replayed in test environments, they validate that the system handles the genuine complexity of real-world usage, catching regressions and behavioral changes that traditional unit or integration tests might miss."
+      }
+    ],
+    "usage": [
+      {
+        "type": "turnComplete",
+        "reason": "end_turn",
+        "costUsd": 0.0236874,
+        "tokensIn": 28837,
+        "tokensOut": 480,
+        "contextWindow": 200000,
+        "totalProcessedTokens": 29317,
+        "cacheReadTokens": 19216,
+        "cacheWriteTokens": 9611,
+        "providerId": "claude"
+      }
+    ]
+  }
+]

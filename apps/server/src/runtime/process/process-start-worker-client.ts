@@ -100,6 +100,7 @@ export class ProcessStartWorkerClient {
 
   /** Runs one process on the worker thread. */
   readonly run: ProcessStartRunner = (request, observer) => {
+    assertReplayWorkerLaunch(request);
     const worker = this.worker ?? this.start();
     const id = this.nextId++;
     // The worker's process.env is a copy taken when it started; send the
@@ -118,6 +119,7 @@ export class ProcessStartWorkerClient {
 
   /** Opens an interactive process on the same worker used by buffered runs. */
   readonly open: ProcessStartOpener = (request, observer) => {
+    assertReplayWorkerLaunch(request);
     const worker = this.worker ?? this.start();
     const id = this.nextId++;
     const exited = new Promise<void>((resolve) => { this.sessions.set(id, { observer, resolve, state: { phase: "starting" } }); });
@@ -200,6 +202,15 @@ export class ProcessStartWorkerClient {
     }
     this.sessions.clear();
   }
+}
+
+function assertReplayWorkerLaunch(request: ProcessStartRequest): void {
+  if (process.env.NODE_ENV !== "development" || process.env.MCODE_PROVIDER_REPLAY_MODE !== "replay") return;
+  // Git shares this worker with provider probes and must remain available to the replay project.
+  const launchesProvider = [request.command, ...request.args].some((part) =>
+    /(?:^|[\\/])(?:codex|claude)(?:\.(?:exe|cmd|bat|js|cjs|mjs))?$/i.test(part)
+    || /[\\/]@(?:openai[\\/]codex|anthropic-ai[\\/]claude-code)[\\/]/i.test(part));
+  if (launchesProvider) throw new Error("ReplayLaunchForbidden: provider process must use the recorded process port");
 }
 
 let sharedClient: ProcessStartWorkerClient | undefined;

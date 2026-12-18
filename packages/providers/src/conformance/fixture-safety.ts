@@ -13,6 +13,78 @@ import { PROVIDER_CONFORMANCE_CONTRACT_VERSION, CursorNarrativeInputSchema, Curs
 import { ClaudeNativeTraceSchema } from "./claude-native-trace-schema.js";
 import { parseCopilotCapturedTrace } from "./copilot-trace.js";
 import { SyntheticPlanTraceSchema } from "./synthetic-plan-trace.js";
+import { ProviderRecordingEntrySchema, ProviderRecordingHeaderSchema } from "@mcode/contracts/models/provider-recording";
+import * as NodeUtil from "node:util";
+import { mapRecordingDeltas, mapRecordingWire, projectRecordingMetadata } from "./recording-privacy.js";
+import { isRecordingCredentialKey } from "./recording-sanitizer.js";
+import { ToolKindSchema, ToolSubjectSchema } from "@mcode/contracts/models/tool-kind";
+import { ToolCallPhaseSchema, BackgroundCallKindSchema } from "@mcode/contracts/models/tool-call-record";
+
+function rejectRecordingFixtureCredential(key: string, value: unknown): void {
+  if (isRecordingCredentialKey(key)
+    && value !== "$REDACTED" && value !== "Bearer $REDACTED") throw new TypeError("Recording fixture contains a credential field");
+}
+
+function scanRecordingFixtureString(value: string): void {
+  if (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\.claude[\\/]projects|(?:[a-z]--users-|[\\/]users[\\/]|\$HOME[\\/])|(?:transcript_path|memory_paths)/i.test(value)) throw new TypeError("Recording fixture contains private identity or storage metadata");
+  if (/(?<![a-z0-9_:])[a-z]:[\\/]|\\\\[^\s\\]+\\|(?<![\w.:/])\/(?!\/)[a-z0-9_.-]+\//i.test(value)) throw new TypeError("Recording fixture contains an absolute path");
+  if (/(?:https?|wss?):\/\/|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|co|uk|internal|local|corp|lan)\b/i.test(value)) throw new TypeError("Recording fixture contains a network endpoint");
+  const withoutPlaceholders = value.replace(/\$(?:REDACTED|MCODE_MCP_URL|USER|HOST|HOME|PROJECT_ROOT|ABSOLUTE_PATH_[a-f0-9]+)/g, "");
+  if (/(?:Bearer\s+\S|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|api[_-]?key|secret|token)\s*[=:]\s*[^\s"',;}])/i.test(withoutPlaceholders)) {
+    throw new TypeError("Recording fixture contains secret-shaped data");
+  }
+}
+
+function scanRecordingData(data: unknown): void {
+  function scan(value: unknown): void {
+    if (typeof value === "string") {
+      if (/^\s*[[{"]/.test(value)) {
+        try { scan(JSON.parse(value)); return; } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+      }
+      scanRecordingFixtureString(value);
+    } else if (Array.isArray(value)) value.forEach(scan);
+    else if (value && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        if (/^(?:installationid|hookname|sourcepath|skills|memorypaths|transcriptpath)$/i.test(key.replace(/[^a-z0-9]/gi, ""))) throw new TypeError("Recording fixture contains private tool metadata");
+        rejectRecordingFixtureCredential(key, item);
+        scan(key); scan(item);
+      }
+    }
+  }
+  scan(data);
+}
+
+const RecordingExpectedItemSchema = lazySchema(() => z.union([
+    z.object({ kind: z.string(), role: z.string(), text: z.string() }).strict(),
+    z.object({ kind: z.string(), text: z.string() }).strict(),
+    z.object({ kind: z.string(), name: z.string(), status: z.string(), toolKind: ToolKindSchema.nullable(), subject: ToolSubjectSchema().nullable(),
+      phase: ToolCallPhaseSchema.nullable(), background: z.boolean(), backgroundKind: BackgroundCallKindSchema().nullable(),
+      input: z.string().nullable(), output: z.string().nullable(), exitCode: z.number().nullable() }).strict(),
+  ]));
+const RecordingExpectedSchema = lazySchema(() => z.array(z.object({ provider: z.enum(["claude", "codex"]), model: z.string(), turns: z.array(z.string()), items: z.array(RecordingExpectedItemSchema()), usage: z.array(z.record(z.string(), z.unknown())) }).strict()).min(1));
+
+/** Checks independent live-row expectations without interpreting them as provider wire messages. */
+export function validateProviderRecordingExpected(rows: unknown): void {
+  RecordingExpectedSchema().parse(rows);
+  scanRecordingData(rows);
+}
+
+/** Rejects local paths and credentials in prose-preserving scripted recording fixtures. */
+export function validateProviderRecordingFixture(rows: unknown[]): void {
+  const header = ProviderRecordingHeaderSchema().parse(rows[0]);
+  if (!header.complete || header.projectRoot !== "$PROJECT_ROOT" || header.recorder?.profile !== "auth-only-v1") throw new TypeError("Recording fixture must be complete, sanitized, and captured with the hermetic recorder");
+  for (const row of rows.slice(1)) {
+    const entry = ProviderRecordingEntrySchema().parse(row);
+    if (entry.kind === "err" && entry.chunk !== "") throw new TypeError("Recording fixture retains stderr");
+  }
+  scanRecordingData(rows);
+  const entries = rows.slice(1).map((row) => ProviderRecordingEntrySchema().parse(row));
+  mapRecordingWire(entries, (payload, method, toolName) => {
+    if (!NodeUtil.isDeepStrictEqual(payload, projectRecordingMetadata(payload, method, toolName))) throw new TypeError("Recording fixture contains non-allowlisted control metadata");
+    return payload;
+  });
+  mapRecordingDeltas(entries, (text) => { scanRecordingData(text); return text; });
+}
 
 const PROVIDER_IDS = new Set(["claude", "codex", "copilot", "cursor", "opencode"]);
 const PROFILES = new Set([

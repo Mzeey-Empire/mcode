@@ -10,7 +10,7 @@ import { AgentItemSchema, AgentThreadSchema, AgentTurnSchema, CanonicalAgentEven
 import { canonicalSubagentTerminalOutcome, type CanonicalSubagentStopRequest, CANONICAL_SUBAGENT_LINEAGE_MAX_DEPTH, CANONICAL_SUBAGENT_ROSTER_MAX_CHILDREN } from "@mcode/contracts/models/canonical-subagent-roster";
 import { diag } from "@mcode/shared/diagnostics";
 import { MAX_TURN_RECOVERIES } from "@mcode/contracts/models/turn-recovery";
-import { ProviderIdSchema } from "@mcode/contracts/models/settings";
+import { SubagentRosterProviderSchema } from "@mcode/contracts/models/subagent-roster";
 import { CANONICAL_AGENT_EVENT_BATCH_MAX } from "@mcode/contracts/ws/channels";
 import { type CanonicalAgentReconnectRecovery, type CanonicalAgentRevision } from "@mcode/contracts/models/canonical-agent-reconnect";
 import { type Message } from "@mcode/contracts/models/message";
@@ -1742,7 +1742,7 @@ export class CanonicalAgentStore {
     return {
       id: thread.id,
       parentThreadId: thread.parentThreadId ?? request.owningParentThreadId,
-      provider: ProviderIdSchema.parse(thread.providerId),
+      provider: SubagentRosterProviderSchema.parse(thread.providerId),
       rootThreadId: thread.rootThreadId,
       owningParentThreadId: thread.owningParentThreadId ?? request.owningParentThreadId,
       lineage: this.subagentLineage(request.owningParentThreadId, thread, threads),

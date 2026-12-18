@@ -12,6 +12,7 @@ import { CodexEventMapper } from "../../private/codex/codex-event-mapper.js";
 import { TOOL_OUTPUT_PREVIEW_BYTES } from "../../bounded-tool-output.js";
 import type { CompletedItem } from "../../private/codex/codex-types.js";
 import { parseCodexNotification } from "../../private/codex/codex-notification-validation.js";
+import { projectRecordingMetadata } from "../../conformance/recording-privacy.js";
 
 function requireToolResult(events: ReturnType<CodexEventMapper["mapNotification"]>) {
   const result = events.find((runtimeEvent) => runtimeEvent.event.type === "toolResult");
@@ -37,6 +38,19 @@ function expectChildToolResultIdentity(
 }
 
 describe("CodexEventMapper", () => {
+  it("preserves read classification, terminal accounting and failure classification through recording projection", () => {
+    const map = (payload: Record<string, unknown>) => new CodexEventMapper("thread").mapNotification(
+      projectRecordingMetadata(payload) as Parameters<CodexEventMapper["mapNotification"]>[0]).map(({ event }) => event);
+    const read = map({ method: "item/started", params: { item: { type: "commandExecution", id: "read", command: "cat fixture.txt",
+      commandActions: [{ type: "read", command: "cat fixture.txt", name: "fixture.txt", path: "fixture.txt" }] } } });
+    expect(read).toContainEqual(expect.objectContaining({ type: "toolUse", kind: "read", subject: { paths: ["fixture.txt"] } }));
+    const completed = map({ method: "turn/completed", params: { turn: { id: "turn", status: "completed",
+      usage: { input_tokens: 20, cached_input_tokens: 5, output_tokens: 8 } } } });
+    expect(completed).toContainEqual(expect.objectContaining({ type: "turnComplete", totalProcessedTokens: 28, tokensIn: 20, tokensOut: 8 }));
+    const failed = map({ method: "turn/completed", params: { turn: { id: "turn", status: "failed",
+      error: { message: "Fixture usage exhausted", codexErrorInfo: "usageLimitExceeded" } } } });
+    expect(failed).toContainEqual(expect.objectContaining({ type: "error", error: "Fixture usage exhausted", failure: expect.objectContaining({ kind: "usage_limit" }) }));
+  });
   it("preserves the native file diff in tool input", () => {
     const events = new CodexEventMapper("thread", "native").mapNotification({
       jsonrpc: "2.0", method: "item/started", params: { threadId: "native", item: {

@@ -263,6 +263,19 @@ describe("openDatabase ledger guard", () => {
     expectUntouched(before);
   });
 
+  it("keeps the 0123 floor after removing synthetic replay so 0124 can still open the shared database", () => {
+    const released = writeCatalogue(directory, "released-0124", { before: "0125_tool_kind_subject" });
+    const inspection = inspectDatabase(dbPath);
+    expect(inspection.kind === "present" ? inspection.floor : null).toEqual({
+      floorWhen: 1796730772195, raisedBy: "0123_gray_epoch",
+    });
+    expect(classifyLedger(inspection, loadMigrationCatalogue(released))).toEqual({ kind: "compatible-ahead", unknownCount: 2 });
+    const before = NodeFS.readFileSync(dbPath);
+    vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", released);
+    openDatabase({ dbPath }).close(true);
+    expectUntouched(before);
+  });
+
   it("refuses a database with newer receipts and no compatibility floor", () => {
     damage(dbPath, "INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)", "from-the-future", catalogue.newestWhen + 1_000);
     damage(dbPath, "DELETE FROM mcode_schema_compatibility");

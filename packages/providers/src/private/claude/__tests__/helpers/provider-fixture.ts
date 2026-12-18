@@ -3,6 +3,7 @@ import { ClaudeProvider as RuntimeClaudeProvider } from "../../claude-provider.j
 import type { ProviderHostPorts, ProviderEventSinkPort, ProviderBrowserPort, ProviderBrowserLeaseRequest, ProviderBrowserLeaseHandle, ProviderBrowserLeaseGrant } from "../../../../host-ports.js";
 import type { SkillInfo } from "@mcode/contracts/skills";
 import { mockProviderHostRuntime } from "./mock-sdk-query.js";
+import * as NodeChildProcess from "node:child_process";
 
 /** A deterministic host authority for the extracted adapter tests. */
 export function fixtureHost(overrides: Partial<ProviderHostPorts> = {}): ProviderHostPorts {
@@ -10,7 +11,9 @@ export function fixtureHost(overrides: Partial<ProviderHostPorts> = {}): Provide
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: mockProviderHostRuntime,
     environment: { snapshot: () => ({}) },
-    processes: { open: () => { throw new Error("provider-fixture.ts fixture does not support process sessions"); }, run: async ({ args }) => {
+    processes: { spawnStdio: (request) => NodeChildProcess.spawn(request.command, [...request.args], {
+      cwd: request.cwd, env: request.env, signal: request.signal, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    }), open: () => { throw new Error("provider-fixture.ts fixture does not support process sessions"); }, run: async ({ args }) => {
       if (args?.[0] === "--version") return { stdout: `${sdkMetadata.claudeCodeVersion} (Claude Code)`, stderr: "" };
       throw new Error("provider-fixture.ts fixture does not support process runs");
     }, attach: () => undefined, terminateTree: async () => undefined },

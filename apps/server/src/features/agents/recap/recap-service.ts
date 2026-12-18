@@ -45,6 +45,8 @@ export class RecapService {
     const prompt = buildThreadRecapPrompt(request.messages, request.previousRecap);
     const { text } = await this.utilityCompletion.complete(prompt, process.cwd(), {
       reasoningLevel: "low",
+      purpose: "recap",
+      threadId: request.threadId,
     });
 
     return { text: sanitizeThreadRecap(text) };

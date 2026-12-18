@@ -23,11 +23,26 @@ const versionCache = new Map<string, { result: ReturnType<typeof checkCodexVersi
  * startup, on a settings change, and on every send), so this tracks the CLI in use.
  */
 let currentCliPath: string | null = null;
+let replayVersion: string | null = null;
+
+function isReplay(): boolean {
+  return process.env.NODE_ENV === "development" && process.env.MCODE_PROVIDER_REPLAY_MODE === "replay";
+}
+
+function cachedVersionResult(cliPath: string): ReturnType<typeof checkCodexVersion> | undefined {
+  // The recording owns replay capabilities, regardless of the installed CLI or its cached version.
+  if (isReplay()) {
+    return replayVersion === null ? { ok: false, error: "Codex version probe unavailable in replay" }
+      : { ok: true, version: replayVersion };
+  }
+  return versionCache.get(cliPath)?.result;
+}
 
 /**
  * The cached version for the given path, defaulting to the CLI in use. Never spawns.
  */
 export function currentCodexVersion(cliPath = currentCliPath): string | null {
+  if (isReplay()) return replayVersion;
   const cached = cliPath === null ? undefined : versionCache.get(cliPath)?.result;
   return cached?.ok ? cached.version : null;
 }
@@ -54,9 +69,9 @@ export function checkCodexVersion(
 
   // Cached successes are returned for the app lifetime, avoiding a blocking
   // spawnSync on the event loop on the send path.
-  const cached = versionCache.get(cliPath);
+  const cached = cachedVersionResult(cliPath);
   if (cached) {
-    return cached.result;
+    return cached;
   }
 
   const result = NodeChildProcess.spawnSync(cliPath, ["--version"], {
@@ -108,7 +123,9 @@ export function checkCodexVersion(
  */
 export async function warmCodexVersionCache(cliPath: string, runProcess: ProviderProcessRunner): Promise<void> {
   currentCliPath = cliPath;
-  if (SHELL_METACHAR_RE.test(cliPath) || versionCache.has(cliPath)) return;
+  const replay = isReplay();
+  if (replay) replayVersion = null;
+  if (SHELL_METACHAR_RE.test(cliPath) || (!replay && versionCache.has(cliPath))) return;
   try {
     const { stdout, stderr } = await runProcess({
       command: cliPath,
@@ -117,6 +134,7 @@ export async function warmCodexVersionCache(cliPath: string, runProcess: Provide
       timeout: 5000,
     });
     const version = parseVersion(stdout + stderr);
+    if (replay) { replayVersion = version; return; }
     if (version !== null) {
       versionCache.set(cliPath, {
         result: { ok: true, version },
@@ -132,4 +150,5 @@ export async function warmCodexVersionCache(cliPath: string, runProcess: Provide
 export function clearVersionCache(): void {
   versionCache.clear();
   currentCliPath = null;
+  replayVersion = null;
 }
