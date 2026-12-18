@@ -10,6 +10,7 @@ import type { ReviewState } from "./models/review-comparison.js";
 import type { CheckRun, ChecksStatus, LinkChecks } from "./github.js";
 import type { PullRequestStackMembership } from "./models/pull-request-stack.js";
 import type { PullRequestChecksSummary } from "./pull-requests.js";
+import type { SubagentRosterEntry } from "./models/subagent-roster.js";
 
 const DEFAULT_TIMESTAMP = "2026-01-01T00:00:00.000Z";
 
@@ -124,6 +125,17 @@ export function createMockThreadAttention(overrides: Partial<ThreadAttention> = 
   return {
     threadId: "thread-1", waiting: null, lastTurn: null, seen: { sequence: null, at: null },
     descendants: "none", restartFailure: null, ...overrides,
+  };
+}
+
+/** Build a running Claude subagent roster entry whose optional facts are all unknown. */
+export function createMockSubagentRosterEntry(overrides: Partial<SubagentRosterEntry> = {}): SubagentRosterEntry {
+  return {
+    id: "call:agent-1", provider: "claude", title: "Read detection module", prompt: null, subagentType: null,
+    model: null, reasoningEffort: null, stepCount: 0, latestStep: null, status: "running",
+    startedAt: DEFAULT_TIMESTAMP, endedAt: null, tier: "meta", canStop: false,
+    sourceToolCallId: "agent-1", childThreadId: null, sourceMessageId: null, parentEntryId: null,
+    ...overrides,
   };
 }
 

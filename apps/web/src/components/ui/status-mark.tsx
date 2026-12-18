@@ -47,6 +47,8 @@ export interface StatusMarkProps {
    * 14px text. The dot keeps its 8px. Defaults to `default`.
    */
   size?: "default" | "large";
+  /** Pixel size of the glyph, overriding the size's own; 12 inside a 16px avatar badge. */
+  iconSize?: number;
   className?: string;
 }
 
@@ -61,7 +63,7 @@ const MARK_SIZE = {
  * `data-status-mark` exposes the state so a row can style itself, for example
  * a sidebar row reacting to its thread's status.
  */
-export function StatusMark({ state, label, icon: Icon, size = "default", className }: StatusMarkProps) {
+export function StatusMark({ state, label, icon: Icon, size = "default", iconSize, className }: StatusMarkProps) {
   const { slot, spinner, glyph } = MARK_SIZE[size];
   return (
     <span
@@ -70,7 +72,7 @@ export function StatusMark({ state, label, icon: Icon, size = "default", classNa
       data-status-mark={state}
       className={cn("inline-flex shrink-0 items-center justify-center", slot, className)}
     >
-      {markGlyph(state, Icon, spinner, glyph)}
+      {markGlyph(state, Icon, spinner, iconSize ?? glyph)}
     </span>
   );
 }

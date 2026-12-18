@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createMockSubagentRosterEntry } from "../../testing.js";
 import { SubagentRosterSchema, SubagentDetailSchema, compareRosterEntries, isSubagentLaunchToolName, type SubagentRoster } from "../subagent-roster.js";
 
 const roster: SubagentRoster = {
@@ -8,13 +9,20 @@ const roster: SubagentRoster = {
     subagentType: "Explore", model: null, reasoningEffort: null, stepCount: 2, status: "stopped",
     startedAt: "2026-10-10T10:00:00.000Z", endedAt: "2026-10-10T10:01:00.000Z",
     tier: "steps", canStop: false, sourceToolCallId: "agent-1", childThreadId: null,
-    sourceMessageId: "message-1", parentEntryId: null,
+    sourceMessageId: "message-1", parentEntryId: null, latestStep: null,
   }],
 };
 
 describe("subagent wire contracts", () => {
   it("round-trips identity, provider, stopped status and evidence tier", () => {
     expect(SubagentRosterSchema().parse(JSON.parse(JSON.stringify(roster)))).toEqual(roster);
+  });
+
+  it("parses an older payload without a latest step as null and keeps a reported one", () => {
+    const { latestStep: _omitted, ...older } = createMockSubagentRosterEntry();
+    const parse = (entry: object) => SubagentRosterSchema().parse({ ...roster, entries: [entry] }).entries[0];
+    expect(parse(older)?.latestStep).toBeNull();
+    expect(parse({ ...older, latestStep: "Reading auth.ts" })?.latestStep).toBe("Reading auth.ts");
   });
 
   it("round-trips steps and summary", () => {
