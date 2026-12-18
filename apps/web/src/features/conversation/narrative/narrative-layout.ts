@@ -17,14 +17,9 @@
  */
 export const TURN_PROSE_CLASS = [
   "text-prose text-ink break-words [&_p]:leading-[inherit] [&_li]:leading-[inherit]",
-  // Text blocks stop at a readable measure while code blocks, tables and visuals keep the full column.
-  "[&_:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6)]:max-w-[56rem]",
   // The gap to whatever follows belongs to the row after, so the last block's own margin must not add to it.
   "[&>:last-child]:mb-0",
 ].join(" ");
-
-/** Measure of plain narration, the same readable width the markdown text blocks of {@link TURN_PROSE_CLASS} keep. */
-export const TURN_PROSE_MEASURE_CLASS = "max-w-[56rem]";
 
 /** Constrains a horizontal tool/meta row inside the virtualized chat column. */
 export const NARRATIVE_TOOL_ROW =
