@@ -149,7 +149,7 @@ export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label" | "attent
   status: RunStatus;
   /** The turn's top-level steps so far, named beside the label in the footer's style. */
   stepCount: number;
-  /** The latest finished step, shown after the count while the model thinks again. Truncates before the label does. */
+  /** The latest finished step, shown after the count while the model thinks again. It is the only part of the row that gives way: the label and the count keep their width, and this takes none when there is no room. */
   lastStep?: string;
   /** Whether opening the row shows anything: the current chunk has rows of its own. Steps already folded under the header do not count. */
   canOpen: boolean;
@@ -167,7 +167,7 @@ function LiveActivityIcon({ status }: { status: RunStatus }) {
 function LiveWorkContent({ status, stepCount, lastStep, canOpen, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "lastStep" | "canOpen" | "expanded">) {
   return <>
     <LiveActivityIcon status={status} />
-    <span className="relative min-w-0 text-fade whitespace-nowrap">
+    <span className="relative shrink-0 whitespace-nowrap" data-testid="live-status-label">
       <span className="text-muted">{status.label}</span>
       {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
     </span>

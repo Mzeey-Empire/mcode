@@ -229,6 +229,26 @@ describe("LiveWorkFold", () => {
     expect(getByRole("button", { name: "Thinking 2 steps" })).toBeInTheDocument();
   });
 
+  it("keeps the label and the count at full width and lets only the last step truncate", () => {
+    const { getByTestId, getByRole } = render(<LiveWorkFold status={{ label: "Waiting on subagents", icon: "layers", kind: "thinking" }} stepCount={3} lastStep="Ran Get-PSDrive -PSProvider FileSystem" canOpen expanded={false} onToggle={vi.fn()} />);
+    const label = getByTestId("live-status-label");
+    expect(label).toHaveTextContent("Waiting on subagents");
+    // In a narrow column the label must never shrink or fade out ("Waiting on subage"); the count never shrinks either.
+    expect(label.className).toMatch(/\bshrink-0\b/);
+    expect(label.className).not.toMatch(/min-w-0|text-fade/);
+    expect(getByTestId("live-step-count").className).toMatch(/\bshrink-0\b/);
+    expect(getByTestId("live-step-count").className).not.toMatch(/min-w-0|text-fade/);
+    // The last step is the one truncating element in the row: it can shrink to nothing, and its fade replaces a hard clip.
+    expect([...getByRole("button").querySelectorAll(".text-fade")]).toEqual([getByTestId("live-last-step")]);
+    expect(getByTestId("live-last-step").className).toMatch(/min-w-0/);
+    expect(getByTestId("live-last-step").className).not.toMatch(/\bshrink-0\b/);
+  });
+
+  it("has no truncating element when there is no last step", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={3} canOpen expanded={false} onToggle={vi.fn()} />);
+    expect(getByRole("button").querySelector(".text-fade")).toBeNull();
+  });
+
   it.each(["Answering", "Working"])("shows the count but no chevron or button when the row has nothing to open (%s)", (label) => {
     const { getByTestId, queryByRole } = render(<LiveWorkFold status={{ label, icon: "layers" }} stepCount={2} canOpen={false} expanded={false} onToggle={vi.fn()} />);
     const row = getByTestId("live-work-block");
