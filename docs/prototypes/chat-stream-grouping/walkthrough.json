@@ -1,0 +1,107 @@
+{
+  "page": "prototype.html",
+  "widths": [
+    1280,
+    390
+  ],
+  "states": {
+    "settled": "A finished Codex turn: fold closed or open per the page, answer shown, 17 calls in 9 steps.",
+    "collapsed": "The fold closed on a finished turn that had a failure, so its header reads \"1 failed\".",
+    "live": "The same turn at 1m 48s: five steps done, a test command running, no answer yet.",
+    "claude": "The Claude version: a collapsed thought row inside a step, Claude tool names.",
+    "long": "Step 1 has 27 reads and searches, shown as one coalesced row.",
+    "expanded": "Every step open, each step's calls listed under its rail, with an output block open.",
+    "statuses": "Subagents group open with six agents, one per status (Setting up, Running, Needs you, Failed, Stopped, Finished).",
+    "statuses-closed": "The same group closed: avatar row, the words \"1 needs you\" and \"1 failed\", time, chevron.",
+    "statuses-folded": "The fold closed in a live turn: \"Working for 1m 58s\" then \"1 needs you\" and \"1 failed\".",
+    "parallel": "Parallel turn: three calls at once settled into a summary, two subagents, a background command, group open.",
+    "parallel-closed": "The parallel turn with the Subagents group closed.",
+    "parallel-live": "Both agents running (0:31 and 0:29), the three parallel reads already settled into one row.",
+    "single": "One agent: its tile alone, no header.",
+    "needs-you": "An agent waiting on approval: the one tinted tile, \"Needs you\".",
+    "many": "Seven agents: five tiles, then the dashed \"+N working\" tile.",
+    "outlived": "Turn ended. One agent settled (tile alone in the log) and the rest are under \"Still running\".",
+    "outlived-many": "Turn ended: two finished agents in the log header, five agents under \"Still running\".",
+    "hover": "The preview card held open on a tile, for capture.",
+    "hover-failed": "The preview card held open on a failed tile.",
+    "parallel-outlived": "Alias of the outlived snapshot of the parallel turn: Codex agent at 1m 50s and bun test at 26s still running.",
+    "parallel-needs-you": "Alias: the outlived snapshot with the Codex agent waiting on approval.",
+    "parallel-many": "Alias: the outlived snapshot with a third agent (Cursor) added.",
+    "sheet-tile": "Sheet: the tile in each status, at rest, hover, focus and leaving, with a 358px column beside the 1280 layout.",
+    "sheet-header": "Sheet: the group header with 1, 2, 6 and 7 agents, collapsed, expanded, hover and focus, the \"+N\" opened in place, outlived, and the 390 column.",
+    "sheet-card": "Sheet: the hover preview card for each status, light and dark behaviour.",
+    "sheet-still-running": "Sheet: \"Still running\" with two live cells (Replay and Exit only) for the tile's exit.",
+    "play": "A scripted turn from send to answer, driven by the play bar.",
+    "play-watch-1": "The watch path paused at step 1, where a new block is about to start.",
+    "play-parallel-2": "The parallel path paused at step 2, where a new subagent tile is about to start.",
+    "play-watch-8": "The watch path paused at step 8, where a sentence of narration is about to arrive."
+  },
+  "motion": [
+    {
+      "name": "new-block-glide",
+      "state": "play-watch-1",
+      "action": "click",
+      "selector": "#pb-next"
+    },
+    {
+      "name": "new-tile-glide",
+      "state": "play-parallel-2",
+      "action": "click",
+      "selector": "#pb-next"
+    },
+    {
+      "name": "sentence-fade",
+      "state": "play-watch-8",
+      "action": "click",
+      "selector": "#pb-next"
+    },
+    {
+      "name": "row-panel-toggle",
+      "state": "expanded",
+      "action": "click",
+      "selector": "#log button.row >> nth=0"
+    },
+    {
+      "name": "row-hover-tint",
+      "state": "settled",
+      "action": "hover",
+      "selector": "#log button.row >> nth=0"
+    },
+    {
+      "name": "fold-toggle",
+      "state": "settled",
+      "action": "click",
+      "selector": "#foldbtn"
+    },
+    {
+      "name": "tile-hover-card",
+      "state": "statuses",
+      "action": "hover",
+      "selector": ".sat .tile:nth-of-type(2)"
+    },
+    {
+      "name": "header-toggle-open-to-closed",
+      "state": "statuses",
+      "action": "click",
+      "selector": "button.sah"
+    },
+    {
+      "name": "header-toggle-closed-to-open",
+      "state": "statuses-closed",
+      "action": "click",
+      "selector": "button.sah"
+    },
+    {
+      "name": "still-leaving",
+      "state": "sheet-still-running",
+      "action": "click",
+      "selector": "figure.cell:has(#finlive) [data-replay=\"exit\"]"
+    },
+    {
+      "name": "still-leaving-last",
+      "state": "sheet-still-running",
+      "action": "click",
+      "selector": "figure.cell:has(#finlast) [data-replay=\"exit\"]"
+    }
+  ]
+}
