@@ -136,11 +136,11 @@ export function splitStreamingBlocks(text: string): StreamingBlockPart[] {
   return parts;
 }
 
-/** The furthest block boundary once a line outside a fence has been read. */
-function blockBoundaryAfter(line: Line, terminated: boolean, boundary: number): number {
+/** Where a block ends once a line outside a fence has been read, if it ends one. */
+function blockBoundaryAfter(line: Line, terminated: boolean): number | undefined {
   if (terminated && line.text.trim() === "") return line.end + 1;
   if (line.start > 0 && LIST_ITEM_START_RE.test(line.text)) return line.start;
-  return boundary;
+  return undefined;
 }
 
 interface SentenceScanState {
@@ -251,31 +251,55 @@ export function completedSentenceEnds(text: string): number[] {
 }
 
 /**
- * The prefix of streamed markdown that can no longer change shape: everything
- * up to the last safe sentence or block boundary outside an open fence. A block boundary is the end
- * of a newline-terminated whitespace-only line outside a fence, the start of
- * a list item line outside a fence, or the end of a newline-terminated fence
- * closing line. `committed + tail === text` always.
+ * Offsets, ascending, where a block of streamed markdown can no longer change shape: the end of a
+ * newline-terminated whitespace-only line outside a fence, the start of a list item line outside a
+ * fence, or the end of a newline-terminated fence closing line.
  *
  * List items count because answers often write a long list with no blank
  * lines, which would otherwise stay hidden until the turn ends.
  */
-export function committedStreamingText(text: string): { committed: string; tail: string } {
-  let boundary = 0;
+export function blockBoundaries(text: string): number[] {
+  const boundaries: number[] = [];
+  const mark = (offset: number | undefined) => {
+    if (offset !== undefined && offset > (boundaries.at(-1) ?? 0)) boundaries.push(offset);
+  };
   let fence: OpenFence | null = null;
   for (const line of toLines(text)) {
     const terminated = line.end < text.length;
     if (fence) {
       if (isFenceClose(line.text, fence)) {
         fence = null;
-        if (terminated) boundary = line.end + 1;
+        if (terminated) mark(line.end + 1);
       }
       continue;
     }
     fence = matchFenceOpen(line.text);
-    if (!fence) boundary = blockBoundaryAfter(line, terminated, boundary);
+    if (!fence) mark(blockBoundaryAfter(line, terminated));
   }
-  const sentences = completedSentenceEnds(text);
-  boundary = Math.max(boundary, sentences.at(-1) ?? 0);
+  return boundaries;
+}
+
+/**
+ * Where each visible block of `text` after `from` ends. A whitespace-only run joins the block after it, so a
+ * run of blank lines never makes a block of its own.
+ */
+export function blockEnds(text: string, from = 0): number[] {
+  const ends: number[] = [];
+  let start = from;
+  for (const end of [...blockBoundaries(text), text.length]) {
+    if (end <= from || text.slice(start, end).trim() === "") continue;
+    ends.push(end);
+    start = end;
+  }
+  return ends;
+}
+
+/**
+ * The prefix of streamed markdown that can no longer change shape: everything
+ * up to the last safe sentence or block boundary outside an open fence.
+ * `committed + tail === text` always.
+ */
+export function committedStreamingText(text: string): { committed: string; tail: string } {
+  const boundary = Math.max(blockBoundaries(text).at(-1) ?? 0, completedSentenceEnds(text).at(-1) ?? 0);
   return { committed: text.slice(0, boundary), tail: text.slice(boundary) };
 }

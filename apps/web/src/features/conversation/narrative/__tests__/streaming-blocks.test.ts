@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { committedStreamingText, splitStreamingBlocks } from "../streaming-blocks";
+import { blockEnds, committedStreamingText, splitStreamingBlocks } from "../streaming-blocks";
 
 it("commits two completed sentences while holding the partial third", () => {
   expect(committedStreamingText("One finished. Two finished! Third par")).toEqual({
@@ -242,5 +242,34 @@ describe("committedStreamingText", () => {
       const { committed, tail } = committedStreamingText(text.slice(0, end));
       expect(committed + tail).toBe(text.slice(0, end));
     }
+  });
+});
+
+describe("blockEnds", () => {
+  const endsOf = (text: string) => blockEnds(text).map((end, index, ends) => text.slice(ends[index - 1] ?? 0, end));
+
+  it("ends a block at each blank line and at the end of the text", () => {
+    expect(endsOf("One.\n\nTwo.\n\nThree.")).toEqual(["One.\n\n", "Two.\n\n", "Three."]);
+  });
+
+  it("ends a list item where the next one starts", () => {
+    expect(endsOf("Steps:\n- a\n- b\n- c")).toEqual(["Steps:\n", "- a\n", "- b\n", "- c"]);
+  });
+
+  it("keeps a fence with blank lines inside it in one block", () => {
+    expect(endsOf("Intro.\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\nAfter.")).toEqual([
+      "Intro.\n\n",
+      "```ts\nconst a = 1;\n\nconst b = 2;\n```\n",
+      "After.",
+    ]);
+  });
+
+  it("joins a run of blank lines to the block after it", () => {
+    expect(endsOf("One.\n\n\n\nTwo.\n\n\n")).toEqual(["One.\n\n", "\n\nTwo.\n\n"]);
+  });
+
+  it("has no block for empty or whitespace-only text", () => {
+    expect(blockEnds("")).toEqual([]);
+    expect(blockEnds("\n \n")).toEqual([]);
   });
 });
