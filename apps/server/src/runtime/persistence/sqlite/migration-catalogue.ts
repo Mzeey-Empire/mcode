@@ -169,7 +169,8 @@ function isUnambiguous(key: string, effects: SchemaEffects): boolean {
   const created = effects.created.get(key) ?? [];
   const [only] = created;
   if (created.length !== 1 || !only) return false;
-  return (effects.removed.get(key) ?? []).every((removal) => removal.position > only.position);
+  // A table created and dropped within one transaction cannot certify that migration committed.
+  return (effects.removed.get(key) ?? []).every((removal) => removal.entry > only.entry);
 }
 
 function readJournalEntries(directory: string, journalText: string) {

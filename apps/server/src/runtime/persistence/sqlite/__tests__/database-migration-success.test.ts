@@ -101,6 +101,52 @@ describe("successful database migration recovery", () => {
   let databasePath: string;
   const originalMigrationsDirectory = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR;
 
+  it.each([false, true])("removes synthetic replay state while retaining ordinary tasks (existing database: %s)", (existing) => {
+    const current = NodePath.join(process.cwd(), "drizzle");
+    if (existing) {
+      const previous = NodePath.join(directory, "before-provider-only-replay");
+      copyMigrationsThrough(current, previous, "0125_tool_kind_subject");
+      process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+      const db = openDatabase({ dbPath: databasePath });
+      try {
+        db.exec(`CREATE TABLE dev_replay_projects (workspace_id TEXT PRIMARY KEY);
+          CREATE TABLE dev_replay_families (fixture_id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+          CREATE TABLE dev_replay_threads (thread_id TEXT PRIMARY KEY, fixture_id TEXT NOT NULL);
+          INSERT INTO dev_replay_projects VALUES ('replays'), ('mixed');
+          INSERT INTO dev_replay_families VALUES ('fixture', 1);
+          INSERT INTO dev_replay_threads VALUES ('replay-only', 'fixture'), ('replay-mixed', 'fixture');
+          INSERT INTO workspaces (id, name, path) VALUES ('replays', 'Replays', '/replays'), ('mixed', 'Mixed', '/mixed');
+          INSERT INTO threads (id, workspace_id, title, branch) VALUES
+            ('replay-only', 'replays', 'Replay', 'main'),
+            ('replay-mixed', 'mixed', 'Replay', 'main'),
+            ('ordinary', 'mixed', 'Keep this thread', 'main');
+          INSERT INTO canonical_collaboration_actions
+            (id, kind, source_thread_id, source_turn_id, source_item_id, target_thread_id, status, created_at, updated_at)
+            VALUES ('from-replay', 'message', 'replay-only', 'turn', 'item', 'ordinary', 'completed', 'now', 'now'),
+              ('to-replay', 'message', 'ordinary', 'turn', 'item', 'replay-mixed', 'completed', 'now', 'now'),
+              ('ordinary', 'message', 'ordinary', 'turn', 'item', 'ordinary', 'completed', 'now', 'now');`);
+        const insert = db.query("INSERT INTO delegated_tasks (task_id, coordinator_thread_id, client_request_id, input_fingerprint, plan_json, created_at) VALUES (?, ?, ?, 'fingerprint', ?, 1)");
+        insert.run("synthetic", "ordinary", "synthetic-request", JSON.stringify({ replay: { state: "running" } }));
+        insert.run("replay-coordinator", "replay-only", "replay-request", JSON.stringify({ title: "Old replay task" }));
+        insert.run("ordinary", "ordinary", "ordinary-request", JSON.stringify({ title: "Retain this task" }));
+      } finally { db.close(true); }
+    }
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const db = openDatabase({ dbPath: databasePath });
+    try {
+      expect(db.query("SELECT id FROM threads ORDER BY id").all()).toEqual(existing ? [{ id: "ordinary" }] : []);
+      expect(db.query("SELECT id FROM workspaces ORDER BY id").all()).toEqual(existing ? [{ id: "mixed" }] : []);
+      expect(db.query("SELECT id FROM canonical_collaboration_actions ORDER BY id").all()).toEqual(existing ? [{ id: "ordinary" }] : []);
+      expect(db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'dev_replay_%'").all()).toEqual([]);
+      expect(db.query("SELECT task_id, plan_json FROM delegated_tasks ORDER BY task_id").all()).toEqual(existing
+        ? [{ task_id: "ordinary", plan_json: '{"title":"Retain this task"}' }] : []);
+      const migration = migrationEntry(current, "0126_remove_synthetic_replay");
+      expect(db.query("SELECT created_at FROM __drizzle_migrations WHERE created_at = ?").get(migration.when)).toEqual({ created_at: migration.when });
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally { db.close(true); }
+    openDatabase({ dbPath: databasePath }).close(true);
+  });
+
   function previousLinkDatabase(): void {
     const current = NodePath.join(directory, "link-conversion-release");
     copyMigrationsThrough(NodePath.join(process.cwd(), "drizzle"), current, "0122_pr_links_convert");

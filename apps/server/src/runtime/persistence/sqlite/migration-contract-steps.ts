@@ -31,6 +31,11 @@ export const FLOOR_TABLE_NAME = "mcode_schema_compatibility";
  * contain {@link floorUpsertStatement} for that migration's `when` and the step's own tag.
  */
 export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
+  "0126_remove_synthetic_replay": {
+    breaks: ["drop-table dev_replay_families"],
+    expandedIn: "0123_gray_epoch",
+    reason: "Removes development-only synthetic replay state from the unmerged replay stack; released builds never read these tables or task snapshots.",
+  },
   "0123_gray_epoch": {
     breaks: [],
     expandedIn: "0123_gray_epoch",
