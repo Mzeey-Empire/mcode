@@ -5,6 +5,7 @@ import { ANSWERING_STATUS } from "../narrative/run-status";
 import type { NarrativeItem } from "../narrative/types";
 import { parallelPhase, type ParallelPhase } from "../narrative/parallel-calls";
 import { stepChildren, type StepChild } from "../narrative/step-children";
+import { isSubagentLaunchCall } from "../narrative/narrative-builder-helpers";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
 import type { MessageListItem } from "./message-list-virtualization";
 import type { ToolCallTransition } from "./useToolCallTransitions";
@@ -239,9 +240,27 @@ function currentWorkItems(live: NarrativeFlowVirtualItem) {
   }).items;
 }
 
-/** The streaming answer and a turn's hooks are not rows of their own, so only other rows make a header worth opening. */
+/**
+ * The streaming answer and a turn's hooks are not rows of their own, and a running turn's subagent groups stay
+ * outside its folds, so only other rows make a header worth opening.
+ */
 function hasWorkRows(items: readonly { type: string }[]): boolean {
-  return items.some((row) => row.type !== "hook" && row.type !== "delta");
+  return items.some((row) => row.type !== "hook" && row.type !== "delta" && row.type !== "subagent");
+}
+
+function withoutSubagents(items: readonly NarrativeItem[]): readonly NarrativeItem[] {
+  return items.filter((item) => item.type !== "subagent");
+}
+
+/**
+ * A running turn's subagent groups, from the whole turn so a group never splits where the answer begins.
+ * They render under the live row whether its fold is open or closed, so the user sees who is working without
+ * opening anything. Once the turn settles its fold owns them again, like every other step.
+ */
+function pinnedSubagentRows(flow: NarrativeFlowVirtualItem | undefined, prefix: string): TranscriptNarrativeItem[] {
+  if (!flow?.toolCalls.some(isSubagentLaunchCall)) return [];
+  const { items } = buildNarrativeItems({ ...flow, committedAssistantBody: flow.isAgentRunning ? undefined : flow.committedAssistantBody });
+  return narrativeRows(prefix, items.filter((item) => item.type === "subagent"));
 }
 
 /**
@@ -379,17 +398,19 @@ export function expandTranscriptNarrative(
   currentTurn?: CurrentTurnResponseIdentity,
   transitions: ReadonlyMap<string, ToolCallTransition> = new Map(),
 ): ExpandedTranscriptItem[] {
+  const merged = mergeLiveWorkBlock(items, expandedFolds, currentTurn);
   const context: ExpansionContext = {
     recordsByMessage,
     expandedFolds,
     transitions,
     livePrefix: liveTurnPrefix(currentTurn),
     liveFlow: items.find((item) => item.type === "narrative-flow"),
+    // A live row with its work after it holds the turn's subagent groups outside every fold, see pinnedSubagentRows.
+    pinsSubagents: merged.some((item, index) => item.type === "live-work-fold" && merged[index + 1]?.type === "narrative-flow"),
     currentTurn,
     messages: new Map(items.flatMap((item) => item.type === "message" ? [[item.message.id, item.message] as const] : [])),
   };
   const expanded: ExpandedTranscriptItem[] = [];
-  const merged = mergeLiveWorkBlock(items, expandedFolds, currentTurn);
   for (let index = 0; index < merged.length; index += 1) {
     const item = merged[index]!;
     const next = merged[index + 1];
@@ -406,6 +427,8 @@ interface ExpansionContext {
   transitions: ReadonlyMap<string, ToolCallTransition>;
   livePrefix: string;
   liveFlow: NarrativeFlowVirtualItem | undefined;
+  /** Whether a running turn keeps its subagent groups under its live row, so no fold lists them. */
+  pinsSubagents: boolean;
   currentTurn: CurrentTurnResponseIdentity | undefined;
   messages: ReadonlyMap<string, Message>;
 }
@@ -449,12 +472,13 @@ function expandItem(
   context: ExpansionContext,
 ): ExpandedTranscriptItem[] {
   if (item.type === "message") return assistantProseRows(item, context);
-  if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
+  if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions, context.pinsSubagents);
   if (item.type === "live-work-fold") {
     if (!live) return [item];
-    const rows = narrativeRows(context.livePrefix, currentWorkItems(live));
-    if (!isWorkFoldOpen(item, context.expandedFolds)) return [item];
-    return [...rows.map((row) => ({ ...row, inLiveWork: true })), item];
+    const pinned = pinnedSubagentRows(context.liveFlow ?? live, context.livePrefix);
+    if (!isWorkFoldOpen(item, context.expandedFolds)) return [item, ...pinned];
+    const rows = narrativeRows(context.livePrefix, withoutSubagents(currentWorkItems(live)));
+    return [...rows.map((row) => ({ ...row, inLiveWork: true })), item, ...pinned];
   }
   if (item.type !== "work-fold") return [item];
   return context.expandedFolds.has(item.key) ? [item, ...foldChildren(item, live, context)] : [item];
@@ -495,11 +519,13 @@ function liveNarrativeRows(
   item: NarrativeFlowVirtualItem,
   prefix: string,
   transitions: ReadonlyMap<string, ToolCallTransition>,
+  omitSubagents = false,
 ): TranscriptNarrativeItem[] {
-  const rows = narrativeRows(prefix, buildNarrativeItems({
+  const built = buildNarrativeItems({
     ...item,
     committedAssistantBody: item.isAgentRunning ? undefined : item.committedAssistantBody,
-  }).items);
+  }).items;
+  const rows = narrativeRows(prefix, omitSubagents ? withoutSubagents(built) : built);
   return rows.map((row) => {
     const lead = row.item.type === "tool-group" ? row.item.group.calls[0] : undefined;
     return lead && transitions.get(lead.id)?.phase === "entering" ? { ...row, transition: "entering" } : row;

@@ -788,7 +788,7 @@ describe("live work fold expansion", () => {
     expect(advanced.at(-1)?.key).not.toBe(currentFold.key);
   });
 
-  it("counts the turn's calls after prose while disclosing only the running step, leaving earlier agents and their children in place", () => {
+  it("counts the turn's calls after prose while disclosing only the running step, keeping the agent group under the live row", () => {
     const call = (id: string, startedAt: number, parentToolCallId?: string): ToolCall => ({
       id, startedAt, parentToolCallId, toolName: id === "agent" ? "Agent" : "Bash",
       toolInput: {}, output: "", isError: false, isComplete: id === "earlier",
@@ -807,14 +807,15 @@ describe("live work fold expansion", () => {
     };
     const items = [fold, chunked, indicator];
     const closed = expandTranscriptNarrative(items, {}, new Set());
-    const currentFold = closed.at(-1)!;
+    const currentFold = closed.find((row) => row.type === "live-work-fold")!;
     expect(currentFold).toMatchObject({ type: "live-work-fold", stepCount: 5 });
-    expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "subagent", "thought", "live-work-fold"]);
+    expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "live-work-fold", "subagent"]);
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
     const disclosed = opened.filter((row) => row.type === "narrative-row" && row.inLiveWork);
     expect(disclosed).toHaveLength(1);
     expect(disclosed[0]).toMatchObject({ item: { type: "tool-group", group: { calls: [{ id: "running" }] } } });
-    expect(opened.at(-1)).toMatchObject({ stepCount: 5 });
+    expect(opened.find((row) => row.type === "live-work-fold")).toMatchObject({ stepCount: 5 });
+    expect(opened.filter((row) => rowLabel(row) === "subagent")).toHaveLength(1);
   });
 
   it("discloses several calls in one row", () => {
@@ -864,5 +865,76 @@ describe("live work fold expansion", () => {
     const settled: ChatVirtualItem = { type: "work-fold", key: "work-fold:a1", messageId: "a1", messageContent: "", durationMs: 1000 };
     expect(isWorkFoldOpen(settled, new Set())).toBe(false);
     expect(isWorkFoldOpen(settled, new Set([settled.key]))).toBe(true);
+  });
+});
+
+describe("a running turn's subagents", () => {
+  const turn = { threadId: "thread", executionId: "run" };
+  const settledTurn = { ...turn, messageId: "answer" };
+  const read: ToolCall = { id: "read", toolName: "Read", toolInput: { file_path: "a.md" }, output: "text", isError: false, isComplete: true, startedAt: 1200 };
+  const agent = (isComplete: boolean): ToolCall => ({
+    id: "agent", toolName: "Agent", toolInput: { description: "Audit the tests" }, output: isComplete ? "done" : "", isError: false, isComplete, startedAt: 1300,
+  });
+  const running = (toolCalls: ToolCall[], extra: Partial<TranscriptProjectionInput> = {}) => createTranscriptItemProjector()({
+    messages: [], currentTurn: turn, agentDisplayState: { phase: "streaming" }, agentStartTime: 1000, streamingText: undefined, toolCalls, ...extra,
+  });
+  const subagentRows = (rows: ReturnType<typeof expandTranscriptNarrative>) => rows.filter((row) => rowLabel(row) === "subagent");
+
+  it("stay under the live row while its steps are folded, and are not listed again when the fold opens", () => {
+    const items = running([read, agent(false)]);
+    const closed = expandTranscriptNarrative(items, {}, new Set(), turn);
+    // The step is folded away, but the agent group is not: it sits right below the live row.
+    expect(closed.map(rowLabel)).toEqual(["live-turn-header", "live-work-fold", "subagent"]);
+    expect(closed[1]).toMatchObject({ type: "live-work-fold", canOpen: true });
+    expect(closed[2]).not.toHaveProperty("inLiveWork");
+    const opened = expandTranscriptNarrative(items, {}, new Set(["live-work-fold:run"]), turn);
+    expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "live-work-fold", "subagent"]);
+    expect(subagentRows(opened)).toHaveLength(1);
+    expect(opened[3]!.key).toBe(closed[2]!.key);
+  });
+
+  it("show from the first subagent, with nothing else to open", () => {
+    const rows = expandTranscriptNarrative(running([agent(false)]), {}, new Set(), turn);
+    expect(rows.map(rowLabel)).toEqual(["live-turn-header", "live-work-fold", "subagent"]);
+    // The group is the only work, and it is already showing, so the live row has nothing to disclose.
+    expect(rows[1]).toMatchObject({ canOpen: false });
+  });
+
+  it("keep a finished subagent's row until the turn settles, so rows do not jump", () => {
+    const before = expandTranscriptNarrative(running([read, agent(false)]), {}, new Set(), turn);
+    const after = expandTranscriptNarrative(running([read, agent(true)]), {}, new Set(), turn);
+    expect(after.map(rowLabel)).toEqual(before.map(rowLabel));
+    expect(subagentRows(after).map((row) => row.key)).toEqual(subagentRows(before).map((row) => row.key));
+  });
+
+  it("stay under the live row once the reply streams and the finished steps fold under the header", () => {
+    const flow: ChatVirtualItem = {
+      type: "narrative-flow", key: "live", startTime: 1000, approvals: [], hooks: [], thoughtSegments: [], streamingText: "", isAgentRunning: true,
+      toolCalls: [read, agent(false)],
+    };
+    const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
+    const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 2, status: { label: "Waiting on subagents", icon: "layers" } };
+    const items = [fold, flow, { key: "answer", type: "message" as const, message: message("answer", "Reply") }, indicator];
+    const closed = expandTranscriptNarrative(items, {}, new Set());
+    expect(closed.map(rowLabel)).toEqual(["live-turn-header", "message", "live-work-fold", "subagent"]);
+    // The header opens the folded read, and the agent group is still listed once, below the live row.
+    expect(closed[0]).toMatchObject({ foldable: true });
+    const opened = expandTranscriptNarrative(items, {}, new Set([closed[0]!.key]));
+    expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "message", "live-work-fold", "subagent"]);
+    expect(subagentRows(opened)).toHaveLength(1);
+  });
+
+  it("fold with the rest of the steps once the turn settles", () => {
+    const calls = [read, agent(true)];
+    const answer = createMockMessage({ id: "answer", thread_id: "thread", role: "assistant", content: "Done", sequence: 2 });
+    const settled = createTranscriptItemProjector()({
+      messages: [answer], currentTurn: settledTurn, agentDisplayState: { phase: "completed" }, agentStartTime: 1000,
+      streamingText: undefined, toolCalls: calls, committedAssistantBody: "Done",
+    });
+    const closed = expandTranscriptNarrative(settled, {}, new Set(), settledTurn);
+    expect(closed.map(rowLabel)).toEqual(["work-fold", "message"]);
+    const opened = expandTranscriptNarrative(settled, {}, new Set(["work-fold:answer"]), settledTurn);
+    expect(opened.map(rowLabel)).toEqual(["work-fold", "tool-group", "subagent", "message"]);
+    expect(subagentRows(opened)).toHaveLength(1);
   });
 });
