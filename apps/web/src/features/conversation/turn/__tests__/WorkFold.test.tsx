@@ -229,7 +229,7 @@ describe("LiveWorkFold", () => {
     expect(getByRole("button", { name: "Thinking 2 steps" })).toBeInTheDocument();
   });
 
-  it("keeps the label and the count at full width and lets only the last step truncate", () => {
+  it("keeps the label and the count at full width and lets only the last step shrink", () => {
     const { getByTestId, getByRole } = render(<LiveWorkFold status={{ label: "Waiting on subagents", icon: "layers", kind: "thinking" }} stepCount={3} lastStep="Ran Get-PSDrive -PSProvider FileSystem" canOpen expanded={false} onToggle={vi.fn()} />);
     const label = getByTestId("live-status-label");
     expect(label).toHaveTextContent("Waiting on subagents");
