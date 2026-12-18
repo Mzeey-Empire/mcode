@@ -24,16 +24,16 @@ async function openShellPanel(toggle: HTMLElement): Promise<void> {
 
 describe("ShellToolCallRow automatic expansion", () => {
   it.each([
-    ["queued", "Queued command", "Queued"],
-    ["waiting", "Waiting for approval", "Waiting for approval"],
-    ["denied", "Denied command", "Denied"],
-  ] satisfies [NonNullable<ToolCall["status"]>, string, string][])("shows %s without claiming execution", async (status, label, footer) => {
+    ["queued", "Queued command"],
+    ["waiting", "Waiting for approval"],
+    ["denied", "Denied command"],
+  ] satisfies [NonNullable<ToolCall["status"]>, string][])("shows %s without claiming execution", async (status, label) => {
     render(<ShellToolCallRow toolCall={{ ...call, status, isComplete: status === "denied", durationMs: 20_000 }} />);
     const toggle = screen.getByRole("button", { name: new RegExp(`^${label}`) });
     expect(toggle).toHaveTextContent(`${label}echo hello`);
     expect(toggle).not.toHaveTextContent("20s");
     await openShellPanel(toggle);
-    expect(within(screen.getByRole("region", { name: "Shell output" })).getByText(footer, { exact: true })).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "Shell output" })).queryByText(/exit code/)).toBeNull();
     expect(screen.queryByText("Running command")).toBeNull();
   });
 
@@ -80,8 +80,8 @@ describe("ShellToolCallRow automatic expansion", () => {
   it("keeps a completed transcript through its collapse transition", () => {
     const { container } = render(<ShellToolCallRow toolCall={{ ...call, isComplete: true }} />);
     const toggle = screen.getByRole("button", { name: /^Ran command/ });
-    fireEvent.click(toggle);
-    fireEvent.click(toggle);
+    fireEvent.click(toggle, { detail: 1 });
+    fireEvent.click(toggle, { detail: 1 });
     const panel = container.querySelector<HTMLElement>('[aria-label="Shell output"]');
     expect(panel).not.toBeNull();
     expect(toggle).toHaveAttribute("aria-controls", panel?.id);
@@ -89,6 +89,16 @@ describe("ShellToolCallRow automatic expansion", () => {
     if (!collapsible) throw new Error("Expected shell collapsible.");
     fireEvent.transitionEnd(collapsible, { propertyName: "grid-template-rows" });
     expect(container.querySelector('[aria-label="Shell output"]')).toBeNull();
+    expect(toggle).not.toHaveAttribute("aria-controls");
+  });
+
+  it("unmounts a closed transcript at once for a keyboard toggle", () => {
+    render(<ShellToolCallRow toolCall={{ ...call, isComplete: true }} />);
+    const toggle = screen.getByRole("button", { name: /^Ran command/ });
+    fireEvent.click(toggle, { detail: 0 });
+    fireEvent.click(toggle, { detail: 0 });
+
+    expect(screen.queryByRole("region", { name: "Shell output" })).toBeNull();
     expect(toggle).not.toHaveAttribute("aria-controls");
   });
 
@@ -105,15 +115,15 @@ describe("ShellToolCallRow automatic expansion", () => {
     matchMedia.mockRestore();
   });
 
-  it("reads a finished command as duration then command", () => {
+  it("reads a finished command as command then duration", () => {
     render(<ShellToolCallRow toolCall={{ ...call, isComplete: true, durationMs: 2_000 }} />);
-    expect(screen.getByRole("button", { name: /^Ran command/ })).toHaveTextContent(/^Ran command2secho hello$/);
+    expect(screen.getByRole("button", { name: /^Ran command/ })).toHaveTextContent(/^Ran commandecho hello2s$/);
   });
 
   it.each(["Bash", "command_execution"])("labels a failed %s command and preserves its exit code in the transcript", async (toolName) => {
     render(<ShellToolCallRow toolCall={{ ...call, toolName, isComplete: true, isError: true, exitCode: 3, durationMs: 3_000 }} />);
     const toggle = screen.getByRole("button", { name: /^Ran command/ });
-    expect(toggle).toHaveTextContent(/^Ran commandecho hellofailed · 3s$/);
+    expect(toggle).toHaveTextContent(/^Ran commandecho hellofailed3s$/);
     await openShellPanel(toggle);
     expect(within(screen.getByRole("region", { name: "Shell output" })).getByText("exit code 3", { exact: true })).toBeVisible();
   });
@@ -153,23 +163,30 @@ describe("Shell transcript controls", () => {
   });
 
   it.each([
-    ["Running", { isComplete: false }],
-    ["Success", { isComplete: true }],
+    ["exit code 0", { isComplete: true, exitCode: 0 }],
     ["exit code 2", { isComplete: true, isError: true, exitCode: 2 }],
+  ])("shows %s only when the record holds it", async (label, state) => {
+    render(<ShellToolCallRow toolCall={{ ...call, ...state }} />);
+    await openShellPanel(screen.getByRole("button", { name: /^Ran command/ }));
+    expect(within(screen.getByRole("region", { name: "Shell output" })).getByText(label)).toBeVisible();
+  });
+
+  it.each([
+    ["running", { isComplete: false }],
+    ["finished without an exit code", { isComplete: true }],
     ["cancelled", { isComplete: true, isCancelled: true }],
-  ])("shows %s in the transcript footer", async (label, state) => {
+  ])("invents no exit code or outcome footer for a command that is %s", async (_name, state) => {
     render(<ShellToolCallRow toolCall={{ ...call, ...state }} />);
     await openShellPanel(screen.getByRole("button", { name: /^(Running|Ran) command/ }));
     const panel = screen.getByRole("region", { name: "Shell output" });
-    expect(within(panel).getByText(label)).toBeVisible();
-    expect(within(panel).queryByText(label === "Success" ? "Running" : "Success")).toBeNull();
+    expect(within(panel).queryByText(/exit code|Success|Running|cancelled/)).toBeNull();
   });
 
   it("renders output-only content without a synthetic command or command copy action", async () => {
     const user = userEvent.setup();
     render(<ShellToolCallRow toolCall={{ ...call, toolInput: {}, output: "Completion event capture ready" }} />);
     await user.click(screen.getByRole("button", { name: /^Running command/ }));
-    expect(screen.getByText("plaintext")).toBeVisible();
+    expect(screen.getByText("Completion event capture ready")).toBeVisible();
     expect(screen.queryByText("Command unavailable")).toBeNull();
     expect(screen.queryByText("$")).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();

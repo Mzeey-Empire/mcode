@@ -9,6 +9,8 @@ interface AnimatedCollapsibleProps {
   children: ReactNode;
   /** Additional class names on the outer grid container. */
   className?: string;
+  /** Skips the motion, for a keyboard toggle. */
+  instant?: boolean;
   /** Runs after the outer grid's height transition completes. */
   onTransitionEnd?: TransitionEventHandler<HTMLDivElement>;
 }
@@ -21,6 +23,7 @@ export function AnimatedCollapsible({
   open,
   children,
   className,
+  instant = false,
   onTransitionEnd,
 }: AnimatedCollapsibleProps) {
   return (
@@ -28,6 +31,7 @@ export function AnimatedCollapsible({
       className={cn(
         "grid transition-[grid-template-rows] duration-(--duration-standard) ease-(--ease-standard) motion-reduce:transition-none",
         open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+        instant && "transition-none",
         className,
       )}
       onTransitionEnd={onTransitionEnd}

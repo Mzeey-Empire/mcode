@@ -39,8 +39,6 @@ export function narrativeRowKey(item: NarrativeItem, index: number): string {
       return `notice-${item.notice.id}`;
     case "subagent":
       return `subagent-${item.toolCall.id}-${item.lifecycle}-${index}`;
-    case "active-tool":
-      return `active-tool-${item.toolCall.id}`;
     case "delta":
       return "delta";
   }

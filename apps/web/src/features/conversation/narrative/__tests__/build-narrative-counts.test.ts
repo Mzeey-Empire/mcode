@@ -33,22 +33,22 @@ describe("buildNarrativeItems counts", () => {
     expect(items).toHaveLength(2);
   });
 
-  it("keeps overlapping calls visible and preserves the completed command group", () => {
+  it("keeps overlapping calls in one step whose live call is the newest still running", () => {
     const calls = Array.from({ length: 5 }, (_, index) => ({ ...mkTool({
       id: `command-${index}`, toolName: "Bash", startedAt: index, isComplete: false,
     }), parentToolCallId: undefined }));
     const project = () => buildNarrativeItems({
       toolCalls: calls, hooks: [], thoughtSegments: [], streamingText: "", isAgentRunning: true,
     }).items;
-    expect(project().map((item) => item.type === "active-tool" && item.toolCall.id))
-      .toEqual(calls.map((call) => call.id));
+    expect(project()).toMatchObject([{ type: "tool-group", group: { calls }, live: { id: "command-4" } }]);
     calls[3] = { ...calls[3]!, isComplete: true };
-    expect(project().filter((item) => item.type === "active-tool").map((item) => item.toolCall.id))
-      .toEqual(["command-0", "command-1", "command-2", "command-4"]);
+    calls[4] = { ...calls[4]!, isComplete: true };
+    expect(project()).toMatchObject([{ type: "tool-group", live: { id: "command-2" } }]);
     calls.forEach((call, index) => { calls[index] = { ...call, isComplete: true }; });
     const completed = project();
     expect(completed).toHaveLength(1);
     expect(completed[0]).toMatchObject({ type: "tool-group", group: { calls } });
+    expect(completed[0]).not.toHaveProperty("live");
   });
 
   it("shows a rejected delegate_task as a failed tool row, not a sub-agent", () => {
@@ -68,7 +68,7 @@ describe("buildNarrativeItems counts", () => {
       ],
       hooks: [], thoughtSegments: [], streamingText: "", isAgentRunning: true,
     });
-    expect(items.some((item) => item.type === "tool-group" || item.type === "active-tool")).toBe(false);
+    expect(items.some((item) => item.type === "tool-group")).toBe(false);
     expect(counts.subagents).toBe(2);
   });
 
