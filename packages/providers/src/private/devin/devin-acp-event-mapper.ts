@@ -18,6 +18,7 @@
  *   resolved when the owning subagent completes.
  */
 
+import { withToolMetadata } from "../tool-metadata.js";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -141,12 +142,12 @@ export function mapDevinAcpSessionNotification(
   if (typeof kind !== "string" || IGNORED_SESSION_UPDATES.has(kind)) return [];
   if (kind === "agent_message_chunk") return mapMessageChunk(threadId, state, update, false);
   if (kind === "agent_thought_chunk") return mapMessageChunk(threadId, state, update, true);
-  if (kind === "tool_call") return mapToolCallStarted(update, threadId, state);
-  if (kind === "tool_call_update") return mapToolCallUpdated(update, threadId, state);
+  if (kind === "tool_call") return mapToolCallStarted(update, threadId, state).map(withToolMetadata);
+  if (kind === "tool_call_update") return mapToolCallUpdated(update, threadId, state).map(withToolMetadata);
   if (kind === "usage_update") return mapUsageUpdate(update, threadId);
   if (kind === "plan") {
     const todos = acpPlanEntriesToTodos(update.entries);
-    return todos.length === 0 ? [] : buildTodoWriteEvents(todos, threadId);
+    return todos.length === 0 ? [] : buildTodoWriteEvents(todos, threadId).map(withToolMetadata);
   }
   return [];
 }

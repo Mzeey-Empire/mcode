@@ -26,6 +26,8 @@ export interface CreateToolCallRecordInput {
   toolCallId?: string;
   messageId: string;
   toolName: string;
+  kind?: ToolCallRecord["kind"];
+  subject?: ToolCallRecord["subject"];
   displayName?: string;
   providerAgentKey?: string;
   subagentIdentityKey?: string;
@@ -90,6 +92,8 @@ function toolCallRecordFromInsert(
     message_id: input.messageId,
     parent_tool_call_id: nullIfUndefined(input.parentToolCallId),
     tool_name: input.toolName,
+    kind: input.kind,
+    subject: input.subject,
     display_name: nullIfUndefined(input.displayName),
     provider_agent_key: nullIfUndefined(input.providerAgentKey),
     subagent_identity_key: nullIfUndefined(input.subagentIdentityKey),
@@ -199,6 +203,8 @@ export class ToolCallRecordStore {
       messageId: placeholder("messageId"),
       parentToolCallId: placeholder("parentToolCallId"),
       toolName: placeholder("toolName"),
+      kind: placeholder("kind"),
+      subject: placeholder("subject"),
       displayName: placeholder("displayName"),
       providerAgentKey: placeholder("providerAgentKey"),
       subagentIdentityKey: placeholder("subagentIdentityKey"),
@@ -229,6 +235,8 @@ export class ToolCallRecordStore {
         messageId: sql`excluded.message_id`,
         parentToolCallId: sql`excluded.parent_tool_call_id`,
         toolName: sql`excluded.tool_name`,
+        kind: sql`excluded.kind`,
+        subject: sql`excluded.subject`,
         displayName: sql`excluded.display_name`,
         providerAgentKey: sql`excluded.provider_agent_key`,
         subagentIdentityKey: sql`excluded.subagent_identity_key`,
@@ -269,6 +277,9 @@ export class ToolCallRecordStore {
       messageId: input.messageId,
       parentToolCallId: nullIfUndefined(input.parentToolCallId),
       toolName: input.toolName,
+      kind: input.kind ?? null,
+      // undefined binds SQL NULL; the JSON column would store null as the text "null".
+      subject: input.subject,
       displayName: nullIfUndefined(input.displayName),
       providerAgentKey: nullIfUndefined(input.providerAgentKey),
       subagentIdentityKey: nullIfUndefined(input.subagentIdentityKey),

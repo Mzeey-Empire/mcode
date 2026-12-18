@@ -141,8 +141,8 @@ describe("ClaudeEventMapper native dispatch", () => {
     mapper.reportSubagentRun("UNKNOWN", { reasoningEffort: "low" });
 
     expect(events.slice(1)).toEqual([
-      { type: AgentEventType.ToolUse, threadId: "test", toolCallId: "AGENT_1", toolName: "Agent", toolInput: { model: "claude-sonnet-5-5" }, parentToolCallId: undefined },
-      { type: AgentEventType.ToolUse, threadId: "test", toolCallId: "AGENT_1", toolName: "Agent", toolInput: { reasoningEffort: "high" }, parentToolCallId: undefined },
+      { type: AgentEventType.ToolUse, kind: "subagent", subject: {}, threadId: "test", toolCallId: "AGENT_1", toolName: "Agent", toolInput: { model: "claude-sonnet-5-5" }, parentToolCallId: undefined },
+      { type: AgentEventType.ToolUse, kind: "subagent", subject: {}, threadId: "test", toolCallId: "AGENT_1", toolName: "Agent", toolInput: { reasoningEffort: "high" }, parentToolCallId: undefined },
     ]);
     expect(evidence.slice(1).map((source) => source.parent)).toEqual([{ kind: "root" }, { kind: "root" }]);
   });
@@ -318,6 +318,8 @@ describe("ClaudeEventMapper user interrupts", () => {
     await expect(eventsAfterResult("[Request interrupted by user for tool use]", true)).resolves.toEqual([
       {
         type: AgentEventType.ToolUse,
+        kind: "subagent",
+        subject: { description: "Survey repo" },
         threadId: "test",
         toolCallId: "AGENT_1",
         toolName: "Agent",

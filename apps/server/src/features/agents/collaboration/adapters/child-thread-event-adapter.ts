@@ -74,7 +74,7 @@ export class ChildThreadEventAdapter implements ExtensionAdapter {
         return;
       case "toolUse":
         this.recorder.recordChildItem(child, { kind: "tool-call", nativeItemId: event.toolCallId,
-          toolName: event.toolName, toolInput: event.toolInput });
+          toolName: event.toolName, toolInput: event.toolInput, toolKind: event.kind, subject: event.subject });
         return;
       case "toolResult":
         this.recorder.recordChildItem(child, { kind: "tool-result", nativeItemId: event.toolCallId,

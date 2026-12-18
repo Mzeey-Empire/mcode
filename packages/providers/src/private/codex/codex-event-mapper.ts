@@ -1,3 +1,5 @@
+import { withToolMetadata, toolSubject } from "../tool-metadata.js";
+import type { ToolKind, ToolSubject } from "@mcode/contracts/models/tool-kind";
 import * as NodeCrypto from "node:crypto";
 import { mapCodexNotice } from "./codex-notices.js";
 import { parseCodexNotification, type CodexTokenUsage } from "./codex-notification-validation.js";
@@ -1476,7 +1478,7 @@ export class CodexEventMapper {
   ): Extract<CodexMappedEvent, { type: "toolUse" }> | undefined {
     const builders = {
       function_call: () => this.toolUse(toolCallId, typeof item.name === "string" ? item.name : "function", this.parseToolArguments(item.arguments), notification),
-      commandExecution: () => this.toolUse(toolCallId, "command_execution", this.commandToolInput(item), notification),
+      commandExecution: () => ({ ...this.toolUse(toolCallId, "command_execution", this.commandToolInput(item), notification), ...this.commandMetadata(item) }),
       fileChange: () => this.toolUse(toolCallId, "file_change", this.fileChangeToolInput(item), notification),
       mcpToolCall: () => this.toolUse(toolCallId, this.mcpToolName(item), this.parseToolArguments(item.arguments), notification),
       dynamicToolCall: () => this.toolUse(toolCallId, item.name ?? "dynamic_tool", this.parseToolArguments(item.arguments), notification),
@@ -1491,6 +1493,21 @@ export class CodexEventMapper {
 
   private commandToolInput(item: CompletedItem): Record<string, unknown> {
     return typeof item.command === "string" && item.command.length > 0 ? { command: item.command } : {};
+  }
+
+  private commandMetadata(item: CompletedItem): { kind: ToolKind; subject: ToolSubject } {
+    const actions = item.commandActions ?? [];
+    if (actions.length > 0 && actions.every(action => action.type === "read")) {
+      return { kind: "read", subject: { paths: actions.map(action => action.path).slice(0, 256) } };
+    }
+    if (actions.length > 0 && actions.every(action => action.type === "listFiles")) {
+      return { kind: "list", subject: { paths: actions.flatMap(action => action.path === null ? [] : [action.path]).slice(0, 256) } };
+    }
+    if (actions.length > 0 && actions.every(action => action.type === "search")) {
+      const patterns = [...new Set(actions.flatMap(action => action.query === null ? [] : [action.query]))];
+      return { kind: "search", subject: patterns.length ? { pattern: patterns.join("\n") } : {} };
+    }
+    return { kind: "shell", subject: toolSubject("shell", this.commandToolInput(item)) };
   }
 
   private fileChangeToolInput(item: CompletedItem): Record<string, unknown> {
@@ -1511,6 +1528,8 @@ export class CodexEventMapper {
     if (event.type !== AgentEventType.ToolUse) return "";
     return JSON.stringify({
       toolName: event.toolName,
+      kind: event.kind,
+      subject: event.subject,
       toolInput: event.toolInput,
       parentToolCallId: event.parentToolCallId ?? null,
     });
@@ -1706,7 +1725,7 @@ export class CodexEventMapper {
   private toRuntimeEvent(event: CodexMappedEvent): ProviderRuntimeEvent {
     const extension = this.runtimeExtension(event);
     return {
-      event: this.rendererEvent(event),
+      event: withToolMetadata(this.rendererEvent(event)),
       ...(extension ? { extension } : {}),
       ...(event.planCapture ? { planCapture: event.planCapture } : {}),
     };

@@ -96,7 +96,7 @@ describe("Copilot subagent mapping", () => {
     expect(turn.assistantText).toEqual({ messageId: "MESSAGE_2", content: "REDACTED_CONTENT" });
     expect(turn.pendingAssistantMessage).toBeUndefined();
     expect(events.filter((mapped) => mapped.childThread?.role === "child" && mapped.event.type.startsWith("tool"))).toEqual([
-      { event: { type: "toolUse", threadId: "thread", toolCallId: "TOOL_2", toolName: "read", toolInput: {} },
+      { event: { type: "toolUse", kind: "other", subject: {}, threadId: "thread", toolCallId: "TOOL_2", toolName: "read", toolInput: {} },
         childThread: { role: "child", path: ["TOOL_1"] } },
       { event: { type: "toolResult", threadId: "thread", toolCallId: "TOOL_2", output: "REDACTED_TOOL_OUTPUT", isError: false },
         childThread: { role: "child", path: ["TOOL_1"] } },
@@ -158,7 +158,7 @@ describe("Copilot subagent mapping", () => {
       const result = start(turn, "T1", undefined, { ...(description ? { description } : {}), prompt: "Stale task prompt" });
       expect(result.provisional[0]?.event).toMatchObject({ toolInput: description ? { description } : {} });
       expect(JSON.stringify(result.provisional)).not.toContain("Stale task prompt");
-      expect(result.delegated).toMatchObject([{ event: { type: "toolUse", toolName: "Agent",
+      expect(result.delegated).toMatchObject([{ event: { type: "toolUse", kind: "subagent", subject: {}, toolName: "Agent",
         toolInput: { description: title, prompt: "Inspect the code", subagentType: "explore" } },
         childThread: { role: "delegate", path: ["T1"], prompt: "Inspect the code", title, agentType: "explore" } }]);
     },

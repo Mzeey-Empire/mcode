@@ -657,7 +657,7 @@ describe("ConversationDisplayMaterializationStore", () => {
       .toEqual({ output_summary: "\uFEFFoutput" });
   });
 
-  it("applies a canonical child result after its startup call materializes the same display row", async () => {
+  it("applies a canonical child result after its startup call materializes the same display row, keeping its kind and subject", async () => {
     insertItem(db, "assistant-item", {
       projection: "message",
       message: message("assistant-1", "assistant", 2),
@@ -667,6 +667,8 @@ describe("ConversationDisplayMaterializationStore", () => {
       nativeItemId: "child-tool-1",
       toolName: "Read",
       toolInput: { path: "src/app.ts" },
+      kind: "read",
+      subject: { paths: ["src/app.ts"] },
     });
     insertItem(db, "child-result-item", {
       projection: "codexChildToolResult",
@@ -678,14 +680,39 @@ describe("ConversationDisplayMaterializationStore", () => {
     await new ConversationDisplayMaterializationStore(db).runToCompletion();
 
     expect(db.prepare(`
-      SELECT output_summary, status, completed_at
+      SELECT kind, subject, output_summary, status, completed_at
       FROM tool_call_records
       WHERE id LIKE 'codex-child-tool:%'
     `).get()).toEqual({
+      kind: "read",
+      subject: JSON.stringify({ paths: ["src/app.ts"] }),
       output_summary: "file contents",
       status: "completed",
       completed_at: NOW,
     });
+  });
+
+  it("drops a kind and subject this build does not know instead of stopping", async () => {
+    insertItem(db, "assistant-item", {
+      projection: "message",
+      message: message("assistant-1", "assistant", 2),
+    });
+    insertItem(db, "child-call-item", {
+      projection: "codexChildToolCall",
+      nativeItemId: "child-tool-1",
+      toolName: "Read",
+      toolInput: { path: "src/app.ts" },
+      kind: "kind-from-a-newer-build",
+      subject: { field: "from a newer build" },
+    });
+
+    await new ConversationDisplayMaterializationStore(db).runToCompletion();
+
+    expect(db.prepare(`
+      SELECT tool_name, kind, subject
+      FROM tool_call_records
+      WHERE id LIKE 'codex-child-tool:%'
+    `).get()).toEqual({ tool_name: "Read", kind: null, subject: null });
   });
 
   it("overlays exact canonical legacy provenance onto a preserved display message", async () => {
