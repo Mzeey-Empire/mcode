@@ -8,11 +8,11 @@ import {
   isParagraphThreadOnScreen,
   isParagraphThreadWatched,
   markParagraphThreadWatched,
-  observeParagraphThread,
   resumeBlockReveal,
   REVEAL_STEP_MS,
   revealStepMs,
   trackBlockProgress,
+  useObserveParagraphThread,
   useParagraphArrival,
   useParagraphRevealEpoch,
 } from "./paragraph-reveal";
@@ -108,6 +108,7 @@ function nextState(state: RevealState, content: string, isStreaming: boolean, ar
  * A live row that replaces one with its key mid-reveal continues that reveal at its pace, without showing a block again.
  * In a thread nobody watched text arrive in, a row starts with all its text shown unless it is live and its
  * thread was already on screen: then its text just arrived, as in a turn with no narration before its answer.
+ * The conversation view puts its thread on screen when it opens, before any row exists.
  */
 function initialState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean, endsOf: BlockEndsOf): RevealState {
   const idle: RevealState = { target: "", ends: [], enteredAt: [], live: false, stepMs: REVEAL_STEP_MS, epoch };
@@ -142,7 +143,7 @@ function shownText(state: RevealState): string {
 /** Publishes the row to its thread: that it is mounted and watching, and how far its reveal got. */
 function useSharedReveal(threadId: string | undefined, revealKey: string, state: RevealState): void {
   const watching = state.live && state.target !== "";
-  useEffect(() => (threadId ? observeParagraphThread(threadId) : undefined), [threadId]);
+  useObserveParagraphThread(threadId);
   useEffect(() => {
     if (threadId && watching) markParagraphThreadWatched(threadId);
   }, [threadId, watching]);

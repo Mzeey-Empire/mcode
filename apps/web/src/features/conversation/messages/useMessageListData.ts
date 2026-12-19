@@ -18,6 +18,7 @@ import {
 } from "./virtual-items";
 import type { Message } from "@/transport/types";
 import { useTurnEndings } from "../turn-ending/useTurnEndings";
+import { useObserveParagraphThread } from "../narrative/paragraph-reveal";
 import type { ThoughtSegment, TurnTiming } from "../narrative/types";
 import type { RunHoldingSignals, RunRetry } from "../narrative/run-status";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
@@ -163,6 +164,8 @@ function useRunHoldingSignals(threadId: string | null | undefined, awaitingAppro
 export function useMessageListData(displayThreadId: string | undefined) {
   const activeThreadId = useWorkspaceStore((state) => state.activeThreadId);
   const renderedThreadId = resolveDisplayedThreadId(displayThreadId, activeThreadId);
+  // Text rows observe their thread only once they exist, so a first answer that arrives with no row before it needs this.
+  useObserveParagraphThread(renderedThreadId);
   const isRenderedVisible = isRenderedConversationVisible(
     displayThreadId,
     renderedThreadId,

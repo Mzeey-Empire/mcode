@@ -14,6 +14,7 @@ import { isWorkFoldOpen } from "../transcript-narrative-items";
 import { TranscriptItemRenderer } from "../timeline/TranscriptItemRenderer";
 import { useMessageListData } from "../useMessageListData";
 import { useMessageListItems } from "../useMessageListItems";
+import { REVEAL_STEP_MS } from "../../narrative/paragraph-reveal";
 import { claudeRecordingEvents } from "./claude-recording-events";
 
 const THREAD = "answer-settling-thread";
@@ -87,6 +88,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Unmounting the last row starts the countdown after which the thread counts as left, so the next test opens it fresh.
+  vi.runOnlyPendingTimers();
   vi.useRealTimers();
   resetThreadStoreForTests();
 });
@@ -441,5 +444,31 @@ describe("answer settling", () => {
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
     expect(response.querySelector("p")).toBe(paragraph);
     expect(answerText(view.container).replace(/\s+/g, " ")).toBe("The fix is in place. Nothing else changed.");
+  });
+
+  // The first answer of a thread has no narration or earlier answer before it, so no row of the thread exists when its first
+  // delta lands: only the conversation view is there to say the thread was open, and this client is watching.
+  it("reveals the first answer of an empty thread one block per step, even when its first delta holds whole paragraphs", async () => {
+    const view = render(<Transcript />);
+    await frame(1000);
+    startTurn("turnStarted first");
+    await frame();
+    send(textDelta("One.\n\nTwo.\n\nThree.\n\nFour"));
+    await frame();
+    const paragraphs = () => [...view.container.querySelectorAll('[data-testid="assistant-response-text"] p')];
+    const entering = () => paragraphs().filter((paragraph) => paragraph.classList.contains("animate-block-reveal")).map((paragraph) => paragraph.textContent);
+    expect(paragraphs().map((paragraph) => paragraph.textContent)).toEqual(["One."]);
+    expect(entering()).toEqual(["One."]);
+    await frame(REVEAL_STEP_MS);
+    expect(paragraphs().map((paragraph) => paragraph.textContent)).toEqual(["One.", "Two."]);
+    await frame(REVEAL_STEP_MS);
+    expect(paragraphs().map((paragraph) => paragraph.textContent)).toEqual(["One.", "Two.", "Three."]);
+    // The paragraph still being written is not shown until the turn ends, and then it enters like the others.
+    await frame(1000);
+    expect(answerText(view.container)).not.toContain("Four");
+    settle("One.\n\nTwo.\n\nThree.\n\nFour");
+    await frame(REVEAL_STEP_MS);
+    expect(answerText(view.container)).toContain("Four");
+    expect(entering()).toContain("Four");
   });
 });

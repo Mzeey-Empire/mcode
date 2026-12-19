@@ -1,5 +1,5 @@
 import { Suspense, useMemo } from "react";
-import { committedStreamingText, splitStreamingBlocks } from "./streaming-blocks";
+import { assemblingParts, committedStreamingText, type AssemblingPart } from "./streaming-blocks";
 import { TURN_PROSE_CLASS } from "./narrative-layout";
 import { useSubagentThreadId } from "./subagent-provider";
 import { useThreadRecord } from "@/stores/thread-selectors";
@@ -82,24 +82,18 @@ interface PendingSkeleton {
   columns?: number;
 }
 
-function pendingSkeletons(tail: string): PendingSkeleton[] {
-  const skeletons: PendingSkeleton[] = [];
-  for (const part of splitStreamingBlocks(tail)) {
-    if (part.kind === "text" || part.closed) continue;
-    if (part.kind === "table") {
-      skeletons.push({ label: "table assembling", rows: part.rows.length, columns: part.header.length });
-    } else {
-      const label = part.lang === "mermaid" ? "diagram" : part.lang || "code";
-      skeletons.push({ label: `${label} assembling`, rows: part.code.split("\n").length });
-    }
-  }
-  return skeletons;
+function pendingSkeletons(parts: readonly AssemblingPart[]): PendingSkeleton[] {
+  return parts.map((part) => {
+    if (part.kind === "table") return { label: "table assembling", rows: part.rows.length, columns: part.header.length };
+    const label = part.lang === "mermaid" ? "diagram" : part.lang || "code";
+    return { label: `${label} assembling`, rows: part.code.split("\n").length };
+  });
 }
 
 function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: boolean) {
   const visibleText = useMemo(() => stripPlanFences(text, textMayContinue), [text, textMayContinue]);
-  const { committed, tail } = useMemo(() => committedStreamingText(visibleText), [visibleText]);
-  const skeletons = useMemo(() => (isStreaming ? pendingSkeletons(tail) : []), [isStreaming, tail]);
+  const { committed } = useMemo(() => committedStreamingText(visibleText), [visibleText]);
+  const skeletons = useMemo(() => (isStreaming ? pendingSkeletons(assemblingParts(visibleText)) : []), [isStreaming, visibleText]);
   return { content: isStreaming ? committed : visibleText, skeletons };
 }
 

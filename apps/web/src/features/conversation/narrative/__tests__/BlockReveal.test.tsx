@@ -209,3 +209,56 @@ describe("what counts as one block", () => {
     expect(entered[0]).toContainElement(entered[1]!);
   });
 });
+
+describe("text that grows after a block is on screen", () => {
+  /** Streams `text` a character at a time, letting a reveal step pass after each, and returns what the document held after each one. */
+  function streamByCharacter(text: string) {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    const frames: { visible: string; codes: string[]; skeletons: string[] }[] = [];
+    for (let end = 1; end <= text.length; end++) {
+      rerender(<DeltaBlock text={text.slice(0, end)} isStreaming />);
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      frames.push({
+        visible: shown(container) ?? "",
+        codes: [...container.querySelectorAll("pre code")].map((code) => code.textContent?.trim() ?? ""),
+        skeletons: [...container.querySelectorAll("[data-testid=streaming-skeleton]")].map((node) => node.getAttribute("aria-label") ?? ""),
+      });
+    }
+    return { container, frames };
+  }
+
+  it("keeps a paragraph hidden while the marker under it could still become a heading, and never takes it back", () => {
+    const { frames } = streamByCharacter("Alpha\n#tag and more\n\nOmega.");
+    const visible = frames.map((frame) => frame.visible);
+    // The marker "#" alone is not enough to say Alpha ended: "#tag" is the same paragraph.
+    expect(visible).not.toContain("Alpha");
+    expect(new Set(visible)).toEqual(new Set(["", "Alpha #tag and more"]));
+    // Once shown, a block stays shown.
+    expect(visible.lastIndexOf("")).toBeLessThan(visible.indexOf("Alpha #tag and more"));
+  });
+
+  it("still releases the paragraph once the marker is a heading", () => {
+    const { frames } = streamByCharacter("Alpha\n# Title\n\nOmega.");
+    const visible = frames.map((frame) => frame.visible);
+    expect(visible).toContain("Alpha");
+    expect(visible.at(-1)).toBe("Alpha Title");
+  });
+
+  it("shows a paragraph and the numbered lines under it as one paragraph when the numbering does not start at 1", () => {
+    const { frames } = streamByCharacter("Intro:\n2. foo\n3. bar\n\nOmega.");
+    expect(new Set(frames.map((frame) => frame.visible))).toEqual(new Set(["", "Intro: 2. foo 3. bar"]));
+  });
+
+  it("keeps a code block indented under a list item hidden, with a skeleton, until it closes whole", () => {
+    const { frames, container } = streamByCharacter("Steps:\n\n1. Run it:\n\n    ```sh\n    a\n\n    b\n    ```\n\n2. Next.\n\nEnd.");
+    // Never part of the code: nothing, or all of it.
+    expect(new Set(frames.flatMap((frame) => frame.codes))).toEqual(new Set(["a\n\nb"]));
+    expect(frames.filter((frame) => frame.codes.length > 0 && frame.codes[0] !== "a\n\nb")).toEqual([]);
+    // While it assembles, a skeleton stands in for it, and the item above it is already shown.
+    const assembling = frames.filter((frame) => frame.skeletons.includes("sh assembling"));
+    expect(assembling.length).toBeGreaterThan(0);
+    expect(assembling.every((frame) => frame.visible.includes("Run it:") && frame.codes.length === 0)).toBe(true);
+    expect(container.querySelectorAll("pre")).toHaveLength(1);
+  });
+});

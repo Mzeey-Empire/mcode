@@ -12,7 +12,9 @@ const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 // contain both a pipe and a dash so a bare "---" horizontal rule is not one.
 const TABLE_SEPARATOR_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*$/;
 // The marker must be followed by whitespace, so a "---" setext underline or "**bold**" is not one.
-const LIST_ITEM_START_RE = /^\s*(?:[-*+]|\d{1,9}[.)])[ \t]+\S/;
+// Group 1 is the number of an ordered item.
+const LIST_ITEM_START_RE = /^\s*(?:[-*+]|(\d{1,9})[.)])[ \t]+\S/;
+const LIST_MARKER_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]*)/;
 
 interface Line {
   text: string;
@@ -24,25 +26,37 @@ interface OpenFence {
   char: string;
   length: number;
   lang: string;
+  /**
+   * Columns of the enclosing list item's content, which the fence's indentation is counted from: a fence
+   * indented four spaces under "1. Step" is indented one column, so it is a fence and not code. 0 outside a list.
+   */
+  offset: number;
+}
+
+/** Drops up to `columns` leading spaces, the part of a line's indentation that belongs to its container. */
+function dedent(line: string, columns: number): string {
+  let cut = 0;
+  while (cut < columns && line[cut] === " ") cut += 1;
+  return line.slice(cut);
 }
 
 /**
- * Matches a CommonMark fence opener: up to three leading spaces plus a run of
- * backticks or tildes and an info string. A backtick fence whose info string
- * contains a backtick is not a fence at all; tilde fences have no such rule.
+ * Matches a CommonMark fence opener: up to three leading spaces (counted from `offset`, the content column
+ * of the list item it sits in) plus a run of backticks or tildes and an info string. A backtick fence whose
+ * info string contains a backtick is not a fence at all; tilde fences have no such rule.
  */
-function matchFenceOpen(line: string): OpenFence | null {
-  const open = FENCE_OPEN_RE.exec(line);
+function matchFenceOpen(line: string, offset = 0): OpenFence | null {
+  const open = FENCE_OPEN_RE.exec(dedent(line, offset));
   if (!open) return null;
   const marker = open[1]!;
   const info = open[2]!.trim();
   if (marker[0] === "`" && info.includes("`")) return null;
-  return { char: marker[0]!, length: marker.length, lang: info.split(/\s+/)[0] ?? "" };
+  return { char: marker[0]!, length: marker.length, lang: info.split(/\s+/)[0] ?? "", offset };
 }
 
 /** A closer repeats the opener's character at least as many times, with no info string. */
 function isFenceClose(line: string, fence: OpenFence): boolean {
-  const close = FENCE_CLOSE_RE.exec(line);
+  const close = FENCE_CLOSE_RE.exec(dedent(line, fence.offset));
   return close !== null && close[1]![0] === fence.char && close[1]!.length >= fence.length;
 }
 
@@ -114,14 +128,17 @@ function emitTable(lines: Line[], index: number, parts: StreamingBlockPart[], te
  * line) likewise, so callers can show assembling placeholders instead of
  * rendering partial structure. A fence-looking or table-looking line nested
  * inside an open fence is consumed as fence source, never promoted.
+ *
+ * `fenceOffset` is the content column of the list item that holds a fence at the start of `text`, as
+ * `assemblingParts` passes it for a tail that begins inside a list item.
  */
-export function splitStreamingBlocks(text: string): StreamingBlockPart[] {
+export function splitStreamingBlocks(text: string, fenceOffset = 0): StreamingBlockPart[] {
   const lines = toLines(text);
   const parts: StreamingBlockPart[] = [];
   let textStart = 0;
   let index = 0;
   while (index < lines.length) {
-    const open = matchFenceOpen(lines[index]!.text);
+    const open = matchFenceOpen(lines[index]!.text, fenceOffset);
     if (open) {
       ({ index, textStart } = emitFence(lines, index, open, text, parts, textStart));
       continue;
@@ -161,10 +178,39 @@ interface BlockStart {
   fence?: OpenFence;
   /** Whether the line is a whole block by itself, as a heading is. */
   ownLine?: boolean;
+  /** Set when the line starts a list item: the column its content starts at. */
+  itemOffset?: number;
 }
 
 function indentOf(line: string): number {
   return /^[ \t]*/.exec(line)![0].replace(/\t/g, "    ").length;
+}
+
+/** The column a list item's content starts at, which a fence or paragraph inside the item is indented from. */
+function listContentOffset(line: string): number {
+  const [, indent = "", marker = "", gap = ""] = LIST_MARKER_RE.exec(line) ?? [];
+  const gapWidth = indentOf(gap);
+  // Five or more spaces after the marker make the content indented code, which starts one column after it.
+  return indentOf(indent) + marker.length + (gapWidth >= 5 ? 1 : gapWidth);
+}
+
+/**
+ * An ATX marker alone at the end of the text may still grow into "#tag", which is not a heading, so it opens one
+ * only once its line is terminated or a space follows it. Releasing the paragraph above sooner could be undone.
+ */
+function startsHeading(line: Line, textLength: number): boolean {
+  return HEADING_RE.test(line.text) && !(line.end >= textLength && /^ {0,3}#{1,6}$/.test(line.text));
+}
+
+/**
+ * Whether a list item starts here. A line that would otherwise continue a paragraph or quote starts one only when
+ * a bullet, or an ordered item numbered 1, and not indented as code: "2. foo" under "Intro:" is part of Intro.
+ */
+function startsListItem(text: string, context: BlockContext): boolean {
+  const item = LIST_ITEM_START_RE.exec(text);
+  if (!item) return false;
+  if (context !== "text" && context !== "quote") return true;
+  return indentOf(text) < 4 && (item[1] === undefined || Number.parseInt(item[1], 10) === 1);
 }
 
 /** A table starts at a pipe row whose separator row has arrived whole, so a partial separator is not taken for one. */
@@ -172,13 +218,17 @@ function startsTable(lines: Line[], index: number, context: BlockContext, textLe
   return context !== "table" && isTableStart(lines, index) && lines[index + 1]!.end < textLength;
 }
 
-/** The block a line opens, if it opens one. Lines that only continue the block above return undefined. */
-function blockStartAt(lines: Line[], index: number, context: BlockContext, textLength: number): BlockStart | undefined {
+/**
+ * The block a line opens, if it opens one. Lines that only continue the block above return undefined.
+ * `itemOffset` is where the content of the list item the line sits in starts, or 0 outside a list.
+ */
+function blockStartAt(lines: Line[], index: number, context: BlockContext, textLength: number, itemOffset: number): BlockStart | undefined {
   const text = lines[index]!.text;
-  const fence = matchFenceOpen(text);
-  if (fence) return { context: "none", fence };
-  if (HEADING_RE.test(text) || (context === "none" && THEMATIC_BREAK_RE.test(text))) return { context: "none", ownLine: true };
-  if (LIST_ITEM_START_RE.test(text)) return { context: "list" };
+  const fence = matchFenceOpen(text, itemOffset);
+  // A fence inside a list item leaves the item open around it.
+  if (fence) return { context: itemOffset > 0 ? "list" : "none", fence };
+  if (startsHeading(lines[index]!, textLength) || (context === "none" && THEMATIC_BREAK_RE.test(text))) return { context: "none", ownLine: true };
+  if (startsListItem(text, context)) return { context: "list", itemOffset: listContentOffset(text) };
   if (startsTable(lines, index, context, textLength)) return { context: "table" };
   if (context !== "quote" && QUOTE_START_RE.test(text)) return { context: "quote" };
   return undefined;
@@ -190,6 +240,8 @@ interface Scan {
   fence: OpenFence | null;
   context: BlockContext;
   afterBlank: boolean;
+  /** The content column of each list item the scan is inside, outermost first. */
+  items: number[];
 }
 
 function mark(scan: Scan, offset: number): void {
@@ -217,6 +269,7 @@ function endsList(scan: Scan, text: string): boolean {
 function scanContentLine(scan: Scan, lines: Line[], index: number, textLength: number): void {
   const line = lines[index]!;
   const indented = INDENTED_RE.test(line.text);
+  leaveItems(scan, line.text);
   if (scan.context === "code") {
     if (indented) return;
     mark(scan, line.start);
@@ -225,15 +278,26 @@ function scanContentLine(scan: Scan, lines: Line[], index: number, textLength: n
     scan.context = "none";
   }
   scan.afterBlank = false;
-  const start = blockStartAt(lines, index, scan.context, textLength);
+  const start = blockStartAt(lines, index, scan.context, textLength, scan.items.at(-1) ?? 0);
   if (!start) {
     if (scan.context === "none") scan.context = indented ? "code" : "text";
     return;
   }
+  openBlock(scan, line, start, textLength);
+}
+
+/** A line indented less than an item's content is not inside that item. */
+function leaveItems(scan: Scan, text: string): void {
+  const indent = indentOf(text);
+  while (scan.items.length > 0 && scan.items.at(-1)! > indent) scan.items.pop();
+}
+
+function openBlock(scan: Scan, line: Line, start: BlockStart, textLength: number): void {
   mark(scan, line.start);
   if (start.ownLine && line.end < textLength) mark(scan, line.end + 1);
   scan.context = start.context;
   scan.fence = start.fence ?? null;
+  if (start.itemOffset !== undefined) scan.items.push(start.itemOffset);
 }
 
 /**
@@ -252,14 +316,18 @@ function scanContentLine(scan: Scan, lines: Line[], index: number, textLength: n
  * partial heading, fence line or separator row is mistaken for a finished one.
  */
 export function blockBoundaries(text: string): number[] {
-  const scan: Scan = { boundaries: [], fence: null, context: "none", afterBlank: false };
+  return scanBlocks(text).boundaries;
+}
+
+function scanBlocks(text: string): Scan {
+  const scan: Scan = { boundaries: [], fence: null, context: "none", afterBlank: false, items: [] };
   const lines = toLines(text);
   for (const [index, line] of lines.entries()) {
     if (scan.fence) scanFenceLine(scan, line, line.end < text.length);
     else if (line.text.trim() === "") scanBlankLine(scan, line, line.end < text.length);
     else scanContentLine(scan, lines, index, text.length);
   }
-  return scan.boundaries;
+  return scan;
 }
 
 /**
@@ -288,6 +356,20 @@ export function committedStreamingText(text: string): { committed: string; tail:
   return { committed: text.slice(0, boundary), tail: text.slice(boundary) };
 }
 
+/** A fence or table whose end has not arrived. */
+export type AssemblingPart = Extract<StreamingBlockPart, { closed: boolean }>;
+
+/**
+ * The fences and tables the uncommitted tail of `text` is still assembling, which show a placeholder in place of
+ * the block. A fence inside a list item is counted from the item's content column, as the scan counts it.
+ */
+export function assemblingParts(text: string): AssemblingPart[] {
+  const { boundaries, fence } = scanBlocks(text);
+  // An open fence is the tail's first line: nothing after it marks a boundary until it closes.
+  const tail = text.slice(boundaries.at(-1) ?? 0);
+  return splitStreamingBlocks(tail, fence?.offset).filter((part): part is AssemblingPart => part.kind !== "text" && !part.closed);
+}
+
 /**
  * Whether a streaming answer paints anything yet: a committed block, or the placeholder of a
  * fence or table still open. Before that its row is empty, and nothing should say the answer has started.
@@ -296,6 +378,5 @@ export function committedStreamingText(text: string): { committed: string; tail:
 export function streamingAnswerShows(text: string, isStreaming: boolean, textMayContinue: boolean): boolean {
   const visible = stripPlanFences(text, textMayContinue);
   if (!isStreaming) return visible.trim() !== "";
-  const { committed, tail } = committedStreamingText(visible);
-  return committed.trim() !== "" || splitStreamingBlocks(tail).some((part) => part.kind !== "text" && !part.closed);
+  return committedStreamingText(visible).committed.trim() !== "" || assemblingParts(visible).length > 0;
 }

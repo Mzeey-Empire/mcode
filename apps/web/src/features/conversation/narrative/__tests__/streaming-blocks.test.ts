@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockEnds, committedStreamingText, splitStreamingBlocks } from "../streaming-blocks";
+import { assemblingParts, blockEnds, committedStreamingText, splitStreamingBlocks } from "../streaming-blocks";
 
 it("holds a paragraph back until its block ends, even when it already holds whole sentences", () => {
   expect(committedStreamingText("One finished. Two finished! Third par")).toEqual({
@@ -296,5 +296,70 @@ describe("blockEnds", () => {
 
   it("ends a thematic break with its own line", () => {
     expect(endsOf("Above.\n\n---\nBelow.")).toEqual(["Above.\n\n", "---\n", "Below."]);
+  });
+});
+
+describe("a committed block is never taken back as the text grows", () => {
+  // Each text is streamed a character at a time. Whatever one prefix committed, every longer prefix commits too: a block that was shown cannot be retracted.
+  const STREAMS: Record<string, string> = {
+    "a heading marker that becomes a tag": "Alpha\n#tag and more\n\nOmega.",
+    "a seven-hash line": "Alpha\n####### not a heading\n\nOmega.",
+  };
+  it.each(Object.entries(STREAMS))("through %s", (_name, text) => {
+    let previous = "";
+    for (let end = 0; end <= text.length; end++) {
+      const { committed } = committedStreamingText(text.slice(0, end));
+      expect(committed.startsWith(previous), `${JSON.stringify(text.slice(0, end))} dropped ${JSON.stringify(previous)}`).toBe(true);
+      previous = committed;
+    }
+  });
+});
+
+describe("what a line must hold before it ends the block above", () => {
+  const endsOf = (text: string) => blockEnds(text).map((end, index, ends) => text.slice(ends[index - 1] ?? 0, end));
+
+  it("holds a paragraph back while a heading marker could still turn into a tag", () => {
+    expect(committedStreamingText("Alpha\n#")).toEqual({ committed: "", tail: "Alpha\n#" });
+    expect(committedStreamingText("Alpha\n######")).toEqual({ committed: "", tail: "Alpha\n######" });
+    expect(committedStreamingText("Alpha\n#tag")).toEqual({ committed: "", tail: "Alpha\n#tag" });
+    // A space settles it, and so does the end of the line.
+    expect(committedStreamingText("Alpha\n# ")).toEqual({ committed: "Alpha\n", tail: "# " });
+    expect(committedStreamingText("Alpha\n#\n")).toEqual({ committed: "Alpha\n#\n", tail: "" });
+  });
+
+  it("ends a paragraph at an ordered item only when the list starts at 1", () => {
+    expect(committedStreamingText("Intro:\n2. foo\n3. bar")).toEqual({ committed: "", tail: "Intro:\n2. foo\n3. bar" });
+    expect(endsOf("Intro:\n2. foo\n\nNext")).toEqual(["Intro:\n2. foo\n\n", "Next"]);
+    expect(endsOf("Intro:\n1. foo\n2. bar")).toEqual(["Intro:\n", "1. foo\n", "2. bar"]);
+    expect(endsOf("Intro:\n- foo\n- bar")).toEqual(["Intro:\n", "- foo\n", "- bar"]);
+    // After a blank line the list is not interrupting anything, so any number starts it.
+    expect(endsOf("Intro:\n\n2. foo\n3. bar")).toEqual(["Intro:\n\n", "2. foo\n", "3. bar"]);
+  });
+
+  it("reads an item marker indented like code, under a paragraph, as part of the paragraph", () => {
+    expect(endsOf("Intro\n    - more\n\nNext")).toEqual(["Intro\n    - more\n\n", "Next"]);
+  });
+
+  it("keeps a fence indented under a list item whole across blank lines, however far it is indented from the margin", () => {
+    const open = "1. Run it:\n\n    ```sh\n    a\n\n    b";
+    expect(committedStreamingText(open)).toEqual({ committed: "1. Run it:\n\n", tail: "    ```sh\n    a\n\n    b" });
+    expect(committedStreamingText("- Run it:\n\n    ```sh\n    a\n\n    b").committed).toBe("- Run it:\n\n");
+    expect(endsOf(`${open}\n    \`\`\`\n\n2. Next.`)).toEqual(["1. Run it:\n\n", "    ```sh\n    a\n\n    b\n    ```\n", "\n2. Next."]);
+  });
+
+  it("still reads a fence indented four spaces outside a list as code, not a fence", () => {
+    expect(committedStreamingText("Intro.\n\n    ```sh\n    a\n\n    b")).toEqual({ committed: "Intro.\n\n", tail: "    ```sh\n    a\n\n    b" });
+    expect(assemblingParts("Intro.\n\n    ```sh\n    a")).toEqual([]);
+  });
+
+  it("reports the fence a list item holds as assembling, with the code that has arrived", () => {
+    expect(assemblingParts("1. Run it:\n\n    ```sh\n    a\n\n    b")).toEqual([
+      { kind: "fence", lang: "sh", code: "    a\n\n    b", closed: false },
+    ]);
+    expect(assemblingParts("1. Run it:\n\n    ```sh\n    a\n    ```\n")).toEqual([]);
+  });
+
+  it("reports an open table in the tail as assembling", () => {
+    expect(assemblingParts("Lead.\n\n| A |\n| - |\n| 1 |")).toEqual([{ kind: "table", header: ["A"], rows: [["1"]], closed: false }]);
   });
 });

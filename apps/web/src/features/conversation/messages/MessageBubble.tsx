@@ -23,7 +23,7 @@ import { usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { Button } from "@/components/ui/button";
 import { DeltaBlock } from "../narrative/DeltaBlock";
-import { finishParagraphReveals, observeParagraphThread, startsParagraphReveal, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
+import { finishParagraphReveals, startsParagraphReveal, useObserveParagraphThread, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
 import { ClampedUserText } from "./ClampedUserText";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
@@ -809,8 +809,8 @@ function useResponseRevealKey(message: Message): string {
 function useRevealedResponse(message: Message, revealKey: string, agentDisplayState: AgentDisplayState | undefined): boolean {
   const { thread_id: threadId } = message;
   const content = stripPlanFences(message.content);
-  // A settled answer keeps its thread on screen, so a later answer that arrives whole with no narration before it still reveals.
-  useEffect(() => observeParagraphThread(threadId), [threadId]);
+  // A settled answer keeps its thread on screen even where no conversation view observes it.
+  useObserveParagraphThread(threadId);
   const isLatest = useThreadRecord(threadId, (record) => record.messages.at(-1)?.id === message.id);
   const revealing = useParagraphRevealing(threadId, revealKey, content);
   const stopped = agentDisplayState?.phase === "interrupted" || agentDisplayState?.phase === "cancelled" || agentDisplayState?.phase === "errored";

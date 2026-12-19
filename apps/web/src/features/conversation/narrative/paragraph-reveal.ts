@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 /** Gap between revealed blocks while the answer keeps up. */
 export const REVEAL_STEP_MS = 160;
@@ -121,6 +121,14 @@ export function observeParagraphThread(threadId: string): () => void {
       if (threads.get(threadId)?.observers === 0) threads.delete(threadId);
     }, DEPARTURE_MS));
   };
+}
+
+/**
+ * Keeps a thread on screen while the calling component is mounted. The conversation view holds it for its whole
+ * time on a thread, so a first answer that arrives before any text row exists still counts as arriving, not as history.
+ */
+export function useObserveParagraphThread(threadId: string | null | undefined): void {
+  useEffect(() => (threadId ? observeParagraphThread(threadId) : undefined), [threadId]);
 }
 
 /** Whether `content` is text this client is watching arrive: the thread is watched and no live row with this key showed all of it. */
