@@ -8,7 +8,7 @@ import { MessageBubble } from "../MessageBubble";
 import { ShortTranscriptContext, userPromptMaxHeight } from "../short-transcript";
 import { NarrationLine } from "../../narrative/NarrationLine";
 import { NarrativeRow } from "../../narrative/NarrativeRow";
-import { markParagraphThreadWatched, observeParagraphThread } from "../../narrative/paragraph-reveal";
+import { markParagraphThreadWatched, observeParagraphThread, REVEAL_STEP_MS } from "../../narrative/paragraph-reveal";
 import { SubagentProviderScope } from "../../narrative/subagent-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useToastStore } from "@/stores/toastStore";
@@ -64,8 +64,9 @@ vi.mock("@/features/preview/navigation/open-url-in-preview", async (importOrigin
 // Mock MarkdownContent to detect when it's used
 vi.mock("@/components/chat/MarkdownContent", () => ({
   __esModule: true,
-  default: ({ content, variant }: { content: string; variant?: string }) => (
-    <div data-testid="markdown-content" data-variant={variant}>{content}</div>
+  default: ({ content, variant, blockEntrances = [] }: { content: string; variant?: string; blockEntrances?: readonly { start: number; end: number; delayMs: number }[] }) => (
+    <div data-testid="markdown-content" data-variant={variant}
+      data-entering={blockEntrances.map(({ start, end, delayMs }) => `${content.slice(start, end).trim()}@${delayMs}`).join("|")}>{content}</div>
   ),
   MarkdownContent: ({ content, variant }: { content: string; variant?: string }) => (
     <div data-testid="markdown-content" data-variant={variant}>{content}</div>
@@ -1246,9 +1247,9 @@ describe("assistant response reveal", () => {
     expect(shown(container)).toBe("One.");
     rerender(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
     expect(shown(container)).toBe("One.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
@@ -1257,12 +1258,12 @@ describe("assistant response reveal", () => {
     const answer = answerIn("thread-reveal-replaces");
     watch(answer.thread_id);
     const live = render(<MessageBubble message={answer} agentDisplayState={{ phase: "streaming" }} textIsStreaming />);
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(live.container)).toBe("One. Two.");
     live.unmount();
     const persisted = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
     expect(shown(persisted.container)).toBe("One. Two.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(persisted.container)).toBe("One. Two. Three.");
   });
 
@@ -1276,12 +1277,12 @@ describe("assistant response reveal", () => {
         <NarrativeRow rowId="delta" item={{ type: "delta", text: answer.content }} />
       </SubagentProviderScope>,
     );
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(live.container)).toBe("One. Two.");
     live.unmount();
     const persisted = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
     expect(shown(persisted.container)).toBe("One. Two.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(persisted.container)).toBe("One. Two. Three.");
   });
 
@@ -1312,13 +1313,13 @@ describe("assistant response reveal", () => {
       watch(answer.thread_id);
       const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
       expect(shown(container)).toBe("One.");
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(container)).toBe("One. Two.");
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(container)).toBe("One. Two. Three.");
     });
 
-    it("shows an answer that streamed one paragraph at a time whole on its persisted message", () => {
+    it("shows an answer that streamed one paragraph at a time whole on its persisted message, entering nothing again", () => {
       vi.useFakeTimers();
       const answer = answerIn("thread-streamed-in-deltas");
       answeredUnderLiveKey(answer, [answer]);
@@ -1327,13 +1328,23 @@ describe("assistant response reveal", () => {
           <NarrativeRow rowId="delta" item={{ type: "delta", text }} />
         </SubagentProviderScope>
       );
+      const entering = (container: HTMLElement) => container.querySelector('[data-testid="markdown-content"]')?.getAttribute("data-entering");
       const live = render(deltaRow("One.\n\n"));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       live.rerender(deltaRow("One.\n\nTwo.\n\n"));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       live.rerender(deltaRow(answer.content));
       expect(shown(live.container)).toBe("One. Two. Three.");
+      // Three entered a moment ago. The saved row that replaces the live one must not start any block over.
       live.unmount();
-      const persisted = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
-      expect(shown(persisted.container)).toBe("One. Two. Three.");
+      const swapped = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(swapped.container)).toBe("One. Two. Three.");
+      expect(entering(swapped.container) ?? "").toBe("");
+      swapped.unmount();
+      act(() => vi.advanceTimersByTime(1000));
+      const settled = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(settled.container)).toBe("One. Two. Three.");
+      expect(entering(settled.container) ?? "").toBe("");
     });
 
     it("keeps an earlier answer that opens the same way whole while the newest one reveals", () => {
@@ -1352,10 +1363,10 @@ describe("assistant response reveal", () => {
       const [first, latest] = container.querySelectorAll<HTMLElement>('[data-testid="assistant-response-text"]');
       expect(shown(latest!)).toBe("One.");
       expect(shown(first!)).toBe("One. Two. Three.");
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(latest!)).toBe("One. Four.");
       expect(shown(first!)).toBe("One. Two. Three.");
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(latest!)).toBe("One. Four. Five.");
       expect(shown(first!)).toBe("One. Two. Three.");
     });
@@ -1376,7 +1387,7 @@ describe("assistant response reveal", () => {
       );
       const response = container.querySelector<HTMLElement>('[data-testid="assistant-response-text"]')!;
       expect(shown(container)).toBe("One. Two. Three. One.");
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(response)).toBe("One. Two. Three.");
     });
 
@@ -1393,9 +1404,9 @@ describe("assistant response reveal", () => {
         </SubagentProviderScope>,
       );
       expect(shown(live.container)).toBe("One.");
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(live.container)).toBe("One. Two.");
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(live.container)).toBe("One. Two. Three.");
     });
 
@@ -1414,7 +1425,7 @@ describe("assistant response reveal", () => {
         </>
       );
       const settle = async () => {
-        for (const ms of [120, 120, 280]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+        for (const ms of [REVEAL_STEP_MS, REVEAL_STEP_MS, 280]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
       };
       holdMessages(threadId, [first]);
       watch(threadId);
@@ -1465,7 +1476,7 @@ describe("assistant response reveal", () => {
       watch(answer.thread_id);
       const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
       expect(shown(container)).toBe("One. Two. Three.");
-      expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+      expect(container.querySelector('[data-testid="markdown-content"]')?.getAttribute("data-entering") ?? "").toBe("");
     });
 
     it("keeps its markdown element once the last paragraph has faded in", async () => {
@@ -1476,7 +1487,7 @@ describe("assistant response reveal", () => {
       const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
       const markdown = container.querySelector('[data-testid="markdown-content"]')!;
       expect(shown(container)).toBe("One.");
-      for (const ms of [120, 120, 280]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      for (const ms of [REVEAL_STEP_MS, REVEAL_STEP_MS, 280]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
       expect(shown(container)).toBe("One. Two. Three.");
       // Settling reconciles the markdown the reveal built; a swap to a settled branch would replace the node.
       expect(container.querySelector('[data-testid="markdown-content"]')).toBe(markdown);
@@ -1505,7 +1516,7 @@ describe("assistant response reveal", () => {
       holdMessages(answer.thread_id, [answer]);
       watch(answer.thread_id);
       const first = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
-      for (const ms of [120, 120, 280]) act(() => vi.advanceTimersByTime(ms));
+      for (const ms of [REVEAL_STEP_MS, REVEAL_STEP_MS, 280]) act(() => vi.advanceTimersByTime(ms));
       first.unmount();
       const second = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
       expect(shown(second.container)).toBe("One. Two. Three.");
@@ -1517,7 +1528,7 @@ describe("assistant response reveal", () => {
       holdMessages(answer.thread_id, [answer]);
       const leave = watch(answer.thread_id);
       const first = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
-      act(() => vi.advanceTimersByTime(120));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       expect(shown(first.container)).toBe("One. Two.");
       first.unmount();
       leave();

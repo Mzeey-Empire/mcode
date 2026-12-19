@@ -3,18 +3,19 @@ import { committedStreamingText, splitStreamingBlocks } from "./streaming-blocks
 import { TURN_PROSE_CLASS } from "./narrative-layout";
 import { useSubagentThreadId } from "./subagent-provider";
 import { useThreadRecord } from "@/stores/thread-selectors";
-import { useSentenceFades } from "./useSentenceFades";
+import { useBlockReveal } from "./useBlockReveal";
 import { stripPlanFences } from "@/lib/plan-fences";
 
 import { LazyMarkdownContent } from "@/components/chat/LazyMarkdownContent";
+import type { Components } from "react-markdown";
 
 interface DeltaBlockProps {
   /** The streamed response text to display. */
   text: string;
   /**
-   * When true, unfinished text stays hidden until a safe sentence, blank
-   * line, next list item, or closing fence commits it; open fences and
-   * tables show a skeleton instead.
+   * When true, an unfinished block stays hidden until its blank line, the next
+   * list item, or its closing fence commits it; open fences and tables show a
+   * skeleton instead. Each committed block then enters whole, one at a time.
    * When false, the full text renders. Defaults to true.
    */
   isStreaming?: boolean;
@@ -103,7 +104,7 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
 }
 
 /**
- * Until a sentence commits there is nothing to show. The marker lets the row around it give up its space,
+ * Until a block commits there is nothing to show. The marker lets the row around it give up its space,
  * so "Answering" sits where "Thinking" sat and moves only when words arrive.
  */
 function revealIsEmpty(shown: string, skeletons: readonly PendingSkeleton[]): boolean {
@@ -111,11 +112,21 @@ function revealIsEmpty(shown: string, skeletons: readonly PendingSkeleton[]): bo
 }
 
 /**
- * Agent response text that reveals finished sentences and blocks while `isStreaming`,
+ * A fenced block is not an element of its own (the code override renders it), so its entrance needs one to sit on.
+ * It wraps every fence, entering or not, so the block is never rebuilt when its entrance ends.
+ */
+const REVEALED_BLOCKS: Partial<Components> = {
+  pre: ({ children, className, style }) => (
+    <div className={`[&:last-child>*]:mb-0${className ? ` ${className}` : ""}`} style={style}>{children}</div>
+  ),
+};
+
+/**
+ * Agent response text that reveals finished blocks one at a time while `isStreaming`,
  * and the full text once it settles.
  *
  * Streaming and settled text share one `MarkdownContent` element, so settling
- * reconciles the paragraphs already shown instead of remounting them, and
+ * reconciles the blocks already shown instead of remounting them, and
  * markdown re-parses at safe boundaries rather than per delta.
  */
 export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStreaming, revealThreadId, revealKey, watchedArrival = true, chatHighlighting }: DeltaBlockProps) {
@@ -123,15 +134,17 @@ export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStrea
   const scopeThreadId = useSubagentThreadId();
   const threadId = revealThreadId ?? scopeThreadId;
   const liveAnswerKey = useThreadRecord(threadId, (record) => record.currentTurnResponseKey);
-  const { text: shown, fades, finish } = useSentenceFades(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival });
+  const { text: shown, entering, finish } = useBlockReveal(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival });
+  // A skeleton stands for the last block, so it waits until the blocks before it are shown.
+  const pending = finish === undefined ? skeletons : [];
   return (
-    <div className={TURN_PROSE_CLASS} onClick={finish} data-reveal-empty={revealIsEmpty(shown, skeletons) ? "" : undefined}>
+    <div className={TURN_PROSE_CLASS} onClick={finish} data-reveal-empty={revealIsEmpty(shown, pending) ? "" : undefined}>
       {shown !== "" && (
         <Suspense fallback={<p className="whitespace-pre-wrap">{shown}</p>}>
-          <LazyMarkdownContent content={shown} isStreaming={false} sentenceFades={fades} threadId={chatHighlighting ? threadId : undefined} chatHighlighting={chatHighlighting} />
+          <LazyMarkdownContent content={shown} isStreaming={false} blockEntrances={entering} componentOverrides={REVEALED_BLOCKS} threadId={chatHighlighting ? threadId : undefined} chatHighlighting={chatHighlighting} />
         </Suspense>
       )}
-      {finish === undefined && skeletons.map((skeleton, index) => <StreamingSkeleton key={index} {...skeleton} />)}
+      {pending.map((skeleton, index) => <StreamingSkeleton key={index} {...skeleton} />)}
     </div>
   );
 }

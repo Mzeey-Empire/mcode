@@ -264,7 +264,10 @@ describe("answer settling", () => {
     send(textDelta("Let me read the file. "));
     send(textDelta("It is short."));
     await frame(1000);
-    // Before any tool, the text is the live answer.
+    // Before any tool the text is the live answer, but a paragraph that is still being written shows nothing.
+    expect(answerText(view.container)).toBe("");
+    send(textDelta("\n\n"));
+    await frame(1000);
     expect(answerText(view.container)).toContain("Let me read the file.");
 
     // The Claude mapper ends each assistant message with a boundary, then the tool call follows.
@@ -335,25 +338,26 @@ describe("answer settling", () => {
     act(() => useBackgroundCommandStore.setState({
       loads: new Map([[THREAD, { kind: "ready", commands: [createMockBackgroundCommand({ toolCallId: "bg-1", label: "sleep 50" })] }]]),
     }));
-    send(textDelta("Background started. The job runs on.", true));
+    send(textDelta("Background started.\n\nThe job runs on.", true));
     await frame(1000);
     const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
     const paragraph = response.querySelector("p");
-    // The reveal holds the last sentence back until the answer ends.
+    // The reveal holds the last paragraph back until the answer ends.
     expect(response.textContent).toContain("Background started.");
+    expect(response.textContent).not.toContain("The job runs on.");
     expect(paragraph).not.toBeNull();
     // The job belongs to the group that appears after the answer settles, so the live answer does not move for it.
     expect(view.queryByRole("region", { name: "Still running" })).toBeNull();
 
     send(boundary(true));
-    settle("Background started. The job runs on.");
+    settle("Background started.\n\nThe job runs on.");
     // The turn settled while its job still runs: the group opens below the answer and the answer keeps its node.
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
     expect(response.querySelector("p")).toBe(paragraph);
     await frame(2000);
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
     expect(response.querySelector("p")).toBe(paragraph);
-    expect(response.textContent).toBe("Background started. The job runs on.");
+    expect(response.textContent?.replace(/\s+/g, " ")).toBe("Background started. The job runs on.");
     const group = view.getByRole("region", { name: "Still running" });
     expect(response.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(group.textContent).toContain("sleep 50");
@@ -378,10 +382,10 @@ describe("answer settling", () => {
     send({ type: "toolUse", threadId: THREAD, toolCallId: "bg-1", toolName: "Bash", toolInput: { command: "sleep 50", run_in_background: true } });
     send({ type: "toolResult", threadId: THREAD, toolCallId: "bg-1", output: "started", isError: false });
     command("running");
-    send(textDelta("Background started. The job runs on.", true));
+    send(textDelta("Background started.\n\nThe job runs on.", true));
     await frame(1000);
     send(boundary(true));
-    settle("Background started. The job runs on.");
+    settle("Background started.\n\nThe job runs on.");
     await frame(2000);
     expect(view.getByRole("region", { name: "Still running" })).not.toBeNull();
 
@@ -399,7 +403,7 @@ describe("answer settling", () => {
       seen.push(view.queryByRole("region", { name: "Still running" })?.querySelector("[data-tile]")?.getAttribute("data-exit"));
     });
     observer.observe(view.container, { childList: true, subtree: true, attributes: true });
-    send(textDelta("The continuation answer lands here.", true));
+    send(textDelta("The continuation answer lands here.\n\n", true));
     await frame(1000);
     observer.disconnect();
 
@@ -418,11 +422,12 @@ describe("answer settling", () => {
     expect(answerText(view.container)).not.toContain("Checking the repo.");
     expect(view.container.textContent?.split("Checking the repo.").length).toBe(2);
 
-    send(textDelta("The fix is in place. ", true));
+    send(textDelta("The fix is in place.\n\n", true));
     send(textDelta("Nothing else changed.", true));
     await frame(1000);
     const response = view.container.querySelector('[data-testid="assistant-response-text"]')!;
     expect(response.textContent).toContain("The fix is in place.");
+    expect(response.textContent).not.toContain("Nothing else changed.");
     const paragraph = response.querySelector("p");
     expect(paragraph).not.toBeNull();
 
@@ -430,11 +435,11 @@ describe("answer settling", () => {
     send(boundary(true));
     await frame(50);
     expect(response.querySelector("p")).toBe(paragraph);
-    settle("The fix is in place.");
+    settle("The fix is in place.\n\nNothing else changed.");
     expect(response.querySelector("p")).toBe(paragraph);
     await frame(2000);
     expect(view.container.querySelector('[data-testid="assistant-response-text"]')).toBe(response);
     expect(response.querySelector("p")).toBe(paragraph);
-    expect(answerText(view.container)).toBe("The fix is in place.");
+    expect(answerText(view.container).replace(/\s+/g, " ")).toBe("The fix is in place. Nothing else changed.");
   });
 });

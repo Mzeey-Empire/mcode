@@ -1,26 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { blockEnds, committedStreamingText, splitStreamingBlocks } from "../streaming-blocks";
 
-it("commits two completed sentences while holding the partial third", () => {
+it("holds a paragraph back until its block ends, even when it already holds whole sentences", () => {
   expect(committedStreamingText("One finished. Two finished! Third par")).toEqual({
-    committed: "One finished. Two finished! ",
+    committed: "",
+    tail: "One finished. Two finished! Third par",
+  });
+  expect(committedStreamingText("One finished. Two finished!\n\nThird par")).toEqual({
+    committed: "One finished. Two finished!\n\n",
     tail: "Third par",
   });
-});
-
-it.each([
-  ["Use `value. next` safely. More", "Use `value. next` safely. "],
-  ["Read [this. link](https://example.com/a. b) first. More", "Read [this. link](https://example.com/a. b) first. "],
-  ["Keep **bold. words** intact. More", "Keep **bold. words** intact. "],
-  ["Keep **unfinished. words", ""],
-  ["```text\nOne. Two. ", ""],
-  ["| A |\n| - |\n| One. Two. |", ""],
-  ["1. First. Still writing", ""],
-  ["1. ", ""],
-  ["**Complete sentence.** More", "**Complete sentence.** "],
-  ['He said "Done!" Next', 'He said "Done!" '],
-])("keeps Markdown intact while committing %s", (text, committed) => {
-  expect(committedStreamingText(text)).toEqual({ committed, tail: text.slice(committed.length) });
 });
 
 describe("splitStreamingBlocks", () => {

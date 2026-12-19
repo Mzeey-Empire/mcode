@@ -682,7 +682,7 @@ describe("live work fold expansion", () => {
     expect(isWorkFoldOpen(rows[0] as ChatVirtualItem, open)).toBe(true);
   });
 
-  it("keeps the commentary in view until the answer paints its first sentence, for any provider", () => {
+  it("keeps the commentary in view until the answer paints its first paragraph, for any provider", () => {
     // A Codex turn: reasoning, then a commentary message, then a command that finished, then the final answer's first words.
     const currentTurn = { threadId: "thread", executionId: "run", messageId: "answer", responseKey: "reply" };
     const commentary = { id: "c1", text: "I'm requesting approval to run the command.", startedAt: 1210, endedAt: 1300, isExplicitNonFinal: true };
@@ -694,13 +694,13 @@ describe("live work fold expansion", () => {
     }), {}, new Set(), currentTurn);
     const commentaryShows = (list: ReturnType<typeof rows>) => list.some((row) => row.type === "narrative-row" && row.item.type === "thought");
 
-    // The answer row has mounted with its first words, but no sentence has committed, so nothing of it shows yet.
-    const arriving = rows("The file");
+    // The answer row has mounted with its first words, but no paragraph is complete, so nothing of it shows yet.
+    const arriving = rows("The file contains CODEX REPLAY FIDELITY. Done");
     expect(commentaryShows(arriving)).toBe(true);
     expect(arriving[0]).not.toHaveProperty("foldable");
 
-    // The first sentence paints; the work and its commentary fold under the header in the same render.
-    const painting = rows("The file contains CODEX REPLAY FIDELITY. Done");
+    // The first paragraph paints; the work and its commentary fold under the header in the same render.
+    const painting = rows("The file contains CODEX REPLAY FIDELITY.\n\nDone");
     expect(commentaryShows(painting)).toBe(false);
     expect(painting[0]).toMatchObject({ type: "live-turn-header", foldable: true });
   });

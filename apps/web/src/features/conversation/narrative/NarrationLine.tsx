@@ -1,7 +1,7 @@
-import { type ReactNode } from "react";
 import { committedStreamingText } from "./streaming-blocks";
 import { useSubagentThreadId } from "./subagent-provider";
-import { useSentenceFades } from "./useSentenceFades";
+import { BLOCK_REVEAL_CLASS } from "./block-reveal-markdown";
+import { useBlockReveal } from "./useBlockReveal";
 
 /** Flattens narration markdown into plain text. */
 export function narrationLineText(text: string): string {
@@ -12,12 +12,9 @@ export function narrationLineText(text: string): string {
     .trim();
 }
 
-/**
- * Flattens narration markdown, keeping a blank line between paragraphs so each can be revealed in turn. Each
- * paragraph ends in the space that completes its last sentence, so appending a paragraph only appends text.
- */
-function narrationParagraphs(text: string): string {
-  return text.split(/\r?\n[ \t]*\r?\n/).map(narrationLineText).filter(Boolean).map((paragraph) => `${paragraph} `).join("\n\n");
+/** Flattens narration markdown, one plain line per paragraph, so each can be revealed in turn. */
+function narrationParagraphs(text: string): string[] {
+  return text.split(/\r?\n[ \t]*\r?\n/).map(narrationLineText).filter(Boolean);
 }
 
 interface NarrationLineProps {
@@ -30,18 +27,17 @@ interface NarrationLineProps {
 }
 
 function useRevealedNarration(text: string, isStreaming: boolean, revealKey: string | undefined) {
-  const full = narrationParagraphs(isStreaming ? committedStreamingText(text).committed : text);
-  const { text: shown, fades, finish } = useSentenceFades(full, isStreaming, { threadId: useSubagentThreadId(), revealKey });
-  // The space that ends each paragraph is there for sentence detection, not for display.
-  const line = full.slice(0, shown.length).trimEnd();
-  const revealed: ReactNode[] = [];
-  let cursor = 0;
-  for (const range of fades) {
-    revealed.push(line.slice(cursor, range.start));
-    revealed.push(<span key={range.start} className="animate-sentence-fade" style={{ animationDelay: `-${Math.max(0, Date.now() - range.startedAt)}ms` }}>{line.slice(range.start, range.end)}</span>);
-    cursor = range.end;
-  }
-  revealed.push(line.slice(cursor));
+  const paragraphs = narrationParagraphs(isStreaming ? committedStreamingText(text).committed : text);
+  // Blank lines between the paragraphs are what make each one a block.
+  const { shown, entering, finish } = useBlockReveal(paragraphs.join("\n\n"), isStreaming, { threadId: useSubagentThreadId(), revealKey });
+  const revealed = paragraphs.slice(0, shown).map((paragraph, index) => {
+    const entrance = entering.find((block) => block.index === index);
+    return (
+      <div key={index} className={entrance ? BLOCK_REVEAL_CLASS : undefined} style={entrance && entrance.delayMs < 0 ? { animationDelay: `${entrance.delayMs}ms` } : undefined}>
+        {paragraph}
+      </div>
+    );
+  });
   return { revealed, finish };
 }
 

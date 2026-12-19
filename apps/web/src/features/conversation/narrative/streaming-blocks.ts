@@ -145,113 +145,6 @@ function blockBoundaryAfter(line: Line, terminated: boolean): number | undefined
   return undefined;
 }
 
-interface SentenceScanState {
-  ticks: number;
-  brackets: number;
-  linkDestination: number;
-  emphasis: Set<string>;
-}
-
-function markerEnd(text: string, index: number): number {
-  let end = index + 1;
-  while (text[end] === text[index]) end += 1;
-  return end;
-}
-
-function skipCodeMarker(text: string, index: number, state: SentenceScanState): number {
-  const end = markerEnd(text, index);
-  const count = end - index;
-  if (!state.ticks) state.ticks = count;
-  else if (state.ticks === count) state.ticks = 0;
-  return end;
-}
-
-function skipEmphasisMarker(text: string, index: number, state: SentenceScanState): number {
-  const end = markerEnd(text, index);
-  const marker = text.slice(index, end);
-  if (state.emphasis.has(marker)) state.emphasis.delete(marker);
-  else state.emphasis.add(marker);
-  return end;
-}
-
-function trackLinkDelimiter(text: string, index: number, state: SentenceScanState): void {
-  const char = text[index];
-  if (char === "[") state.brackets += 1;
-  if (char === "]") state.brackets = Math.max(0, state.brackets - 1);
-  if (char === "(" && (text[index - 1] === "]" || state.linkDestination)) state.linkDestination += 1;
-  if (char === ")" && state.linkDestination) state.linkDestination -= 1;
-}
-
-function skipInlineConstruct(text: string, index: number, state: SentenceScanState): number {
-  const char = text[index];
-  if (char === "\\") return index + 2;
-  if (char === "`") return skipCodeMarker(text, index, state);
-  if (state.ticks) return index + 1;
-  trackLinkDelimiter(text, index, state);
-  if (char === "*" || char === "_" || char === "~") return skipEmphasisMarker(text, index, state);
-  return index;
-}
-
-function closesEmphasis(ending: string, emphasis: ReadonlySet<string>): boolean {
-  const unclosed = new Set(emphasis);
-  let balanced = true;
-  for (const marker of ending.matchAll(/\*+|_+|~+/g)) {
-    if (!unclosed.delete(marker[0])) balanced = false;
-  }
-  return balanced && unclosed.size === 0;
-}
-
-function sentenceEnd(text: string, index: number, state: SentenceScanState): number | undefined {
-  const char = text[index];
-  if (state.brackets || state.linkDestination || !char || !/[.!?]/.test(char)) return undefined;
-  const ending = /^[.!?](?:["'’”\])}]|\*+|_+|~+)*\s+/.exec(text.slice(index));
-  if (!ending || !closesEmphasis(ending[0], state.emphasis)) return undefined;
-  state.emphasis.clear();
-  return index + ending[0].length;
-}
-
-function scanSentenceLine(text: string, line: Line, state: SentenceScanState, ends: number[]): void {
-  for (let index = line.start; index < line.end; index += 1) {
-    const next = skipInlineConstruct(text, index, state);
-    if (next > index) {
-      index = next - 1;
-      continue;
-    }
-    const end = sentenceEnd(text, index, state);
-    if (end !== undefined) {
-      ends.push(end);
-      index = end - 1;
-    }
-  }
-}
-
-function startsNonParagraph(line: string): boolean {
-  return /^\s*(?:[-*+]|\d{1,9}[.)])[ \t]+/.test(line) || /^\s*(?:\||#{1,6}\s|>| {4}|\t)/.test(line);
-}
-
-/** Source offsets after complete sentences in plain Markdown paragraphs. */
-export function completedSentenceEnds(text: string): number[] {
-  const ends: number[] = [];
-  const state: SentenceScanState = { ticks: 0, brackets: 0, linkDestination: 0, emphasis: new Set() };
-  let fence: OpenFence | null = null;
-  let plain = true;
-  for (const line of toLines(text)) {
-    if (fence) {
-      if (isFenceClose(line.text, fence)) fence = null;
-      continue;
-    }
-    fence = matchFenceOpen(line.text);
-    if (fence) continue;
-    if (!line.text.trim()) {
-      plain = true;
-      continue;
-    }
-    if (startsNonParagraph(line.text)) plain = false;
-    if (plain) scanSentenceLine(text, line, state, ends);
-  }
-  return ends;
-}
-
 /**
  * Offsets, ascending, where a block of streamed markdown can no longer change shape: the end of a
  * newline-terminated whitespace-only line outside a fence, the start of a list item line outside a
@@ -282,14 +175,14 @@ export function blockBoundaries(text: string): number[] {
 }
 
 /**
- * Where each visible block of `text` after `from` ends. A whitespace-only run joins the block after it, so a
+ * Where each visible block of `text` ends. A whitespace-only run joins the block after it, so a
  * run of blank lines never makes a block of its own.
  */
-export function blockEnds(text: string, from = 0): number[] {
+export function blockEnds(text: string): number[] {
   const ends: number[] = [];
-  let start = from;
+  let start = 0;
   for (const end of [...blockBoundaries(text), text.length]) {
-    if (end <= from || text.slice(start, end).trim() === "") continue;
+    if (text.slice(start, end).trim() === "") continue;
     ends.push(end);
     start = end;
   }
@@ -298,16 +191,17 @@ export function blockEnds(text: string, from = 0): number[] {
 
 /**
  * The prefix of streamed markdown that can no longer change shape: everything
- * up to the last safe sentence or block boundary outside an open fence.
+ * up to the last block boundary outside an open fence. A block still being
+ * written stays in the tail, even if it already holds a whole sentence.
  * `committed + tail === text` always.
  */
 export function committedStreamingText(text: string): { committed: string; tail: string } {
-  const boundary = Math.max(blockBoundaries(text).at(-1) ?? 0, completedSentenceEnds(text).at(-1) ?? 0);
+  const boundary = blockBoundaries(text).at(-1) ?? 0;
   return { committed: text.slice(0, boundary), tail: text.slice(boundary) };
 }
 
 /**
- * Whether a streaming answer paints anything yet: a committed sentence or block, or the placeholder of a
+ * Whether a streaming answer paints anything yet: a committed block, or the placeholder of a
  * fence or table still open. Before that its row is empty, and nothing should say the answer has started.
  * `isStreaming` and `textMayContinue` are the flags `DeltaBlock` renders the same text with.
  */

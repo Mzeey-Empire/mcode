@@ -1,8 +1,8 @@
 import { isHiddenPlanFenceLanguage } from "@/lib/plan-fences";
 import { createContext, memo, useContext, useMemo, useState, lazy, Suspense } from "react";
 import Markdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
-import { sentenceFadeMarkdown } from "@/features/conversation/narrative/sentence-fade-markdown";
-import type { SentenceFade } from "@/features/conversation/narrative/useSentenceFades";
+import { BLOCK_REVEAL_CLASS, blockRevealMarkdown } from "@/features/conversation/narrative/block-reveal-markdown";
+import type { BlockEntrance } from "@/features/conversation/narrative/useBlockReveal";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Globe } from "lucide-react";
@@ -49,8 +49,8 @@ const markdownUrlTransform: UrlTransform = (value, key) => {
 interface MarkdownContentProps {
   /** Raw markdown string to render. */
   content: string;
-  /** Active sentence ranges, in Markdown source offsets. */
-  sentenceFades?: readonly SentenceFade[];
+  /** Blocks still entering, as ranges of `content`; each gets the entrance animation. */
+  blockEntrances?: readonly BlockEntrance[];
   /** When true, code blocks skip syntax highlighting. Defaults to false. */
   isStreaming?: boolean;
   /**
@@ -361,6 +361,18 @@ function TextMarkdownLink({ href, children, workspacePath }: Omit<MarkdownLinkPr
   );
 }
 
+/** The props a block that may be entering receives; every other class react-markdown computes stays out of the DOM, as before. */
+interface RevealableProps {
+  children?: React.ReactNode;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+/** The block's own classes, plus the entrance when `blockRevealMarkdown` marked it. */
+function revealable(base: string, { className, style }: RevealableProps) {
+  return className?.split(" ").includes(BLOCK_REVEAL_CLASS) ? { className: `${base} ${BLOCK_REVEAL_CLASS}`, style } : { className: base };
+}
+
 /**
  * Builds the static component overrides that depend on `variant` and workspace context.
  * Elements whose colors differ between assistant and user bubble are variant-conditional.
@@ -369,13 +381,13 @@ function makeStaticComponents(variant: "assistant" | "user", workspacePath: stri
   const isUser = variant === "user";
 
   return {
-    h1: ({ children }: { children?: React.ReactNode }) => <h1 className="text-xl font-bold mt-4 mb-2">{children}</h1>,
-    h2: ({ children }: { children?: React.ReactNode }) => <h2 className="text-lg font-semibold mt-3 mb-2">{children}</h2>,
-    h3: ({ children }: { children?: React.ReactNode }) => <h3 className="text-base font-semibold mt-2 mb-1">{children}</h3>,
-    p: ({ children }: { children?: React.ReactNode }) => <p className="mb-2 leading-relaxed">{children}</p>,
+    h1: (props: RevealableProps) => <h1 {...revealable("text-xl font-bold mt-4 mb-2", props)}>{props.children}</h1>,
+    h2: (props: RevealableProps) => <h2 {...revealable("text-lg font-semibold mt-3 mb-2", props)}>{props.children}</h2>,
+    h3: (props: RevealableProps) => <h3 {...revealable("text-base font-semibold mt-2 mb-1", props)}>{props.children}</h3>,
+    p: (props: RevealableProps) => <p {...revealable("mb-2 leading-relaxed", props)}>{props.children}</p>,
     ul: ({ children }: { children?: React.ReactNode }) => <ul className="list-disc pl-5 mb-2 space-y-1">{children}</ul>,
     ol: ({ children }: { children?: React.ReactNode }) => <ol className="list-decimal pl-5 mb-2 space-y-1">{children}</ol>,
-    li: ({ children }: { children?: React.ReactNode }) => <li className="leading-relaxed">{children}</li>,
+    li: (props: RevealableProps) => <li {...revealable("leading-relaxed", props)}>{props.children}</li>,
     strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }: { children?: React.ReactNode }) => <em className="italic">{children}</em>,
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
@@ -383,16 +395,16 @@ function makeStaticComponents(variant: "assistant" | "user", workspacePath: stri
         {children}
       </MarkdownLink>
     ),
-    blockquote: ({ children }: { children?: React.ReactNode }) => (
-      <blockquote className="border-l-2 border-border pl-3 my-2 text-muted italic">
-        {children}
+    blockquote: (props: RevealableProps) => (
+      <blockquote {...revealable("border-l-2 border-border pl-3 my-2 text-muted italic", props)}>
+        {props.children}
       </blockquote>
     ),
     pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
-    hr: () => <hr className="my-4 border-border" />,
-    table: ({ children }: { children?: React.ReactNode }) => (
-      <div className="overflow-x-auto my-2">
-        <table className="min-w-full border border-border rounded">{children}</table>
+    hr: (props: RevealableProps) => <hr {...revealable("my-4 border-border", props)} />,
+    table: (props: RevealableProps) => (
+      <div {...revealable("overflow-x-auto my-2", props)}>
+        <table className="min-w-full border border-border rounded">{props.children}</table>
       </div>
     ),
     th: ({ children }: { children?: React.ReactNode }) => (
@@ -625,7 +637,7 @@ function MarkdownImage({ src, alt, node: _node, ...rest }: React.ComponentProps<
 
 function useMarkdownTree(
   content: string,
-  sentenceFades: readonly SentenceFade[] | undefined,
+  blockEntrances: readonly BlockEntrance[] | undefined,
   remarkPlugins: MarkdownRemarkPlugins,
   components: Components,
 ) {
@@ -633,8 +645,8 @@ function useMarkdownTree(
   // repeats it, while each streamed update replaces the last and would only evict settled trees.
   const [mountedContent] = useState(content);
 
-  if (sentenceFades?.length) {
-    return Markdown({ children: content, remarkPlugins, components, urlTransform: markdownUrlTransform, rehypePlugins: [sentenceFadeMarkdown(sentenceFades, content)] });
+  if (blockEntrances?.length) {
+    return Markdown({ children: content, remarkPlugins, components, urlTransform: markdownUrlTransform, rehypePlugins: [blockRevealMarkdown(blockEntrances)] });
   }
   return markdownTreeCache.render({ content, remarkPlugins, components, admit: content === mountedContent });
 }
@@ -642,7 +654,7 @@ function useMarkdownTree(
 /** Renders a markdown string with GFM support. Memoized to skip re-renders when content is unchanged. */
 export const MarkdownContent = memo(function MarkdownContent({
   content,
-  sentenceFades,
+  blockEntrances,
   isStreaming = false,
   variant = "assistant",
   componentOverrides,
@@ -671,7 +683,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   );
 
   const remarkPlugins = variant === "user" ? USER_REMARK_PLUGINS : ASSISTANT_REMARK_PLUGINS;
-  const tree = useMarkdownTree(content, sentenceFades, remarkPlugins, components);
+  const tree = useMarkdownTree(content, blockEntrances, remarkPlugins, components);
   return <ChatHighlightScopeContext.Provider value={highlightScope}>{tree}</ChatHighlightScopeContext.Provider>;
 });
 

@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NarrationLine, narrationLineText } from "../NarrationLine";
+import { REVEAL_STEP_MS } from "../paragraph-reveal";
 import { SubagentProviderScope } from "../subagent-provider";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 
 const THREE_PARAGRAPHS = "One sentence.\n\nTwo sentence.\n\nThree sentence.\n\n";
-const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
+// One element per paragraph shown, so a reader sees them as separate lines.
+const shown = (container: HTMLElement) => [...(container.firstElementChild?.children ?? [])].map((paragraph) => paragraph.textContent).join(" ");
 const inThread = (threadId: string, line: ReturnType<typeof NarrationLine>) => (
   <SubagentProviderScope threadId={threadId}>{line}</SubagentProviderScope>
 );
@@ -19,38 +21,36 @@ afterEach(() => {
 });
 
 describe("NarrationLine", () => {
-  it("reveals completed sentences and fades in the rest when the line closes", () => {
+  it("holds a paragraph until it is complete, and enters it whole when the line closes", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<NarrationLine text="First partial" isStreaming />);
     expect(container.textContent).toBe("");
     rerender(<NarrationLine text="First sentence. More partial" isStreaming />);
-    expect(container.textContent).toBe("First sentence.");
-    expect(screen.getByText("First sentence.")).toHaveClass("animate-sentence-fade");
-    act(() => vi.advanceTimersByTime(280));
-    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    expect(container.textContent).toBe("");
     rerender(<NarrationLine text="First sentence. More partial" isStreaming={false} />);
     expect(container.textContent).toBe("First sentence. More partial");
-    expect(screen.getByText("More partial")).toHaveClass("animate-sentence-fade");
-    act(() => vi.advanceTimersByTime(280));
-    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    expect(screen.getByText("First sentence. More partial")).toHaveClass("animate-block-reveal");
   });
 
-  it("keeps fading a chunk that arrives whole and closes before its fade ends", () => {
+  it("keeps the entrance of a block that is on screen when the line closes, and enters the one it releases a step later", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<NarrationLine text="" isStreaming />);
-    rerender(<NarrationLine text="One sentence. Two sentence. Three" isStreaming />);
-    const fading = () => [...container.querySelectorAll(".animate-sentence-fade")].map((node) => node.textContent?.trim());
-    expect(fading()).toEqual(["One sentence.", "Two sentence."]);
-    act(() => vi.advanceTimersByTime(140));
-    rerender(<NarrationLine text="One sentence. Two sentence. Three" isStreaming={false} />);
-    expect(container.textContent).toBe("One sentence. Two sentence. Three");
-    expect(fading()).toEqual(["One sentence.", "Two sentence.", "Three"]);
+    rerender(<NarrationLine text={"One sentence.\n\nTwo sentence. Three"} isStreaming />);
+    const entering = () => [...container.querySelectorAll(".animate-block-reveal")].map((node) => node.textContent?.trim());
+    expect(entering()).toEqual(["One sentence."]);
+    act(() => vi.advanceTimersByTime(100));
+    rerender(<NarrationLine text={"One sentence.\n\nTwo sentence. Three"} isStreaming={false} />);
+    expect(container.textContent).toBe("One sentence.");
+    expect(entering()).toEqual(["One sentence."]);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS - 100));
+    expect(shown(container)).toBe("One sentence. Two sentence. Three");
+    expect(entering()).toEqual(["One sentence.", "Two sentence. Three"]);
   });
 
   it("does not fade a line that mounts already settled", () => {
     const { container } = render(<NarrationLine text="Earlier sentence. Done." isStreaming={false} />);
     expect(container.textContent).toBe("Earlier sentence. Done.");
-    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    expect(container.querySelector(".animate-block-reveal")).toBeNull();
   });
 
   it("shows a chunk that arrives whole one paragraph per step", () => {
@@ -58,12 +58,12 @@ describe("NarrationLine", () => {
     const { container, rerender } = render(<NarrationLine text="" isStreaming />);
     rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
     expect(shown(container)).toBe("One sentence.");
-    expect(screen.getByText("One sentence.")).toHaveClass("animate-sentence-fade");
-    act(() => vi.advanceTimersByTime(119));
+    expect(screen.getByText("One sentence.")).toHaveClass("animate-block-reveal");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS - 1));
     expect(shown(container)).toBe("One sentence.");
     act(() => vi.advanceTimersByTime(1));
     expect(shown(container)).toBe("One sentence. Two sentence.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
@@ -73,8 +73,8 @@ describe("NarrationLine", () => {
     rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
     rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} />);
     expect(shown(container)).toBe("One sentence.");
-    act(() => vi.advanceTimersByTime(120));
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
@@ -82,12 +82,12 @@ describe("NarrationLine", () => {
     vi.useFakeTimers();
     const first = render(inThread("narration-continues", <NarrationLine text="" isStreaming />));
     first.rerender(inThread("narration-continues", <NarrationLine text={THREE_PARAGRAPHS} isStreaming />));
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(first.container)).toBe("One sentence. Two sentence.");
     first.unmount();
     const second = render(inThread("narration-continues", <NarrationLine text={THREE_PARAGRAPHS} isStreaming />));
     expect(shown(second.container)).toBe("One sentence. Two sentence.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(second.container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
@@ -95,7 +95,7 @@ describe("NarrationLine", () => {
     vi.useFakeTimers();
     const first = render(inThread("narration-segments", <NarrationLine text="" isStreaming revealKey="first" />));
     first.rerender(inThread("narration-segments", <NarrationLine text={THREE_PARAGRAPHS} isStreaming revealKey="first" />));
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(first.container)).toBe("One sentence. Two sentence.");
     const second = render(inThread("narration-segments", <NarrationLine text={THREE_PARAGRAPHS} isStreaming revealKey="second" />));
     expect(shown(second.container)).toBe("One sentence.");
@@ -107,8 +107,11 @@ describe("NarrationLine", () => {
     rerender(<NarrationLine text={"One sentence.\n\n"} isStreaming />);
     expect(shown(container)).toBe("One sentence.");
     rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
+    // The first block entered just now, so the next two wait their steps.
+    expect(shown(container)).toBe("One sentence.");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One sentence. Two sentence.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
@@ -125,7 +128,7 @@ describe("NarrationLine", () => {
     vi.useFakeTimers();
     const { container } = render(<NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} />);
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
-    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    expect(container.querySelector(".animate-block-reveal")).toBeNull();
   });
 
   it("shows history at once even in a thread this client is watching", () => {
@@ -161,7 +164,7 @@ describe("NarrationLine", () => {
     expect(shown(container)).toBe("One sentence.");
     act(() => resetThreadStoreForTests({ records: new Map([["narration-stopped", { ...createEmptyThreadRecord(), runtimePhase: "interrupted" }]]) }));
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
