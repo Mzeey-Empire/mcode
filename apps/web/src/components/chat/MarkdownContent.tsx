@@ -387,7 +387,10 @@ function makeStaticComponents(variant: "assistant" | "user", workspacePath: stri
     p: (props: RevealableProps) => <p {...revealable("mb-2 leading-relaxed", props)}>{props.children}</p>,
     ul: ({ children }: { children?: React.ReactNode }) => <ul className="list-disc pl-5 mb-2 space-y-1">{children}</ul>,
     ol: ({ children }: { children?: React.ReactNode }) => <ol className="list-decimal pl-5 mb-2 space-y-1">{children}</ol>,
-    li: (props: RevealableProps) => <li {...revealable("leading-relaxed", props)}>{props.children}</li>,
+    li: (props: RevealableProps) => (
+      // A loose list wraps each item in <p class="mb-2">; dropping the last margin keeps an item the same height whether the list is tight or loose, so a revealed item does not grow when the next item turns the list loose.
+      <li {...revealable("leading-relaxed [&>p:last-child]:mb-0", props)}>{props.children}</li>
+    ),
     strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }: { children?: React.ReactNode }) => <em className="italic">{children}</em>,
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
