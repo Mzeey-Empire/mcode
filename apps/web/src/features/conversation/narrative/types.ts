@@ -88,7 +88,13 @@ export interface ToolGroup {
  * One row in the live narrative timeline: thought, reasoning, step of tool calls, hook, approval receipt, turn notice, subagent, or final delta.
  */
 export type NarrativeItem =
-  | { type: "thought"; segment: ThoughtSegment; isActive: boolean }
+  | {
+      type: "thought";
+      segment: ThoughtSegment;
+      isActive: boolean;
+      /** Read back from the thread's records, so it is history however late it loads, never text that is arriving. */
+      saved?: true;
+    }
   | { type: "reasoning"; segment: ThoughtSegment; isActive: boolean }
   | {
       type: "tool-group";

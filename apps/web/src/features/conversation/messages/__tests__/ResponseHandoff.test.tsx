@@ -33,19 +33,22 @@ const answer = createMockMessage({
   timestamp: new Date().toISOString(), attachments: [], cost_usd: null, tokens_used: null, sequence: 1,
 }) satisfies Message;
 
+// The same answer as the turn ends: its last paragraph has no blank line after it, so the live row holds it back until the turn completes.
+const endedAnswer = { ...answer, id: "handoff-ended-answer", content: "One.\n\nTwo.\n\nThree." } satisfies Message;
+
 const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
 const entering = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>(".animate-block-reveal")];
 
 /** The streaming row and the saved message share the response key, as they do when a turn settles. */
-function streamAnswerLive() {
+function streamAnswerLive(message: Message = answer) {
   resetThreadStoreForTests({ records: new Map([[THREAD, {
-    ...createEmptyThreadRecord(), messages: [answer], currentTurnResponseKey: "live-key", assistantResponseKeys: { [answer.id]: "live-key" },
+    ...createEmptyThreadRecord(), messages: [message], currentTurnResponseKey: "live-key", assistantResponseKeys: { [message.id]: "live-key" },
   }]]) });
   observeParagraphThread(THREAD);
   markParagraphThreadWatched(THREAD);
   return render(
     <SubagentProviderScope threadId={THREAD}>
-      <NarrativeRow rowId="delta" item={{ type: "delta", text: answer.content }} />
+      <NarrativeRow rowId="delta" item={{ type: "delta", text: message.content }} />
     </SubagentProviderScope>,
   );
 }
@@ -103,5 +106,21 @@ describe("the saved answer taking over from the live row", () => {
     const saved = streamThenSwap(ENTRANCE_MS);
     expect(shown(saved.container)).toBe("One. Two. Three.");
     expect(entering(saved.container)).toEqual([]);
+  });
+
+  it("releases the paragraph the live row held back through the saved row, and enters it like the others", () => {
+    vi.useFakeTimers();
+    const live = streamAnswerLive(endedAnswer);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    act(() => vi.advanceTimersByTime(ENTRANCE_MS));
+    // The live row cannot tell that Three is finished, so it shows One and Two and stops.
+    expect(shown(live.container)).toBe("One. Two.");
+    live.unmount();
+    const saved = render(<MessageBubble message={endedAnswer} agentDisplayState={{ phase: "completed" }} />);
+    expect(shown(saved.container)).toBe("One. Two.");
+    expect(entering(saved.container)).toEqual([]);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(shown(saved.container)).toBe("One. Two. Three.");
+    expect(entering(saved.container).map((node) => node.textContent)).toEqual(["Three."]);
   });
 });

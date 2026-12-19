@@ -19,6 +19,8 @@ interface NarrationLineProps {
   isStreaming: boolean;
   /** Identifies this narration among the thread's reveals, so another narration never continues its progress. */
   revealKey?: string;
+  /** The line shows a narration read back from the thread's records, which is history however late it loaded. */
+  saved?: boolean;
 }
 
 /** The raw text up to each block end, flattened to one plain line per block, so each can be revealed in turn. */
@@ -49,9 +51,9 @@ function paragraphEnds(joined: string): number[] {
   return ends;
 }
 
-function useRevealedNarration(text: string, isStreaming: boolean, revealKey: string | undefined) {
+function useRevealedNarration(text: string, isStreaming: boolean, revealKey: string | undefined, saved: boolean | undefined) {
   const paragraphs = narrationParagraphs(isStreaming ? committedStreamingText(text).committed : text);
-  const { shown, entering, finish } = useBlockReveal(paragraphs.join("\n\n"), isStreaming, { threadId: useSubagentThreadId(), revealKey }, paragraphEnds);
+  const { shown, entering, finish } = useBlockReveal(paragraphs.join("\n\n"), isStreaming, { threadId: useSubagentThreadId(), revealKey, saved }, paragraphEnds);
   const revealed = paragraphs.slice(0, shown).map((paragraph, index) => {
     const entrance = entering.find((block) => block.index === index);
     return (
@@ -64,8 +66,8 @@ function useRevealedNarration(text: string, isStreaming: boolean, revealKey: str
 }
 
 /** The agent's narration, always shown in full with wrapping. */
-export function NarrationLine({ text, isStreaming, revealKey }: NarrationLineProps) {
-  const { revealed, finish, empty } = useRevealedNarration(text, isStreaming, revealKey);
+export function NarrationLine({ text, isStreaming, revealKey, saved }: NarrationLineProps) {
+  const { revealed, finish, empty } = useRevealedNarration(text, isStreaming, revealKey, saved);
 
   // Until a paragraph shows there is nothing to read, so the line takes no space and the transcript row around it drops its padding.
   return (

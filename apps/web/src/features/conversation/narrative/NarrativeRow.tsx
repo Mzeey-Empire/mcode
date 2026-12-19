@@ -130,7 +130,7 @@ function renderItem(
 ): React.ReactNode {
   switch (item.type) {
     case "thought":
-      return <NarrationLine text={item.segment.text} isStreaming={item.isActive} revealKey={narrationRevealKey(item.segment)} />;
+      return <NarrationLine text={item.segment.text} isStreaming={item.isActive} revealKey={narrationRevealKey(item.segment)} saved={item.saved} />;
     case "reasoning":
       return <ThoughtRow segment={item.segment} isActive={item.isActive} />;
     case "tool-group":

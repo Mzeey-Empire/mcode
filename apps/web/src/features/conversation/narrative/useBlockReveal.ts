@@ -138,21 +138,36 @@ function resumedState(withText: RevealState, resumed: BlockProgress): RevealStat
   return { ...withText, enteredAt, live: true, stepMs: remaining > 0 ? Math.min(resumed.stepMs, revealStepMs(remaining)) : resumed.stepMs };
 }
 
+/** Whether the row's response began after its thread was opened. A settled row with no key is history, and a saved row is history under any key. */
+function startedAfterOpen(threadId: string, revealKey: string, isStreaming: boolean, saved: boolean): boolean {
+  return !saved && (isStreaming || revealKey !== "") && isNewParagraphResponse(threadId, revealKey);
+}
+
+/**
+ * Whether a row may carry on a reveal that another row began. Only a row that exists for a live turn does: a settled
+ * narration may be history that opens the same way. A saved row has a key of its own to say which reveal it continues.
+ */
+function continuesReveal(forLiveTurn: boolean, saved: boolean, revealKey: string): boolean {
+  return forLiveTurn || (saved && revealKey !== "");
+}
+
 /**
  * A row that replaces one with its key mid-reveal continues that reveal at its pace, without showing a block again.
  * In a thread nobody watched text arrive in, a row starts with all its text shown unless its response began after
  * the thread was opened: then its text just arrived, as in a turn with no narration before its answer, or a
  * narration that ends before the row renders. That holds for a row that mounts already settled too. The conversation
  * view says which responses existed when it opened the thread, before any row exists.
+ *
+ * A saved row is history whenever it mounts, however late its records loaded: saved text is never new, so its key
+ * is not looked up among the responses that began after the thread opened. It still continues a reveal that a live
+ * row under its key began, which is how it takes over from that row.
  */
-function initialState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean, endsOf: BlockEndsOf): RevealState {
+function initialState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, { watchedArrival, saved }: { watchedArrival: boolean; saved: boolean }, endsOf: BlockEndsOf): RevealState {
   const idle: RevealState = { target: "", ends: [], enteredAt: [], live: false, stepMs: REVEAL_STEP_MS, epoch, heldAt: undefined };
   if (!threadId) return idle;
   const withText = { ...idle, target: content, ends: endsOf(content) };
-  // A settled row with no key is history: only a streaming row can be told it is live without one.
-  const began = (isStreaming || revealKey !== "") && isNewParagraphResponse(threadId, revealKey);
-  // Only a row that exists for a live turn continues a reveal: a settled narration may be history that opens the same way.
-  const resumed = isStreaming || watchedArrival || began ? resumeBlockReveal(threadId, revealKey, content) : undefined;
+  const began = startedAfterOpen(threadId, revealKey, isStreaming, saved);
+  const resumed = continuesReveal(isStreaming || watchedArrival || began, saved, revealKey) ? resumeBlockReveal(threadId, revealKey, content) : undefined;
   if (resumed) return resumedState(withText, resumed);
   if (!isParagraphThreadWatched(threadId) && !began) return showAll({ ...withText, live: isStreaming });
   // A settled row that holds a new response is live too: no stream will say so, and its text is what earns the entrance.
@@ -243,6 +258,12 @@ export interface BlockRevealScope {
    * every block before it is shown, and stays up when the block completes until the block is due to replace it.
    */
   assembling?: boolean;
+  /**
+   * The row shows text that was saved, such as a narration read back from the thread's records, not text that was
+   * streamed to it. It is history even when its key began after the thread opened, which is what a record that
+   * loads late looks like. Only a row for a live turn leaves this unset.
+   */
+  saved?: boolean;
 }
 
 /**
@@ -258,14 +279,14 @@ export interface BlockRevealScope {
 export function useBlockReveal(
   content: string,
   isStreaming: boolean,
-  { threadId, revealKey = "", watchedArrival = false, assembling = false }: BlockRevealScope = {},
+  { threadId, revealKey = "", watchedArrival = false, assembling = false, saved }: BlockRevealScope = {},
   endsOf: BlockEndsOf = blockEnds,
 ): BlockReveal {
   const instant = useShowsAtOnce(threadId);
   const epoch = useParagraphRevealEpoch(threadId);
   const arriving = useSettledArrival(content, isStreaming, threadId, revealKey, watchedArrival);
   const [mountedAt] = useState(() => Date.now());
-  const [state, setState] = useState(() => initialState(threadId, revealKey, content, isStreaming, epoch, watchedArrival, endsOf));
+  const [state, setState] = useState(() => initialState(threadId, revealKey, content, isStreaming, epoch, { watchedArrival, saved: saved === true }, endsOf));
   // A time known to have passed, set when the last entrance ends, so it clears even if its timer fires a hair early.
   const [clock, setClock] = useState(0);
   const next = nextState(state, content, isStreaming, arriving, instant, epoch, endsOf, assembling);

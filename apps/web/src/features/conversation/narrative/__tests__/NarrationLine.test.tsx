@@ -168,6 +168,32 @@ describe("NarrationLine", () => {
       leave();
     });
 
+    it("shows a saved narration whole even though its key began after the thread opened, as when its records load late", () => {
+      vi.useFakeTimers();
+      const leave = open("narration-saved-late", []);
+      const { container } = render(inThread("narration-saved-late", <NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} revealKey="narration:1" saved />));
+      expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+      expect(container.querySelector(".animate-block-reveal")).toBeNull();
+      leave();
+    });
+
+    it("lets a saved narration take over from the live row that was revealing it, without showing a paragraph again", () => {
+      vi.useFakeTimers();
+      const leave = open("narration-saved-takeover", []);
+      const live = render(inThread("narration-saved-takeover", <NarrationLine text={THREE_PARAGRAPHS} isStreaming revealKey="narration:1" />));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      act(() => vi.advanceTimersByTime(100));
+      expect(shown(live.container)).toBe("One sentence. Two sentence.");
+      live.unmount();
+      const saved = render(inThread("narration-saved-takeover", <NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} revealKey="narration:1" saved />));
+      expect(shown(saved.container)).toBe("One sentence. Two sentence.");
+      // Only the paragraph that was still entering carries on, from where it had got to; the first one is not shown again.
+      expect([...saved.container.querySelectorAll(".animate-block-reveal")].map((node) => node.textContent)).toEqual(["Two sentence."]);
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS - 100));
+      expect(shown(saved.container)).toBe("One sentence. Two sentence. Three sentence.");
+      leave();
+    });
+
     it("does not play its entrance again when its row remounts after the reveal ended", () => {
       vi.useFakeTimers();
       const leave = open("narration-settled-remount", []);

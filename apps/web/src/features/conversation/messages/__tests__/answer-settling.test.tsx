@@ -6,7 +6,8 @@ import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockBackgroundCommand } from "@mcode/contracts/testing";
 import { useBackgroundCommandStore } from "@/features/background-commands/backgroundCommandStore";
-import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
+import { createMockMessage } from "@mcode/contracts/testing";
+import { resetThreadStoreForTests, seedThreadRecord } from "@/stores/thread-store-test-utils";
 import { useThreadStore } from "@/stores/threadStore";
 import recording from "../../../../../../../fixtures/provider-recordings/8ce40024-3764-4688-9a25-e1632752abf4.mcrec.jsonl?raw";
 import { TranscriptNarrativeRow } from "../TranscriptNarrativeRow";
@@ -15,6 +16,7 @@ import { TranscriptItemRenderer } from "../timeline/TranscriptItemRenderer";
 import { useMessageListData } from "../useMessageListData";
 import { useMessageListItems } from "../useMessageListItems";
 import { REVEAL_STEP_MS } from "../../narrative/paragraph-reveal";
+import { SubagentProviderScope } from "../../narrative/subagent-provider";
 import { claudeRecordingEvents } from "./claude-recording-events";
 
 const THREAD = "answer-settling-thread";
@@ -483,5 +485,28 @@ describe("answer settling", () => {
     expect(paragraphs()).toEqual(["One."]);
     await frame(REVEAL_STEP_MS);
     expect(paragraphs()).toEqual(["One.", "Two."]);
+  });
+
+  // Saved narration reaches the store when its fold's records load, which can be after the thread opened, so the keys the view
+  // took at opening never name it. It is still saved text: nothing here watched it arrive.
+  it("shows the narration of an older turn whole when its work fold is opened after the thread mounted", async () => {
+    const asked = createMockMessage({ id: "older-ask", thread_id: THREAD, role: "user", content: "Look into it", sequence: 1 });
+    const answered = createMockMessage({ id: "older-answer", thread_id: THREAD, role: "assistant", content: "All done.", sequence: 2 });
+    act(() => useThreadStore.setState({ records: seedThreadRecord(THREAD, { messages: [asked, answered] }) }));
+    const openFold: { current: ((key: string) => void) | undefined } = { current: undefined };
+    const view = render(
+      <SubagentProviderScope threadId={THREAD}>
+        <Transcript openFold={openFold} anchored={false} />
+      </SubagentProviderScope>,
+    );
+    await frame(1000);
+    const thought = { id: "older-note", message_id: "older-answer", text: "Checked the files.\n\nFound the cause.\n\nFixed it.", started_at: NOW, ended_at: NOW, sort_order: 1 };
+    act(() => useThreadStore.setState({ records: seedThreadRecord(THREAD, { narrativeByMessage: { "older-answer": { tools: [], hooks: [], approvals: [], thoughts: [thought] } } }) }));
+    await frame();
+    act(() => openFold.current?.("work-fold:older-answer"));
+    await frame();
+    const paragraphs = [...view.container.querySelectorAll("div.text-prose.text-ink > div")].map((paragraph) => paragraph.textContent);
+    expect(paragraphs).toEqual(["Checked the files.", "Found the cause.", "Fixed it."]);
+    expect(view.container.querySelector(".animate-block-reveal")).toBeNull();
   });
 });
