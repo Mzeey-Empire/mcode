@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { preloadMarkdownContent } from "@/components/chat/LazyMarkdownContent";
 import { DeltaBlock } from "../DeltaBlock";
-import { REVEAL_STEP_MS } from "../paragraph-reveal";
+import { ENTRANCE_MS, REVEAL_STEP_MS } from "../paragraph-reveal";
 
 // The app holds the chat canvas until the renderer is loaded (see AwaitMarkdownContent), so streamed text never
 // mounts before it. Mirror that: a DeltaBlock mounted cold suspends on a load that finishes outside act().
@@ -129,5 +129,83 @@ describe("answer text entering one block at a time", () => {
     expect(container.querySelector("strong")?.textContent).toBe("bold");
     expect(container.querySelector("code")?.textContent).toBe("code. text");
     expect(entering(container)).toEqual(["Use bold and code. text here."]);
+  });
+
+  it("drops the entrance of the last block once it has played, with no more text, using one timer", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"One.\n\nNext"} isStreaming />);
+    const paragraph = container.querySelector("p");
+    expect(entering(container)).toEqual(["One."]);
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+    act(() => vi.advanceTimersByTime(ENTRANCE_MS - 1));
+    expect(entering(container)).toEqual(["One."]);
+    act(() => vi.advanceTimersByTime(1));
+    expect(entering(container)).toEqual([]);
+    // The block keeps its element, so dropping the class cannot play the entrance again.
+    expect(container.querySelector("p")).toBe(paragraph);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("what counts as one block", () => {
+  it("enters a heading and the paragraph written right under it one after the other", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"## Title\nText under it.\n\nNext"} isStreaming />);
+    expect(container.querySelectorAll("h2")).toHaveLength(1);
+    expect(container.querySelectorAll("p")).toHaveLength(0);
+    expect(entering(container)).toEqual(["Title"]);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(entering(container)).toEqual(["Title", "Text under it."]);
+  });
+
+  it("shows a paragraph written right above a code fence while the fence is still assembling", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"Here is the fix:\n```ts\nconst a = 1;"} isStreaming />);
+    expect(container.querySelector("p")?.textContent).toBe("Here is the fix:");
+    expect(screen.getByLabelText("ts assembling")).toBeInTheDocument();
+    rerender(<DeltaBlock text={"Here is the fix:\n```ts\nconst a = 1;\n```\nDone."} isStreaming />);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(screen.queryByLabelText("ts assembling")).toBeNull();
+    expect(container.querySelector("pre")?.textContent).toContain("const a = 1;");
+  });
+
+  it("shows a paragraph written right above a table while the table is still receiving rows", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"Results:\n| A | B |\n| - | - |\n| 1 | 2 |"} isStreaming />);
+    expect(container.querySelector("p")?.textContent).toBe("Results:");
+    expect(container.querySelector("table")).toBeNull();
+    rerender(<DeltaBlock text={"Results:\n| A | B |\n| - | - |\n| 1 | 2 |\n\nAfter."} isStreaming />);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(container.querySelectorAll("tr")).toHaveLength(2);
+    expect(entering(container)).toHaveLength(2);
+  });
+
+  it("never releases part of an indented code block, however many blank lines are inside it", () => {
+    vi.useFakeTimers();
+    const text = "Intro.\n\n    first line\n\n    second line\n\nAfter.";
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    const codeSeen = new Set<string>();
+    for (let end = 1; end <= text.length; end++) {
+      rerender(<DeltaBlock text={text.slice(0, end)} isStreaming />);
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      codeSeen.add(container.querySelector("code")?.textContent?.trim() ?? "");
+    }
+    expect([...codeSeen].sort()).toEqual(["", "first line\n\nsecond line"]);
+  });
+
+  it("gives a list item nested in an entering item its own entrance", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"- parent\n  - child\n  - sibling\n\nEnd"} isStreaming />);
+    expect(container.querySelectorAll("li")).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    // The parent began its entrance one step ago and is still on it when the child begins its own.
+    const entered = [...container.querySelectorAll<HTMLElement>("li.animate-block-reveal")];
+    expect(entered).toHaveLength(2);
+    expect(entered[0]).toContainElement(entered[1]!);
   });
 });

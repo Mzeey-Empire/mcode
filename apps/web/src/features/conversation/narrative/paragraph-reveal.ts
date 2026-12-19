@@ -6,6 +6,8 @@ export const REVEAL_STEP_MS = 160;
 export const REVEAL_DRAIN_MS = 1200;
 /** The shortest gap between two blocks, however large the backlog, so each still reads as its own entrance. */
 export const REVEAL_MIN_STEP_MS = 40;
+/** How long a revealed block takes to enter. The `animate-block-reveal` utility in index.css has the same duration. */
+export const ENTRANCE_MS = 240;
 /** Progress nobody has advanced for this long was abandoned: its row went away mid-reveal and nothing is revealing. */
 const ABANDONED_MS = 1000;
 /** How long a thread may have no mounted row before it counts as left; rows of one turn replacing each other fit inside. */
@@ -161,10 +163,22 @@ export function useParagraphArrival(threadId: string | undefined, key: string, c
   return useSyncExternalStore(subscribe, () => isParagraphArrival(threadId, key, content));
 }
 
-/** Whether the reveal under `key` is still going: it has blocks to show and was advanced a moment ago. */
+/** Whether the last block shown is still partway through its entrance. */
+function isEntering(progress: BlockProgress, now: number): boolean {
+  const enteredAt = progress.enteredAt.at(-1) ?? 0;
+  return enteredAt !== 0 && now - enteredAt < ENTRANCE_MS;
+}
+
+/**
+ * Whether the reveal under `key` is still going: it has blocks to show, or its last block is still entering, and it
+ * was advanced a moment ago. A row that replaces this one while the last entrance runs carries it on, so the
+ * replacement is not a cut to plain text.
+ */
 export function useParagraphRevealing(threadId: string, key: string, content: string): boolean {
   return useSyncExternalStore(subscribe, () => {
     const progress = threads.get(threadId)?.progress.get(key);
-    return progress !== undefined && !progress.complete && content.startsWith(progress.text) && Date.now() - progress.updatedAt < ABANDONED_MS;
+    if (progress === undefined || !content.startsWith(progress.text)) return false;
+    const now = Date.now();
+    return (!progress.complete || isEntering(progress, now)) && now - progress.updatedAt < ABANDONED_MS;
   });
 }

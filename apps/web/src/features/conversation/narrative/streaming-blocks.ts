@@ -138,40 +138,128 @@ export function splitStreamingBlocks(text: string): StreamingBlockPart[] {
   return parts;
 }
 
-/** Where a block ends once a line outside a fence has been read, if it ends one. */
-function blockBoundaryAfter(line: Line, terminated: boolean): number | undefined {
-  if (terminated && line.text.trim() === "") return line.end + 1;
-  if (line.start > 0 && LIST_ITEM_START_RE.test(line.text)) return line.start;
+/** An ATX heading line. Its text is a block of its own, however the next line starts. */
+const HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+/** A thematic break, which `---` only is when no paragraph sits above it (there it underlines a heading). */
+const THEMATIC_BREAK_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const QUOTE_START_RE = /^ {0,3}>/;
+/** Four spaces or a tab: code when it starts a block, an ordinary continuation inside a paragraph, quote, table or list. */
+const INDENTED_RE = /^(?: {4}|\t)/;
+/** The columns a list item's continuation lines are indented by at least; a lesser indent after a blank line leaves the list. */
+const LIST_CONTINUATION_INDENT = 2;
+
+/**
+ * The kind of block the scan is inside, outside fences. It decides what a blank line or an indented line means:
+ * a blank line ends a paragraph, quote or table but not a list or an indented code block, which can go on past it.
+ */
+type BlockContext = "none" | "text" | "quote" | "list" | "table" | "code";
+
+/** A line that opens a block, which closes the one above it. */
+interface BlockStart {
+  context: BlockContext;
+  /** Set when the line opens a fence. */
+  fence?: OpenFence;
+  /** Whether the line is a whole block by itself, as a heading is. */
+  ownLine?: boolean;
+}
+
+function indentOf(line: string): number {
+  return /^[ \t]*/.exec(line)![0].replace(/\t/g, "    ").length;
+}
+
+/** A table starts at a pipe row whose separator row has arrived whole, so a partial separator is not taken for one. */
+function startsTable(lines: Line[], index: number, context: BlockContext, textLength: number): boolean {
+  return context !== "table" && isTableStart(lines, index) && lines[index + 1]!.end < textLength;
+}
+
+/** The block a line opens, if it opens one. Lines that only continue the block above return undefined. */
+function blockStartAt(lines: Line[], index: number, context: BlockContext, textLength: number): BlockStart | undefined {
+  const text = lines[index]!.text;
+  const fence = matchFenceOpen(text);
+  if (fence) return { context: "none", fence };
+  if (HEADING_RE.test(text) || (context === "none" && THEMATIC_BREAK_RE.test(text))) return { context: "none", ownLine: true };
+  if (LIST_ITEM_START_RE.test(text)) return { context: "list" };
+  if (startsTable(lines, index, context, textLength)) return { context: "table" };
+  if (context !== "quote" && QUOTE_START_RE.test(text)) return { context: "quote" };
   return undefined;
 }
 
+/** Where the scan of a text has got to. */
+interface Scan {
+  boundaries: number[];
+  fence: OpenFence | null;
+  context: BlockContext;
+  afterBlank: boolean;
+}
+
+function mark(scan: Scan, offset: number): void {
+  if (offset > (scan.boundaries.at(-1) ?? 0)) scan.boundaries.push(offset);
+}
+
+function scanFenceLine(scan: Scan, line: Line, terminated: boolean): void {
+  if (!scan.fence || !isFenceClose(line.text, scan.fence)) return;
+  scan.fence = null;
+  if (terminated) mark(scan, line.end + 1);
+}
+
+function scanBlankLine(scan: Scan, line: Line, terminated: boolean): void {
+  // Blank lines inside indented code belong to it, and a list goes on if an indented line follows.
+  if (scan.context !== "code" && terminated) mark(scan, line.end + 1);
+  if (scan.context !== "code" && scan.context !== "list") scan.context = "none";
+  scan.afterBlank = true;
+}
+
+/** Whether an unindented line after a blank line ends the list it follows. */
+function endsList(scan: Scan, text: string): boolean {
+  return scan.context === "list" && scan.afterBlank && indentOf(text) < LIST_CONTINUATION_INDENT && !LIST_ITEM_START_RE.test(text);
+}
+
+function scanContentLine(scan: Scan, lines: Line[], index: number, textLength: number): void {
+  const line = lines[index]!;
+  const indented = INDENTED_RE.test(line.text);
+  if (scan.context === "code") {
+    if (indented) return;
+    mark(scan, line.start);
+    scan.context = "none";
+  } else if (endsList(scan, line.text)) {
+    scan.context = "none";
+  }
+  scan.afterBlank = false;
+  const start = blockStartAt(lines, index, scan.context, textLength);
+  if (!start) {
+    if (scan.context === "none") scan.context = indented ? "code" : "text";
+    return;
+  }
+  mark(scan, line.start);
+  if (start.ownLine && line.end < textLength) mark(scan, line.end + 1);
+  scan.context = start.context;
+  scan.fence = start.fence ?? null;
+}
+
 /**
- * Offsets, ascending, where a block of streamed markdown can no longer change shape: the end of a
- * newline-terminated whitespace-only line outside a fence, the start of a list item line outside a
- * fence, or the end of a newline-terminated fence closing line.
+ * Offsets, ascending, where a block of streamed markdown can no longer change shape. They follow the structure
+ * Markdown gives the text, so each block the renderer makes is released by itself:
  *
- * List items count because answers often write a long list with no blank
- * lines, which would otherwise stay hidden until the turn ends.
+ * - the end of a blank line, which closes a paragraph, quote or table (not a list, nor indented code, which a
+ *   blank line cannot end because more of them may follow it);
+ * - the start of a line that opens another block, which closes the one above it: a list item, fence, table
+ *   (header and separator row both arrived), heading, quote, or thematic break;
+ * - the end of a heading line and of a fence's closing line, which are blocks by themselves;
+ * - the start of the first line after an indented code block that is not indented.
+ *
+ * List items count because answers often write a long list with no blank lines, which would otherwise stay
+ * hidden until the turn ends. A line that has not been terminated by a newline never ends a block, so no
+ * partial heading, fence line or separator row is mistaken for a finished one.
  */
 export function blockBoundaries(text: string): number[] {
-  const boundaries: number[] = [];
-  const mark = (offset: number | undefined) => {
-    if (offset !== undefined && offset > (boundaries.at(-1) ?? 0)) boundaries.push(offset);
-  };
-  let fence: OpenFence | null = null;
-  for (const line of toLines(text)) {
-    const terminated = line.end < text.length;
-    if (fence) {
-      if (isFenceClose(line.text, fence)) {
-        fence = null;
-        if (terminated) mark(line.end + 1);
-      }
-      continue;
-    }
-    fence = matchFenceOpen(line.text);
-    if (!fence) mark(blockBoundaryAfter(line, terminated));
+  const scan: Scan = { boundaries: [], fence: null, context: "none", afterBlank: false };
+  const lines = toLines(text);
+  for (const [index, line] of lines.entries()) {
+    if (scan.fence) scanFenceLine(scan, line, line.end < text.length);
+    else if (line.text.trim() === "") scanBlankLine(scan, line, line.end < text.length);
+    else scanContentLine(scan, lines, index, text.length);
   }
-  return boundaries;
+  return scan.boundaries;
 }
 
 /**

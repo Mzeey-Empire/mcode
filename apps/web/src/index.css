@@ -569,7 +569,7 @@
   animation: block-glide var(--glide-dur) var(--ease-standard) both;
 }
 
-/* A finished block of streamed text, once. The duration is ENTRANCE_MS in useBlockReveal.ts. */
+/* A finished block of streamed text, once. The duration is ENTRANCE_MS in paragraph-reveal.ts. */
 @utility animate-block-reveal {
   animation: fade-up-in var(--block-reveal-dur) ease-out;
 }

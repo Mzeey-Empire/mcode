@@ -3,6 +3,7 @@ import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { endedWithoutCompleting } from "@/stores/thread-lifecycle";
 import { useThreadRecord } from "@/stores/thread-selectors";
 import {
+  ENTRANCE_MS,
   finishParagraphReveals,
   isParagraphThreadOnScreen,
   isParagraphThreadWatched,
@@ -17,8 +18,8 @@ import {
 } from "./paragraph-reveal";
 import { blockEnds } from "./streaming-blocks";
 
-/** How long a revealed block takes to enter. The `animate-block-reveal` utility in index.css has the same duration. */
-export const ENTRANCE_MS = 240;
+/** Where each block of a text ends. Rows whose text is not Markdown pass their own. */
+export type BlockEndsOf = (content: string) => readonly number[];
 
 /** A shown block that is still entering. */
 export interface BlockEntrance {
@@ -76,12 +77,12 @@ function revealIfDue(state: RevealState, now: number): RevealState {
   return !isCaughtUp(state) && now >= dueAt(state) ? revealNext(state, now) : state;
 }
 
-function grownState(caught: RevealState, content: string, live: boolean, animate: boolean): RevealState {
+function grownState(caught: RevealState, content: string, live: boolean, animate: boolean, endsOf: BlockEndsOf): RevealState {
   if (!content.startsWith(caught.target)) {
     // Text that was rewritten rather than extended has no blocks worth telling apart from the ones shown.
-    return showAll({ ...caught, live, target: content, ends: blockEnds(content), enteredAt: [] });
+    return showAll({ ...caught, live, target: content, ends: endsOf(content), enteredAt: [] });
   }
-  const grown = { ...caught, live, target: content, ends: content === caught.target ? caught.ends : blockEnds(content) };
+  const grown = { ...caught, live, target: content, ends: content === caught.target ? caught.ends : endsOf(content) };
   if (!animate) return showAll(grown);
   const remaining = grown.ends.length - grown.enteredAt.length;
   if (remaining <= 0 || content === caught.target) return grown;
@@ -94,13 +95,13 @@ function isUnchanged(state: RevealState, content: string, live: boolean, epoch: 
   return content === state.target && live === state.live && epoch === state.epoch;
 }
 
-function nextState(state: RevealState, content: string, isStreaming: boolean, arriving: boolean, instant: boolean, epoch: number): RevealState {
+function nextState(state: RevealState, content: string, isStreaming: boolean, arriving: boolean, instant: boolean, epoch: number, endsOf: BlockEndsOf): RevealState {
   const live = state.live || isStreaming || arriving;
   const animate = live && !instant;
   const showing = animate && epoch === state.epoch;
   if (isUnchanged(state, content, live, epoch) && (showing || isCaughtUp(state))) return state;
   const caught = showing ? state : showAll({ ...state, epoch });
-  return grownState(caught, content, live, animate);
+  return grownState(caught, content, live, animate, endsOf);
 }
 
 /**
@@ -108,10 +109,10 @@ function nextState(state: RevealState, content: string, isStreaming: boolean, ar
  * In a thread nobody watched text arrive in, a row starts with all its text shown unless it is live and its
  * thread was already on screen: then its text just arrived, as in a turn with no narration before its answer.
  */
-function initialState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean): RevealState {
+function initialState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean, endsOf: BlockEndsOf): RevealState {
   const idle: RevealState = { target: "", ends: [], enteredAt: [], live: false, stepMs: REVEAL_STEP_MS, epoch };
   if (!threadId) return idle;
-  const withText = { ...idle, target: content, ends: blockEnds(content) };
+  const withText = { ...idle, target: content, ends: endsOf(content) };
   // Only a row that exists for a live turn continues a reveal: a settled narration may be history that opens the same way.
   const resumed = isStreaming || watchedArrival ? resumeBlockReveal(threadId, revealKey, content) : undefined;
   if (resumed) {
@@ -158,9 +159,14 @@ function useSettledArrival(content: string, isStreaming: boolean, threadId: stri
   return useParagraphArrival(watchedArrival && !isStreaming ? threadId : undefined, revealKey, content);
 }
 
-/** The shown blocks that began their entrance less than one entrance ago. */
-function enteringBlocks(state: RevealState, mountedAt: number): BlockEntrance[] {
-  const now = Date.now();
+/** When the last block shown finishes entering, or undefined when none is entering. */
+function entranceEndsAt(state: RevealState): number | undefined {
+  const enteredAt = state.enteredAt.at(-1) ?? 0;
+  return state.live && enteredAt !== 0 ? enteredAt + ENTRANCE_MS : undefined;
+}
+
+/** The shown blocks that began their entrance less than one entrance ago as of `now`. */
+function enteringBlocks(state: RevealState, mountedAt: number, now: number): BlockEntrance[] {
   const entering: BlockEntrance[] = [];
   state.enteredAt.forEach((enteredAt, index) => {
     if (enteredAt === 0 || now - enteredAt >= ENTRANCE_MS) return;
@@ -205,25 +211,39 @@ export interface BlockRevealScope {
  * Only text that arrives live while this client watches earns an entrance. Text that mounts settled, such as
  * history, shows whole at once. The progress is shared per reveal key, so a row that replaces this one
  * mid-reveal continues, and a block already shown never enters again. Reduced motion, Stop and `finish` show
- * everything at once. One timer runs while blocks are waiting, and none otherwise.
+ * everything at once. One timer runs while blocks are waiting or the last one is entering, and none otherwise.
  */
-export function useBlockReveal(content: string, isStreaming: boolean, { threadId, revealKey = "", watchedArrival = false }: BlockRevealScope = {}): BlockReveal {
+export function useBlockReveal(
+  content: string,
+  isStreaming: boolean,
+  { threadId, revealKey = "", watchedArrival = false }: BlockRevealScope = {},
+  endsOf: BlockEndsOf = blockEnds,
+): BlockReveal {
   const instant = useShowsAtOnce(threadId);
   const epoch = useParagraphRevealEpoch(threadId);
   const arriving = useSettledArrival(content, isStreaming, threadId, revealKey, watchedArrival);
   const [mountedAt] = useState(() => Date.now());
-  const [state, setState] = useState(() => initialState(threadId, revealKey, content, isStreaming, epoch, watchedArrival));
-  const next = nextState(state, content, isStreaming, arriving, instant, epoch);
+  const [state, setState] = useState(() => initialState(threadId, revealKey, content, isStreaming, epoch, watchedArrival, endsOf));
+  // A time known to have passed, set when the last entrance ends, so it clears even if its timer fires a hair early.
+  const [clock, setClock] = useState(0);
+  const next = nextState(state, content, isStreaming, arriving, instant, epoch, endsOf);
   if (next !== state) setState(next);
+  // The one timer: it shows the next waiting block, and once none waits it ends the last block's entrance.
   useEffect(() => {
-    if (isCaughtUp(state)) return;
-    const timer = window.setTimeout(() => setState((current) => (isCaughtUp(current) ? current : revealNext(current, Date.now()))), Math.max(0, dueAt(state) - Date.now()));
+    const waiting = !isCaughtUp(state);
+    const due = waiting ? dueAt(state) : entranceEndsAt(state);
+    if (due === undefined || (!waiting && due <= Date.now())) return;
+    const timer = window.setTimeout(
+      () => (waiting ? setState((current) => (isCaughtUp(current) ? current : revealNext(current, Date.now()))) : setClock(due)),
+      Math.max(0, due - Date.now()),
+    );
     return () => window.clearTimeout(timer);
   }, [state]);
   useSharedReveal(threadId, revealKey, state);
   const animate = state.live && !instant;
   // Tied to the state, not the clock: a rerender between steps keeps the markup it had, so streaming text does not rebuild it.
-  const entering = useMemo(() => (animate ? enteringBlocks(state, mountedAt) : []), [animate, state, mountedAt]);
+  // The entrance's end is the one clock tick that changes it, so the last block drops its class once it has played.
+  const entering = useMemo(() => (animate ? enteringBlocks(state, mountedAt, Math.max(Date.now(), clock)) : []), [animate, state, mountedAt, clock]);
   const finish = () => {
     setState((current) => showAll(current));
     if (threadId) finishParagraphReveals(threadId);

@@ -18,22 +18,24 @@ function addEntrance(node: Element, entrance: BlockEntrance): void {
   if (entrance.delayMs < 0) node.properties.style = `animation-delay: ${entrance.delayMs}ms`;
 }
 
-/** Walks the blocks of a document, and of the lists inside it, so a list item enters on its own. */
-function markEntering(parent: Root | Element, entrances: readonly BlockEntrance[]): void {
+/**
+ * Walks the blocks of a document, and of the lists inside it, so a list item enters on its own. `enclosing` is the
+ * entrance of the item being walked: its own first paragraph shares that range and does not enter a second time,
+ * while a nested item or a later block of the item has a range of its own and does.
+ */
+function markEntering(parent: Root | Element, entrances: readonly BlockEntrance[], enclosing?: BlockEntrance): void {
   for (const child of parent.children as ElementContent[]) {
     if (child.type !== "element") continue;
-    if (child.tagName === "ul" || child.tagName === "ol") {
-      markEntering(child, entrances);
-    } else if (child.tagName === "li") {
-      const entrance = entranceOf(child, entrances);
-      // An item that is not entering may still hold a block that is: a second paragraph, or a nested item.
-      if (entrance) addEntrance(child, entrance);
-      else markEntering(child, entrances);
-    } else if (BLOCK_TAGS.has(child.tagName)) {
-      const entrance = entranceOf(child, entrances);
-      if (entrance) addEntrance(child, entrance);
-    }
+    if (child.tagName === "ul" || child.tagName === "ol") markEntering(child, entrances, enclosing);
+    else if (child.tagName === "li" || BLOCK_TAGS.has(child.tagName)) markBlock(child, entrances, enclosing);
   }
+}
+
+function markBlock(node: Element, entrances: readonly BlockEntrance[], enclosing: BlockEntrance | undefined): void {
+  const entrance = entranceOf(node, entrances);
+  if (entrance && entrance !== enclosing) addEntrance(node, entrance);
+  // An item holds blocks of its own, entering or not: a second paragraph, or a nested item revealed a step later.
+  if (node.tagName === "li") markEntering(node, entrances, entrance ?? enclosing);
 }
 
 /** Marks the blocks that are entering after Markdown has parsed their structure. */

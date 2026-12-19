@@ -1,4 +1,4 @@
-import { committedStreamingText } from "./streaming-blocks";
+import { blockEnds, committedStreamingText } from "./streaming-blocks";
 import { useSubagentThreadId } from "./subagent-provider";
 import { BLOCK_REVEAL_CLASS } from "./block-reveal-markdown";
 import { useBlockReveal } from "./useBlockReveal";
@@ -12,11 +12,6 @@ export function narrationLineText(text: string): string {
     .trim();
 }
 
-/** Flattens narration markdown, one plain line per paragraph, so each can be revealed in turn. */
-function narrationParagraphs(text: string): string[] {
-  return text.split(/\r?\n[ \t]*\r?\n/).map(narrationLineText).filter(Boolean);
-}
-
 interface NarrationLineProps {
   /** The agent's own account of what it is doing, as it wrote it. */
   text: string;
@@ -26,10 +21,37 @@ interface NarrationLineProps {
   revealKey?: string;
 }
 
+/** The raw text up to each block end, flattened to one plain line per block, so each can be revealed in turn. */
+function narrationParagraphs(text: string): string[] {
+  const paragraphs: string[] = [];
+  let start = 0;
+  for (const end of blockEnds(text)) {
+    const paragraph = narrationLineText(text.slice(start, end));
+    if (paragraph !== "") paragraphs.push(paragraph);
+    start = end;
+  }
+  return paragraphs;
+}
+
+/**
+ * Where each paragraph ends in the flattened text, which joins them with one blank line. They hold no newline of
+ * their own, so this splits the text the way narrationParagraphs built it and re-reads no Markdown.
+ */
+function paragraphEnds(joined: string): number[] {
+  if (joined === "") return [];
+  const ends: number[] = [];
+  let end = 0;
+  for (const paragraph of joined.split("\n\n")) {
+    end += paragraph.length;
+    ends.push(end);
+    end += "\n\n".length;
+  }
+  return ends;
+}
+
 function useRevealedNarration(text: string, isStreaming: boolean, revealKey: string | undefined) {
   const paragraphs = narrationParagraphs(isStreaming ? committedStreamingText(text).committed : text);
-  // Blank lines between the paragraphs are what make each one a block.
-  const { shown, entering, finish } = useBlockReveal(paragraphs.join("\n\n"), isStreaming, { threadId: useSubagentThreadId(), revealKey });
+  const { shown, entering, finish } = useBlockReveal(paragraphs.join("\n\n"), isStreaming, { threadId: useSubagentThreadId(), revealKey }, paragraphEnds);
   const revealed = paragraphs.slice(0, shown).map((paragraph, index) => {
     const entrance = entering.find((block) => block.index === index);
     return (

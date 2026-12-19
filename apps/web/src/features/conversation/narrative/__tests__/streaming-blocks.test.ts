@@ -261,4 +261,40 @@ describe("blockEnds", () => {
     expect(blockEnds("")).toEqual([]);
     expect(blockEnds("\n \n")).toEqual([]);
   });
+
+  it("ends a heading with its own line, so the paragraph under it is the next block", () => {
+    expect(endsOf("## Title\nText.\n\nNext.")).toEqual(["## Title\n", "Text.\n\n", "Next."]);
+  });
+
+  it("holds a heading back until its line is terminated", () => {
+    expect(committedStreamingText("Intro.\n\n## Titl")).toEqual({ committed: "Intro.\n\n", tail: "## Titl" });
+  });
+
+  it("ends a paragraph where a fence, a table or a quote starts under it", () => {
+    expect(endsOf("Fix:\n```ts\nx\n```\nDone.")).toEqual(["Fix:\n", "```ts\nx\n```\n", "Done."]);
+    expect(endsOf("Results:\n| A |\n| - |\n| 1 |\n\nDone.")).toEqual(["Results:\n", "| A |\n| - |\n| 1 |\n\n", "Done."]);
+    expect(endsOf("Said:\n> quoted\n> more\n\nDone.")).toEqual(["Said:\n", "> quoted\n> more\n\n", "Done."]);
+  });
+
+  it("does not take a header row for a table before its separator row has fully arrived", () => {
+    expect(committedStreamingText("Results:\n| A | B |\n| - | -")).toEqual({ committed: "", tail: "Results:\n| A | B |\n| - | -" });
+    expect(committedStreamingText("Results:\n| A | B |\n| - | - |\n")).toEqual({ committed: "Results:\n", tail: "| A | B |\n| - | - |\n" });
+  });
+
+  it("keeps an indented code block whole across blank lines, and ends it at the first line that is not indented", () => {
+    const text = "Intro.\n\n    one\n\n    two\n\nAfter.";
+    expect(endsOf(text)).toEqual(["Intro.\n\n", "    one\n\n    two\n\n", "After."]);
+    expect(committedStreamingText("Intro.\n\n    one\n\n    tw")).toEqual({ committed: "Intro.\n\n", tail: "    one\n\n    tw" });
+    expect(committedStreamingText("Intro.\n\n    one\n\n")).toEqual({ committed: "Intro.\n\n", tail: "    one\n\n" });
+  });
+
+  it("reads an indented line as code only where it starts a block", () => {
+    // Under a paragraph it continues it, and under a list item it continues the item.
+    expect(endsOf("Text\n    more\n\nNext")).toEqual(["Text\n    more\n\n", "Next"]);
+    expect(endsOf("- a\n\n    more of a\n- b")).toEqual(["- a\n\n", "    more of a\n", "- b"]);
+  });
+
+  it("ends a thematic break with its own line", () => {
+    expect(endsOf("Above.\n\n---\nBelow.")).toEqual(["Above.\n\n", "---\n", "Below."]);
+  });
 });

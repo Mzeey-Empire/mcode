@@ -13,8 +13,8 @@ interface DeltaBlockProps {
   /** The streamed response text to display. */
   text: string;
   /**
-   * When true, an unfinished block stays hidden until its blank line, the next
-   * list item, or its closing fence commits it; open fences and tables show a
+   * When true, an unfinished block stays hidden until its blank line, the start of
+   * the next block (a list item, heading, fence, table), or its closing fence commits it; open fences and tables show a
    * skeleton instead. Each committed block then enters whole, one at a time.
    * When false, the full text renders. Defaults to true.
    */

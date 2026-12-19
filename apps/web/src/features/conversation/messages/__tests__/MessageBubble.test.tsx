@@ -1319,7 +1319,7 @@ describe("assistant response reveal", () => {
       expect(shown(container)).toBe("One. Two. Three.");
     });
 
-    it("shows an answer that streamed one paragraph at a time whole on its persisted message, entering nothing again", () => {
+    it("shows an answer that streamed one paragraph at a time whole on its persisted message, entering nothing once it has played", () => {
       vi.useFakeTimers();
       const answer = answerIn("thread-streamed-in-deltas");
       answeredUnderLiveKey(answer, [answer]);
@@ -1335,11 +1335,10 @@ describe("assistant response reveal", () => {
       act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
       live.rerender(deltaRow(answer.content));
       expect(shown(live.container)).toBe("One. Two. Three.");
-      // Three entered a moment ago. The saved row that replaces the live one must not start any block over.
+      // Three entered a moment ago. Its entrance carries on in the saved row; ResponseHandoff.test.tsx checks that with the real renderer.
       live.unmount();
       const swapped = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
       expect(shown(swapped.container)).toBe("One. Two. Three.");
-      expect(entering(swapped.container) ?? "").toBe("");
       swapped.unmount();
       act(() => vi.advanceTimersByTime(1000));
       const settled = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);

@@ -168,6 +168,40 @@ describe("NarrationLine", () => {
     expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
   });
 
+  it("reveals each item of a list as its own line, one per step", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={"- first\n- second\n- third\n\n"} isStreaming />);
+    expect(shown(container)).toBe("first");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    // The second item is a line of its own with its own entrance, not more words in the first.
+    expect(container.firstElementChild?.children).toHaveLength(2);
+    expect(shown(container)).toBe("first second");
+    expect(screen.getByText("second")).toHaveClass("animate-block-reveal");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(shown(container)).toBe("first second third");
+  });
+
+  it("never shows part of a list item that is still being written", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={"- first\n- sec"} isStreaming />);
+    expect(shown(container)).toBe("first");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS * 3));
+    expect(shown(container)).toBe("first");
+  });
+
+  it("loses no paragraph when one opens with a tilde fence that never closes", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={"~~~ a note\n\nTwo.\n\nThree.\n\n"} isStreaming />);
+    expect(container.textContent).toBe("");
+    rerender(<NarrationLine text={"~~~ a note\n\nTwo.\n\nThree.\n\n"} isStreaming={false} />);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS * 3));
+    expect(container.textContent).toContain("Two.");
+    expect(container.textContent).toContain("Three.");
+  });
+
   it("flattens markdown into plain text", () => {
     expect(narrationLineText("## Plan\n- **Read** the `file`\n- Then edit")).toBe("Plan Read the file Then edit");
   });
