@@ -65,15 +65,26 @@ function isTableRow(line: string): boolean {
   return /^ {0,3}\|/.test(line);
 }
 
-/** A table starts at a pipe row whose next line is a separator row. */
+/** One cell of a delimiter row: dashes, with a colon at either end for alignment. */
+const DELIMITER_CELL_RE = /^:?-+:?$/;
+
+function tableCells(line: string): string[] {
+  // An escaped pipe belongs to its cell.
+  return line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((cell) => cell.trim());
+}
+
+/** A delimiter row has one dashed cell for each cell of the header, or Markdown renders both lines as paragraph text. */
+function isDelimiterRow(line: string, header: string): boolean {
+  if (!TABLE_SEPARATOR_RE.test(line)) return false;
+  const cells = tableCells(line);
+  return cells.length === tableCells(header).length && cells.every((cell) => DELIMITER_CELL_RE.test(cell));
+}
+
+/** A table starts at a pipe row whose next line is a delimiter row of the same width. */
 function isTableStart(lines: Line[], index: number): boolean {
   return index + 1 < lines.length
     && isTableRow(lines[index]!.text)
-    && TABLE_SEPARATOR_RE.test(lines[index + 1]!.text);
-}
-
-function tableCells(line: string): string[] {
-  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+    && isDelimiterRow(lines[index + 1]!.text, lines[index]!.text);
 }
 
 function toLines(text: string): Line[] {
@@ -157,8 +168,10 @@ export function splitStreamingBlocks(text: string, fenceOffset = 0): StreamingBl
 
 /** An ATX heading line. Its text is a block of its own, however the next line starts. */
 const HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-/** A thematic break, which `---` only is when no paragraph sits above it (there it underlines a heading). */
+/** A thematic break. A paragraph above turns a `---` (but not `***`) into a setext underline instead. */
 const THEMATIC_BREAK_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+/** A setext heading underline: it turns the paragraph above it into a heading, and ends it. */
+const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const QUOTE_START_RE = /^ {0,3}>/;
 /** Four spaces or a tab: code when it starts a block, an ordinary continuation inside a paragraph, quote, table or list. */
 const INDENTED_RE = /^(?: {4}|\t)/;
@@ -237,7 +250,7 @@ function blockStartAt(lines: Line[], index: number, context: BlockContext, textL
   const fence = settledFenceOpen(lines[index]!, textLength, itemOffset);
   // A fence inside a list item leaves the item open around it.
   if (fence) return { context: itemOffset > 0 ? "list" : "none", fence };
-  if (startsHeading(lines[index]!, textLength) || (context === "none" && THEMATIC_BREAK_RE.test(text))) return { context: "none", ownLine: true };
+  if (startsHeading(lines[index]!, textLength) || THEMATIC_BREAK_RE.test(text)) return { context: "none", ownLine: true };
   if (startsListItem(text, context)) return { context: "list", itemOffset: listContentOffset(text) };
   if (startsTable(lines, index, context, textLength)) return { context: "table" };
   if (context !== "quote" && QUOTE_START_RE.test(text)) return { context: "quote" };
@@ -276,18 +289,38 @@ function endsList(scan: Scan, text: string): boolean {
   return scan.context === "list" && scan.afterBlank && indentOf(text) < LIST_CONTINUATION_INDENT && !LIST_ITEM_START_RE.test(text);
 }
 
-function scanContentLine(scan: Scan, lines: Line[], index: number, textLength: number): void {
-  const line = lines[index]!;
-  const indented = INDENTED_RE.test(line.text);
+/** Ends the blocks the line leaves. Returns true when the line only continues an indented code block. */
+function leaveBlocks(scan: Scan, line: Line, indented: boolean): boolean {
   leaveItems(scan, line.text);
   if (scan.context === "code") {
-    if (indented) return;
+    if (indented) return true;
     mark(scan, line.start);
     scan.context = "none";
   } else if (endsList(scan, line.text)) {
     scan.context = "none";
   }
+  return false;
+}
+
+/**
+ * An underline under a paragraph makes it a heading that ends with the underline. One that has not been
+ * terminated by a newline may still grow into text, so it ends nothing yet. Returns true when the line is one.
+ */
+function underlinesParagraph(scan: Scan, line: Line, textLength: number): boolean {
+  if (scan.context !== "text" || !SETEXT_UNDERLINE_RE.test(line.text)) return false;
+  if (isTerminated(line, textLength)) {
+    mark(scan, line.end + 1);
+    scan.context = "none";
+  }
+  return true;
+}
+
+function scanContentLine(scan: Scan, lines: Line[], index: number, textLength: number): void {
+  const line = lines[index]!;
+  const indented = INDENTED_RE.test(line.text);
+  if (leaveBlocks(scan, line, indented)) return;
   scan.afterBlank = false;
+  if (underlinesParagraph(scan, line, textLength)) return;
   const start = blockStartAt(lines, index, scan.context, textLength, scan.items.at(-1) ?? 0);
   if (!start) {
     if (scan.context === "none") scan.context = indented ? "code" : "text";
@@ -318,7 +351,8 @@ function openBlock(scan: Scan, line: Line, start: BlockStart, textLength: number
  *   blank line cannot end because more of them may follow it);
  * - the start of a line that opens another block, which closes the one above it: a list item, fence, table
  *   (header and separator row both arrived), heading, quote, or thematic break;
- * - the end of a heading line and of a fence's closing line, which are blocks by themselves;
+ * - the end of a heading line (an underline ends a setext one) and of a fence's closing line, which are blocks
+ *   by themselves;
  * - the start of the first line after an indented code block that is not indented.
  *
  * List items count because answers often write a long list with no blank lines, which would otherwise stay

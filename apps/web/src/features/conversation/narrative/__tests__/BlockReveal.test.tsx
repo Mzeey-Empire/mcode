@@ -81,29 +81,37 @@ describe("answer text entering one block at a time", () => {
     expect(entering(container)).toEqual(["first", "second"]);
   });
 
-  it("enters a closed code block whole, and shows a skeleton for one still open", () => {
+  it("shows a skeleton for a code block still open, then enters the block whole when it is due", () => {
     vi.useFakeTimers();
     const code = "```ts\nconst answer = 42;\n```\n";
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={"Intro.\n\n```ts\nconst answ"} isStreaming />);
     expect(screen.getByLabelText("ts assembling")).toBeInTheDocument();
-    // The fence closes straight after Intro. entered, well inside one step.
-    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS / 4));
+    // The fence stays open well past the step, so its block is due the moment it closes.
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS * 3));
     rerender(<DeltaBlock text={`Intro.\n\n${code}Outro.`} isStreaming />);
     expect(screen.queryByLabelText("ts assembling")).toBeNull();
     expect(container.querySelector("pre")?.textContent).toContain("const answer = 42;");
     expect(entering(container).some((text) => text?.includes("const answer = 42;"))).toBe(true);
   });
 
-  it("puts a closed code block where its skeleton was in the same render, so the row does not collapse and grow back", () => {
+  it("holds the skeleton of a code block that closes right after the block above it, until its step, so the row does not collapse and grow back", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={"Intro.\n\n```ts\nconst a = 1;"} isStreaming />);
-    const occupied = () => container.querySelectorAll('[data-testid="streaming-skeleton"], pre').length;
-    expect(occupied()).toBe(1);
+    const skeletons = () => container.querySelectorAll('[data-testid="streaming-skeleton"]').length;
+    const blocks = () => container.querySelectorAll("pre").length;
+    expect(skeletons()).toBe(1);
+    // Intro. entered a moment ago, so the code block is not due for a step yet.
+    act(() => vi.advanceTimersByTime(1));
     rerender(<DeltaBlock text={"Intro.\n\n```ts\nconst a = 1;\n```\n"} isStreaming />);
-    expect(container.querySelectorAll('[data-testid="streaming-skeleton"]')).toHaveLength(0);
-    expect(container.querySelectorAll("pre")).toHaveLength(1);
+    for (let elapsed = 1; elapsed < REVEAL_STEP_MS; elapsed++) {
+      // At every instant the spot holds exactly one of them, and the code block is not there before its step.
+      expect([skeletons(), blocks()]).toEqual([1, 0]);
+      act(() => vi.advanceTimersByTime(1));
+    }
+    expect([skeletons(), blocks()]).toEqual([0, 1]);
+    expect(entering(container).some((text) => text?.includes("const a = 1;"))).toBe(true);
   });
 
   it("paces a code block behind a paragraph that arrives with it, since no skeleton was standing in for it", () => {
@@ -182,6 +190,47 @@ describe("what counts as one block", () => {
     expect(entering(container)).toEqual(["Title", "Text under it."]);
   });
 
+  it("keeps a paragraph whole while the delimiter row under its pipe row has too few cells for it to be a table", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"Intro\n| A | B |\n| - |\n"} isStreaming />);
+    // One unfinished paragraph: none of it shows, and its first line does not leave ahead of the rest.
+    expect(container.textContent).toBe("");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS * 3));
+    expect(container.textContent).toBe("");
+    rerender(<DeltaBlock text={"Intro\n| A | B |\n| - |\n\nNext"} isStreaming />);
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+    expect(container.querySelector("table")).toBeNull();
+    expect(container.querySelector("p")?.textContent).toContain("Intro");
+    expect(container.querySelector("p")?.textContent).toContain("| - |");
+  });
+
+  it("enters a setext heading and the paragraph under its underline one after the other", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"Title\n---\nBody\n\n"} isStreaming />);
+    expect(container.querySelectorAll("h2")).toHaveLength(1);
+    expect(container.querySelectorAll("p")).toHaveLength(0);
+    expect(entering(container)).toEqual(["Title"]);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+    expect(entering(container)).toEqual(["Title", "Body"]);
+  });
+
+  it("enters the paragraph above a thematic break, the break and the paragraph below it one per step", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"Above\n***\nBelow\n\n"} isStreaming />);
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+    expect(container.querySelectorAll("hr")).toHaveLength(0);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(container.querySelectorAll("hr")).toHaveLength(1);
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(container.querySelectorAll("p")).toHaveLength(2);
+    expect(container.querySelector("hr")).toHaveClass("animate-block-reveal");
+  });
+
   it("shows a paragraph written right above a code fence while the fence is still assembling", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
@@ -189,6 +238,7 @@ describe("what counts as one block", () => {
     expect(container.querySelector("p")?.textContent).toBe("Here is the fix:");
     expect(screen.getByLabelText("ts assembling")).toBeInTheDocument();
     rerender(<DeltaBlock text={"Here is the fix:\n```ts\nconst a = 1;\n```\nDone."} isStreaming />);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(screen.queryByLabelText("ts assembling")).toBeNull();
     expect(container.querySelector("pre")?.textContent).toContain("const a = 1;");
   });

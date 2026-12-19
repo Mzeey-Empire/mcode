@@ -80,6 +80,8 @@ function buildMockRecord(threadId = currentThreadIdValue) {
     hooks: [],
     thoughtSegments: [],
     currentTurnMessageId: "",
+    currentTurnResponseKey: "",
+    assistantResponseKeys: {},
     narrativeByMessage: {},
     agentStartTime: undefined,
     ...recordOverridesByThread[threadId],
@@ -128,24 +130,22 @@ function canonicalChildState(content: string, status: "Running" | "Completed") {
   return state;
 }
 
-vi.mock("@/stores/threadStore", () => ({
-  useThreadStore: vi.fn((selector: (s: unknown) => unknown) => {
-    const records = new Map([
+vi.mock("@/stores/threadStore", () => {
+  const state = () => ({
+    records: new Map([
       ["thread-A", buildMockRecord("thread-A")],
       ["thread-B", buildMockRecord("thread-B")],
-    ]);
-    return selector({
-      records,
-      currentThreadId: currentThreadIdValue,
-      runningThreadIds: runningThreadIdsValue,
-      pendingStopCounts: {},
-      loadOlderMessages: loadOlderMessagesSpy,
-      loadNewerMessages: loadNewerMessagesSpy,
-      loadNarrativeForMessage: loadNarrativeForMessageSpy,
-      isNarrativeLoaded: () => false,
-    });
-  }),
-}));
+    ]),
+    currentThreadId: currentThreadIdValue,
+    runningThreadIds: runningThreadIdsValue,
+    pendingStopCounts: {},
+    loadOlderMessages: loadOlderMessagesSpy,
+    loadNewerMessages: loadNewerMessagesSpy,
+    loadNarrativeForMessage: loadNarrativeForMessageSpy,
+    isNarrativeLoaded: () => false,
+  });
+  return { useThreadStore: Object.assign(vi.fn((selector: (s: unknown) => unknown) => selector(state())), { getState: state }) };
+});
 
 vi.mock("@/stores/thread-selectors", () => ({
   useThreadRecord: vi.fn((threadId: string, selector: (r: ReturnType<typeof buildMockRecord>) => unknown) =>

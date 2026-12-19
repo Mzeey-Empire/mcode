@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { ToolCall } from "@/transport/types";
 import { useShallow } from "zustand/shallow";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -18,7 +18,8 @@ import {
 } from "./virtual-items";
 import type { Message } from "@/transport/types";
 import { useTurnEndings } from "../turn-ending/useTurnEndings";
-import { useObserveParagraphThread } from "../narrative/paragraph-reveal";
+import { recordOpenParagraphResponses, useObserveParagraphThread } from "../narrative/paragraph-reveal";
+import { openResponseKeys } from "../narrative/response-keys";
 import type { ThoughtSegment, TurnTiming } from "../narrative/types";
 import type { RunHoldingSignals, RunRetry } from "../narrative/run-status";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
@@ -173,6 +174,11 @@ export function useMessageListData(displayThreadId: string | undefined) {
   );
   const legacyMessages = useThreadRecord(renderedThreadId, (record) => record.messages);
   const loading = useThreadRecord(renderedThreadId, (record) => record.loading);
+  // Once the history is in, whatever text rows exist belongs to the thread as it opened; a response that begins after is new.
+  // Read from the store at that moment so this view does not re-render for every delta.
+  useEffect(() => {
+    if (renderedThreadId && !loading) recordOpenParagraphResponses(renderedThreadId, openResponseKeys(useThreadStore.getState().records.get(renderedThreadId)));
+  }, [renderedThreadId, loading]);
   const legacyRuntimePhase = useThreadRecord(renderedThreadId, (record) =>
     renderedThreadId ? getThreadRuntimePhase(renderedThreadId, record) : "idle");
   const canonicalLifecycleTurn = useThreadRecord(renderedThreadId, (record) =>

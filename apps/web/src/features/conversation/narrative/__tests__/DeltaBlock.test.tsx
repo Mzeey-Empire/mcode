@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DeltaBlock } from "../DeltaBlock";
 import { NarrationLine } from "../NarrationLine";
-import { ENTRANCE_MS, REVEAL_DRAIN_MS, REVEAL_MIN_STEP_MS, REVEAL_STEP_MS } from "../paragraph-reveal";
+import { ENTRANCE_MS, observeParagraphThread, recordOpenParagraphResponses, REVEAL_DRAIN_MS, REVEAL_MIN_STEP_MS, REVEAL_STEP_MS } from "../paragraph-reveal";
 import { SubagentProviderScope } from "../subagent-provider";
 
 const THREE_PARAGRAPHS = "One.\n\nTwo.\n\nThree.\n\n";
@@ -347,11 +347,12 @@ describe("DeltaBlock block reveal", () => {
     expect(shown(container)).toContain("P22.");
   });
 
-  it("reveals a live row that mounts whole in a thread already on screen", () => {
+  it("reveals a response that began after its thread opened, however soon after", () => {
     vi.useFakeTimers();
-    render(<DeltaBlock text="Earlier answer." isStreaming={false} revealThreadId="delta-on-screen" />);
-    act(() => vi.advanceTimersByTime(500));
-    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-on-screen" />);
+    observeParagraphThread("delta-new-response");
+    recordOpenParagraphResponses("delta-new-response", ["earlier-answer"]);
+    // No time has passed since the thread opened: what tells this answer from history is its key, not the clock.
+    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-new-response" revealKey="new-answer" />);
     expect(shown(container)).toBe("One.");
     act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two.");
@@ -359,11 +360,20 @@ describe("DeltaBlock block reveal", () => {
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
-  it("shows a live row whole when it mounts while its thread is still opening", () => {
+  it("shows a live row whole when its response existed when the thread opened, however late it mounts", () => {
     vi.useFakeTimers();
-    render(<DeltaBlock text="Earlier answer." isStreaming={false} revealThreadId="delta-opening" />);
-    act(() => vi.advanceTimersByTime(100));
-    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-opening" />);
+    observeParagraphThread("delta-existing-response");
+    recordOpenParagraphResponses("delta-existing-response", ["live-answer"]);
+    act(() => vi.advanceTimersByTime(5000));
+    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-existing-response" revealKey="live-answer" />);
+    expect(shown(container)).toBe("One. Two. Three.");
+    expect(entering(container)).toBe("");
+  });
+
+  it("shows a live row whole in a thread whose open responses were never recorded", () => {
+    vi.useFakeTimers();
+    observeParagraphThread("delta-unrecorded");
+    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-unrecorded" revealKey="some-answer" />);
     expect(shown(container)).toBe("One. Two. Three.");
   });
 

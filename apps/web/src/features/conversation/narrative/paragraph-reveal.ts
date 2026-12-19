@@ -12,8 +12,6 @@ export const ENTRANCE_MS = 240;
 const ABANDONED_MS = 1000;
 /** How long a thread may have no mounted row before it counts as left; rows of one turn replacing each other fit inside. */
 const DEPARTURE_MS = 100;
-/** Rows that mount this soon after their thread came on screen belong to opening it, which can take a few render passes. */
-const OPENING_MS = 500;
 
 /**
  * What one response has revealed, kept under its response key so the row that replaces a live row carries on
@@ -39,11 +37,15 @@ interface ThreadReveals {
   readonly watched: boolean;
   /** Mounted rows reading this thread's reveals. */
   readonly observers: number;
-  /** When a row of this thread first mounted since the thread was last left. */
-  readonly onScreenSince: number | undefined;
+  /**
+   * The response keys that already existed when the thread was opened, which is what its text rows were mounted
+   * with: text under one of them is history, however soon after opening a row mounts. A key outside the set is a
+   * response that began after. Undefined until the view that opened the thread says, and then no row's text counts as new.
+   */
+  readonly openKeys: ReadonlySet<string> | undefined;
 }
 
-const NONE: ThreadReveals = { progress: new Map(), epoch: 0, watched: false, observers: 0, onScreenSince: undefined };
+const NONE: ThreadReveals = { progress: new Map(), epoch: 0, watched: false, observers: 0, openKeys: undefined };
 const threads = new Map<string, ThreadReveals>();
 const departures = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -107,7 +109,18 @@ export function finishParagraphReveals(threadId: string): void {
 // Observer counts change no hook's snapshot, so they skip the listeners that every mounted row has.
 function countObserver(threadId: string, change: 1 | -1): void {
   const current = threads.get(threadId) ?? NONE;
-  threads.set(threadId, { ...current, observers: current.observers + change, onScreenSince: current.onScreenSince ?? Date.now() });
+  // The first observer of a visit starts it over: what existed when an earlier visit opened the thread is not what exists now.
+  const reopened = current.observers === 0 && change === 1;
+  threads.set(threadId, { ...current, observers: current.observers + change, openKeys: reopened ? undefined : current.openKeys });
+}
+
+/**
+ * Records which responses of the thread exist as it opens, so text under any other key counts as arriving. Only the
+ * first call of a visit counts: the thread is open once, and a later call would take responses that began since for history.
+ */
+export function recordOpenParagraphResponses(threadId: string, keys: Iterable<string>): void {
+  const current = threads.get(threadId) ?? NONE;
+  if (current.openKeys === undefined) threads.set(threadId, { ...current, openKeys: new Set(keys) });
 }
 
 /** Registers a mounted row; the returned function unregisters it. Leaving the thread empty ends its reveals and watching. */
@@ -144,12 +157,12 @@ export function startsParagraphReveal(threadId: string, key: string, content: st
 }
 
 /**
- * Whether the thread was already on screen before this render, so a live row mounting now holds text that
- * just arrived rather than text that was there when the thread was opened or reloaded.
+ * Whether `key` names a response that began after its thread was opened, so a live row mounting with its text holds
+ * what just arrived, not what was there when the thread was opened or reloaded.
  */
-export function isParagraphThreadOnScreen(threadId: string): boolean {
+export function isNewParagraphResponse(threadId: string, key: string): boolean {
   const thread = threads.get(threadId);
-  return thread?.onScreenSince !== undefined && thread.observers > 0 && Date.now() - thread.onScreenSince >= OPENING_MS;
+  return thread !== undefined && thread.observers > 0 && thread.openKeys !== undefined && !thread.openKeys.has(key);
 }
 
 /** Whether a row in this thread saw text arrive live while it was mounted. */

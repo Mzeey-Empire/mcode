@@ -32,6 +32,20 @@ describe("NarrationLine", () => {
     expect(screen.getByText("First sentence. More partial")).toHaveClass("animate-block-reveal");
   });
 
+  it("takes no space while its first paragraph is still being written, and gives it back to the paragraph once it shows", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    const line = () => container.firstElementChild!;
+    // The usual narration is one paragraph that a tool call ends, so nothing shows for the whole stream.
+    rerender(<NarrationLine text="Reading the file to see how it is wired" isStreaming />);
+    expect(line()).toHaveAttribute("data-reveal-empty");
+    expect(line()).toHaveClass("data-[reveal-empty]:hidden");
+    expect(container.textContent).toBe("");
+    rerender(<NarrationLine text="Reading the file to see how it is wired" isStreaming={false} />);
+    expect(line()).not.toHaveAttribute("data-reveal-empty");
+    expect(container.textContent).toBe("Reading the file to see how it is wired");
+  });
+
   it("keeps the entrance of a block that is on screen when the line closes, and enters the one it releases a step later", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<NarrationLine text="" isStreaming />);

@@ -1,4 +1,4 @@
-import { Suspense, useMemo } from "react";
+import { Suspense, useMemo, useState } from "react";
 import { assemblingParts, committedStreamingText, type AssemblingPart } from "./streaming-blocks";
 import { TURN_PROSE_CLASS } from "./narrative-layout";
 import { useSubagentThreadId } from "./subagent-provider";
@@ -106,6 +106,19 @@ function revealIsEmpty(shown: string, skeletons: readonly PendingSkeleton[]): bo
 }
 
 /**
+ * The skeletons to show. One stands for the last block, so it waits until the blocks before it are shown. When its
+ * block completes, the text no longer has an open fence or table to describe, yet the skeleton stands until the
+ * block is due and then gives way to it in the same render.
+ */
+function usePendingSkeletons(skeletons: PendingSkeleton[], waiting: boolean, holding: boolean): PendingSkeleton[] {
+  const [standing, setStanding] = useState<PendingSkeleton[]>([]);
+  // Only a skeleton is remembered, never its absence: `waiting` is a render behind when the block it stood for arrives.
+  if (!waiting && skeletons.length > 0 && skeletons !== standing) setStanding(skeletons);
+  if (!waiting) return skeletons;
+  return holding ? standing : [];
+}
+
+/**
  * A fenced block is not an element of its own (the code override renders it), so its entrance needs one to sit on.
  * It wraps every fence, entering or not, so the block is never rebuilt when its entrance ends.
  */
@@ -128,9 +141,8 @@ export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStrea
   const scopeThreadId = useSubagentThreadId();
   const threadId = revealThreadId ?? scopeThreadId;
   const liveAnswerKey = useThreadRecord(threadId, (record) => record.currentTurnResponseKey);
-  const { text: shown, entering, finish, waiting } = useBlockReveal(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival, assembling: skeletons.length > 0 });
-  // A skeleton stands for the last block, so it waits until the blocks before it are shown.
-  const pending = waiting ? [] : skeletons;
+  const { text: shown, entering, finish, waiting, holding } = useBlockReveal(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival, assembling: skeletons.length > 0 });
+  const pending = usePendingSkeletons(skeletons, waiting, holding);
   return (
     <div className={TURN_PROSE_CLASS} onClick={finish} data-reveal-empty={revealIsEmpty(shown, pending) ? "" : undefined}>
       {shown !== "" && (

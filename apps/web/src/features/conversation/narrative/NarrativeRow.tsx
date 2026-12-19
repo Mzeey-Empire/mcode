@@ -10,6 +10,7 @@ import { SubagentRow } from "./SubagentRow";
 import type { SubagentDisclosure } from "./subagent-disclosure";
 import { DeltaBlock } from "./DeltaBlock";
 import { NarrativePerformanceRow } from "./NarrativePerformanceBoundary";
+import { narrationRevealKey } from "./response-keys";
 
 /** Props for one independently updating narrative row. */
 export interface NarrativeRowProps {
@@ -129,7 +130,7 @@ function renderItem(
 ): React.ReactNode {
   switch (item.type) {
     case "thought":
-      return <NarrationLine text={item.segment.text} isStreaming={item.isActive} revealKey={`narration:${item.segment.id ?? item.segment.startedAt}`} />;
+      return <NarrationLine text={item.segment.text} isStreaming={item.isActive} revealKey={narrationRevealKey(item.segment)} />;
     case "reasoning":
       return <ThoughtRow segment={item.segment} isActive={item.isActive} />;
     case "tool-group":

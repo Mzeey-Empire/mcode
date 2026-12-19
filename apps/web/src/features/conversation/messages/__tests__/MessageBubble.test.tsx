@@ -8,7 +8,7 @@ import { MessageBubble } from "../MessageBubble";
 import { ShortTranscriptContext, userPromptMaxHeight } from "../short-transcript";
 import { NarrationLine } from "../../narrative/NarrationLine";
 import { NarrativeRow } from "../../narrative/NarrativeRow";
-import { markParagraphThreadWatched, observeParagraphThread, REVEAL_STEP_MS } from "../../narrative/paragraph-reveal";
+import { markParagraphThreadWatched, observeParagraphThread, recordOpenParagraphResponses, REVEAL_STEP_MS } from "../../narrative/paragraph-reveal";
 import { SubagentProviderScope } from "../../narrative/subagent-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useToastStore } from "@/stores/toastStore";
@@ -1396,7 +1396,8 @@ describe("assistant response reveal", () => {
       const earlier = { ...answerIn(threadId), id: "earlier-answer", content: "Earlier." };
       holdMessages(threadId, [earlier]);
       render(<MessageBubble message={earlier} agentDisplayState={{ phase: "completed" }} />);
-      act(() => vi.advanceTimersByTime(500));
+      // The view opened the thread with only the earlier answer in it, so the one that follows is new.
+      recordOpenParagraphResponses(threadId, [earlier.id]);
       const live = render(
         <SubagentProviderScope threadId={threadId}>
           <NarrativeRow rowId="delta" item={{ type: "delta", text: "One.\n\nTwo.\n\nThree.\n\n" }} />

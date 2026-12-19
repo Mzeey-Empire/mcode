@@ -217,8 +217,10 @@ describe("committedStreamingText", () => {
     expect(committedStreamingText("```md\n- a\n- b")).toEqual({ committed: "", tail: "```md\n- a\n- b" });
   });
 
-  it("keeps a setext heading's underline with its text", () => {
-    expect(committedStreamingText("Title\n---\nMore")).toEqual({ committed: "", tail: "Title\n---\nMore" });
+  it("ends a setext heading with its underline, and holds the underline back until its line is terminated", () => {
+    expect(committedStreamingText("Title\n---\nMore")).toEqual({ committed: "Title\n---\n", tail: "More" });
+    expect(committedStreamingText("Title\n===\nMore")).toEqual({ committed: "Title\n===\n", tail: "More" });
+    expect(committedStreamingText("Title\n--")).toEqual({ committed: "", tail: "Title\n--" });
   });
 
   it("finds blank-line boundaries in CRLF text", () => {
@@ -297,6 +299,20 @@ describe("blockEnds", () => {
   it("ends a thematic break with its own line", () => {
     expect(endsOf("Above.\n\n---\nBelow.")).toEqual(["Above.\n\n", "---\n", "Below."]);
   });
+
+  it("ends a paragraph at a thematic break written right under it, and makes a heading of one that a dash line underlines", () => {
+    expect(endsOf("Above\n***\nBelow\n\n")).toEqual(["Above\n", "***\n", "Below\n\n"]);
+    expect(endsOf("Above\n- - -\nBelow\n\n")).toEqual(["Above\n", "- - -\n", "Below\n\n"]);
+    expect(endsOf("Title\n---\nBody\n\n")).toEqual(["Title\n---\n", "Body\n\n"]);
+    expect(endsOf("One\ntwo\n===\nBody")).toEqual(["One\ntwo\n===\n", "Body"]);
+  });
+
+  it("keeps a header row and a delimiter row of another width in the paragraph they are written in", () => {
+    expect(endsOf("Intro\n| A | B |\n| - |\n\nAfter.")).toEqual(["Intro\n| A | B |\n| - |\n\n", "After."]);
+    expect(committedStreamingText("Intro\n| A | B |\n| - |\n")).toEqual({ committed: "", tail: "Intro\n| A | B |\n| - |\n" });
+    expect(endsOf("Intro\n| A | B |\n| - | - |\n| 1 | 2 |\n\nAfter.")).toEqual(["Intro\n", "| A | B |\n| - | - |\n| 1 | 2 |\n\n", "After."]);
+    expect(assemblingParts("Intro\n| A | B |\n| - |\n| 1 |")).toEqual([]);
+  });
 });
 
 describe("a committed block is never taken back as the text grows", () => {
@@ -305,6 +321,10 @@ describe("a committed block is never taken back as the text grows", () => {
     "a heading marker that becomes a tag": "Alpha\n#tag and more\n\nOmega.",
     "a seven-hash line": "Alpha\n####### not a heading\n\nOmega.",
     "a backtick fence opener whose info string gains a backtick": "Alpha\n```js `x` y\nBeta\n\nOmega.",
+    "a dash line that becomes an underline": "Alpha\n---\nBeta\n\nOmega.",
+    "a dash line that becomes text": "Alpha\n-- more\n\nOmega.",
+    "a delimiter row that is too narrow for its header": "Alpha\n| A | B |\n| - |\n\nOmega.",
+    "a delimiter row that grows to its header's width": "Alpha\n| A | B |\n| - | - |\n| 1 | 2 |\n\nOmega.",
   };
   it.each(Object.entries(STREAMS))("through %s", (_name, text) => {
     let previous = "";

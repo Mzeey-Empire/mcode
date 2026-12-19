@@ -60,15 +60,16 @@ function useRevealedNarration(text: string, isStreaming: boolean, revealKey: str
       </div>
     );
   });
-  return { revealed, finish };
+  return { revealed, finish, empty: shown === 0 };
 }
 
 /** The agent's narration, always shown in full with wrapping. */
 export function NarrationLine({ text, isStreaming, revealKey }: NarrationLineProps) {
-  const { revealed, finish } = useRevealedNarration(text, isStreaming, revealKey);
+  const { revealed, finish, empty } = useRevealedNarration(text, isStreaming, revealKey);
 
+  // Until a paragraph shows there is nothing to read, so the line takes no space and the transcript row around it drops its padding.
   return (
-    <div className="min-w-0 max-w-full break-words text-prose text-ink" onClick={finish}>
+    <div className="min-w-0 max-w-full break-words text-prose text-ink data-[reveal-empty]:hidden" onClick={finish} data-reveal-empty={empty ? "" : undefined}>
       {revealed}
     </div>
   );

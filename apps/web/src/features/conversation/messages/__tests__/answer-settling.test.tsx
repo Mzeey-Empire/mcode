@@ -471,4 +471,17 @@ describe("answer settling", () => {
     expect(answerText(view.container)).toContain("Four");
     expect(entering()).toContain("Four");
   });
+
+  // A replay releases its first answer the moment the thread opens. What marks it as new is that no answer existed
+  // when the thread opened, not how long the thread has been open.
+  it("reveals a first answer that arrives in the instant the thread opens, one block per step", async () => {
+    const view = render(<Transcript />);
+    startTurn("turnStarted first");
+    send(textDelta("One.\n\nTwo.\n\nThree.\n\nFour"));
+    await frame();
+    const paragraphs = () => [...view.container.querySelectorAll('[data-testid="assistant-response-text"] p')].map((paragraph) => paragraph.textContent);
+    expect(paragraphs()).toEqual(["One."]);
+    await frame(REVEAL_STEP_MS);
+    expect(paragraphs()).toEqual(["One.", "Two."]);
+  });
 });
