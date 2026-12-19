@@ -3,6 +3,7 @@ import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { endedWithoutCompleting } from "@/stores/thread-lifecycle";
 import { useThreadRecord } from "@/stores/thread-selectors";
 import {
+  type BlockProgress,
   ENTRANCE_MS,
   finishParagraphReveals,
   isNewParagraphResponse,
@@ -129,27 +130,33 @@ function nextState(state: RevealState, content: string, isStreaming: boolean, ar
   return next.heldAt === heldAt ? next : { ...next, heldAt };
 }
 
+/** Carries on from what the row before this one showed, at the pace it kept. */
+function resumedState(withText: RevealState, resumed: BlockProgress): RevealState {
+  const enteredAt = resumed.enteredAt.slice(0, withText.ends.length);
+  const remaining = withText.ends.length - enteredAt.length;
+  // The replacement row can hold blocks the row before it never received, so the backlog bound counts them too.
+  return { ...withText, enteredAt, live: true, stepMs: remaining > 0 ? Math.min(resumed.stepMs, revealStepMs(remaining)) : resumed.stepMs };
+}
+
 /**
- * A live row that replaces one with its key mid-reveal continues that reveal at its pace, without showing a block again.
- * In a thread nobody watched text arrive in, a row starts with all its text shown unless it is live and its
- * response began after the thread was opened: then its text just arrived, as in a turn with no narration before
- * its answer. The conversation view says which responses existed when it opened the thread, before any row exists.
+ * A row that replaces one with its key mid-reveal continues that reveal at its pace, without showing a block again.
+ * In a thread nobody watched text arrive in, a row starts with all its text shown unless its response began after
+ * the thread was opened: then its text just arrived, as in a turn with no narration before its answer, or a
+ * narration that ends before the row renders. That holds for a row that mounts already settled too. The conversation
+ * view says which responses existed when it opened the thread, before any row exists.
  */
 function initialState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean, endsOf: BlockEndsOf): RevealState {
   const idle: RevealState = { target: "", ends: [], enteredAt: [], live: false, stepMs: REVEAL_STEP_MS, epoch, heldAt: undefined };
   if (!threadId) return idle;
   const withText = { ...idle, target: content, ends: endsOf(content) };
+  // A settled row with no key is history: only a streaming row can be told it is live without one.
+  const began = (isStreaming || revealKey !== "") && isNewParagraphResponse(threadId, revealKey);
   // Only a row that exists for a live turn continues a reveal: a settled narration may be history that opens the same way.
-  const resumed = isStreaming || watchedArrival ? resumeBlockReveal(threadId, revealKey, content) : undefined;
-  if (resumed) {
-    const enteredAt = resumed.enteredAt.slice(0, withText.ends.length);
-    const remaining = withText.ends.length - enteredAt.length;
-    // The replacement row can hold blocks the row before it never received, so the backlog bound counts them too.
-    return { ...withText, enteredAt, live: true, stepMs: remaining > 0 ? Math.min(resumed.stepMs, revealStepMs(remaining)) : resumed.stepMs };
-  }
-  const arrives = isStreaming && isNewParagraphResponse(threadId, revealKey);
-  if (!isParagraphThreadWatched(threadId) && !arrives) return showAll({ ...withText, live: isStreaming });
-  return idle;
+  const resumed = isStreaming || watchedArrival || began ? resumeBlockReveal(threadId, revealKey, content) : undefined;
+  if (resumed) return resumedState(withText, resumed);
+  if (!isParagraphThreadWatched(threadId) && !began) return showAll({ ...withText, live: isStreaming });
+  // A settled row that holds a new response is live too: no stream will say so, and its text is what earns the entrance.
+  return { ...idle, live: began };
 }
 
 /** Reduced motion and a stopped turn show text at once, with no steps or entrances. */

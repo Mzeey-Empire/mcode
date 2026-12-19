@@ -321,6 +321,13 @@ describe("text that grows after a block is on screen", () => {
     expect(new Set(frames.map((frame) => frame.visible))).toEqual(new Set(["", "Intro: 2. foo 3. bar"]));
   });
 
+  it("never shows half of an indented code block inside a list item, however many blank lines are in it", () => {
+    const { frames, container } = streamByCharacter("- item\n\n      first\n\n      second\n\n- next\n\nEnd.");
+    // Nothing of the code, or all of it: the blank line after "first" must not release it.
+    expect(new Set(frames.flatMap((frame) => frame.codes))).toEqual(new Set(["first\n\nsecond"]));
+    expect(container.querySelectorAll("pre")).toHaveLength(1);
+  });
+
   it("keeps a code block indented under a list item hidden, with a skeleton, until it closes whole", () => {
     const { frames, container } = streamByCharacter("Steps:\n\n1. Run it:\n\n    ```sh\n    a\n\n    b\n    ```\n\n2. Next.\n\nEnd.");
     // Never part of the code: nothing, or all of it.

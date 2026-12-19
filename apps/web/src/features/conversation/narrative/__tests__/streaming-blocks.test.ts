@@ -323,6 +323,9 @@ describe("a committed block is never taken back as the text grows", () => {
     "a backtick fence opener whose info string gains a backtick": "Alpha\n```js `x` y\nBeta\n\nOmega.",
     "a dash line that becomes an underline": "Alpha\n---\nBeta\n\nOmega.",
     "a dash line that becomes text": "Alpha\n-- more\n\nOmega.",
+    "a star run that becomes bold text": "Alpha\n***bold*** and more\n\nOmega.",
+    "an underscore run that becomes emphasized text": "Alpha\n___text___ and more\n\nOmega.",
+    "indented code in a list item with blank lines inside it": "- item\n\n      first\n\n      second\n\n- next\n\nOmega.",
     "a delimiter row that is too narrow for its header": "Alpha\n| A | B |\n| - |\n\nOmega.",
     "a delimiter row that grows to its header's width": "Alpha\n| A | B |\n| - | - |\n| 1 | 2 |\n\nOmega.",
   };
@@ -353,6 +356,29 @@ describe("what a line must hold before it ends the block above", () => {
     expect(assemblingParts("Alpha\n\n```js")).toEqual([]);
     expect(assemblingParts("Alpha\n\n```js\n")).toEqual([{ kind: "fence", lang: "js", code: "", closed: false }]);
     expect(assemblingParts("1. Run it:\n    ```sh")).toEqual([]);
+  });
+
+  it("holds a paragraph back while a star or underscore run could still grow into emphasis", () => {
+    expect(committedStreamingText("Alpha\n***")).toEqual({ committed: "", tail: "Alpha\n***" });
+    expect(committedStreamingText("Alpha\n___")).toEqual({ committed: "", tail: "Alpha\n___" });
+    expect(committedStreamingText("Alpha\n***bold***")).toEqual({ committed: "", tail: "Alpha\n***bold***" });
+    // Its end settles it: now it is a break and the paragraph above ended.
+    expect(committedStreamingText("Alpha\n***\n").committed).toBe("Alpha\n***\n");
+  });
+
+  it("keeps indented code inside a list item whole across blank lines, and ends it at the next item", () => {
+    const text = "- item\n\n      first\n\n      second\n\n- next";
+    expect(endsOf(text)).toEqual(["- item\n\n", "      first\n\n      second\n\n", "- next"]);
+    // The code is held while it may still go on, so the half of it written so far is never committed.
+    expect(committedStreamingText("- item\n\n      first\n\n").committed).toBe("- item\n\n");
+    expect(committedStreamingText("- item\n\n      first\n\n      second\n\n").committed).toBe("- item\n\n");
+  });
+
+  it("reads an indented line under a list item as code only past the item's content column", () => {
+    // Four columns from the margin is only two from the content of "- ", so it continues the item.
+    expect(endsOf("- item\n\n    more\n\n- next")).toEqual(["- item\n\n", "    more\n\n", "- next"]);
+    // Right under the item's text, with no blank line, it belongs to that paragraph, however far it is indented.
+    expect(endsOf("- item\n        more\n\n- next")).toEqual(["- item\n        more\n\n", "- next"]);
   });
 
   it("holds a paragraph back while a heading marker could still turn into a tag", () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isNewParagraphResponse, observeParagraphThread, recordOpenParagraphResponses } from "../paragraph-reveal";
+import { isNewParagraphResponse, isParagraphArrival, markParagraphThreadWatched, observeParagraphThread, recordOpenParagraphResponses, trackBlockProgress } from "../paragraph-reveal";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -44,5 +44,39 @@ describe("which responses count as new in a thread", () => {
     expect(isNewParagraphResponse("reveal-reopened", "later")).toBe(false);
     second();
     vi.runOnlyPendingTimers();
+  });
+});
+
+describe("which text counts as arriving", () => {
+  it("counts the text of a response that began after the thread opened, though no live row ever marked the thread watched", () => {
+    const stop = observeParagraphThread("arrival-unwatched");
+    recordOpenParagraphResponses("arrival-unwatched", ["earlier"]);
+    expect(isParagraphArrival("arrival-unwatched", "later", "One.\n\nTwo.")).toBe(true);
+    expect(isParagraphArrival("arrival-unwatched", "earlier", "One.\n\nTwo.")).toBe(false);
+    stop();
+  });
+
+  it("counts no text of a response with no key", () => {
+    const stop = observeParagraphThread("arrival-keyless");
+    recordOpenParagraphResponses("arrival-keyless", []);
+    expect(isParagraphArrival("arrival-keyless", "", "One.")).toBe(false);
+    stop();
+  });
+
+  it("stops counting a response once a row has shown all of it", () => {
+    const stop = observeParagraphThread("arrival-shown");
+    recordOpenParagraphResponses("arrival-shown", []);
+    trackBlockProgress("arrival-shown", "later", { text: "One.\n\n", enteredAt: [1], stepMs: 160, complete: true });
+    expect(isParagraphArrival("arrival-shown", "later", "One.\n\n")).toBe(false);
+    expect(isParagraphArrival("arrival-shown", "later", "One.\n\nTwo.\n\n")).toBe(true);
+    stop();
+  });
+
+  it("counts history of a watched thread only where a live row has not shown it", () => {
+    const stop = observeParagraphThread("arrival-watched");
+    markParagraphThreadWatched("arrival-watched");
+    expect(isParagraphArrival("arrival-watched", "any", "One.")).toBe(true);
+    expect(isParagraphArrival(undefined, "any", "One.")).toBe(false);
+    stop();
   });
 });

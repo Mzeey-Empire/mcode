@@ -1319,6 +1319,34 @@ describe("assistant response reveal", () => {
       expect(shown(container)).toBe("One. Two. Three.");
     });
 
+    it("reveals a first answer whose text, saved message and completion arrive before any streaming row rendered", () => {
+      vi.useFakeTimers();
+      const answer = answerIn("thread-first-answer-one-batch");
+      holdMessages(answer.thread_id, [answer]);
+      // The thread opened empty, and no row ever saw text arrive, so nothing marked it watched.
+      const leave = observeParagraphThread(answer.thread_id);
+      recordOpenParagraphResponses(answer.thread_id, []);
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One.");
+      expect(container.querySelector('[data-testid="markdown-content"]')?.getAttribute("data-entering")).toBe("One.@0");
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      expect(shown(container)).toBe("One. Two.");
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      expect(shown(container)).toBe("One. Two. Three.");
+      leave();
+    });
+
+    it("still shows an answer that existed when the thread opened whole, with no entrance", () => {
+      const answer = answerIn("thread-first-answer-history");
+      holdMessages(answer.thread_id, [answer]);
+      const leave = observeParagraphThread(answer.thread_id);
+      recordOpenParagraphResponses(answer.thread_id, [answer.id]);
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One. Two. Three.");
+      expect(container.querySelector('[data-testid="markdown-content"]')?.getAttribute("data-entering") ?? "").toBe("");
+      leave();
+    });
+
     it("shows an answer that streamed one paragraph at a time whole on its persisted message, entering nothing once it has played", () => {
       vi.useFakeTimers();
       const answer = answerIn("thread-streamed-in-deltas");

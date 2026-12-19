@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NarrationLine, narrationLineText } from "../NarrationLine";
-import { REVEAL_STEP_MS } from "../paragraph-reveal";
+import { ENTRANCE_MS, observeParagraphThread, recordOpenParagraphResponses, REVEAL_STEP_MS } from "../paragraph-reveal";
 import { SubagentProviderScope } from "../subagent-provider";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
@@ -136,6 +136,64 @@ describe("NarrationLine", () => {
     expect(shown(live.container)).toBe("One sentence.");
     const history = render(inThread("narration-history", <NarrationLine text={"One sentence.\n\nOlder sentence.\n\n"} isStreaming={false} />));
     expect(shown(history.container)).toBe("One sentence. Older sentence.");
+  });
+
+  describe("a narration that is already settled when its row first renders, as when a tool call follows it at once", () => {
+    const settled = (threadId: string, revealKey: string) => inThread(threadId, <NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} revealKey={revealKey} />);
+    // The view that holds the thread opened it before this narration existed.
+    const open = (threadId: string, keys: string[]) => {
+      const leave = observeParagraphThread(threadId);
+      recordOpenParagraphResponses(threadId, keys);
+      return leave;
+    };
+
+    it("enters its paragraphs one per step when it began after the thread opened", () => {
+      vi.useFakeTimers();
+      const leave = open("narration-settled-new", []);
+      const { container } = render(settled("narration-settled-new", "narration:1"));
+      expect(shown(container)).toBe("One sentence.");
+      expect(screen.getByText("One sentence.")).toHaveClass("animate-block-reveal");
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      expect(shown(container)).toBe("One sentence. Two sentence.");
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+      leave();
+    });
+
+    it("shows a narration that existed when the thread opened whole, with no entrance", () => {
+      const leave = open("narration-settled-old", ["narration:1"]);
+      const { container } = render(settled("narration-settled-old", "narration:1"));
+      expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+      expect(container.querySelector(".animate-block-reveal")).toBeNull();
+      leave();
+    });
+
+    it("does not play its entrance again when its row remounts after the reveal ended", () => {
+      vi.useFakeTimers();
+      const leave = open("narration-settled-remount", []);
+      const first = render(settled("narration-settled-remount", "narration:1"));
+      for (const ms of [REVEAL_STEP_MS, REVEAL_STEP_MS, ENTRANCE_MS]) act(() => vi.advanceTimersByTime(ms));
+      expect(shown(first.container)).toBe("One sentence. Two sentence. Three sentence.");
+      first.unmount();
+      const second = render(settled("narration-settled-remount", "narration:1"));
+      expect(shown(second.container)).toBe("One sentence. Two sentence. Three sentence.");
+      expect(second.container.querySelector(".animate-block-reveal")).toBeNull();
+      leave();
+    });
+
+    it("carries on from the paragraphs shown when its row remounts mid-reveal", () => {
+      vi.useFakeTimers();
+      const leave = open("narration-settled-midway", []);
+      const first = render(settled("narration-settled-midway", "narration:1"));
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      expect(shown(first.container)).toBe("One sentence. Two sentence.");
+      first.unmount();
+      const second = render(settled("narration-settled-midway", "narration:1"));
+      expect(shown(second.container)).toBe("One sentence. Two sentence.");
+      act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+      expect(shown(second.container)).toBe("One sentence. Two sentence. Three sentence.");
+      leave();
+    });
   });
 
   it("shows a chunk that mounts settled at once", () => {

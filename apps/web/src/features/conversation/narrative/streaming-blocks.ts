@@ -173,8 +173,6 @@ const THEMATIC_BREAK_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 /** A setext heading underline: it turns the paragraph above it into a heading, and ends it. */
 const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const QUOTE_START_RE = /^ {0,3}>/;
-/** Four spaces or a tab: code when it starts a block, an ordinary continuation inside a paragraph, quote, table or list. */
-const INDENTED_RE = /^(?: {4}|\t)/;
 /** The columns a list item's continuation lines are indented by at least; a lesser indent after a blank line leaves the list. */
 const LIST_CONTINUATION_INDENT = 2;
 
@@ -231,6 +229,14 @@ function isTerminated(line: Line, textLength: number): boolean {
   return line.end < textLength;
 }
 
+/**
+ * A thematic break only counts once its line is terminated: "***" or "___" may still grow into "***bold***", which
+ * is an ordinary line of the paragraph above, and releasing that paragraph sooner could be undone.
+ */
+function startsThematicBreak(line: Line, textLength: number): boolean {
+  return isTerminated(line, textLength) && THEMATIC_BREAK_RE.test(line.text);
+}
+
 /** A fence opener only counts once its line is terminated: its info string can still grow a backtick, which un-fences it. */
 function settledFenceOpen(line: Line, textLength: number, itemOffset: number): OpenFence | null {
   return isTerminated(line, textLength) ? matchFenceOpen(line.text, itemOffset) : null;
@@ -250,7 +256,7 @@ function blockStartAt(lines: Line[], index: number, context: BlockContext, textL
   const fence = settledFenceOpen(lines[index]!, textLength, itemOffset);
   // A fence inside a list item leaves the item open around it.
   if (fence) return { context: itemOffset > 0 ? "list" : "none", fence };
-  if (startsHeading(lines[index]!, textLength) || THEMATIC_BREAK_RE.test(text)) return { context: "none", ownLine: true };
+  if (startsHeading(lines[index]!, textLength) || startsThematicBreak(lines[index]!, textLength)) return { context: "none", ownLine: true };
   if (startsListItem(text, context)) return { context: "list", itemOffset: listContentOffset(text) };
   if (startsTable(lines, index, context, textLength)) return { context: "table" };
   if (context !== "quote" && QUOTE_START_RE.test(text)) return { context: "quote" };
@@ -289,13 +295,21 @@ function endsList(scan: Scan, text: string): boolean {
   return scan.context === "list" && scan.afterBlank && indentOf(text) < LIST_CONTINUATION_INDENT && !LIST_ITEM_START_RE.test(text);
 }
 
+/**
+ * Whether the line is indented as code: four columns past the content of the list item it sits in, or past the
+ * margin outside one. Inside a paragraph, quote, table or list item that indentation is an ordinary continuation.
+ */
+function isIndentedCode(scan: Scan, text: string): boolean {
+  return indentOf(text) >= (scan.items.at(-1) ?? 0) + 4;
+}
+
 /** Ends the blocks the line leaves. Returns true when the line only continues an indented code block. */
 function leaveBlocks(scan: Scan, line: Line, indented: boolean): boolean {
-  leaveItems(scan, line.text);
   if (scan.context === "code") {
     if (indented) return true;
     mark(scan, line.start);
-    scan.context = "none";
+    // Code that sat in a list item leaves the item open around it.
+    scan.context = scan.items.length > 0 ? "list" : "none";
   } else if (endsList(scan, line.text)) {
     scan.context = "none";
   }
@@ -317,13 +331,17 @@ function underlinesParagraph(scan: Scan, line: Line, textLength: number): boolea
 
 function scanContentLine(scan: Scan, lines: Line[], index: number, textLength: number): void {
   const line = lines[index]!;
-  const indented = INDENTED_RE.test(line.text);
+  const afterBlank = scan.afterBlank;
+  leaveItems(scan, line.text);
+  const indented = isIndentedCode(scan, line.text);
   if (leaveBlocks(scan, line, indented)) return;
   scan.afterBlank = false;
   if (underlinesParagraph(scan, line, textLength)) return;
   const start = blockStartAt(lines, index, scan.context, textLength, scan.items.at(-1) ?? 0);
   if (!start) {
     if (scan.context === "none") scan.context = indented ? "code" : "text";
+    // Indented code can start in a list item only after a blank line; right under a paragraph it is part of it.
+    else if (scan.context === "list" && afterBlank && indented) scan.context = "code";
     return;
   }
   openBlock(scan, line, start, textLength);
@@ -353,7 +371,8 @@ function openBlock(scan: Scan, line: Line, start: BlockStart, textLength: number
  *   (header and separator row both arrived), heading, quote, or thematic break;
  * - the end of a heading line (an underline ends a setext one) and of a fence's closing line, which are blocks
  *   by themselves;
- * - the start of the first line after an indented code block that is not indented.
+ * - the start of the first line after an indented code block that is not indented (counting from the content
+ *   column of the list item that holds it).
  *
  * List items count because answers often write a long list with no blank lines, which would otherwise stay
  * hidden until the turn ends. A line that has not been terminated by a newline never ends a block, so no

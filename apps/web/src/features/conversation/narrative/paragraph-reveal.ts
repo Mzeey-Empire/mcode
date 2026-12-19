@@ -145,10 +145,20 @@ export function useObserveParagraphThread(threadId: string | null | undefined): 
   useEffect(() => (threadId ? observeParagraphThread(threadId) : undefined), [threadId]);
 }
 
-/** Whether `content` is text this client is watching arrive: the thread is watched and no live row with this key showed all of it. */
+/** Whether `key` names a response that began after `thread` was opened. */
+function beganAfterOpen(thread: ThreadReveals, key: string): boolean {
+  return thread.observers > 0 && thread.openKeys !== undefined && !thread.openKeys.has(key);
+}
+
+/**
+ * Whether `content` is text this client is watching arrive, and no row with this key showed all of it yet: the
+ * thread is watched, or the response began after the thread was opened. The second covers an answer whose text,
+ * saved message and completion all landed before any live row rendered, so nothing marked the thread watched.
+ */
 export function isParagraphArrival(threadId: string | undefined, key: string, content: string): boolean {
   const thread = threadId ? threads.get(threadId) : undefined;
-  return Boolean(thread?.watched && !showsAll(thread.progress.get(key), content));
+  // A response with no key cannot be told from history, so it never counts as having begun after the thread opened.
+  return Boolean(thread && (thread.watched || (key !== "" && beganAfterOpen(thread, key))) && !showsAll(thread.progress.get(key), content));
 }
 
 /** Whether `content` would start a reveal: it is arriving and has something to show. */
@@ -162,7 +172,7 @@ export function startsParagraphReveal(threadId: string, key: string, content: st
  */
 export function isNewParagraphResponse(threadId: string, key: string): boolean {
   const thread = threads.get(threadId);
-  return thread !== undefined && thread.observers > 0 && thread.openKeys !== undefined && !thread.openKeys.has(key);
+  return thread !== undefined && beganAfterOpen(thread, key);
 }
 
 /** Whether a row in this thread saw text arrive live while it was mounted. */
