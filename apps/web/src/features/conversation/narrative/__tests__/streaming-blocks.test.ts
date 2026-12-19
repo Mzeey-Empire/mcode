@@ -304,6 +304,7 @@ describe("a committed block is never taken back as the text grows", () => {
   const STREAMS: Record<string, string> = {
     "a heading marker that becomes a tag": "Alpha\n#tag and more\n\nOmega.",
     "a seven-hash line": "Alpha\n####### not a heading\n\nOmega.",
+    "a backtick fence opener whose info string gains a backtick": "Alpha\n```js `x` y\nBeta\n\nOmega.",
   };
   it.each(Object.entries(STREAMS))("through %s", (_name, text) => {
     let previous = "";
@@ -317,6 +318,22 @@ describe("a committed block is never taken back as the text grows", () => {
 
 describe("what a line must hold before it ends the block above", () => {
   const endsOf = (text: string) => blockEnds(text).map((end, index, ends) => text.slice(ends[index - 1] ?? 0, end));
+
+  it("holds a paragraph back while a fence opener's line can still gain a backtick", () => {
+    expect(committedStreamingText("Alpha\n```js")).toEqual({ committed: "", tail: "Alpha\n```js" });
+    expect(committedStreamingText("Alpha\n```js `x")).toEqual({ committed: "", tail: "Alpha\n```js `x" });
+    // Its end settles it: now it is a fence, or it is not and the paragraph runs on.
+    expect(committedStreamingText("Alpha\n```js\n")).toEqual({ committed: "Alpha\n", tail: "```js\n" });
+    expect(committedStreamingText("Alpha\n```js `x`\n")).toEqual({ committed: "", tail: "Alpha\n```js `x`\n" });
+    expect(committedStreamingText("Alpha\n~~~js")).toEqual({ committed: "", tail: "Alpha\n~~~js" });
+  });
+
+  it("shows no placeholder for a fence opener until its line is terminated", () => {
+    expect(assemblingParts("Alpha\n```js")).toEqual([]);
+    expect(assemblingParts("Alpha\n\n```js")).toEqual([]);
+    expect(assemblingParts("Alpha\n\n```js\n")).toEqual([{ kind: "fence", lang: "js", code: "", closed: false }]);
+    expect(assemblingParts("1. Run it:\n    ```sh")).toEqual([]);
+  });
 
   it("holds a paragraph back while a heading marker could still turn into a tag", () => {
     expect(committedStreamingText("Alpha\n#")).toEqual({ committed: "", tail: "Alpha\n#" });

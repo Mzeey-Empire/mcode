@@ -87,7 +87,8 @@ export function resumeBlockReveal(threadId: string, key: string, content: string
 export function trackBlockProgress(threadId: string, key: string, progress: BlockProgress): void {
   update(threadId, (current) => {
     const last = current.progress.get(key);
-    if (last && last.text === progress.text && last.complete === progress.complete && last.stepMs === progress.stepMs && last.enteredAt.length === progress.enteredAt.length) return current;
+    // The last block's start time counts: ending its entrance changes the record without changing how much is shown.
+    if (last && last.text === progress.text && last.complete === progress.complete && last.stepMs === progress.stepMs && last.enteredAt.length === progress.enteredAt.length && last.enteredAt.at(-1) === progress.enteredAt.at(-1)) return current;
     return { ...current, progress: new Map(current.progress).set(key, { ...progress, updatedAt: Date.now() }) };
   });
 }

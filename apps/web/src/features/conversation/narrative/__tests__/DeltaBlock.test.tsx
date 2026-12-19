@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DeltaBlock } from "../DeltaBlock";
 import { NarrationLine } from "../NarrationLine";
-import { REVEAL_DRAIN_MS, REVEAL_MIN_STEP_MS, REVEAL_STEP_MS } from "../paragraph-reveal";
+import { ENTRANCE_MS, REVEAL_DRAIN_MS, REVEAL_MIN_STEP_MS, REVEAL_STEP_MS } from "../paragraph-reveal";
 import { SubagentProviderScope } from "../subagent-provider";
 
 const THREE_PARAGRAPHS = "One.\n\nTwo.\n\nThree.\n\n";
@@ -387,6 +387,16 @@ describe("DeltaBlock block reveal", () => {
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
+  it("shows no skeleton for a fence the stream has only just opened on the line", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"One.\n```ts"} isStreaming />);
+    expect(container.querySelector('[data-testid="streaming-skeleton"]')).toBeNull();
+    expect(shown(container)).toBe("");
+    rerender(<DeltaBlock text={"One.\n```ts\n"} isStreaming />);
+    expect(shown(container)).toBe("One. ts assembling");
+  });
+
   it("holds a code skeleton back until the blocks before it have been shown", () => {
     vi.useFakeTimers();
     const text = "One.\n\nTwo.\n\n```ts\nconst a";
@@ -426,6 +436,39 @@ describe("DeltaBlock block entrance", () => {
     const second = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-entrance-handoff" />);
     // One began 161 ms ago and Two 1 ms ago; neither starts over.
     expect(entering(second.container)).toBe(`One.@-${REVEAL_STEP_MS + 1}|Two.@-1`);
+  });
+
+  it("ends every entrance when the text is clicked, the blocks already entering and the ones it shows", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(entering(container)).toBe("One.@0|Two.@0");
+    fireEvent.click(container.firstElementChild!);
+    expect(shown(container)).toBe("One. Two. Three.");
+    expect(entering(container)).toBe("");
+  });
+
+  it("ends the entrance of the last block when it is clicked after every block is shown", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming revealThreadId="delta-click-last" />);
+    rerender(<DeltaBlock text={"One.\n\n"} isStreaming revealThreadId="delta-click-last" />);
+    expect(entering(container)).toBe("One.@0");
+    fireEvent.click(container.firstElementChild!);
+    expect(entering(container)).toBe("");
+    // The row that takes over finds the block already shown plainly, not partway through an entrance.
+    const saved = render(<DeltaBlock text={"One.\n\n"} isStreaming={false} revealThreadId="delta-click-last" />);
+    expect(entering(saved.container)).toBe("");
+  });
+
+  it("does not end an entrance on a click once it has played", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"One.\n\n"} isStreaming />);
+    act(() => vi.advanceTimersByTime(ENTRANCE_MS));
+    expect(entering(container)).toBe("");
+    fireEvent.click(container.firstElementChild!);
+    expect(shown(container)).toBe("One.");
   });
 
   it("does not enter a block again on the row that replaces a row that showed it long ago", () => {

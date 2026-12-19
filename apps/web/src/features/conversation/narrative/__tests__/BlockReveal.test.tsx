@@ -87,11 +87,33 @@ describe("answer text entering one block at a time", () => {
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={"Intro.\n\n```ts\nconst answ"} isStreaming />);
     expect(screen.getByLabelText("ts assembling")).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    // The fence closes straight after Intro. entered, well inside one step.
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS / 4));
     rerender(<DeltaBlock text={`Intro.\n\n${code}Outro.`} isStreaming />);
     expect(screen.queryByLabelText("ts assembling")).toBeNull();
     expect(container.querySelector("pre")?.textContent).toContain("const answer = 42;");
     expect(entering(container).some((text) => text?.includes("const answer = 42;"))).toBe(true);
+  });
+
+  it("puts a closed code block where its skeleton was in the same render, so the row does not collapse and grow back", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"Intro.\n\n```ts\nconst a = 1;"} isStreaming />);
+    const occupied = () => container.querySelectorAll('[data-testid="streaming-skeleton"], pre').length;
+    expect(occupied()).toBe(1);
+    rerender(<DeltaBlock text={"Intro.\n\n```ts\nconst a = 1;\n```\n"} isStreaming />);
+    expect(container.querySelectorAll('[data-testid="streaming-skeleton"]')).toHaveLength(0);
+    expect(container.querySelectorAll("pre")).toHaveLength(1);
+  });
+
+  it("paces a code block behind a paragraph that arrives with it, since no skeleton was standing in for it", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"Intro.\n\n```ts\nconst a = 1;\n```\n"} isStreaming />);
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+    expect(container.querySelectorAll("pre")).toHaveLength(0);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(container.querySelectorAll("pre")).toHaveLength(1);
   });
 
   it("enters a table whole once its last row is followed by something", () => {
@@ -167,7 +189,6 @@ describe("what counts as one block", () => {
     expect(container.querySelector("p")?.textContent).toBe("Here is the fix:");
     expect(screen.getByLabelText("ts assembling")).toBeInTheDocument();
     rerender(<DeltaBlock text={"Here is the fix:\n```ts\nconst a = 1;\n```\nDone."} isStreaming />);
-    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(screen.queryByLabelText("ts assembling")).toBeNull();
     expect(container.querySelector("pre")?.textContent).toContain("const a = 1;");
   });

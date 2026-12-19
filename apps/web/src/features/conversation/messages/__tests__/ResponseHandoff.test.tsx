@@ -1,5 +1,5 @@
 import { createMockMessage } from "@mcode/contracts/testing";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { preloadMarkdownContent } from "@/components/chat/LazyMarkdownContent";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -82,6 +82,21 @@ describe("the saved answer taking over from the live row", () => {
     expect(entering(saved.container)).toEqual([]);
     expect(saved.container.querySelectorAll("p")[2]).toBe(three);
     expect(shown(saved.container)).toBe("One. Two. Three.");
+  });
+
+  it("enters nothing when a click ended the entrances before the saved row took over", () => {
+    vi.useFakeTimers();
+    const live = streamAnswerLive();
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    act(() => vi.advanceTimersByTime(100));
+    expect(entering(live.container).map((node) => node.textContent)).toContain("Three.");
+    fireEvent.click(live.container.querySelector("p")!);
+    expect(entering(live.container)).toEqual([]);
+    live.unmount();
+    const saved = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+    expect(shown(saved.container)).toBe("One. Two. Three.");
+    expect(entering(saved.container)).toEqual([]);
   });
 
   it("enters nothing when the last entrance had already played", () => {

@@ -128,9 +128,9 @@ export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStrea
   const scopeThreadId = useSubagentThreadId();
   const threadId = revealThreadId ?? scopeThreadId;
   const liveAnswerKey = useThreadRecord(threadId, (record) => record.currentTurnResponseKey);
-  const { text: shown, entering, finish } = useBlockReveal(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival });
+  const { text: shown, entering, finish, waiting } = useBlockReveal(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival, assembling: skeletons.length > 0 });
   // A skeleton stands for the last block, so it waits until the blocks before it are shown.
-  const pending = finish === undefined ? skeletons : [];
+  const pending = waiting ? [] : skeletons;
   return (
     <div className={TURN_PROSE_CLASS} onClick={finish} data-reveal-empty={revealIsEmpty(shown, pending) ? "" : undefined}>
       {shown !== "" && (

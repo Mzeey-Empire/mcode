@@ -972,7 +972,7 @@ describe("buildVirtualItems (combined)", () => {
 
   it("does not let a backgrounded Agent call hold the turn's indicator or answer", () => {
     const background = makeToolCall({ id: "a1", toolName: "Agent", isComplete: false, background: true });
-    const answering = buildVolatileItems([background], STREAMING_AGENT, 1000, "It runs in the background. Next");
+    const answering = buildVolatileItems([background], STREAMING_AGENT, 1000, "It runs in the background.\n\nNext");
     expect(answering.some(isLiveResponse)).toBe(true);
     expect(findIndicator(answering)?.status).toEqual({ label: "Answering", icon: "layers", kind: "answering" });
     const thinking = buildVolatileItems([background], STREAMING_AGENT, 1000, undefined);
@@ -985,24 +985,26 @@ describe("buildVirtualItems (combined)", () => {
     expect(silent.some(isLiveResponse)).toBe(false);
     expect(findIndicator(silent)?.status.label).toBe("Inspecting layout");
 
-    const answering = buildVolatileItems([], STREAMING_AGENT, 1000, undefined, undefined, [{ text: "Inspecting the layout. Then", startedAt: 1 }]);
+    const answering = buildVolatileItems([], STREAMING_AGENT, 1000, undefined, undefined, [{ text: "Inspecting the layout.\n\nThen", startedAt: 1 }]);
     expect(answering.some(isLiveResponse)).toBe(true);
     expect(findIndicator(answering)?.status).toEqual({ label: "Answering", icon: "layers", kind: "answering" });
   });
 
-  it("reserves no height for the live answer row until a sentence can show", () => {
+  it("reserves no height for the live answer row until a paragraph is complete", () => {
     const rowHeight = (text: string) => estimateMessageListItemHeight(buildVolatileItems([], STREAMING_AGENT, 1000, text).find(isLiveResponse)!);
     expect(rowHeight("I'll start by reading the")).toBe(0);
-    expect(rowHeight("I'll start by reading the file. Then")).toBeGreaterThan(0);
+    // A whole sentence is not enough: the paragraph it belongs to may still grow.
+    expect(rowHeight("I'll start by reading the file. Then")).toBe(0);
+    expect(rowHeight("I'll start by reading the file.\n\nThen")).toBeGreaterThan(0);
   });
 
-  it("indicator keeps Thinking until a sentence of the answer can show", () => {
-    const unfinished = buildVolatileItems([], STREAMING_AGENT, 1000, "I'll start by reading the");
+  it("indicator keeps Thinking until a paragraph of the answer is complete", () => {
+    const unfinished = buildVolatileItems([], STREAMING_AGENT, 1000, "I'll start by reading the file. Then");
     // The row exists so its reveal begins with the text, but it paints nothing yet.
     expect(unfinished.some(isLiveResponse)).toBe(true);
     expect(findIndicator(unfinished)?.status.label).toBe("Thinking");
 
-    const shown = buildVolatileItems([], STREAMING_AGENT, 1000, "I'll start by reading the file. Then");
+    const shown = buildVolatileItems([], STREAMING_AGENT, 1000, "I'll start by reading the file.\n\nThen");
     expect(findIndicator(shown)?.status.label).toBe("Answering");
 
     const fenced = buildVolatileItems([], STREAMING_AGENT, 1000, "```ts\nconst a");

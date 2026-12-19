@@ -837,7 +837,7 @@ function liveResponseItem(liveText: string, currentTurn: CurrentTurnResponseIden
 
 /**
  * Whether the live response row paints text yet. The row mounts with the first chunk so its reveal
- * starts with the text, but until a sentence commits it is empty, and the status must not say "Answering" over it.
+ * starts with the text, but until a block commits it is empty, and the status must not say "Answering" over it.
  */
 export function liveAnswerShows(liveText: string, textIsStreaming: boolean | undefined, agentDisplayState: AgentDisplayState | undefined): boolean {
   if (liveText.length === 0) return false;

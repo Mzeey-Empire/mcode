@@ -213,9 +213,19 @@ function startsListItem(text: string, context: BlockContext): boolean {
   return indentOf(text) < 4 && (item[1] === undefined || Number.parseInt(item[1], 10) === 1);
 }
 
+/** Whether a newline ended the line, so nothing more can be appended to it. */
+function isTerminated(line: Line, textLength: number): boolean {
+  return line.end < textLength;
+}
+
+/** A fence opener only counts once its line is terminated: its info string can still grow a backtick, which un-fences it. */
+function settledFenceOpen(line: Line, textLength: number, itemOffset: number): OpenFence | null {
+  return isTerminated(line, textLength) ? matchFenceOpen(line.text, itemOffset) : null;
+}
+
 /** A table starts at a pipe row whose separator row has arrived whole, so a partial separator is not taken for one. */
 function startsTable(lines: Line[], index: number, context: BlockContext, textLength: number): boolean {
-  return context !== "table" && isTableStart(lines, index) && lines[index + 1]!.end < textLength;
+  return context !== "table" && isTableStart(lines, index) && isTerminated(lines[index + 1]!, textLength);
 }
 
 /**
@@ -224,7 +234,7 @@ function startsTable(lines: Line[], index: number, context: BlockContext, textLe
  */
 function blockStartAt(lines: Line[], index: number, context: BlockContext, textLength: number, itemOffset: number): BlockStart | undefined {
   const text = lines[index]!.text;
-  const fence = matchFenceOpen(text, itemOffset);
+  const fence = settledFenceOpen(lines[index]!, textLength, itemOffset);
   // A fence inside a list item leaves the item open around it.
   if (fence) return { context: itemOffset > 0 ? "list" : "none", fence };
   if (startsHeading(lines[index]!, textLength) || (context === "none" && THEMATIC_BREAK_RE.test(text))) return { context: "none", ownLine: true };
@@ -364,9 +374,12 @@ export type AssemblingPart = Extract<StreamingBlockPart, { closed: boolean }>;
  * the block. A fence inside a list item is counted from the item's content column, as the scan counts it.
  */
 export function assemblingParts(text: string): AssemblingPart[] {
-  const { boundaries, fence } = scanBlocks(text);
+  const { boundaries, fence, items } = scanBlocks(text);
   // An open fence is the tail's first line: nothing after it marks a boundary until it closes.
-  const tail = text.slice(boundaries.at(-1) ?? 0);
+  let tail = text.slice(boundaries.at(-1) ?? 0);
+  // A fence opener whose line is not terminated is not a fence yet (see `blockStartAt`), so it has no placeholder either.
+  const lastLine = tail.slice(tail.lastIndexOf("\n") + 1);
+  if (fence === null && matchFenceOpen(lastLine, items.at(-1) ?? 0)) tail = tail.slice(0, tail.length - lastLine.length);
   return splitStreamingBlocks(tail, fence?.offset).filter((part): part is AssemblingPart => part.kind !== "text" && !part.closed);
 }
 

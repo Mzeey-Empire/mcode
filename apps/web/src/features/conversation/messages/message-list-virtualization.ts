@@ -42,10 +42,10 @@ const NARRATIVE_ROW_HEIGHT_BY_ITEM_TYPE: Partial<Record<NarrativeItem["type"], n
  * The DOM measurement is the source of truth. These values intentionally depend
  * only on row kind, never on an attempt to parse markdown in the list layer. The one exception is a live
  * answer that paints nothing yet: its row is empty, and an empty row cannot be measured (a resize observer
- * reports nothing for 0px), so a message-sized estimate would stay as a gap until its first sentence shows.
+ * reports nothing for 0px), so a message-sized estimate would stay as a gap until its first block shows.
  */
 export function estimateMessageListItemHeight(item: MessageListItem): number {
-  if (item.type === "message" && awaitsFirstSentence(item)) return 0;
+  if (item.type === "message" && awaitsFirstBlock(item)) return 0;
   if (item.type === "tool-row") return 24;
   if (item.type === "fold-note") return 20;
   if (item.type === "narrative-row") return NARRATIVE_ROW_HEIGHT_BY_ITEM_TYPE[item.item.type] ?? 32;
@@ -54,7 +54,7 @@ export function estimateMessageListItemHeight(item: MessageListItem): number {
     : PROVISIONAL_HEIGHT_BY_ITEM_TYPE[item.type];
 }
 
-function awaitsFirstSentence(item: Extract<ChatVirtualItem, { type: "message" }>): boolean {
+function awaitsFirstBlock(item: Extract<ChatVirtualItem, { type: "message" }>): boolean {
   const phase = item.agentDisplayState?.phase;
   return (phase === "streaming" || phase === "finalizing") && !liveAnswerShows(item.message.content, item.textIsStreaming, item.agentDisplayState);
 }

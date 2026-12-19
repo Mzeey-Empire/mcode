@@ -52,15 +52,26 @@ interface RevealState {
   stepMs: number;
   /** The finish count this state has shown everything for. */
   epoch: number;
+  /**
+   * Whether a placeholder for the next block, a code fence or table still being written, was on screen as of the
+   * last render. That block replaces the placeholder as soon as it completes, so the spot is never empty.
+   */
+  placeheld: boolean;
 }
 
 function isCaughtUp(state: RevealState): boolean {
   return state.enteredAt.length >= state.ends.length;
 }
 
+/** Whether every block is shown and none is entering. */
+function isSettled(state: RevealState): boolean {
+  return isCaughtUp(state) && state.enteredAt.every((enteredAt) => enteredAt === 0);
+}
+
+/** Shows every block with no entrance, ending the ones that are entering. */
 function showAll(state: RevealState): RevealState {
-  if (isCaughtUp(state)) return state;
-  return { ...state, enteredAt: [...state.enteredAt, ...Array.from({ length: state.ends.length - state.enteredAt.length }, () => 0)] };
+  if (isSettled(state)) return state;
+  return { ...state, enteredAt: Array.from({ length: state.ends.length }, () => 0) };
 }
 
 function revealNext(state: RevealState, now: number): RevealState {
@@ -88,20 +99,29 @@ function grownState(caught: RevealState, content: string, live: boolean, animate
   if (remaining <= 0 || content === caught.target) return grown;
   // Text that grows again mid-reveal is a new backlog, so it still drains within the bound.
   const fit = revealStepMs(remaining);
-  return revealIfDue({ ...grown, stepMs: isCaughtUp(caught) ? fit : Math.min(caught.stepMs, fit) }, Date.now());
+  const paced = { ...grown, stepMs: isCaughtUp(caught) ? fit : Math.min(caught.stepMs, fit) };
+  // The block a placeholder stood for takes its place at once: waiting for its step would leave the spot empty.
+  return caught.placeheld ? revealNext(paced, Date.now()) : revealIfDue(paced, Date.now());
 }
 
 function isUnchanged(state: RevealState, content: string, live: boolean, epoch: number): boolean {
   return content === state.target && live === state.live && epoch === state.epoch;
 }
 
-function nextState(state: RevealState, content: string, isStreaming: boolean, arriving: boolean, instant: boolean, epoch: number, endsOf: BlockEndsOf): RevealState {
+function advance(state: RevealState, content: string, isStreaming: boolean, arriving: boolean, instant: boolean, epoch: number, endsOf: BlockEndsOf): RevealState {
   const live = state.live || isStreaming || arriving;
   const animate = live && !instant;
   const showing = animate && epoch === state.epoch;
-  if (isUnchanged(state, content, live, epoch) && (showing || isCaughtUp(state))) return state;
+  if (isUnchanged(state, content, live, epoch) && (showing || isSettled(state))) return state;
   const caught = showing ? state : showAll({ ...state, epoch });
   return grownState(caught, content, live, animate, endsOf);
+}
+
+/** `assembling`: the row has a placeholder for a block that is still being written, which shows once every block before it has. */
+function nextState(state: RevealState, content: string, isStreaming: boolean, arriving: boolean, instant: boolean, epoch: number, endsOf: BlockEndsOf, assembling: boolean): RevealState {
+  const next = advance(state, content, isStreaming, arriving, instant, epoch, endsOf);
+  const placeheld = assembling && isCaughtUp(next);
+  return next.placeheld === placeheld ? next : { ...next, placeheld };
 }
 
 /**
@@ -111,7 +131,7 @@ function nextState(state: RevealState, content: string, isStreaming: boolean, ar
  * The conversation view puts its thread on screen when it opens, before any row exists.
  */
 function initialState(threadId: string | undefined, revealKey: string, content: string, isStreaming: boolean, epoch: number, watchedArrival: boolean, endsOf: BlockEndsOf): RevealState {
-  const idle: RevealState = { target: "", ends: [], enteredAt: [], live: false, stepMs: REVEAL_STEP_MS, epoch };
+  const idle: RevealState = { target: "", ends: [], enteredAt: [], live: false, stepMs: REVEAL_STEP_MS, epoch, placeheld: false };
   if (!threadId) return idle;
   const withText = { ...idle, target: content, ends: endsOf(content) };
   // Only a row that exists for a live turn continues a reveal: a settled narration may be history that opens the same way.
@@ -182,9 +202,11 @@ export interface BlockReveal {
   text: string;
   /** How many blocks of the text are shown. */
   shown: number;
+  /** Whether blocks of the text are still hidden, waiting for their turn. */
+  waiting: boolean;
   /** The shown blocks that are still entering, each with its range in `text`. */
   entering: readonly BlockEntrance[];
-  /** Shows the rest of the text at once; undefined when nothing is waiting. */
+  /** Shows the rest of the text at once and ends every entrance; undefined when nothing is hidden or entering. */
   finish: (() => void) | undefined;
 }
 
@@ -202,6 +224,11 @@ export interface BlockRevealScope {
    * stream. Set it only for rows that exist because a turn is live, never for history.
    */
   watchedArrival?: boolean;
+  /**
+   * The row has a placeholder for the block still being written, such as a code fence or table. It shows once
+   * every block before it is shown, and the block takes its place as soon as it completes.
+   */
+  assembling?: boolean;
 }
 
 /**
@@ -217,7 +244,7 @@ export interface BlockRevealScope {
 export function useBlockReveal(
   content: string,
   isStreaming: boolean,
-  { threadId, revealKey = "", watchedArrival = false }: BlockRevealScope = {},
+  { threadId, revealKey = "", watchedArrival = false, assembling = false }: BlockRevealScope = {},
   endsOf: BlockEndsOf = blockEnds,
 ): BlockReveal {
   const instant = useShowsAtOnce(threadId);
@@ -227,7 +254,7 @@ export function useBlockReveal(
   const [state, setState] = useState(() => initialState(threadId, revealKey, content, isStreaming, epoch, watchedArrival, endsOf));
   // A time known to have passed, set when the last entrance ends, so it clears even if its timer fires a hair early.
   const [clock, setClock] = useState(0);
-  const next = nextState(state, content, isStreaming, arriving, instant, epoch, endsOf);
+  const next = nextState(state, content, isStreaming, arriving, instant, epoch, endsOf, assembling);
   if (next !== state) setState(next);
   // The one timer: it shows the next waiting block, and once none waits it ends the last block's entrance.
   useEffect(() => {
@@ -249,5 +276,6 @@ export function useBlockReveal(
     setState((current) => showAll(current));
     if (threadId) finishParagraphReveals(threadId);
   };
-  return { text: shownText(state), shown: state.enteredAt.length, entering, finish: isCaughtUp(state) ? undefined : finish };
+  // Available while the last blocks are still entering, so a click ends their entrance too.
+  return { text: shownText(state), shown: state.enteredAt.length, waiting: !isCaughtUp(state), entering, finish: isCaughtUp(state) && entering.length === 0 ? undefined : finish };
 }

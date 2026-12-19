@@ -287,7 +287,7 @@ function statusUnderReply(
  * The store cannot always tell at that moment that the text is the final answer: a tool may still close it as
  * narration. The signal it has is the live response row, which is what the answer slot already shows, so the fold
  * follows that row. If a tool then demotes the text, the work returns above it, as it was before the text began.
- * Until the row paints its first sentence the work, with the commentary the agent wrote beside it, stays in view:
+ * Until the row paints its first block the work, with the commentary the agent wrote beside it, stays in view:
  * folding earlier would leave a blank gap before the answer.
  */
 function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], expandedFolds: ReadonlySet<string>, currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
