@@ -1,4 +1,4 @@
-import "reflect-metadata";
+import { Effect } from "effect";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -19,7 +19,7 @@ import {
 import type { WorkspaceEnvironmentTerminalCommandExecutor } from "../../../projects/environment/workspace-environment-service.js";
 import type { TerminalCommandCompletion } from "../../../terminal/commands/terminal-command-service.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import type { ClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
+import type { NativeClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
 import { ThreadDeletionTeardownService } from "../../lifecycle/thread-deletion-teardown-service.js";
 import { ThreadRepo } from "../../persistence/thread-repo.js";
 import { ThreadControlMutationReservationService } from "../../index.js";
@@ -72,7 +72,7 @@ describe("CleanupWorker sandbox worktrees", { timeout: 20_000 }, () => {
     worker = new CleanupWorker(
       cleanupJobs,
       threads,
-      { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider,
+      { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider,
       gitWorktrees,
       cleanupPolicy,
       mutationLock,
@@ -489,7 +489,7 @@ describe("CleanupWorker sandbox worktrees", { timeout: 20_000 }, () => {
     const job = await ownedJobs.insert({ thread_id: thread.id, workspace_path: workspace.path, worktree_path: null, branch: "main", kind: "retention" });
     const uncertainCleanup = new CleanupWorker(
       ownedJobs, ownedThreads,
-      { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider,
+      { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider,
       gitWorktrees, cleanupPolicy, mutationLock, ownedWorkspaces,
       { removeForThread: vi.fn() } as unknown as AttachmentService,
       { deleteThreadFiles: vi.fn().mockResolvedValue(undefined) } as unknown as HandoffStorage,
@@ -616,7 +616,7 @@ describe("CleanupWorker sandbox worktrees", { timeout: 20_000 }, () => {
       const cleanupWorker = new CleanupWorker(
         cleanupJobs,
         threads,
-        { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider,
+        { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider,
         gitWorktrees,
         cleanupPolicy,
         mutationLock,

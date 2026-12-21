@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
 import { ThreadControlApprovalRepo } from "../../authority/persistence/thread-control-approval-repo.js";

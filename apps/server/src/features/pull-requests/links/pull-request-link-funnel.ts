@@ -1,4 +1,6 @@
 import type { Database } from "bun:sqlite";
+import { Data, Effect, Exit, Result, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { and, eq, getTableColumns, isNotNull, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
@@ -203,27 +205,62 @@ export function buildThreadPullRequestWriteHandlers(db: Database): ReadonlyMap<s
   ]);
 }
 
+class PullRequestWriteError extends Data.TaggedError("PullRequestWriteError")<{
+  readonly cause: unknown;
+}> {}
+
 /** Single owner of linked PR mutations, their committed pushes and watch sets. */
 export class PullRequestLinkFunnel {
   private readonly listeners = new Set<(threadId: string) => void>();
+  private readonly scope = Scope.makeUnsafe();
+  private disposed = false;
 
   constructor(
-    private readonly writer: ApplicationDatabaseWriter,
+    private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
     private readonly publish: (threadId: string, prs: ThreadPullRequest[]) => void,
     private readonly setWatchSet: (threadId: string, numbers: number[]) => void,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Observe committed link changes after their push and watch-set update. */
   onChanged(listener: (threadId: string) => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    const unsubscribe = () => { this.listeners.delete(listener); };
+    if (this.disposed) return unsubscribe;
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => { this.listeners.add(listener); return unsubscribe; }),
+      (release) => Effect.sync(release),
+    ).pipe(Scope.provide(this.scope)));
+    return unsubscribe;
+  }
+
+  /** Release feature subscriptions before the server runtime and database close. */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await this.effectRunner.run(Scope.close(this.scope, Exit.void));
+  }
+
+  /** Keep dispatch, acknowledgement and committed publication together across interruption. */
+  async write<Output>(
+    write: () => Promise<Output>,
+    committed: (output: Output) => void = () => {},
+  ): Promise<Output> {
+    const result = await this.effectRunner.run(Effect.result(Effect.uninterruptible(Effect.gen(function* () {
+      const output = yield* Effect.tryPromise({
+        try: write,
+        catch: (cause) => new PullRequestWriteError({ cause }),
+      });
+      yield* Effect.try({ try: () => committed(output), catch: (cause) => new PullRequestWriteError({ cause }) });
+      return output;
+    }))));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
   /** Link one explicit PR and publish only after its write commits. */
   async link(threadId: string, pr: PullRequestObservation, source: ThreadPullRequestSource) {
-    const result = await this.writer.execute(threadPullRequestWriteOperations.link, [threadId, pr, source]);
-    if (result.outcome === "linked") this.publishCommitted(threadId, result.links);
-    return result;
+    return this.write(() => this.writer.execute(threadPullRequestWriteOperations.link, [threadId, pr, source]), (result) => {
+      if (result.outcome === "linked") this.publishCommitted(threadId, result.links);
+    });
   }
 
   /**
@@ -232,18 +269,20 @@ export class PullRequestLinkFunnel {
    * generation drops it instead of publishing it for a link that was unlinked or relinked meanwhile.
    */
   async refresh(threadId: string, pr: PullRequestObservation, version: string): Promise<boolean> {
-    const changed = await this.writer.execute(threadPullRequestWriteOperations.refresh, [threadId, pr, version]);
-    if (changed) this.publishCommitted(threadId, changed);
+    const changed = await this.write(() => this.writer.execute(threadPullRequestWriteOperations.refresh, [threadId, pr, version]), (links) => {
+      if (links) this.publishCommitted(threadId, links);
+    });
     return changed !== null;
   }
 
   /** Remove a link and its watches in one committed write. */
   async unlink(threadId: string, number: number): Promise<void> {
-    this.publishCommitted(threadId, await this.writer.execute(threadPullRequestWriteOperations.unlink, [threadId, number]));
+    await this.write(() => this.writer.execute(threadPullRequestWriteOperations.unlink, [threadId, number]), (links) => this.publishCommitted(threadId, links));
   }
 
   /** Publish a link set returned by a committed compound write. */
   publishCommitted(threadId: string, prs: ThreadPullRequest[]): void {
+    if (this.disposed) return;
     this.publish(threadId, prs);
     this.setWatchSet(threadId, prs.filter((pr) => pr.state === "open" || pr.state === "draft" || (pr.state === "unresolved" && pr.repository && pr.linkVersion)).map((pr) => pr.number));
     for (const listener of this.listeners) listener(threadId);

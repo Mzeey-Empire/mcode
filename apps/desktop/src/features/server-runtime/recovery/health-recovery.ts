@@ -1,3 +1,5 @@
+import { Effect, Result } from "effect";
+import { recoveryDelay, runRecoveryOperation } from "./effect.js";
 import { consoleRecoveryLogger, type RecoveryLogger } from "./logger.js";
 
 const SERVER_HEALTH_RESTART_LIMIT = 3;
@@ -14,6 +16,7 @@ interface ServerHealthRecoveryDeps {
   showError: () => Promise<void> | void;
   sleep?: (ms: number) => Promise<void>;
   logger?: RecoveryLogger;
+  run?: typeof runRecoveryOperation;
 }
 
 /** Coalesces health checks and performs bounded silent server recovery. */
@@ -21,7 +24,8 @@ export class ServerHealthRecovery {
   private readonly isHealthy: () => Promise<boolean>;
   private readonly restart: () => Promise<void>;
   private readonly showError: () => Promise<void> | void;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: (ms: number) => Effect.Effect<void>;
+  private readonly run: typeof runRecoveryOperation;
   private readonly logger: RecoveryLogger;
   private restartAttempts = 0;
   private inFlight: Promise<void> | null = null;
@@ -30,64 +34,64 @@ export class ServerHealthRecovery {
     this.isHealthy = deps.isHealthy;
     this.restart = deps.restart;
     this.showError = deps.showError;
-    this.sleep =
-      deps.sleep ??
-      ((ms) =>
-        new Promise((resolve) => {
-          setTimeout(resolve, ms);
-        }));
+    const sleep = deps.sleep;
+    this.sleep = sleep ? (ms) => Effect.promise(() => sleep(ms)) : recoveryDelay;
+    this.run = deps.run ?? runRecoveryOperation;
     this.logger = deps.logger ?? consoleRecoveryLogger;
   }
 
   ensureServerRunning(): Promise<void> {
     if (this.inFlight) return this.inFlight;
 
-    this.inFlight = (async () => {
-      if (await this.confirmUnhealthy()) {
-        await this.restartUnhealthyServer();
+    this.inFlight = this.run(Effect.gen({ self: this }, function* () {
+      if (yield* this.confirmUnhealthy()) {
+        yield* this.restartUnhealthyServer();
       } else {
         this.restartAttempts = 0;
       }
-    })().finally(() => {
+    })).finally(() => {
       this.inFlight = null;
     });
     return this.inFlight;
   }
 
   /** Returns true only after consecutive failed probes, not a single blip. */
-  private async confirmUnhealthy(): Promise<boolean> {
-    for (
-      let attempt = 1;
-      attempt <= SERVER_HEALTH_FAILURE_CONFIRMATIONS;
-      attempt += 1
-    ) {
-      if (await this.isHealthy()) return false;
-      this.logger.log(
-        `[main] Server health probe failed (${attempt}/${SERVER_HEALTH_FAILURE_CONFIRMATIONS})`,
-      );
-      if (attempt < SERVER_HEALTH_FAILURE_CONFIRMATIONS) {
-        await this.sleep(SERVER_HEALTH_RETRY_DELAY_MS);
+  private confirmUnhealthy() {
+    return Effect.gen({ self: this }, function* () {
+      for (
+        let attempt = 1;
+        attempt <= SERVER_HEALTH_FAILURE_CONFIRMATIONS;
+        attempt += 1
+      ) {
+        if (yield* Effect.tryPromise({ try: this.isHealthy, catch: (error) => error })) return false;
+        this.logger.log(
+          `[main] Server health probe failed (${attempt}/${SERVER_HEALTH_FAILURE_CONFIRMATIONS})`,
+        );
+        if (attempt < SERVER_HEALTH_FAILURE_CONFIRMATIONS) {
+          yield* this.sleep(SERVER_HEALTH_RETRY_DELAY_MS);
+        }
       }
-    }
-    return true;
+      return true;
+    });
   }
 
-  private async restartUnhealthyServer(): Promise<void> {
-    // Count consecutive attempts, not a time window: a restart blocked on a
-    // healthy owner's startup can outlast any fixed window, so spaced-out
-    // attempts must still escalate once the server never recovers.
-    if (this.restartAttempts >= SERVER_HEALTH_RESTART_LIMIT) {
-      this.restartAttempts = 0;
-      await this.showError();
-      return;
-    }
-    this.restartAttempts += 1;
+  private restartUnhealthyServer() {
+    return Effect.gen({ self: this }, function* () {
+      // Count consecutive attempts, not a time window: a restart blocked on a
+      // healthy owner's startup can outlast any fixed window, so spaced-out
+      // attempts must still escalate once the server never recovers.
+      if (this.restartAttempts >= SERVER_HEALTH_RESTART_LIMIT) {
+        this.restartAttempts = 0;
+        yield* Effect.tryPromise({ try: async () => this.showError(), catch: (error) => error });
+        return;
+      }
+      this.restartAttempts += 1;
 
-    this.logger.log("[main] Server unhealthy, restarting silently");
-    try {
-      await this.restart();
-    } catch (error) {
-      this.logger.error("[main] Silent server restart failed:", error);
-    }
+      this.logger.log("[main] Server unhealthy, restarting silently");
+      const result = yield* Effect.result(Effect.tryPromise({ try: this.restart, catch: (error) => error }));
+      if (Result.isFailure(result)) {
+        this.logger.error("[main] Silent server restart failed:", result.failure);
+      }
+    });
   }
 }

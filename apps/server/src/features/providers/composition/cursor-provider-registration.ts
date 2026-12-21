@@ -1,11 +1,10 @@
 import { createCursorProvider, type CursorProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import type { ProviderResources } from "./provider-resources.js";
 
-/** Registers the exact usable Cursor factory instance as the server Provider. */
+/** Construct the single native Cursor adapter in the provider lifetime. */
 export function registerCursorProvider(
-  registry: { registerInstance(token: "IAgentProvider", provider: CursorProviderBoundary): unknown },
-  input: ProviderFactoryInput,
+  input: () => ProviderFactoryInput,
+  resources: Pick<typeof ProviderResources.Service, "register">,
 ): CursorProviderBoundary {
-  const provider = createCursorProvider(input);
-  registry.registerInstance("IAgentProvider", provider);
-  return provider;
+  return resources.register(() => createCursorProvider(input()));
 }

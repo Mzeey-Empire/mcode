@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 

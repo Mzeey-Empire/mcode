@@ -58,7 +58,7 @@ const OPENCODE_RESUME_WORKSPACE_NAME = "Verify OpenCode resume";
 const OPENCODE_SESSION_INVALIDATED_SUBTYPE = "sdk_session_invalidated";
 const SCENARIO_REQUIREMENTS = {
   "devin-permission": { provider: "devin" },
-  subagent: { provider: "codex", model: "gpt-5.6-terra" },
+  subagent: { provider: "codex" },
   "opencode-resume": { provider: "opencode", model: OPENCODE_RESUME_MODEL },
   "opencode-attach": { provider: "opencode" },
 };
@@ -133,7 +133,8 @@ Commands:
   diagnostics
       Summarize harness receipt metadata without emitting raw contents.
   cleanup
-      Remove only harness-created receipts, timelines, and check logs. It does not stop a runtime or reset a database.
+      Report retained receipts, timelines, and check logs. Live proofs clean their owned resources themselves.
+      Evidence stays; this command does not stop a runtime or reset a database.
 
 Timeouts:
   Health: 15 seconds, from scripts/dev-web.mjs.
@@ -583,14 +584,15 @@ async function worktreeSetup(repoRoot) {
     socket = await openSocket(repoRoot, readRuntime(repoRoot));
     const boundThreadId = await waitForBoundWorktreeSetup(socket, run.record, deadline);
     await firstSocket.close();
+    const firstTurn = await waitForWorktreeSetupFirstTurn(socket, boundThreadId, request.content, deadline);
     const thread = await createWorktreeSetupThread(socket, request, deadline);
     if (thread.id !== boundThreadId) {
       throw actionable("The retried create request returned a different thread", "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
     }
     recordWorktreeSetupThread(run.evidenceDirectory, run.record, thread);
-    report.lostResponse = await proveSingleWorktreeSetupCreation(socket, run.record, request.content, deadline);
-    report.checkout = await proveWorktreeSetup(socket, run.evidenceDirectory, run.record, deadline);
-    report.cancellation = await cancelWorktreeSetup(socket, run.record, deadline);
+    report.lostResponse = await proveSingleWorktreeSetupCreation(socket, run.record, firstTurn, deadline);
+    report.checkout = await proveWorktreeSetup(socket, run.evidenceDirectory, run.record, firstTurn, deadline);
+    report.cancellation = await cancelWorktreeSetup(socket, run.record, firstTurn, deadline);
   } catch (error) {
     report.failure = safeError(error);
   } finally {
@@ -719,11 +721,11 @@ async function saveWorktreeSetupConfiguration(socket, workspaceId, deadline) {
     sourceRevision: null,
     document: {
       version: "0.0.1",
-      setup: { default: `bun ${WORKTREE_SETUP_SCRIPT_FILE}` },
-      actions: [],
+      actions: [{ id: "verify-setup", name: "Setup", command: { default: `bun ${WORKTREE_SETUP_SCRIPT_FILE}` }, runOnStartup: true }],
     },
   }, deadline);
-  if (saved?.status === "present" && saved?.document?.setup?.default === `bun ${WORKTREE_SETUP_SCRIPT_FILE}`) return;
+  if (saved?.status === "present" && saved?.document?.actions?.some((action) => action.id === "verify-setup"
+    && action.runOnStartup === true && action.command.default === `bun ${WORKTREE_SETUP_SCRIPT_FILE}`)) return;
   throw actionable("workspace.environment.save did not retain the automatic Setup script", "Run worktree-setup-cleanup with --confirm-cleanup, then retry.");
 }
 
@@ -785,11 +787,23 @@ async function createWorktreeSetupThread(socket, request, deadline) {
   return thread;
 }
 
-async function proveSingleWorktreeSetupCreation(socket, record, prompt, deadline) {
+async function waitForWorktreeSetupFirstTurn(socket, threadId, prompt, deadline) {
+  while (Date.now() < deadline) {
+    const messages = await socket.rpc("message.list", { threadId, limit: 10 }, deadline);
+    const messageId = messages?.messages?.[0]?.id;
+    if (typeof messageId === "string" && hasOnePersistedWorktreeSetupPrompt(messages, messageId, prompt)) {
+      return { messageId, prompt };
+    }
+    await delayUntil(deadline);
+  }
+  throw actionable("The initial worktree request did not persist one first-turn prompt", "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
+}
+
+async function proveSingleWorktreeSetupCreation(socket, record, firstTurn, deadline) {
   const [threads, startups, automatic, messages] = await Promise.all([
-    socket.rpc("thread.list", { workspaceId: record.workspaceId }, deadline),
+    listWorkspaceThreads(socket, record.workspaceId, deadline),
     socket.rpc("thread.startup.list", { workspaceId: record.workspaceId }, deadline),
-    socket.rpc("workspace.environment.automaticSetup.get", { threadId: record.threadId }, deadline),
+    readWorktreeSetupState(socket, record, deadline),
     socket.rpc("message.list", { threadId: record.threadId, limit: 10 }, deadline),
   ]);
   if (!hasOneWorktreeSetupThread(threads, record.threadId)) {
@@ -798,10 +812,10 @@ async function proveSingleWorktreeSetupCreation(socket, record, prompt, deadline
   if (!hasOneBoundWorktreeSetup(startups, record)) {
     throw actionable("The lost-response retry did not retain exactly one bound startup", "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
   }
-  if (!hasQueuedFirstTurn(automatic)) {
+  if (!hasQueuedFirstTurn(automatic, firstTurn)) {
     throw actionable("The lost-response retry did not retain exactly one queued first Turn", "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
   }
-  if (!hasOnePersistedWorktreeSetupPrompt(messages, automatic.queuedTurns[0].messageId, prompt)) {
+  if (!hasOnePersistedWorktreeSetupPrompt(messages, firstTurn.messageId, firstTurn.prompt)) {
     throw actionable("The lost-response retry did not retain one durable first-turn prompt", "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
   }
   const listed = await runFixtureGit(record.sourceRepositoryPath, ["worktree", "list", "--porcelain"]);
@@ -834,9 +848,9 @@ function recordWorktreeSetupThread(evidenceDirectory, record, thread) {
   writeWorktreeSetupActiveRun(evidenceDirectory, record);
 }
 
-async function proveWorktreeSetup(socket, evidenceDirectory, record, deadline) {
-  const automatic = await waitForRunningAutomaticSetup(socket, record.threadId, deadline);
-  if (!isRunningWorktreeSetup(automatic, record.worktreePath) || !hasQueuedFirstTurn(automatic)) {
+async function proveWorktreeSetup(socket, evidenceDirectory, record, firstTurn, deadline) {
+  const automatic = await waitForRunningAutomaticSetup(socket, record, deadline);
+  if (!isRunningWorktreeSetup(automatic, record.worktreePath) || !hasQueuedFirstTurn(automatic, firstTurn)) {
     throw actionable("Automatic Setup did not remain active with its first Turn queued", "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
   }
   const markerWritten = await waitFor(() => hasCompleteWorktreeCheckout(record.worktreePath), deadline);
@@ -844,8 +858,8 @@ async function proveWorktreeSetup(socket, evidenceDirectory, record, deadline) {
     throw actionable("Automatic Setup did not write its checkout proof marker before the live deadline", "Run worktree-setup-cleanup with --confirm-cleanup, then inspect automatic Setup execution.");
   }
   assertCompleteWorktreeCheckout(record.worktreePath);
-  const settledAutomatic = await socket.rpc("workspace.environment.automaticSetup.get", { threadId: record.threadId }, deadline);
-  if (!isRunningWorktreeSetup(settledAutomatic, record.worktreePath) || !hasQueuedFirstTurn(settledAutomatic)) {
+  const settledAutomatic = await readWorktreeSetupState(socket, record, deadline);
+  if (!isRunningWorktreeSetup(settledAutomatic, record.worktreePath) || !hasQueuedFirstTurn(settledAutomatic, firstTurn)) {
     throw actionable("Automatic Setup released its first Turn before cleanup", "Run worktree-setup-cleanup with --confirm-cleanup, then inspect automatic Setup execution.");
   }
   const running = await socket.rpc("agent.listRunning", {}, deadline);
@@ -859,7 +873,7 @@ async function proveWorktreeSetup(socket, evidenceDirectory, record, deadline) {
   record.setupProcessId = setupProcessId;
   writeWorktreeSetupActiveRun(evidenceDirectory, record);
   return {
-    automaticSetupState: settledAutomatic.attempt.state,
+    setupActionState: settledAutomatic.action.status,
     checkoutPathMatchesWorktree: true,
     trackedFixtureFiles: WORKTREE_SETUP_TRACKED_FILES.length,
     proofMarker: true,
@@ -867,7 +881,7 @@ async function proveWorktreeSetup(socket, evidenceDirectory, record, deadline) {
   };
 }
 
-async function cancelWorktreeSetup(socket, record, deadline) {
+async function cancelWorktreeSetup(socket, record, firstTurn, deadline) {
   const cancelled = await socket.rpc("thread.startup.cancel", { startupId: record.startupId }, deadline);
   if (!isTerminalWorktreeSetupCancellation(cancelled, record)) {
     throw actionable("thread.startup.cancel did not return the terminal cancellation for the held Setup", "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
@@ -876,8 +890,8 @@ async function cancelWorktreeSetup(socket, record, deadline) {
   if (!setupProcessStopped) {
     throw actionable("The fixture Setup process remained alive after thread.startup.cancel returned", "Run worktree-setup-cleanup with --confirm-cleanup, then inspect automatic Setup containment.");
   }
-  const automatic = await socket.rpc("workspace.environment.automaticSetup.get", { threadId: record.threadId }, deadline);
-  if (!isInterruptedWorktreeSetup(automatic, record.worktreePath) || !hasQueuedFirstTurn(automatic)) {
+  const automatic = await readWorktreeSetupState(socket, record, deadline);
+  if (!isInterruptedWorktreeSetup(automatic, record.worktreePath) || !hasQueuedFirstTurn(automatic, firstTurn)) {
     throw actionable("Automatic Setup did not remain interrupted with its first Turn queued after cancellation", "Run worktree-setup-cleanup with --confirm-cleanup, then inspect automatic Setup containment.");
   }
   const running = await socket.rpc("agent.listRunning", {}, deadline);
@@ -892,7 +906,7 @@ async function cancelWorktreeSetup(socket, record, deadline) {
     setupStepCancelled: true,
     agentStepPending: true,
     setupProcessTerminated: true,
-    automaticSetupState: "interrupted",
+    setupActionState: automatic.action.status,
     firstTurnQueued: true,
     noAgentRuntime: true,
     providerCallMade: false,
@@ -918,9 +932,10 @@ function hasStartupStep(startup, phase, state) {
 }
 
 function isInterruptedWorktreeSetup(automatic, worktreePath) {
-  return automatic?.gate === "blocked"
-    && automatic.attempt?.state === "interrupted"
-    && pathsMatch(automatic.attempt.snapshot?.checkoutPath, worktreePath);
+  return automatic.startup?.state === "cancelled"
+    && hasStartupStep(automatic.startup, "setup", "cancelled")
+    && automatic.action?.status === "interrupted"
+    && pathsMatch(automatic.action.snapshot.checkoutPath, worktreePath);
 }
 
 function readWorktreeSetupProcessId(worktreePath) {
@@ -986,27 +1001,36 @@ function isWorktreeSetupProcessId(value) {
 }
 
 function isRunningWorktreeSetup(automatic, worktreePath) {
-  if (automatic?.gate !== "blocked") return false;
-  if (automatic.attempt?.state !== "running") return false;
-  return pathsMatch(automatic.attempt.snapshot?.checkoutPath, worktreePath);
+  return automatic.startup?.state === "running"
+    && hasStartupStep(automatic.startup, "setup", "running")
+    && automatic.action?.status === "running"
+    && pathsMatch(automatic.action.snapshot.checkoutPath, worktreePath);
 }
 
-function hasQueuedFirstTurn(automatic) {
-  if (!Array.isArray(automatic?.queuedTurns)) return false;
-  if (automatic.queuedTurns.length !== 1) return false;
-  return automatic.queuedTurns[0]?.state === "queued";
+function hasQueuedFirstTurn(automatic, firstTurn) {
+  return hasStartupStep(automatic.startup, "agent", "pending")
+    && hasOnePersistedWorktreeSetupPrompt(automatic.messages, firstTurn.messageId, firstTurn.prompt);
+}
+
+async function readWorktreeSetupState(socket, record, deadline) {
+  const [startup, actions, messages] = await Promise.all([
+    socket.rpc("thread.startup.get", { startupId: record.startupId }, deadline),
+    socket.rpc("workspace.environment.action.list", { threadId: record.threadId }, deadline),
+    socket.rpc("message.list", { threadId: record.threadId, limit: 10 }, deadline),
+  ]);
+  return { startup, action: actions.runs.find((run) => run.actionId === "verify-setup"), messages };
 }
 
 function hasNoRuntimeForThread(running, threadId) {
   return Array.isArray(running) && !running.some((snapshot) => snapshot?.threadId === threadId);
 }
 
-async function waitForRunningAutomaticSetup(socket, threadId, deadline) {
+async function waitForRunningAutomaticSetup(socket, record, deadline) {
   while (Date.now() < deadline) {
-    const automatic = await socket.rpc("workspace.environment.automaticSetup.get", { threadId }, deadline);
-    if (automatic?.attempt?.state === "running") return automatic;
-    if (["awaiting-approval", "failed", "interrupted"].includes(automatic?.attempt?.state)) {
-      throw actionable(`Automatic Setup reached ${automatic.attempt.state}`, "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
+    const automatic = await readWorktreeSetupState(socket, record, deadline);
+    if (automatic.action?.status === "running") return automatic;
+    if (["blocked", "failed", "interrupted", "cancelled"].includes(automatic.startup?.state)) {
+      throw actionable(`Automatic Setup reached ${automatic.startup.state}`, "Run worktree-setup-cleanup with --confirm-cleanup, inspect runtime diagnostics, then retry.");
     }
     await delayUntil(deadline);
   }
@@ -1071,20 +1095,25 @@ async function findOwnedWorktreeSetupWorkspace(socket, record, deadline) {
 }
 
 async function removeOwnedWorktreeSetupThreads(socket, workspaceId, cleanup, deadline) {
-  const threads = await socket.rpc("thread.list", { workspaceId }, deadline);
+  const threads = await listWorkspaceThreads(socket, workspaceId, deadline);
   if (!Array.isArray(threads) || threads.some((thread) => typeof thread?.id !== "string")) {
-    throw actionable("thread.list returned an unexpected value during cleanup", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
+    throw actionable("thread.listAll returned an unexpected value during cleanup", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
   }
   for (const thread of threads) {
     const deleted = await socket.rpc("thread.delete", { threadId: thread.id, cleanupWorktree: true }, deadline);
     if (deleted !== true) throw actionable("thread.delete did not confirm removal of a generated thread", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
   }
   const removed = await waitForAsync(async () => {
-    const remaining = await socket.rpc("thread.list", { workspaceId }, deadline);
+    const remaining = await listWorkspaceThreads(socket, workspaceId, deadline);
     return Array.isArray(remaining) && remaining.length === 0;
   }, deadline);
   if (!removed) throw actionable("Generated thread cleanup did not finish before the live deadline", "Run worktree-setup-cleanup with --confirm-cleanup after the runtime is healthy.");
   cleanup.threadDeleted = true;
+}
+
+async function listWorkspaceThreads(socket, workspaceId, deadline) {
+  const threads = await socket.rpc("thread.listAll", {}, deadline);
+  return threads.filter((thread) => thread.workspace_id === workspaceId);
 }
 
 function isOwnedWorktreeSetupWorkspace(workspace, record) {
@@ -1767,7 +1796,7 @@ function liveEventsAfter(run, threadId, startAt) {
 async function requireOpenCodeSessionId(socket, workspaceId, threadId, deadline) {
   let sessionId = null;
   const found = await waitForAsync(async () => {
-    const threads = await socket.rpc("thread.list", { workspaceId }, deadline);
+    const threads = await listWorkspaceThreads(socket, workspaceId, deadline);
     const thread = Array.isArray(threads) ? threads.find((candidate) => candidate?.id === threadId) : null;
     if (typeof thread?.sdk_session_id !== "string" || !thread.sdk_session_id.startsWith("ses_")) return false;
     sessionId = thread.sdk_session_id;
@@ -2396,23 +2425,17 @@ async function runConsoleAudit(rootPids, watchSeconds) {
 
 function cleanup(repoRoot) {
   const evidenceDirectory = resolveEvidenceDirectory(repoRoot, false);
-  if (!NodeFS.existsSync(evidenceDirectory)) {
-    return { command: "cleanup", removed: [], removedCount: 0, directoryRemoved: false, runtimeStopped: false, databaseReset: false };
-  }
-  const removed = [];
-  for (const entry of NodeFS.readdirSync(evidenceDirectory, { withFileTypes: true })) {
-    if (!entry.isFile() || !isRuntimeHarnessEvidenceFile(entry.name)) continue;
-    const candidate = NodePath.join(evidenceDirectory, entry.name);
-    NodeFS.rmSync(candidate);
-    removed.push(relativeTo(repoRoot, candidate));
-  }
-  const directoryRemoved = NodeFS.readdirSync(evidenceDirectory).length === 0;
-  if (directoryRemoved) NodeFS.rmdirSync(evidenceDirectory);
+  const retained = NodeFS.existsSync(evidenceDirectory)
+    ? NodeFS.readdirSync(evidenceDirectory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && isRuntimeHarnessEvidenceFile(entry.name))
+      .map((entry) => relativeTo(repoRoot, NodePath.join(evidenceDirectory, entry.name)))
+    : [];
   return {
     command: "cleanup",
-    removed,
-    removedCount: removed.length,
-    directoryRemoved,
+    retained,
+    removed: [],
+    removedCount: 0,
+    directoryRemoved: false,
     runtimeStopped: false,
     databaseReset: false,
   };

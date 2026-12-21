@@ -1,10 +1,10 @@
-import { inject, injectable } from "tsyringe";
 import { newHandoffUlid, validateBranchName } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { DevinMode, InteractionMode, OrchestrationMode, PermissionMode } from "@mcode/contracts/models/enums";
-import type { IAgentProvider, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
 import type { Message } from "@mcode/contracts/models/message";
 import type { Thread } from "@mcode/contracts/models/thread";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
@@ -69,18 +69,17 @@ type InheritedThreadSettings = {
 };
 
 /** Owns branch validation, workspace creation, lineage persistence, and handoff setup. */
-@injectable()
 export class ThreadBranchingService {
   constructor(
-    @inject(ThreadRepo) private readonly threads: ThreadRepo,
-    @inject(MessageRepo) private readonly messages: MessageRepo,
-    @inject(ThreadService) private readonly threadService: ThreadService,
-    @inject(GitWorktreeService) private readonly worktrees: GitWorktreeService,
-    @inject(HandoffStorage) private readonly handoffs: HandoffStorage,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
-    @inject("IProviderRegistry") private readonly providers: {
-      resolve(id: ProviderId): Pick<IAgentProvider, "id" | "maxInputCharactersPerTurn">;
+    private readonly threads: ThreadRepo,
+    private readonly messages: MessageRepo,
+    private readonly threadService: ThreadService,
+    private readonly worktrees: GitWorktreeService,
+    private readonly handoffs: HandoffStorage,
+    private readonly hostRuntime: HostRuntime,
+    private readonly toolCalls: ToolCallRecordRepo,
+    private readonly providers: {
+      resolve(id: ProviderId): Pick<NativeAgentProvider, "id" | "maxInputCharactersPerTurn">;
     },
   ) {}
 

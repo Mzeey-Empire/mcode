@@ -1,10 +1,9 @@
 import type * as NodeHTTP from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { inject, injectable } from "tsyringe";
-import { ExternalThreadControlPairingService } from "./external-thread-control-pairing-service.js";
+import type { ExternalThreadControlPairingService } from "./external-thread-control-pairing-service.js";
 import { createExternalThreadControlMcpSession, type ExternalThreadControlMcpSession } from "./external-thread-control-mcp-transport.js";
-import { ThreadControlService } from "../authority/thread-control-service.js";
+import type { ThreadControlService } from "../authority/thread-control-service.js";
 
 /** Existing-server loopback path used by paired external MCP clients. */
 export const EXTERNAL_THREAD_CONTROL_MCP_PATH = "/mcp/external-thread-control";
@@ -12,7 +11,6 @@ export const EXTERNAL_THREAD_CONTROL_MCP_PATH = "/mcp/external-thread-control";
 const MAX_BODY_BYTES = 256 * 1_024;
 
 /** Loopback MCP runtime mounted into the existing HTTP server. */
-@injectable()
 export class ExternalThreadControlMcpRuntime {
   private readonly session: ExternalThreadControlMcpSession;
   private readonly activeRequests = new Set<{
@@ -22,8 +20,8 @@ export class ExternalThreadControlMcpRuntime {
   private listenPort = Number.parseInt(process.env.MCODE_PORT ?? "19400", 10);
 
   constructor(
-    @inject(ThreadControlService) service: ThreadControlService,
-    @inject(ExternalThreadControlPairingService) private readonly pairings: ExternalThreadControlPairingService,
+    service: ThreadControlService,
+    private readonly pairings: ExternalThreadControlPairingService,
   ) {
     this.session = createExternalThreadControlMcpSession({ pairingService: pairings, service });
   }

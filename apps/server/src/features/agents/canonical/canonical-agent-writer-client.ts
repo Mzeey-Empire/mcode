@@ -1,6 +1,9 @@
 import { ApplicationDatabaseWriter, DatabaseWriterAdmissionFull } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import * as NodeCrypto from "node:crypto";
 import { logger } from "@mcode/shared";
+import { Effect, Result } from "effect";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import { PersistenceOperationError } from "../../../runtime/persistence/sqlite/database-writer.js";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type {
   CanonicalParentNarrativeClassificationReceipt,
@@ -39,14 +42,15 @@ export class CanonicalAgentWriterClient {
   private retryingAcknowledgements: Promise<void> | undefined;
   private readonly pendingAcknowledgements = new Map<string, PendingAcknowledgement>();
   private readonly queuedAcknowledgements = new Map<string, PendingAcknowledgement>();
-  private acknowledgementTimer: ReturnType<typeof setTimeout> | undefined;
+  private acknowledgementTimer: (() => void) | undefined;
   private readonly acknowledgementCapacityFailures = new Map<string, CanonicalWriterAcknowledgementCapacity>();
   private acknowledgementTrackingFailure: CanonicalWriterAcknowledgementCapacity | undefined;
   private closing = false;
   private stopping = false;
   private pendingWrites = 0;
 
-  constructor(private readonly databaseWriter: ApplicationDatabaseWriter) {}
+  constructor(private readonly databaseWriter: ApplicationDatabaseWriter,
+    private readonly persistence: PersistenceScope = new PersistenceScope()) {}
 
   /** Wait for the shared application owner. */
   whenReady(): Promise<void> { return this.databaseWriter.whenReady(); }
@@ -152,8 +156,14 @@ export class CanonicalAgentWriterClient {
   /** Releases handled receipts after publication or journal discard completes. */
   async acknowledgeOperations(operations: PendingAcknowledgement[]): Promise<void> {
     this.validateAcknowledgements(operations);
-    const failure = await this.deleteAcknowledgements(operations);
-    if (failure) throw failure;
+    return new Promise((resolve, reject) => {
+      void this.persistence.run(Effect.result(this.deleteAcknowledgements(operations)).pipe(
+        Effect.tap((result) => Effect.sync(() => {
+          if (Result.isFailure(result)) reject(result.failure.cause);
+          else resolve();
+        })),
+      )).catch(reject);
+    });
   }
 
   /** Retain handled progress receipts for bounded cleanup without blocking the next save. */
@@ -169,7 +179,7 @@ export class CanonicalAgentWriterClient {
     if (this.queuedAcknowledgements.size >= ACKNOWLEDGEMENT_BATCH_SIZE) {
       void this.flushQueuedAcknowledgements();
     } else if (!this.acknowledgementTimer) {
-      this.acknowledgementTimer = setTimeout(() => {
+      this.acknowledgementTimer = this.persistence.schedule(() => {
         this.acknowledgementTimer = undefined;
         void this.flushQueuedAcknowledgements();
       }, ACKNOWLEDGEMENT_DELAY_MS);
@@ -177,7 +187,7 @@ export class CanonicalAgentWriterClient {
   }
 
   private validateAcknowledgements(operations: PendingAcknowledgement[]): void {
-    if (this.closing || this.stopping) throw new Error("Canonical writer closed");
+    if (this.closing || this.stopping || this.persistence.isClosed) throw new Error("Canonical writer closed");
     for (const operation of operations) {
       if (!operation.executionId || !operation.operationId) throw new Error("Canonical writer operation and execution IDs are required");
     }
@@ -193,73 +203,94 @@ export class CanonicalAgentWriterClient {
     if (this.closing) return;
     this.closing = true;
     await this.retryingAcknowledgements;
-    await this.flushQueuedAcknowledgements();
+    if (!this.persistence.isClosed) await this.flushQueuedAcknowledgements();
     this.stopping = true;
     const capacityFailure = this.acknowledgementTrackingFailure ?? this.acknowledgementCapacityFailures.values().next().value;
     if (capacityFailure) throw capacityFailure;
-    if (this.pendingAcknowledgements.size) throw new Error(`Canonical writer closed with ${this.pendingAcknowledgements.size} unacknowledged operations`);
+    const remaining = this.pendingAcknowledgements.size + this.queuedAcknowledgements.size;
+    if (remaining) throw new Error(`Canonical writer closed with ${remaining} unacknowledged operations`);
   }
 
-  private sendAcknowledgements(operations: PendingAcknowledgement[]): Promise<void> {
-    return this.sendWithRetry({
-      kind: "ack-operations", requestId: NodeCrypto.randomUUID(), operationId: "", executionId: "", operations,
-    }, this.closing).then((response) => {
-      if (response.kind !== "operations-acknowledged") {
-        throw new Error("Canonical writer returned an unexpected response");
-      }
+  private sendAcknowledgements(operations: PendingAcknowledgement[]): Effect.Effect<void, PersistenceOperationError> {
+    return Effect.tryPromise({
+      try: async () => {
+        const response = await this.sendWithRetry({
+          kind: "ack-operations", requestId: NodeCrypto.randomUUID(), operationId: "", executionId: "", operations,
+        }, this.closing);
+        if (response.kind !== "operations-acknowledged") throw new Error("Canonical writer returned an unexpected response");
+      },
+      catch: cleanupFailure,
     });
   }
 
-  private async flushQueuedAcknowledgements(retryLimit = MAX_PENDING_ACKNOWLEDGEMENTS): Promise<void> {
-    if (this.acknowledgementTimer) clearTimeout(this.acknowledgementTimer);
+  private flushQueuedAcknowledgements(retryLimit = MAX_PENDING_ACKNOWLEDGEMENTS): Promise<void> {
+    this.acknowledgementTimer?.();
     this.acknowledgementTimer = undefined;
+    if (this.persistence.isClosed) return Promise.resolve();
     if (!this.retryingAcknowledgements) {
-      this.retryingAcknowledgements = this.drainAcknowledgements(retryLimit)
-        .finally(() => {
+      let resolve = () => {};
+      let reject = (_cause: unknown) => {};
+      const completion = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+      this.retryingAcknowledgements = completion;
+      const drain = Effect.gen({ self: this }, function* () {
+        yield* this.drainAcknowledgements(retryLimit);
+        while (this.queuedAcknowledgements.size) yield* this.drainAcknowledgements(MAX_PENDING_ACKNOWLEDGEMENTS);
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => {
           this.retryingAcknowledgements = undefined;
-          if (this.queuedAcknowledgements.size) return this.flushQueuedAcknowledgements();
-        });
+        })),
+        Effect.onInterrupt(() => Effect.sync(resolve)),
+      );
+      void this.persistence.run(drain).then(resolve, reject);
+      return completion;
     }
-    await this.retryingAcknowledgements;
+    return this.retryingAcknowledgements;
   }
 
   private retryPendingAcknowledgements(): Promise<void> {
-    if (this.closing) return Promise.resolve();
+    if (this.closing || this.persistence.isClosed) return Promise.resolve();
     // The database owner serializes requests; awaiting cleanup here would hold live saves behind every fallback deletion.
     if (this.retryingAcknowledgements) return this.retryingAcknowledgements;
     if (this.pendingAcknowledgements.size === 0) return Promise.resolve();
     return this.flushQueuedAcknowledgements(MAX_ACK_RETRIES_BEFORE_WRITE);
   }
 
-  private async drainAcknowledgements(retryLimit: number): Promise<void> {
-    const retries = [...this.pendingAcknowledgements].slice(0, retryLimit);
-    const operations = new Map([...retries, ...this.queuedAcknowledgements]);
-    this.queuedAcknowledgements.clear();
-    const entries = [...operations.values()];
-    for (let offset = 0; offset < entries.length; offset += ACKNOWLEDGEMENT_BATCH_SIZE) {
-      await this.deleteAcknowledgements(entries.slice(offset, offset + ACKNOWLEDGEMENT_BATCH_SIZE));
-    }
+  private drainAcknowledgements(retryLimit: number): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const retries = [...this.pendingAcknowledgements].slice(0, retryLimit);
+      const operations = new Map([...retries, ...this.queuedAcknowledgements]);
+      this.queuedAcknowledgements.clear();
+      const entries = [...operations.values()];
+      for (let offset = 0; offset < entries.length; offset += ACKNOWLEDGEMENT_BATCH_SIZE) {
+        yield* Effect.result(this.deleteAcknowledgements(entries.slice(offset, offset + ACKNOWLEDGEMENT_BATCH_SIZE)));
+      }
+    });
   }
 
-  private async deleteAcknowledgements(operations: PendingAcknowledgement[]): Promise<unknown> {
-    try {
-      await this.sendAcknowledgements(operations);
-      for (const operation of operations) {
-        const key = acknowledgementKey(operation.executionId, operation.operationId);
-        this.pendingAcknowledgements.delete(key);
-        this.queuedAcknowledgements.delete(key);
-        this.acknowledgementCapacityFailures.delete(key);
-      }
-      return undefined;
-    } catch (error) {
+  private deleteAcknowledgements(operations: PendingAcknowledgement[]): Effect.Effect<void, PersistenceOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.result(this.sendAcknowledgements(operations).pipe(Effect.tap(() => Effect.sync(() => {
+        for (const operation of operations) {
+          const key = acknowledgementKey(operation.executionId, operation.operationId);
+          this.pendingAcknowledgements.delete(key);
+          this.queuedAcknowledgements.delete(key);
+          this.acknowledgementCapacityFailures.delete(key);
+        }
+      }))));
+      if (Result.isSuccess(result)) return;
+      const error = result.failure.cause;
       if (operations.length > 1) {
-        let failure: unknown;
+        let failure: PersistenceOperationError | undefined;
         // A transaction rollback does not identify which receipt poisoned the batch.
-        for (const operation of operations) failure = await this.deleteAcknowledgements([operation]) ?? failure;
-        return failure;
+        for (const operation of operations) {
+          const deleted = yield* Effect.result(this.deleteAcknowledgements([operation]));
+          if (Result.isFailure(deleted)) failure = deleted.failure;
+        }
+        if (failure) return yield* Effect.fail(failure);
+        return;
       }
       const operation = operations[0];
-      if (!operation) return error;
+      if (!operation) return yield* Effect.fail(result.failure);
       const key = acknowledgementKey(operation.executionId, operation.operationId);
       if (!this.pendingAcknowledgements.has(key) && this.pendingAcknowledgements.size >= MAX_PENDING_ACKNOWLEDGEMENTS) {
         const failure = new CanonicalWriterAcknowledgementCapacity("Canonical writer acknowledgement retry queue is full", { cause: error });
@@ -267,12 +298,12 @@ export class CanonicalAgentWriterClient {
         logger.error("Canonical writer receipt cleanup exceeded retry capacity", {
           ...operation, error: failure.message, cause: error instanceof Error ? error.message : String(error),
         });
-        return failure;
+        return yield* Effect.fail(cleanupFailure(failure));
       }
       this.pendingAcknowledgements.delete(key);
       this.pendingAcknowledgements.set(key, operation);
-      return error;
-    }
+      return yield* Effect.fail(result.failure);
+    });
   }
 
   private retainCapacityFailure(key: string, failure: CanonicalWriterAcknowledgementCapacity): void {
@@ -289,7 +320,7 @@ export class CanonicalAgentWriterClient {
     allowDuringClose = false,
     onPublication?: (events: readonly CanonicalAgentEventEnvelope[]) => void,
   ): Promise<CanonicalWriterResponse> {
-    if (this.stopping || (this.closing && !allowDuringClose)) return Promise.reject(new Error("Canonical writer closed"));
+    if (this.stopping || this.persistence.isClosed || (this.closing && !allowDuringClose)) return Promise.reject(new Error("Canonical writer closed"));
     if (request.kind === "ack-operations") return this.databaseWriter.sendCanonical(request, onPublication);
     if (this.pendingWrites >= MAX_PENDING_WRITES) return Promise.reject(new DatabaseWriterAdmissionFull("Canonical writer admission is full"));
     this.pendingWrites++;
@@ -299,4 +330,8 @@ export class CanonicalAgentWriterClient {
 
 function acknowledgementKey(executionId: string, operationId: string): string {
   return JSON.stringify([executionId, operationId]);
+}
+
+function cleanupFailure(cause: unknown): PersistenceOperationError {
+  return new PersistenceOperationError({ operation: "ack-operations", operationId: "", phase: "acknowledgement", cause });
 }

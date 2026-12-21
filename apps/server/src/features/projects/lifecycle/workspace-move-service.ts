@@ -2,6 +2,8 @@ import * as NodeCrypto from "node:crypto";
 import type * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import type {
   CreateProjectFromFolderInput, CreateProjectFromFolderResult, WorkspaceMoveCopyLeftover, WorkspaceMoveFrame,
   WorkspaceMoveFailureCause, WorkspaceMoveStatusInput,
@@ -140,7 +142,7 @@ type MoveDeps = WorkspaceMoveDeleteOptions & {
   claimDestination?: (path: string) => Promise<void>;
   openCopyDestination?: typeof NodeFSPromises.open;
   publishProgress(frame: WorkspaceMoveFrame): void;
-  publishConverted(workspace: Workspace, sharers: ReturnType<WorkspaceMoveStore["convert"]>): void;
+  publishConverted(workspace: Workspace, sharers: ReturnType<WorkspaceMoveStore["convert"]>): void | Promise<void>;
   now?: () => Date;
 };
 
@@ -168,6 +170,7 @@ export class WorkspaceMoveService {
       releaseGate();
     };
     let scheduled = false;
+    let moveScope: Scope.Closeable | undefined;
     try {
       const sharers = this.deps.threads.listAllByWorkspace(workspace.id).filter((candidate) => candidate.deleted_at === null);
       const busy = this.reserveSharers(sharers, reservations);
@@ -178,21 +181,33 @@ export class WorkspaceMoveService {
         id, workspaceId: workspace.id, name: input.name, createdAt: this.now(), ...paths,
       }, [...reservations.keys()]]);
       const move = this.requireMove(id);
-      const live: LiveMove = { claimedDestination: false, createdStaging: false, crossDrive: false, controller: new AbortController() };
+      const scope = Scope.makeUnsafe();
+      moveScope = scope;
+      const live: LiveMove = await runBoundary(Effect.acquireRelease(
+        Effect.sync(() => ({ claimedDestination: false, createdStaging: false, crossDrive: false, controller: new AbortController() })),
+        (live) => Effect.sync(() => live.controller.abort()),
+      ).pipe(Effect.provideService(Scope.Scope, scope)));
       this.liveMoves.set(id, live);
       this.deps.publishProgress(moveFrame(move));
-      setImmediate(() => {
-        void this.run(move, reservations, live).catch((error: unknown) => this.logFailure(move, error)).finally(() => {
-          this.liveMoves.delete(id);
-          release();
-        });
-      });
+      await runBoundary(Effect.acquireRelease(
+        Effect.sync(() => setImmediate(() => {
+          void this.run(move, reservations, live).catch((error: unknown) => this.logFailure(move, error)).finally(async () => {
+            await runBoundary(Scope.close(scope, Exit.void));
+            this.liveMoves.delete(id);
+            release();
+          });
+        })),
+        (timer) => Effect.sync(() => clearImmediate(timer)),
+      ).pipe(Effect.provideService(Scope.Scope, scope)));
       scheduled = true;
       return { operationId: id };
     } catch (error) {
       return { status: "failed", ...await this.failure(error, NodePath.join(input.parentPath, input.name)) };
     } finally {
-      if (!scheduled) release();
+      if (!scheduled) {
+        if (moveScope) await runBoundary(Scope.close(moveScope, Exit.void));
+        release();
+      }
     }
   }
 
@@ -325,7 +340,7 @@ export class WorkspaceMoveService {
     for (const terminal of this.deps.terminals.listActiveSessions()) {
       const relocation = this.deps.threads.readRelocation(terminal.threadId);
       if (sharers.has(terminal.threadId) || relocation?.workspaceId === workspaceId
-        || (terminal.cwd && isInsideMoveSource(sourcePath, terminal.cwd))) {
+        || (terminal.cwd && await isInsideMoveSource(sourcePath, terminal.cwd))) {
         await this.deps.terminals.kill(terminal.ptyId);
       }
     }
@@ -564,7 +579,7 @@ export class WorkspaceMoveService {
       ? { cleanup: "pending" as const, sourceRetainUntil: noProjectRetentionDeadline(this.now()) }
       : {};
     await this.save(move, { phase: "done", ...retainedSource });
-    this.publishProject(move, sharers);
+    await this.publishProject(move, sharers);
   }
 
   private async gitPlacement(path: string): Promise<Placement | null> {
@@ -600,9 +615,9 @@ export class WorkspaceMoveService {
     return (this.deps.now?.() ?? new Date()).toISOString();
   }
 
-  private publishProject(move: WorkspaceMove, sharers: ReturnType<WorkspaceMoveStore["convert"]>): void {
+  private async publishProject(move: WorkspaceMove, sharers: ReturnType<WorkspaceMoveStore["convert"]>): Promise<void> {
     const workspace = this.deps.workspaces.findById(move.workspaceId);
-    if (workspace) this.deps.publishConverted(workspace, sharers.map(({ thread, marker }) => ({
+    if (workspace) await this.deps.publishConverted(workspace, sharers.map(({ thread, marker }) => ({
       thread: this.deps.threads.findById(thread.id) ?? thread, marker,
     })));
   }

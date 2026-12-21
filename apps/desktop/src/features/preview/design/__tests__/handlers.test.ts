@@ -28,7 +28,7 @@ const previewPartition = {
   webRequest: { onCompleted: vi.fn() },
 };
 
-interface FakeWindow {
+interface FakeWindow extends NodeEvents.EventEmitter {
   id: number;
   destroyed: boolean;
   isDestroyed: () => boolean;
@@ -79,12 +79,12 @@ class FakeGuest extends NodeEvents.EventEmitter {
 }
 
 function makeWindow(id: number): FakeWindow {
-  const window: FakeWindow = {
+  const window: FakeWindow = Object.assign(new NodeEvents.EventEmitter(), {
     id,
     destroyed: false,
     isDestroyed: () => window.destroyed,
     webContents: { isDestroyed: () => false, send: vi.fn() },
-  };
+  });
   return window;
 }
 
@@ -351,6 +351,45 @@ describe("Preview design mode handlers", () => {
 
       expect(await pending).toEqual({ ok: true });
       expect(scrollTo).toHaveBeenCalledTimes(1);
+    });
+
+    it("cancels polling and removes the close listener when the window closes", async () => {
+      const { window, guest } = adoptLoadedGuest(25);
+      guest.loading = true;
+      vi.useFakeTimers();
+      try {
+        const pending = invoke("preview:design.reveal-note", { selector: null, bounds }, window.webContents);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(window.listenerCount("closed")).toBe(1);
+        window.destroyed = true;
+        window.emit("closed");
+
+        expect(await pending).toEqual({ ok: false, error: "no-view" });
+        expect(window.listenerCount("closed")).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(guest.executeJavaScript).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("uses the guest at the deadline and releases polling and the close listener", async () => {
+      const { window, guest, scrollTo } = adoptLoadedGuest(26);
+      guest.loading = true;
+      vi.useFakeTimers();
+      try {
+        const pending = invoke("preview:design.reveal-note", { selector: null, bounds }, window.webContents);
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(guest.executeJavaScript).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(await pending).toEqual({ ok: true });
+        expect(scrollTo).toHaveBeenCalledTimes(1);
+        expect(window.listenerCount("closed")).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

@@ -1,5 +1,6 @@
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderCatalogDiagnosticSourceKind, ProviderCatalogSourceDiagnostic, ProviderCatalogFreshness, ProviderPluginCapability, SelectableProviderAgent } from "@mcode/contracts/providers/capability-catalog";
 import type { SkillInfo } from "@mcode/contracts/skills";
 import { PROVIDER_CATALOG_MAX_ENTRIES, ProviderPluginCapabilitySchema, PROVIDER_CATALOG_MAX_DIAGNOSTICS, PROVIDER_CATALOG_MAX_SELECTABLE_AGENTS, SelectableProviderAgentSchema } from "@mcode/contracts/providers/capability-catalog";
@@ -25,6 +26,7 @@ import {
 } from "./codex-custom-prompt-service.js";
 import type { JobObject } from "../../../runtime/process/containment/job-object.js";
 import { sharedProcessStartWorkerClient } from "../../../runtime/process/process-start-worker-client.js";
+import { ProviderResources } from "../composition/provider-resources.js";
 
 const CODEX_CATALOG_IDLE_TTL_MS = 60_000;
 const CODEX_CATALOG_MAX_CONTEXTS = 64;
@@ -54,7 +56,6 @@ export interface CodexCatalogRefreshResult {
 export type CodexCatalogClient = ProviderCodexCatalogClient;
 
 /** Creates the external app-server client used by {@link CodexCatalogService}. */
-@injectable()
 export class CodexCatalogClientFactory {
   /** Creates one catalog-only Codex app-server client. */
   create(options: CodexCatalogClientOptions): CodexCatalogClient {
@@ -472,7 +473,6 @@ function mergeAgents(
 }
 
 /** Owns one lazy, thread-independent Codex app-server connection for capability catalogs. */
-@injectable()
 export class CodexCatalogService {
   private client: CodexCatalogClient | null = null;
   private clientEnvironment: Record<string, string> | null = null;
@@ -480,23 +480,32 @@ export class CodexCatalogService {
   private readonly snapshots = new Map<string, CodexCatalogRefreshResult>();
   private readonly requestedContexts = new Map<string, string | undefined>();
   private readonly skillsChangedHandlers = new Set<(cwd?: string) => void>();
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimer: (() => void) | null = null;
+  private releaseClient: (() => Promise<void>) | undefined;
 
   constructor(
-    @inject(SettingsService) private readonly settingsService: SettingsService,
-    @inject("JobObject") private readonly jobObject: JobObject,
-    @inject(EnvService) private readonly envService: EnvService,
-    @inject(CodexCatalogClientFactory) private readonly clientFactory: CodexCatalogClientFactory,
-    @inject(CodexCustomPromptService)
-    private readonly customPromptService: CodexCustomPromptService,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-  ) {}
+    private readonly settingsService: Pick<SettingsService, "get">,
+    private readonly jobObject: Pick<JobObject, "isWindowsJob" | "assign" | "setDescription">,
+    private readonly envService: Pick<EnvService, "getEnv">,
+    private readonly clientFactory: CodexCatalogClientFactory,
+    private readonly customPromptService: Pick<CodexCustomPromptService, "refresh" | "currentPrompts">,
+    private readonly hostRuntime: HostRuntime,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {
+    resources.onDispose(runner, () => {
+      this.skillsChangedHandlers.clear();
+      this.requestedContexts.clear();
+      this.snapshots.clear();
+      this.idleTimer = null;
+    });
+  }
 
   /** Refreshes native Skills, plugins, custom prompts, and selectable agents for one context. */
   async refresh(cwd?: string): Promise<CodexCatalogRefreshResult> {
     this.rememberContext(cwd);
     this.armIdleTimer();
-    return this.refreshContext(cwd, false);
+    return this.resources.run(this.runner, Effect.promise(() => this.refreshContext(cwd, false)));
   }
 
   /** Subscribes to completed background refreshes triggered by skills/changed. */
@@ -528,14 +537,10 @@ export class CodexCatalogService {
   /** Stops the catalog process and clears in-flight connection state. */
   async shutdown(): Promise<void> {
     if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
+      this.idleTimer();
       this.idleTimer = null;
     }
-    const client = this.client;
-    this.client = null;
-    this.clientEnvironment = null;
-    this.startPromise = null;
-    await client?.kill();
+    await this.evictIdleClient();
   }
 
   private async refreshContext(
@@ -581,6 +586,7 @@ export class CodexCatalogService {
     const [{ client }, standalone, customPrompts] = await Promise.all([
       this.acquireClient(environment), standalonePromise, promptRefresh,
     ]);
+    this.assertOpen();
     const [skillsResult, reconciledPlugins, configResult] = await Promise.all([
       client.listSkills(cwd ? [cwd] : undefined, forceReload),
       client.listPlugins(cwd ? [cwd] : undefined).then((result) => reconcilePlugins(client, result)),
@@ -602,7 +608,7 @@ export class CodexCatalogService {
       skillsAvailable: true,
       promptsAvailable: customPrompts.available,
     };
-    this.snapshots.set(catalogKey(cwd), snapshot);
+    if (!this.resources.closed) this.snapshots.set(catalogKey(cwd), snapshot);
     return snapshot;
   }
 
@@ -654,7 +660,7 @@ export class CodexCatalogService {
       skillsAvailable: false,
       promptsAvailable: customPrompts.available,
     };
-    this.snapshots.set(catalogKey(cwd), snapshot);
+    if (!this.resources.closed) this.snapshots.set(catalogKey(cwd), snapshot);
     return snapshot;
   }
 
@@ -675,10 +681,13 @@ export class CodexCatalogService {
 
   /** Reads live models through the shared catalog connection. */
   async listModels(): Promise<import("@mcode/contracts/providers/models").ProviderModelInfo[]> {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer?.();
     try {
-      const { client } = await this.acquireClient();
-      return await client.listModels();
+      return await this.resources.run(this.runner, Effect.promise(async () => {
+        const { client } = await this.acquireClient();
+        this.assertOpen();
+        return client.listModels();
+      }));
     } finally {
       this.armIdleTimer();
     }
@@ -690,7 +699,9 @@ export class CodexCatalogService {
     client: CodexCatalogClient;
     environment: Record<string, string>;
   }> {
+    this.assertOpen();
     const active = await this.activeCatalogClient();
+    this.assertOpen();
     if (active) return active;
     const environment = requestedEnvironment ?? this.envService.getEnv();
     const client = this.createCatalogClient(environment);
@@ -732,37 +743,57 @@ export class CodexCatalogService {
   ): Promise<{ client: CodexCatalogClient; environment: Record<string, string> }> {
     this.client = client;
     this.clientEnvironment = environment;
-    client.on("notification", (notification: unknown) => {
-      this.handleNotification(notification);
+    const notification = (value: unknown) => this.handleNotification(value);
+    let release: (() => Promise<void>) | undefined;
+    this.startPromise = this.resources.acquire(this.runner,
+      Effect.sync(() => {
+        client.on("notification", notification);
+        return client;
+      }),
+      (owned) => Effect.promise(async () => {
+        owned.off("notification", notification);
+        if (this.client === owned) {
+          this.client = null;
+          this.clientEnvironment = null;
+          this.startPromise = null;
+          this.releaseClient = undefined;
+        }
+        await owned.kill();
+      }),
+    ).then(async (lease) => {
+      release = lease.close;
+      this.assertOpen();
+      this.releaseClient = lease.close;
+      await client.start();
+      this.assertOpen();
+      return client;
     });
-    this.startPromise = client.start().then(() => client);
     try {
       return { client: await this.startPromise, environment };
     } catch (error) {
       if (this.client === client) this.client = null;
       if (this.client === null) this.clientEnvironment = null;
-      await client.kill().catch(() => undefined);
+      await release?.();
       throw error;
     } finally {
       this.startPromise = null;
     }
   }
 
+  private assertOpen(): void {
+    if (this.resources.closed) throw new Error("Provider catalog is closed");
+  }
+
   private armIdleTimer(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => {
+    this.idleTimer?.();
+    this.idleTimer = this.resources.schedule(this.runner, CODEX_CATALOG_IDLE_TTL_MS, () => {
       this.idleTimer = null;
       void this.evictIdleClient();
-    }, CODEX_CATALOG_IDLE_TTL_MS);
-    this.idleTimer.unref?.();
+    });
   }
 
   private async evictIdleClient(): Promise<void> {
-    const client = this.client;
-    this.client = null;
-    this.clientEnvironment = null;
-    this.startPromise = null;
-    await client?.kill();
+    await this.releaseClient?.();
   }
 
   private rememberContext(cwd?: string): void {
@@ -785,6 +816,7 @@ export class CodexCatalogService {
   }
 
   private handleNotification(notification: unknown): void {
+    if (this.resources.closed) return;
     const params = this.skillsChangedParams(notification);
     if (!params) return;
     const signaledCwds = this.signaledCwds(params);
@@ -796,7 +828,7 @@ export class CodexCatalogService {
           .filter((cwd): cwd is string => cwd !== undefined)
       : [...this.requestedContexts.values()];
 
-    void this.refreshChangedContexts(contexts);
+    this.resources.start(this.runner, Effect.promise(() => this.refreshChangedContexts(contexts)));
   }
 
   private skillsChangedParams(notification: unknown): { cwd?: unknown; cwds?: unknown } | undefined {
@@ -822,7 +854,9 @@ export class CodexCatalogService {
 
   private async refreshChangedContexts(contexts: readonly (string | undefined)[]): Promise<void> {
     for (const cwd of contexts.slice(0, CODEX_CATALOG_MAX_CONTEXTS)) {
+      if (this.resources.closed) return;
       await this.refreshContext(cwd, true);
+      if (this.resources.closed) return;
       for (const handler of this.skillsChangedHandlers) {
         try {
           handler(cwd);

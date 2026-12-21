@@ -1,9 +1,6 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { container } from "tsyringe";
 import { openWorkerTurnFixture } from "./worker-turn-fixture.js";
 import { TaskRepo } from "../persistence/task-repo.js";
-import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary.js";
 
 describe("AgentService narrative persistence through worker admission", () => {
   let fixture: Awaited<ReturnType<typeof openWorkerTurnFixture>>;
@@ -107,7 +104,7 @@ describe("AgentService narrative persistence through worker admission", () => {
   });
 
   it("keeps Codex child payload out of the parent narrative", async () => {
-    const canonical = container.resolve(CanonicalAgentBoundary);
+    const canonical = fixture.composition.agents.projections.canonical;
     await fixture.emit({ type: "toolUse", threadId: fixture.thread.id, toolCallId: "spawn-1", toolName: "Agent", toolInput: {} },
       { providerId: "codex", kind: "codex-collaboration", collaboration: { kind: "spawnAgent", receiverThreadIds: ["child-native"], prompt: "private child prompt" } });
     const delegation = canonical.loadCodexChildDelegation(fixture.thread.id, "toolCall:spawn-1");

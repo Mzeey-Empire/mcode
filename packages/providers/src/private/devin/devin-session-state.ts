@@ -1,11 +1,14 @@
 import type * as NodeChildProcess from "node:child_process";
 import type { ClientSideConnection } from "@agentclientprotocol/sdk";
+import type { Scope } from "effect";
 import type { DevinMode } from "@mcode/contracts/models/enums";
 import type { AcpSessionRuntime } from "../protocols/acp/acp-session-runtime.js";
 import type { DevinAcpTurnState } from "./devin-acp-event-mapper.js";
 
 /** Stores the mutable state for one long-lived Devin ACP session. */
 export interface DevinAcpSessionEntry {
+  /** Owns permission callbacks and cancellation deadlines for this child. */
+  scope: Scope.Closeable;
   mcodeSessionId: string;
   threadId: string;
   child: NodeChildProcess.ChildProcess;

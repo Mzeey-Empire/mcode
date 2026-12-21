@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -25,6 +24,20 @@ describe("WorktreeSafetyService", () => {
         .resolves.toEqual({ safe: false, reason: "shared" });
     } finally {
       NodeFS.rmSync(aliasParent, { recursive: true, force: true });
+      NodeFS.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses removal when a sibling cannot be checked, not only when it is missing", async () => {
+    const service = new WorktreeSafetyService(new FakeGitExecutor(), TEST_HOST_RUNTIME);
+    const target = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worktree-safety-unreadable-"));
+
+    try {
+      // A NUL byte is neither ENOENT nor ENOTDIR, so it stands for any unreadable path.
+      await expect(
+        service.assessWorktreeRemovalSafety(target, [NodePath.join(target, "bad\0name")], false),
+      ).resolves.toEqual({ safe: false, reason: "identity_uncertain" });
+    } finally {
       NodeFS.rmSync(target, { recursive: true, force: true });
     }
   });

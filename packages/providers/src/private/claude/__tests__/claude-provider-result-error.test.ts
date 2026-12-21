@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }));
@@ -54,8 +55,8 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
   });
 
   afterEach(async () => {
-    if (expectedShutdownFailure) await expect(provider.shutdown()).rejects.toThrow("shutdown failed");
-    else await provider.shutdown();
+    if (expectedShutdownFailure) await expect(runClaudeCommand(provider.shutdown())).rejects.toThrow("shutdown failed");
+    else await runClaudeCommand(provider.shutdown());
   });
 
   it("emits Error event and NO TurnComplete when result.is_error is true", async () => {
@@ -66,7 +67,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-1",
       threadId: "thread-1",
@@ -76,7 +77,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     // Allow the stream loop microtasks to drain
     await new Promise((r) => setTimeout(r, 10));
@@ -97,7 +98,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-error-without-result",
       threadId: "thread-error-without-result",
@@ -107,7 +108,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const error = events.find((event) => event.event.type === AgentEventType.Error);
@@ -122,7 +123,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-null-result",
       threadId: "thread-null-result",
@@ -132,7 +133,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const error = events.find((event) => event.event.type === AgentEventType.Error);
@@ -147,7 +148,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-empty-result",
       threadId: "thread-empty-result",
@@ -157,7 +158,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const error = events.find((event) => event.event.type === AgentEventType.Error);
@@ -172,7 +173,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-circular-result",
       threadId: "thread-circular-result",
@@ -182,7 +183,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const errors = events.filter((event) => event.event.type === AgentEventType.Error);
@@ -207,7 +208,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       mockProviderHost((runtimeEvent) => events.push(runtimeEvent)),
     );
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-2",
       threadId: "thread-2",
@@ -217,7 +218,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(events.some((runtimeEvent) => runtimeEvent.event.type === AgentEventType.Error)).toBe(false);
@@ -233,7 +234,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-3",
       threadId: "thread-3",
@@ -243,7 +244,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(events.some((runtimeEvent) => runtimeEvent.event.type === AgentEventType.Error)).toBe(true);
@@ -268,7 +269,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     const directEvents = vi.fn();
     provider.on("event", directEvents);
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnId: "turn-4",
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-4",
@@ -280,7 +281,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     await vi.waitFor(() => expect(submittedEvents.map((runtimeEvent) => runtimeEvent.event))
       .toContainEqual(expect.objectContaining({ type: AgentEventType.Error })));
@@ -327,7 +328,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
     ));
 
     try {
-      await provider.sendTurn({
+      await runClaudeCommand(provider.sendTurn({
         turnId: "turn-failed",
         turnExecutionId: "execution-failed",
         deliveryAttempt: 2,
@@ -340,7 +341,7 @@ describe("ClaudeProvider result is_error handling (#293)", () => {
         permissionMode: "default",
         interactionMode: "build",
         providerOptions: {},
-      });
+      }));
 
       await vi.waitFor(() => expect(failure).toHaveBeenCalledExactlyOnceWith(
         {

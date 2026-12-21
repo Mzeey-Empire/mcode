@@ -8,6 +8,7 @@ import { useDiffStore } from "@/stores/diffStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { resolveScopeBasePath } from "@/lib/resolve-scope-path";
 import type { PreviewResolveNavigationResult } from "@/transport/desktop-bridge";
+import { previewNavigationSession } from "./previewNavigationSession";
 
 // Resolver-code copy lives in nav-errors so the omnibox hint, the Ctrl+click
 // error tab, and the load-failed classifier share one source.
@@ -91,29 +92,9 @@ export function usePreviewSurfaceBridge({
     if (automationOnly) return;
     if (!window.desktopBridge?.preview || !surfaceRef.current) return;
 
-    let mounted = true;
-    let animationFrame = 0;
-    const scheduleSync = (): void => {
-      if (!mounted) return;
-      if (animationFrame) cancelAnimationFrame(animationFrame);
-      animationFrame = requestAnimationFrame(() => {
-        animationFrame = 0;
-        if (mounted) void pushSyncRef.current(true);
-      });
-    };
-
-    const observer = new ResizeObserver(scheduleSync);
-    observer.observe(surfaceRef.current);
-    scheduleSync();
-    window.addEventListener("resize", scheduleSync);
-
-    return () => {
-      mounted = false;
-      observer.disconnect();
-      window.removeEventListener("resize", scheduleSync);
-      if (animationFrame) cancelAnimationFrame(animationFrame);
-      void pushSync(false);
-    };
+    const session = previewNavigationSession(workspaceId ?? threadId, threadId);
+    session.synchronize(surfaceRef.current, (visible) => visible ? pushSyncRef.current(true) : pushSync(false));
+    return () => session.close();
   }, [automationOnly, pushSync, surfaceRef, threadId, workspaceId]);
 
   const resolveNavigation = useCallback(

@@ -1,5 +1,7 @@
 import * as NodePerfHooks from "node:perf_hooks";
 import type { Database } from "bun:sqlite";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 
 /** Hard limits for one synchronous SQLite write transaction. */
 export interface WriteBatchLimits {
@@ -80,7 +82,10 @@ export async function runBoundedWriteBatches<T>(
   if (input.items.length === 0) return { batches: 0, rows: 0, bytes: 0 };
 
   const now = input.now ?? NodePerfHooks.performance.now.bind(NodePerfHooks.performance);
-  const yieldControl = input.yieldControl ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
+  const yieldControl = input.yieldControl ?? (() => runBoundary(Effect.callback<void>((resume) => {
+    const immediate = setImmediate(() => resume(Effect.void));
+    return Effect.sync(() => clearImmediate(immediate));
+  })));
   let cursor = 0;
   let batches = 0;
   let totalBytes = 0;

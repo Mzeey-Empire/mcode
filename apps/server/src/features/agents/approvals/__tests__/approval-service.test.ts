@@ -1,8 +1,9 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalRequestEnvelope, ApprovalResponse, ApprovalRespondResult, ApprovalRequestBody } from "@mcode/contracts/models/approval";
 import { logger } from "@mcode/shared";
+import { ProviderOperationFailed, type NativeProviderEvents } from "@mcode/providers";
+import { Effect } from "effect";
 import { ApprovalService } from "../approval-service.js";
 
 vi.mock("@mcode/shared", () => ({ logger: { warn: vi.fn(), error: vi.fn() } }));
@@ -28,7 +29,19 @@ function setup() {
   const publishApprovalRequest = vi.fn();
   const publishApprovalResolved = vi.fn();
   const stopSession = vi.fn(async () => { provider.pending = []; });
-  const service = new ApprovalService({ resolveAll: () => [provider] });
+  const native = {
+    id: provider.id,
+    on: <Event extends keyof NativeProviderEvents>(event: Event, handler: (payload: NativeProviderEvents[Event]) => void) => {
+      provider.on(event, handler);
+      return () => { provider.off(event, handler); };
+    },
+    listPendingApprovals: provider.listPendingApprovals.bind(provider),
+    resolveApproval: (requestId: string, response: ApprovalResponse) => Effect.tryPromise({
+      try: () => provider.resolveApproval(requestId, response),
+      catch: (cause) => new ProviderOperationFailed({ provider: provider.id, operation: "resolveApproval", cause }),
+    }),
+  };
+  const service = new ApprovalService({ resolveAll: () => [native] });
   service.start({ publishApprovalRequest, publishApprovalResolved, stopSession });
   return { provider, service, publishApprovalRequest, publishApprovalResolved, stopSession };
 }

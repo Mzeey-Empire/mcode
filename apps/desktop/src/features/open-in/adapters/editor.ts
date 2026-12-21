@@ -27,8 +27,10 @@ export interface EditorAdapterConfig {
 export function createEditorAdapter(
   config: EditorAdapterConfig,
   platform: NodeJS.Platform,
+  resolveExecutable = createExecutableResolver,
+  launch = spawnDetached,
 ): OpenInAdapter {
-  const resolveCommand = createExecutableResolver(config.id, platform, config.windowsPaths);
+  const resolveCommand = resolveExecutable(config.id, platform, config.windowsPaths);
 
   return {
     id: config.id,
@@ -45,7 +47,7 @@ export function createEditorAdapter(
       if (!cmd) {
         return Promise.reject(new Error(`Editor not detected: ${config.id}`));
       }
-      return spawnDetached(cmd, buildEditorArgs(config.id, target.path, target.line), platform);
+      return launch(cmd, buildEditorArgs(config.id, target.path, target.line), platform);
     },
   };
 }

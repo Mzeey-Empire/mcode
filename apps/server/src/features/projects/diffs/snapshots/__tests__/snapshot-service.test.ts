@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach } from "vitest";
 import { FakeGitExecutor } from "../../../git/execution/fake-git-executor.js";
 import type { GitExecutor } from "../../../git/execution/types.js";

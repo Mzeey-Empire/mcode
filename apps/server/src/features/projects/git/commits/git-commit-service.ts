@@ -6,7 +6,6 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
 import type { GitCommitFile, GitCommitRejection, GitCommitResult } from "@mcode/contracts/git-commit";
 import { gitExitCode, gitFailureOutput, gitWasKilled } from "../execution/git-failure.js";
@@ -78,18 +77,17 @@ interface CommitAttempt {
 }
 
 /** Commits the selected Review files and pushes the commit it made. */
-@injectable()
 export class GitCommitService {
   private readonly runningPushes = new Map<string, Promise<SettledCommitRequest>>();
 
   constructor(
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(RepositoryGitMutationLock) private readonly lock: Pick<RepositoryGitMutationLock, "run">,
-    @inject(GitCommitRequestRepo) private readonly requests: Pick<
+    private readonly gitExecutor: GitExecutor,
+    private readonly lock: Pick<RepositoryGitMutationLock, "run">,
+    private readonly requests: Pick<
       GitCommitRequestRepo,
       "findById" | "listPrepared" | "insertPrepared" | "settle" | "recordPush" | "deleteExpired"
     >,
-    @inject(GitPushService) private readonly pushes: Pick<GitPushService, "captureDestination" | "pushCommit">,
+    private readonly pushes: Pick<GitPushService, "captureDestination" | "pushCommit">,
   ) {}
 
   /** Commit once per requestId. A replay with the same inputs returns the stored outcome. */

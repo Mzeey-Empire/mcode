@@ -1,8 +1,7 @@
-import "reflect-metadata";
+import { Effect } from "effect";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ProviderAvailabilityService } from "../provider-availability-service.js";
 import type { SettingsService } from "../../../settings/settings-service.js";
-import type { IProviderRegistry, IAgentProvider } from "@mcode/contracts/providers/interfaces";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import { ProviderDisabledError, ProviderCliMissingError } from "../provider-availability-errors.js";
@@ -15,17 +14,15 @@ function stubSettings(overrides: Partial<ReturnType<typeof getDefaultSettings>> 
   } as unknown as SettingsService;
 }
 
-function stubRegistry(ids: string[]): IProviderRegistry {
+function stubRegistry(ids: string[]): ConstructorParameters<typeof ProviderAvailabilityService>[1] {
   const providers = ids.map((id) => ({
     id,
     descriptor: { id, capabilities: [] },
 
     maxInputCharactersPerTurn: 16_000,
-  } as IAgentProvider));
+  } as unknown as ReturnType<ConstructorParameters<typeof ProviderAvailabilityService>[1]["resolveAll"]>[number]));
   return {
-    resolve: vi.fn((id) => providers.find((p) => p.id === id)!),
     resolveAll: vi.fn(() => providers),
-    shutdown: vi.fn(),
   };
 }
 
@@ -58,7 +55,7 @@ describe("ProviderAvailabilityService.listAvailability", () => {
     const registry = stubRegistry(["claude"]);
     const provider = registry.resolveAll()[0];
     let warning: string | undefined = "Update Claude Code to a supported version.";
-    provider.describeStatus = async () => ({ auth: { state: "unknown" }, cli: {
+    provider.describeStatus = () => Effect.succeed({ auth: { state: "unknown" }, cli: {
       installed: "2.1.290", managedBy: "user", resolvedPath: "/installed/claude", npmPackage: "@anthropic-ai/claude-code", warning,
     } });
     const service = new ProviderAvailabilityService(stubSettings(), registry, {

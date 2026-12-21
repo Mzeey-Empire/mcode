@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import * as push from "../../../../application/transport/push.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import type { Database } from "bun:sqlite";
 import { type PlanVersion } from "@mcode/contracts/models/plan";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";

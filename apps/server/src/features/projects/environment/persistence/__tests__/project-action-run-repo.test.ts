@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Database } from "bun:sqlite";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";

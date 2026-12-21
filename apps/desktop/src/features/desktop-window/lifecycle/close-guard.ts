@@ -27,10 +27,12 @@ export interface CloseGuardDependencies {
 export function attachCloseGuard(
   window: BrowserWindow,
   dependencies: CloseGuardDependencies,
+  own?: (release: () => void) => void,
 ): void {
   let closeHandling = false;
+  let active = true;
 
-  window.on("close", async (event) => {
+  const close = async (event: Electron.Event) => {
     if (closeHandling) {
       event.preventDefault();
       return;
@@ -45,6 +47,7 @@ export function attachCloseGuard(
         count = 0;
       }
 
+      if (!active) return;
       if (count > 0) {
         event.preventDefault();
         const plural = count === 1 ? " is" : "s are";
@@ -61,10 +64,12 @@ export function attachCloseGuard(
           cancelId: 1,
         });
 
-        if (response === 0) dependencies.quit();
+        if (active && response === 0) dependencies.quit();
       }
     } finally {
       closeHandling = false;
     }
-  });
+  };
+  window.on("close", close);
+  own?.(() => { active = false; window.removeListener("close", close); });
 }

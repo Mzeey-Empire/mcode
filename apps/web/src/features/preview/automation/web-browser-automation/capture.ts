@@ -1,4 +1,5 @@
 import { BROWSER_AUTOMATION_MAX_ELEMENTS, BROWSER_AUTOMATION_MAX_RESULT_BYTES, BROWSER_AUTOMATION_MAX_SCREENSHOT_WIDTH, BROWSER_AUTOMATION_MAX_VISIBLE_TEXT_CHARS } from "@mcode/contracts/models/browser-automation";
+import { waitForBrowserRequest } from "../services/browserAutomationRequestWait";
 
 type BrowserAutomationScreenshot = {
   readonly mediaType: "image/png";
@@ -398,28 +399,20 @@ async function waitForImage(
 ): Promise<WebCaptureResult<void>> {
   const stop = cancelledOrTimedOut(input);
   if (stop) return failure(stop);
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer = 0;
-    const onAbort = (): void => finish(failure("OPERATION_CANCELLED"));
-    const finish = (result: WebCaptureResult<void>): void => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      image.onload = null;
-      image.onerror = null;
-      input.signal?.removeEventListener("abort", onAbort);
-      resolve(result);
-    };
-    timer = window.setTimeout(() => finish(failure("TIMEOUT")), Math.max(1, input.deadline - Date.now()));
-    image.onload = () => finish({ ok: true, value: undefined });
-    image.onerror = () => finish(failure("INTERNAL_ERROR"));
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      image.src = source;
-    } catch {
-      finish(failure("INTERNAL_ERROR"));
-    }
+  return waitForBrowserRequest<WebCaptureResult<void>>({
+    ...input,
+    cancelled: failure("OPERATION_CANCELLED"),
+    expired: failure("TIMEOUT"),
+    acquire: (finish) => {
+      image.onload = () => finish({ ok: true, value: undefined });
+      image.onerror = () => finish(failure("INTERNAL_ERROR"));
+      try {
+        image.src = source;
+      } catch {
+        finish(failure("INTERNAL_ERROR"));
+      }
+      return () => { image.onload = null; image.onerror = null; };
+    },
   });
 }
 

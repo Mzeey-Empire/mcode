@@ -82,6 +82,22 @@ describe("IpcPushServer", () => {
     await server.close();
     expect(server.isListening).toBe(false);
   });
+
+  it("closes open sockets when the server closes", async () => {
+    const accepted = new Promise<void>((resolve) => server.onConnection(() => resolve()));
+    await server.listen(path);
+    const client = NodeNet.createConnection(path);
+    try {
+      await accepted;
+      const closed = new Promise<boolean>((resolve) => client.once("close", resolve));
+      await server.close();
+      expect(await closed).toBe(false);
+      expect(client.destroyed).toBe(true);
+      expect(server.isListening).toBe(false);
+    } finally {
+      client.destroy();
+    }
+  });
 });
 
 describe("generateIpcPath", () => {
