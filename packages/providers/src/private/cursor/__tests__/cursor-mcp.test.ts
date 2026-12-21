@@ -1,3 +1,4 @@
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import type { ContentBlock, McpServer } from "@agentclientprotocol/sdk";
@@ -6,7 +7,7 @@ import { type TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderHostPorts, ProviderMcodeAttachment } from "../../../host-ports.js";
 import { AcpSessionRuntime } from "../../protocols/acp/acp-session-runtime.js";
-import { CursorProvider } from "../cursor-provider.js";
+import { createTestCursorProvider } from "./test-provider.js";
 import { NO_MCODE_TOOLKITS } from "@mcode/thread-orchestration";
 import { expectInstructionSections } from "../../../__tests__/mcode-instruction-sections.js";
 
@@ -19,6 +20,7 @@ function createHost(): ProviderHostPorts {
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: vi.fn(() => ({})) },
     processes: { open: () => { throw new Error("cursor-mcp.test.ts fixture does not support process sessions"); }, run: async () => { throw new Error("cursor-mcp.test.ts fixture does not support process runs"); }, attach: vi.fn(), terminateTree: vi.fn(async () => undefined) },
     browser: {
@@ -82,19 +84,19 @@ function turn(): TurnRequest<"cursor"> {
   };
 }
 
-const providers: CursorProvider[] = [];
+const providers: ReturnType<typeof createTestCursorProvider>[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(providers.splice(0).map((provider) => (provider as unknown as { runtime: { shutdown(): Promise<void> } }).runtime.shutdown()));
 });
 
-function startProvider(host: ProviderHostPorts, runtimes: Array<ReturnType<typeof createFakeAcpRuntime>>): CursorProvider {
+function startProvider(host: ProviderHostPorts, runtimes: Array<ReturnType<typeof createFakeAcpRuntime>>): ReturnType<typeof createTestCursorProvider> {
   vi.spyOn(AcpSessionRuntime, "start").mockImplementation(async () => {
     const next = runtimes.shift();
     if (!next) throw new Error("Unexpected Cursor ACP spawn");
     return next as unknown as AcpSessionRuntime;
   });
-  const provider = new CursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
+  const provider = createTestCursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
   providers.push(provider);
   return provider;
 }

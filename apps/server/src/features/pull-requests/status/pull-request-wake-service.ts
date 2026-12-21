@@ -12,7 +12,7 @@ export class PullRequestWakeService {
 
   /** Snapshot at most the wire bound; provenance is used only in the provider prompt. */
   async claim(threadId: string, wakeId: string) {
-    const batch = await this.writer.execute(pullRequestWakeOperations.claim, { threadId, wakeId });
+    const batch = await this.funnel.write(() => this.writer.execute(pullRequestWakeOperations.claim, { threadId, wakeId }));
     return { ...batch, content: batch.entries.map((entry) =>
       `PR #${entry.number}: ${entry.changeKind}${entry.endReason ? ` (${entry.endReason})` : ""}${entry.author ? ` by ${entry.author}` : ""}. ${entry.url ?? `https://github.com/${entry.repository}/pull/${entry.number}`}`).join("\n"),
     entries: batch.entries.map(({ author: _author, url: _url, ...entry }) => entry) };
@@ -20,7 +20,8 @@ export class PullRequestWakeService {
 
   /** Settle only this source, then publish the aggregate terminal notice state across instances. */
   async finish(wakeId: string, delivered: boolean) {
-    const changed = await this.writer.execute(pullRequestWakeOperations.finish, { wakeId, delivered });
-    for (const threadId of changed) this.funnel.publishCommitted(threadId, readLinks(this.db, threadId));
+    await this.funnel.write(() => this.writer.execute(pullRequestWakeOperations.finish, { wakeId, delivered }), (changed) => {
+      for (const threadId of changed) this.funnel.publishCommitted(threadId, readLinks(this.db, threadId));
+    });
   }
 }

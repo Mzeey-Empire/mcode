@@ -4,10 +4,12 @@
  * `branch.changed` push event when the active branch switches.
  */
 
-import { injectable, inject, delay } from "tsyringe";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { logger } from "@mcode/shared";
+import { Effect, Exit, Fiber, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { broadcast } from "../../../application/transport/push.js";
 import { WorkspaceRepo } from "../persistence/workspace-repo.js";
 import type { GitExecutor } from "./execution/index.js";
@@ -19,28 +21,25 @@ const DEBOUNCE_MS = 200;
 
 /** Internal state for a single active workspace watcher. */
 interface WatcherEntry {
-  /** The fs.watch FSWatcher instance. */
-  watcher: NodeFS.FSWatcher;
-  /** Pending debounce timer handle, or null when idle. */
-  timer: ReturnType<typeof setTimeout> | null;
+  readonly scope: Scope.Closeable;
+  debounce: Fiber.Fiber<void> | null;
 }
 
 /**
  * Watches workspace `.git/HEAD` files for changes and broadcasts
  * `branch.changed` push events to connected clients.
  */
-@injectable()
 export class GitWatcherService {
   private readonly watchers = new Map<string, WatcherEntry>();
   private readonly threadWatchers = new Map<string, WatcherEntry>();
   private onThreadCheckoutChanged: ((threadId: string) => void) | null = null;
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(delay(() => HandoffCheckoutService))
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly gitExecutor: GitExecutor,
+    private readonly gitRepository: GitRepositoryService,
     private readonly handoffCheckoutService: HandoffCheckoutService,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Register a callback invoked after a thread checkout branch/state changes. */
@@ -74,7 +73,11 @@ export class GitWatcherService {
       : NodePath.join(workspacePath, gitDir);
 
     const headFile = NodePath.join(resolvedGitDir, "HEAD");
-    if (!NodeFS.existsSync(headFile)) {
+    try {
+      await NodeFSPromises.access(headFile);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EACCES" && code !== "EPERM") throw error;
       logger.warn("GitWatcherService: HEAD file not found, skipping watcher", {
         headFile,
       });
@@ -89,133 +92,122 @@ export class GitWatcherService {
    * A duplicate call for the same `workspaceId` is a no-op (existing watcher is kept).
    */
   async watchWorkspace(workspaceId: string, workspacePath: string): Promise<void> {
-    if (this.watchers.has(workspaceId)) {
-      return;
-    }
-
-    const headFile = await this.resolveHeadFile(workspacePath);
-    if (!headFile) {
-      return;
-    }
-
-    // Watch the parent directory rather than the HEAD file inode directly.
-    // Git may atomically replace HEAD via rename(), which would create a new
-    // inode and silently drop a file-level watcher on some platforms.
-    const headDir = NodePath.dirname(headFile);
-    const headName = NodePath.basename(headFile);
-
-    let fsWatcher: NodeFS.FSWatcher;
-    try {
-      fsWatcher = NodeFS.watch(headDir, (_, filename) => {
-        // Ignore events for other files in the .git directory
-        if ((filename ?? headName) !== headName) return;
-
-        const entry = this.watchers.get(workspaceId);
-        if (!entry) return;
-
-        // Debounce: cancel any pending timer and restart it
-        if (entry.timer !== null) {
-          clearTimeout(entry.timer);
-        }
-        entry.timer = setTimeout(() => {
-          entry.timer = null;
-          void this.gitRepository.getCurrentBranchAt(workspacePath).then((branch) => {
-            logger.info("GitWatcherService: branch changed", {
-              workspaceId,
-              branch,
-            });
-            broadcast("branch.changed", { workspaceId, branch });
-          }).catch((err) => {
-            logger.warn("GitWatcherService: failed to read branch after HEAD change", {
-              workspaceId,
-              error: err instanceof Error ? err.message : String(err),
-            });
+    await this.watchHead(this.watchers, workspaceId, workspacePath, () =>
+      Effect.tryPromise(() => this.gitRepository.getCurrentBranchAt(workspacePath)).pipe(
+        Effect.map((branch) => {
+          logger.info("GitWatcherService: branch changed", {
+            workspaceId,
+            branch,
           });
-        }, DEBOUNCE_MS);
-      });
-
-      fsWatcher.on("error", (err) => {
-        logger.warn("GitWatcherService: watcher error, stopping watch", {
-          workspaceId,
-          headDir,
-          error: err.message,
-        });
-        this.unwatchWorkspace(workspaceId);
-      });
-    } catch (err) {
-      logger.warn("GitWatcherService: fs.watch failed, degrading gracefully", {
-        workspaceId,
-        headDir,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return;
-    }
-
-    this.watchers.set(workspaceId, { watcher: fsWatcher, timer: null });
-    logger.info("GitWatcherService: watching HEAD", { workspaceId, headDir, headName });
+          broadcast("branch.changed", { workspaceId, branch });
+        }),
+        Effect.catch((err) => Effect.sync(() => {
+          logger.warn("GitWatcherService: failed to read branch after HEAD change", {
+            workspaceId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        })),
+      ),
+    );
   }
 
   /**
    * Start watching a worktree thread's HEAD file for external checkout changes.
    */
   async watchThreadWorktree(threadId: string, worktreePath: string): Promise<void> {
-    if (this.threadWatchers.has(threadId)) return;
-
-    const headFile = await this.resolveHeadFile(worktreePath);
-    if (!headFile) return;
-
-    const headDir = NodePath.dirname(headFile);
-    const headName = NodePath.basename(headFile);
-
-    let fsWatcher: NodeFS.FSWatcher;
-    try {
-      fsWatcher = NodeFS.watch(headDir, (_, filename) => {
-        if ((filename ?? headName) !== headName) return;
-
-        const entry = this.threadWatchers.get(threadId);
-        if (!entry) return;
-
-        if (entry.timer !== null) {
-          clearTimeout(entry.timer);
-        }
-        entry.timer = setTimeout(() => {
-          entry.timer = null;
-          void this.publishCheckoutSync(threadId, this.handoffCheckoutService.syncCheckoutFromHead(threadId));
-        }, DEBOUNCE_MS);
-      });
-
-      fsWatcher.on("error", (err) => {
-        logger.warn("GitWatcherService: thread watcher error, stopping watch", {
-          threadId,
-          headDir,
-          error: err.message,
-        });
-        this.unwatchThreadWorktree(threadId);
-      });
-    } catch (err) {
-      logger.warn("GitWatcherService: thread fs.watch failed, degrading gracefully", {
+    const entry = await this.watchHead(this.threadWatchers, threadId, worktreePath, (entry) =>
+      Effect.promise(() => this.publishCheckoutSync(
         threadId,
-        headDir,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return;
-    }
-
-    this.threadWatchers.set(threadId, { watcher: fsWatcher, timer: null });
-    logger.info("GitWatcherService: watching thread HEAD", { threadId, headDir, headName });
+        this.handoffCheckoutService.syncCheckoutFromHead(threadId),
+        () => this.threadWatchers.get(threadId) === entry,
+      )),
+    );
+    if (!entry) return;
 
     // A detached thread created before `head_sha` existed has no HEAD event coming to fill it in.
-    void this.publishCheckoutSync(threadId, this.handoffCheckoutService.backfillDetachedHeadSha(threadId));
+    await this.effectRunner.run(Effect.forkIn(Effect.promise(() => this.publishCheckoutSync(
+      threadId,
+      this.handoffCheckoutService.backfillDetachedHeadSha(threadId),
+      () => this.threadWatchers.get(threadId) === entry,
+    )), entry.scope, { startImmediately: true }).pipe(Effect.flatMap(Fiber.await), Effect.asVoid));
+  }
+
+  private async watchHead(
+    watchers: Map<string, WatcherEntry>,
+    id: string,
+    workspacePath: string,
+    onChange: (entry: WatcherEntry) => Effect.Effect<void>,
+  ): Promise<WatcherEntry | null> {
+    if (watchers.has(id)) return null;
+    const entry: WatcherEntry = { scope: Scope.makeUnsafe(), debounce: null };
+    watchers.set(id, entry);
+    let headFile: string | null;
+    try {
+      headFile = await this.resolveHeadFile(workspacePath);
+    } catch (error) {
+      if (watchers.get(id) === entry) this.stopWatching(watchers, id);
+      throw error;
+    }
+    if (watchers.get(id) !== entry) return null;
+    if (!headFile) {
+      this.stopWatching(watchers, id);
+      return null;
+    }
+
+    // Git atomically replaces HEAD, so watch its directory rather than its inode.
+    const headDir = NodePath.dirname(headFile);
+    const headName = NodePath.basename(headFile);
+    const watching = await this.effectRunner.run(Effect.acquireRelease(
+      Effect.try(() => {
+        const watcher = NodeFS.watch(headDir, (_, filename) => {
+          if ((filename ?? headName) !== headName || watchers.get(id) !== entry) return;
+          if (entry.debounce) this.effectRunner.start(Fiber.interrupt(entry.debounce));
+          this.effectRunner.start(Effect.forkIn(
+            Effect.sleep(DEBOUNCE_MS).pipe(Effect.andThen(() => onChange(entry))),
+            entry.scope,
+            { startImmediately: true },
+          ).pipe(Effect.map((fiber) => { entry.debounce = fiber; })));
+        });
+        watcher.on("error", (err) => {
+          logger.warn("GitWatcherService: watcher error, stopping watch", { id, headDir, error: err.message });
+          if (watchers.get(id) === entry) this.stopWatching(watchers, id);
+        });
+        return watcher;
+      }),
+      (watcher) => Effect.sync(() => {
+        try {
+          watcher.close();
+        } catch {
+          // Closing an already failed watcher is best effort.
+        }
+      }),
+    ).pipe(
+      Scope.provide(entry.scope),
+      Effect.map(() => true),
+      Effect.catch((err) => Effect.sync(() => {
+        logger.warn("GitWatcherService: fs.watch failed, degrading gracefully", {
+          id, headDir, error: err instanceof Error ? err.message : String(err),
+        });
+        return false;
+      })),
+    ));
+    if (!watching) {
+      if (watchers.get(id) === entry) this.stopWatching(watchers, id);
+      return null;
+    }
+    logger.info("GitWatcherService: watching HEAD", { id, headDir, headName });
+    return entry;
   }
 
   /** Notify listeners and clients when a checkout sync changed the thread row. */
   private async publishCheckoutSync(
     threadId: string,
     sync: Promise<Awaited<ReturnType<HandoffCheckoutService["syncCheckoutFromHead"]>>>,
+    isActive: () => boolean,
   ): Promise<void> {
     try {
       const result = await sync;
-      if (!result?.changed) return;
+      if (!result?.changed || !isActive()) return;
       const { thread } = result;
       try {
         this.onThreadCheckoutChanged?.(thread.id);
@@ -225,6 +217,7 @@ export class GitWatcherService {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+      if (!isActive()) return;
       broadcast("thread.checkoutChanged", {
         threadId: thread.id,
         workspaceId: thread.workspace_id,
@@ -272,38 +265,21 @@ export class GitWatcherService {
    * Safe to call when no watcher exists for the workspace.
    */
   unwatchWorkspace(workspaceId: string): void {
-    const entry = this.watchers.get(workspaceId);
-    if (!entry) {
-      return;
-    }
-
-    if (entry.timer !== null) {
-      clearTimeout(entry.timer);
-    }
-    try {
-      entry.watcher.close();
-    } catch {
-      // Ignore close errors
-    }
-    this.watchers.delete(workspaceId);
+    this.stopWatching(this.watchers, workspaceId);
     logger.info("GitWatcherService: stopped watching", { workspaceId });
   }
 
   /** Stop watching a thread worktree HEAD file. */
   unwatchThreadWorktree(threadId: string): void {
-    const entry = this.threadWatchers.get(threadId);
-    if (!entry) return;
-
-    if (entry.timer !== null) {
-      clearTimeout(entry.timer);
-    }
-    try {
-      entry.watcher.close();
-    } catch {
-      // Ignore close errors
-    }
-    this.threadWatchers.delete(threadId);
+    this.stopWatching(this.threadWatchers, threadId);
     logger.info("GitWatcherService: stopped watching thread", { threadId });
+  }
+
+  private stopWatching(watchers: Map<string, WatcherEntry>, id: string): void {
+    const entry = watchers.get(id);
+    if (!entry) return;
+    watchers.delete(id);
+    this.effectRunner.start(Scope.close(entry.scope, Exit.void));
   }
 
   /** Close all active watchers. Called on server shutdown. */

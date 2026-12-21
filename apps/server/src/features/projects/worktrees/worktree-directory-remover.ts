@@ -1,7 +1,8 @@
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
+import { Data, Effect, Result } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
+import { pathExists } from "../../../shared/filesystem/path-existence.js";
 
 /**
  * Default hard limit for a recursive worktree directory removal.
@@ -37,6 +38,15 @@ type RemovalCommand = {
   windowsVerbatimArguments?: boolean;
 };
 
+/** A removal failed; the Promise boundary preserves its original error. */
+export class WorktreeRemovalError extends Data.TaggedError("WorktreeRemovalError")<{
+  readonly cause: unknown;
+}> {}
+
+function removalOperation<A>(operation: () => A) {
+  return Effect.try({ try: operation, catch: (cause) => new WorktreeRemovalError({ cause }) });
+}
+
 /**
  * Pick the fastest correct removal command for the platform.
  * cmd expands %VAR% even inside quotes, so cmd-hostile paths fall back to the
@@ -58,19 +68,17 @@ function removalCommand(target: string, platform: NodeJS.Platform): RemovalComma
 }
 
 /** Removes one validated worktree directory in an isolated child process. */
-@injectable()
 export class WorktreeDirectoryRemover {
-  private readonly dependencies: Omit<Required<WorktreeDirectoryRemoverDependencies>, "platform"> & {
+  private readonly dependencies: Omit<Required<WorktreeDirectoryRemoverDependencies>, "platform" | "killTree"> & {
     readonly platform: NodeJS.Platform | undefined;
+    readonly killTree?: WorktreeDirectoryRemoverDependencies["killTree"];
   };
 
   constructor(
-    @inject("WorktreeDirectoryRemoverDependencies", { isOptional: true })
     dependencies: WorktreeDirectoryRemoverDependencies = {},
   ) {
     this.dependencies = {
       spawn: NodeChildProcess.spawn,
-      killTree: (child) => killChildTree(child, this.requirePlatform()),
       platform: dependencies.platform,
       timeoutMs: DEFAULT_WORKTREE_REMOVAL_TIMEOUT_MS,
       ...dependencies,
@@ -85,79 +93,73 @@ export class WorktreeDirectoryRemover {
    * @param timeoutMs Optional test override for the hard child limit.
    */
   async remove(targetPath: string, timeoutMs = this.dependencies.timeoutMs): Promise<void> {
-    const platform = this.requirePlatform();
-    const target = validateRemovalTarget(targetPath, platform);
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-      throw new Error(`Invalid worktree removal timeout: ${timeoutMs}`);
-    }
+    const result = await runBoundary(Effect.result(this.removeEffect(targetPath, timeoutMs)));
+    if (Result.isFailure(result)) throw result.failure.cause;
+  }
 
-    const command = removalCommand(target, platform);
-    const pathApi = platform === "win32" ? NodePath.win32 : NodePath.posix;
-    const child = this.dependencies.spawn(command.file, command.args, {
-      cwd: pathApi.parse(target).dir,
-      shell: false,
-      windowsHide: true,
-      detached: platform !== "win32",
-      windowsVerbatimArguments: command.windowsVerbatimArguments === true,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const outputTail = captureBoundedOutput(child);
-
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-      let settled = false;
-      let timedOut = false;
-      let resolveClose!: () => void;
-      const closePromise = new Promise<void>((resolveClosePromise) => {
-        resolveClose = resolveClosePromise;
-      });
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (error) rejectPromise(error);
-        else resolvePromise();
-      };
-      const timer = setTimeout(() => {
-        timedOut = true;
-        void (async () => {
-          const timeoutError = new Error(
-            `Worktree directory removal timed out after ${timeoutMs}ms: ${target}`,
-          );
-          try {
-            await this.dependencies.killTree(child);
-          } catch {
-            // The removal already exceeded its deadline. Return the timeout
-            // after the kill attempt even if the OS reports a stale PID.
-          }
-          await Promise.race([
-            closePromise,
-            new Promise<void>((resolveConfirmation) => {
-              setTimeout(resolveConfirmation, KILL_CONFIRMATION_TIMEOUT_MS);
-            }),
-          ]);
-          finish(timeoutError);
-        })();
-      }, timeoutMs);
-
-      child.once("error", (error) => finish(error instanceof Error ? error : new Error(String(error))));
-      child.once("close", (code, signal) => {
-        resolveClose();
-        if (timedOut) return;
-        if (code === 0) {
-          finish();
-          return;
+  /** Own the remover process and its listeners for exactly one removal call. */
+  removeEffect(targetPath: string, timeoutMs = this.dependencies.timeoutMs) {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      const { platform, target } = yield* removalOperation(() => {
+        const platform = this.requirePlatform();
+        const target = validateRemovalTarget(targetPath, platform);
+        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+          throw new Error(`Invalid worktree removal timeout: ${timeoutMs}`);
         }
-        finish(new Error(
-          `Worktree directory removal failed${signal ? ` (${signal})` : ` with exit code ${code}`}: ${target}${formatOutputTail(outputTail())}`,
-        ));
+        return { platform, target };
       });
-    });
-
-    // cmd's rmdir can exit 0 while leaving locked entries behind.
-    if (NodeFS.existsSync(target)) {
-      throw new Error(`Worktree directory removal reported success but path remains: ${target}`);
-    }
+      const removal = yield* Effect.acquireRelease(
+        removalOperation(() => {
+          const command = removalCommand(target, platform);
+          const pathApi = platform === "win32" ? NodePath.win32 : NodePath.posix;
+          return observeChild(this.dependencies.spawn(command.file, command.args, {
+            cwd: pathApi.parse(target).dir,
+            shell: false,
+            windowsHide: true,
+            detached: platform !== "win32",
+            windowsVerbatimArguments: command.windowsVerbatimArguments === true,
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+            stdio: ["ignore", "pipe", "pipe"],
+          }));
+        }),
+        (removal) => Effect.gen({ self: this }, function* () {
+          if (!removal.hasExited()) {
+            // A stale PID must not replace the removal's timeout error.
+            const killTree = this.dependencies.killTree;
+            yield* killTree
+              ? Effect.tryPromise({ try: async () => { await killTree(removal.child); }, catch: () => undefined }).pipe(Effect.ignore)
+              : killChildTree(removal.child, platform);
+            yield* Effect.promise(() => removal.closed).pipe(
+              Effect.timeoutOption(KILL_CONFIRMATION_TIMEOUT_MS),
+            );
+          }
+        }).pipe(Effect.ensuring(Effect.sync(removal.dispose))),
+      );
+      const exit = yield* Effect.promise(() => removal.exited).pipe(
+        Effect.timeoutOrElse({
+          duration: timeoutMs,
+          orElse: () => Effect.fail(new WorktreeRemovalError({
+            cause: new Error(`Worktree directory removal timed out after ${timeoutMs}ms: ${target}`),
+          })),
+        }),
+      );
+      yield* removalOperation(() => {
+        if ("error" in exit) throw exit.error;
+        if (exit.code !== 0) {
+          throw new Error(`Worktree directory removal failed${exit.signal ? ` (${exit.signal})` : ` with exit code ${exit.code}`}: ${target}${formatOutputTail(removal.output())}`);
+        }
+      });
+      // cmd's rmdir can exit 0 while leaving locked entries behind.
+      const remains = yield* Effect.tryPromise({
+        try: () => pathExists(target),
+        catch: (cause) => new WorktreeRemovalError({ cause }),
+      });
+      if (remains) {
+        return yield* Effect.fail(new WorktreeRemovalError({
+          cause: new Error(`Worktree directory removal reported success but path remains: ${target}`),
+        }));
+      }
+    }));
   }
 
   private requirePlatform(): NodeJS.Platform {
@@ -167,14 +169,43 @@ export class WorktreeDirectoryRemover {
 }
 
 /** Keep the tail of child output for error messages without unbounded memory. */
-function captureBoundedOutput(child: NodeChildProcess.ChildProcess): () => string {
+function observeChild(child: NodeChildProcess.ChildProcess) {
+  type ProcessExit = { code: number | null; signal: NodeJS.Signals | null } | { error: Error };
+  let resolveExit!: (exit: ProcessExit) => void;
+  let resolveClose!: () => void;
+  const exited = new Promise<ProcessExit>((resolve) => { resolveExit = resolve; });
+  const closed = new Promise<void>((resolve) => { resolveClose = resolve; });
+  let ended = false;
   let tail = "";
   const append = (chunk: unknown) => {
     tail = (tail + String(chunk)).slice(-OUTPUT_TAIL_LIMIT);
   };
   child.stdout?.on("data", append);
   child.stderr?.on("data", append);
-  return () => tail.trim();
+  const error = (error: Error) => {
+    ended = true;
+    resolveExit({ error });
+  };
+  const close = (code: number | null, signal: NodeJS.Signals | null) => {
+    ended = true;
+    resolveClose();
+    resolveExit({ code, signal });
+  };
+  child.once("error", error);
+  child.once("close", close);
+  return {
+    child,
+    exited,
+    closed,
+    hasExited: () => ended,
+    output: () => tail.trim(),
+    dispose: () => {
+      child.removeListener("error", error);
+      child.removeListener("close", close);
+      child.stdout?.removeListener("data", append);
+      child.stderr?.removeListener("data", append);
+    },
+  };
 }
 
 function formatOutputTail(tail: string): string {
@@ -204,34 +235,32 @@ export function validateRemovalTarget(targetPath: string, platform: NodeJS.Platf
 }
 
 /** Terminate the isolated remover and all of its descendants. */
-async function killChildTree(child: NodeChildProcess.ChildProcess, platform: NodeJS.Platform): Promise<void> {
-  if (!child.pid) return;
-  if (platform === "win32") {
-    await new Promise<void>((resolvePromise) => {
-      const killer = NodeChildProcess.spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      const timer = setTimeout(() => {
-        try { killer.kill(); } catch { /* already stopped */ }
-        resolvePromise();
-      }, KILL_CONFIRMATION_TIMEOUT_MS);
-      killer.once("close", () => {
-        clearTimeout(timer);
-        resolvePromise();
-      });
-      killer.once("error", () => {
-        clearTimeout(timer);
-        resolvePromise();
-      });
+function killChildTree(child: NodeChildProcess.ChildProcess, platform: NodeJS.Platform) {
+  return Effect.scoped(Effect.gen(function* () {
+    if (!child.pid) return;
+    if (platform === "win32") {
+      const killer = yield* Effect.acquireRelease(
+        Effect.try({
+          try: () => observeChild(NodeChildProcess.spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+            stdio: "ignore", windowsHide: true,
+          })),
+          catch: (cause) => new WorktreeRemovalError({ cause }),
+        }),
+        (killer) => removalOperation(() => {
+          try { if (!killer.hasExited()) killer.child.kill(); } finally { killer.dispose(); }
+        }).pipe(Effect.ignore),
+      );
+      yield* Effect.promise(() => killer.exited).pipe(Effect.timeoutOption(KILL_CONFIRMATION_TIMEOUT_MS));
+      return;
+    }
+    yield* removalOperation(() => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+      }
     });
-    return;
-  }
-  try {
-    process.kill(-child.pid, "SIGKILL");
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
-  }
+  })).pipe(Effect.ignore);
 }
 
 /** Compare path ancestry with Windows case-insensitive semantics. */

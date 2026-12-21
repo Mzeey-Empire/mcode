@@ -1,5 +1,6 @@
 import { BROWSER_TAB_INFO_STRING_MAX } from "@mcode/contracts/models/browser-tab";
 import { browserPartitionFor } from "@mcode/shared/browser-partition";
+import { BrowserSurfaceWaits } from "@/transport/browserSurfaceHostLayer";
 import type {
   PreviewSurfaceBridge,
   PreviewSurfaceBridgeResult,
@@ -140,7 +141,8 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
   private readonly adoptionToken: string;
   private readonly preparePromise: Promise<PreviewSurfaceBridgeResult>;
   private adoptionPromise: Promise<boolean> | null = null;
-  private attachmentTimer: number | undefined;
+  private readonly waits = new BrowserSurfaceWaits();
+  private cancelAttachmentDeadline: (() => void) | undefined;
   private attached = false;
   private discoveryAttemptsRemaining = 0;
   private readonly adoptionWaiters = new Set<(adopted: boolean) => void>();
@@ -148,6 +150,7 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
   private adopted = false;
   private unavailable = false;
   private disposed = false;
+  private disposalReason: BrowserSurfaceDisposalReason = "dispose";
   private visible = false;
   private readonly frame: ElectronWebviewElement;
   private readonly onHumanInput?: ElectronWebviewBrowserSurfaceAdapterOptions["onHumanInput"];
@@ -167,7 +170,10 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
     this.onGuestScroll = options.onGuestScroll;
     this.surface = surfaceRef(identity, generation);
     this.adoptionToken = opaqueToken();
-    this.frame = this.documentRef.createElement("webview") as ElectronWebviewElement;
+    this.frame = this.waits.acquire(
+      () => this.documentRef.createElement("webview") as ElectronWebviewElement,
+      () => this.releaseResources(),
+    );
     this.frame.src = `${INERT_URL_PREFIX}${this.adoptionToken}`;
     this.frame.setAttribute("src", this.frame.src);
     this.frame.title = options.title ?? "Browser surface";
@@ -210,7 +216,7 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
         this.attachmentFailed();
         return;
       }
-      this.attachmentTimer = window.setTimeout(() => this.attachmentFailed(), ATTACHMENT_TIMEOUT_MS);
+      this.cancelAttachmentDeadline = this.waits.deadline(ATTACHMENT_TIMEOUT_MS, () => this.attachmentFailed());
       root?.appendChild(this.frame);
       // Refused attachments emit no did-attach; cold session setup gets its own deadline.
       this.startAdoption();
@@ -305,8 +311,13 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
   /** Removes native listeners, releases the exact surface generation, and detaches the webview. */
   public dispose(reason: BrowserSurfaceDisposalReason = "dispose"): void {
     if (this.disposed) return;
+    this.disposalReason = reason;
+    this.waits.close();
+  }
+
+  private releaseResources(): void {
+    if (this.disposed) return;
     this.disposed = true;
-    window.clearTimeout(this.attachmentTimer);
     this.resolveAdoptionWaiters(false);
     this.frame.removeEventListener("did-attach", this.onDidAttach);
     this.frame.removeEventListener("did-start-navigation", this.onNavigationStarted);
@@ -322,7 +333,7 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
     this.frame.removeEventListener("render-process-gone", this.onRenderProcessGone);
     this.listeners.clear();
     // Main must finish its last-view capture before Electron destroys the guest.
-    void Promise.resolve(this.bridge.release({ surface: this.surface, reason }))
+    void Promise.resolve(this.bridge.release({ surface: this.surface, reason: this.disposalReason }))
       .catch(() => undefined)
       .finally(() => this.frame.remove());
     this.frame.style.visibility = "hidden";
@@ -343,7 +354,7 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
   }
 
   private attachmentFailed(): void {
-    window.clearTimeout(this.attachmentTimer);
+    this.cancelAttachmentDeadline?.();
     this.unavailable = true;
     this.resolveAdoptionWaiters(false);
     this.emit({ type: "load-failed", mainFrame: true, error: "Preview is unavailable" });
@@ -351,7 +362,7 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
 
   private readonly onDidAttach = (): void => {
     if (this.disposed || this.adopted || this.unavailable) return;
-    window.clearTimeout(this.attachmentTimer);
+    this.cancelAttachmentDeadline?.();
     this.attached = true;
     this.discoveryAttemptsRemaining = ADOPTION_DISCOVERY_ATTEMPTS;
     this.startAdoption();
@@ -375,7 +386,7 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
         adoptionToken: this.adoptionToken,
       })).catch(() => ({ ok: false as const, error: "Surface adoption failed" }));
       if (result.ok || result.error !== "guest-not-found" || this.disposed || this.unavailable) break;
-      await new Promise((resolve) => window.setTimeout(resolve, ADOPTION_DISCOVERY_RETRY_MS));
+      if (!await this.waits.sleep(ADOPTION_DISCOVERY_RETRY_MS)) break;
     }
     return result;
   }
@@ -393,7 +404,7 @@ export class ElectronWebviewBrowserSurfaceAdapter implements BrowserSurfaceAdapt
       return false;
     }
     this.adopted = true;
-    window.clearTimeout(this.attachmentTimer);
+    this.cancelAttachmentDeadline?.();
     const pendingAddress = this.pendingAddress;
     this.pendingAddress = null;
     if (pendingAddress) await this.sendNavigation(pendingAddress);

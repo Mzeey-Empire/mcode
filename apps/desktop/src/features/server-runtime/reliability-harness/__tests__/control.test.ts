@@ -10,6 +10,29 @@ import {
 } from "../control.js";
 
 describe("Desktop reliability control plane", () => {
+  it("closes its listening socket before removing rendezvous and can start again", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-reliability-control-"));
+    const token = "d".repeat(64);
+    const capabilityPath = NodePath.join(root, "capability.json");
+    NodeFS.writeFileSync(capabilityPath, JSON.stringify({ version: 1, token, runId: "run" }), { mode: 0o600 });
+    const plane = new ReliabilityHarnessControlPlane(capabilityPath, {
+      plannedRestart: async () => undefined,
+      serverFault: async () => undefined,
+    });
+    try {
+      const first = await plane.start();
+      await plane.dispose();
+      expect(NodeFS.existsSync(NodePath.join(root, "desktop-reliability-rendezvous.json"))).toBe(false);
+      await expect(post(first.port, token, { control: "planned-restart" })).rejects.toMatchObject({ code: "ECONNREFUSED" });
+      await plane.dispose();
+      const second = await plane.start();
+      expect(await post(second.port, token, { control: "planned-restart" })).toBe(202);
+    } finally {
+      await plane.dispose();
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects oversized server responses before parsing them", async () => {
     const response = new Response(JSON.stringify({ padding: "x".repeat(17 * 1024) }));
 

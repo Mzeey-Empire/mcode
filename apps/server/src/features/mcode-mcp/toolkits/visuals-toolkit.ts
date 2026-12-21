@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { Data, Effect, Result } from "effect";
+import { runBoundary, type AbortableBoundaryRunner } from "@mcode/shared/effect";
 import {
   HtmlVisualPlacementSchema, HtmlVisualSchema, HTML_VISUAL_DEFAULT_HEIGHT, HTML_VISUAL_MAX_HEIGHT,
   HTML_VISUAL_MIN_HEIGHT, HTML_VISUAL_MAX_HTML_BYTES, HTML_VISUAL_MAX_TITLE_LENGTH,
@@ -46,6 +48,24 @@ const HtmlPreviewOutputSchema = z.object({
   })),
 });
 const TURN_ERROR = "html_render works only while a turn is running.";
+class VisualsOperationError extends Data.TaggedError("VisualsOperationError")<{ cause: unknown }> {}
+
+function attempt<A>(evaluate: () => A) {
+  return Effect.try({ try: evaluate, catch: (cause) => new VisualsOperationError({ cause }) });
+}
+
+function external<A>(evaluate: (signal: AbortSignal) => Promise<A>) {
+  return Effect.tryPromise({ try: evaluate, catch: (cause) => new VisualsOperationError({ cause }) });
+}
+
+function awaitAbort(signal: AbortSignal): Effect.Effect<never> {
+  return Effect.callback((resume) => {
+    const abort = () => resume(Effect.interrupt);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", abort));
+  });
+}
 const DESCRIPTION = [
   "Publish a self-contained HTML page inline in the Thread. By default the page is shown above your final reply, so call this before you write the reply, and do not restate the page in the reply.",
   "The page runs in a sandboxed frame. Put all styles and scripts inline. Remote URLs (http, https, CDNs, web fonts) never load. To show a local image, reference it by absolute file path (C:\\path\\chart.png, /home/me/chart.png, or file:///...) in src, href, or CSS url(); it is inlined as a data URI at publish time. Supported: png, jpg, jpeg, gif, webp, svg, avif, bmp, ico.",
@@ -83,10 +103,19 @@ export interface VisualsToolkitDeps {
   readonly visuals: Pick<CanonicalAcceptedProgress, "acceptTurnVisual">;
   readonly preview: HtmlPreviewRenderer;
   readonly files?: ImageFileReader;
+  readonly effectRunner?: Pick<AbortableBoundaryRunner<never>, "runWithSignal">;
 }
 
 /** Offer visual previews and publication to sessions granted the Visuals toolkit. */
 export function createVisualsToolkit(deps: VisualsToolkitDeps): McodeToolkit {
+  async function run<A>(program: Effect.Effect<A, VisualsOperationError>, signal: AbortSignal): Promise<A> {
+    const guarded = Effect.suspend(() => signal.aborted ? Effect.interrupt : Effect.result(program));
+    const result = await (deps.effectRunner
+      ? deps.effectRunner.runWithSignal(guarded, signal)
+      : runBoundary(Effect.raceFirst(guarded, awaitAbort(signal))));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
+  }
   return defineToolkit<McodeSession>({
     name: "visuals",
     grant: (session) => session.threadControl ? session : null,
@@ -97,17 +126,20 @@ export function createVisualsToolkit(deps: VisualsToolkitDeps): McodeToolkit {
       outputSchema: listedSchema(HtmlRenderOutputSchema, "output"),
       call: (args, session, call) => toToolResult(async () => {
         try {
-          const authority = deps.authority.authorizeThreadControl(session, call.toolCallId);
-          const input = await parseInput("html_render", HtmlRenderInputSchema, args);
-          const inlined = await prepareHtml(input.html, deps.files, call.signal);
-          const { bytes } = inlined;
-          const visual = HtmlVisualSchema().parse({ title: input.title, html: inlined.html, maxHeight: input.height });
-          call.signal.throwIfAborted();
-          const { messageId } = deps.visuals.acceptTurnVisual({ threadId: authority.sourceThreadId, turnId: authority.sourceTurnId, visual, placement: input.placement });
-          const marker = input.placement === "inline" ? visualMarker(visual.title, messageId) : undefined;
-          const result = HtmlRenderOutputSchema.parse({ messageId, title: visual.title, bytes, inlinedImages: inlined.count, placement: input.placement, ...(marker && { marker }) });
-          if (marker) return structuredResult(result, `Published visual "${visual.title}". Put this line in your reply where the page should appear: ${marker}`);
-          return structuredResult(result, `Published visual "${visual.title}" (${bytes.toLocaleString("en-US")} bytes, ${inlined.count} image${inlined.count === 1 ? "" : "s"} inlined). It is shown above your reply; do not restate it.`);
+          return await run(Effect.gen(function* () {
+            const authority = yield* attempt(() => deps.authority.authorizeThreadControl(session, call.toolCallId));
+            const input = yield* external(() => parseInput("html_render", HtmlRenderInputSchema, args));
+            const inlined = yield* external((signal) => prepareHtml(input.html, deps.files, signal));
+            return yield* attempt(() => {
+              const { bytes } = inlined;
+              const visual = HtmlVisualSchema().parse({ title: input.title, html: inlined.html, maxHeight: input.height });
+              const { messageId } = deps.visuals.acceptTurnVisual({ threadId: authority.sourceThreadId, turnId: authority.sourceTurnId, visual, placement: input.placement });
+              const marker = input.placement === "inline" ? visualMarker(visual.title, messageId) : undefined;
+              const result = HtmlRenderOutputSchema.parse({ messageId, title: visual.title, bytes, inlinedImages: inlined.count, placement: input.placement, ...(marker && { marker }) });
+              if (marker) return structuredResult(result, `Published visual "${visual.title}". Put this line in your reply where the page should appear: ${marker}`);
+              return structuredResult(result, `Published visual "${visual.title}" (${bytes.toLocaleString("en-US")} bytes, ${inlined.count} image${inlined.count === 1 ? "" : "s"} inlined). It is shown above your reply; do not restate it.`);
+            });
+          }), call.signal);
         } catch (error) {
           if (error instanceof McodeThreadControlDeniedError || error instanceof TurnVisualRejectedError) throw new Error(TURN_ERROR);
           if (error instanceof FeatureRetentionLimitError) {
@@ -124,25 +156,29 @@ export function createVisualsToolkit(deps: VisualsToolkitDeps): McodeToolkit {
       outputSchema: listedSchema(HtmlPreviewOutputSchema, "output"),
       call: (args, session, call) => toToolResult(async () => {
         try {
-          deps.authority.authorizeThreadControl(session, call.toolCallId);
+          return await run(Effect.gen(function* () {
+            yield* attempt(() => deps.authority.authorizeThreadControl(session, call.toolCallId));
+            const { html, width, appearance } = yield* external(() => parseInput("html_preview", HtmlPreviewInputSchema, args));
+            const inlined = yield* external((signal) => prepareHtml(html, deps.files, signal));
+            const preview = yield* external((signal) => deps.preview.render({ html: inlined.html, width, appearance, signal }));
+            return yield* attempt(() => {
+              const output = HtmlPreviewOutputSchema.parse({
+                width: preview.width, appearance, contentHeight: preview.contentHeight, frameHeight: preview.frameHeight,
+                inlinedImages: inlined.count, console: preview.console,
+              });
+              const errors = output.console.filter((entry) => entry.level === "error").length;
+              const summary = `Rendered at ${output.width}px (${appearance}). ${heightAdvice(output.contentHeight)} ${errors} ${errors === 1 ? "error" : "errors"} in the console.`;
+              const result = structuredResult(output, `${summary}\n${JSON.stringify(output)}`);
+              if (preview.screenshot) {
+                result.content.push({ type: "image", data: preview.screenshot.data, mimeType: "image/png" });
+              }
+              return result;
+            });
+          }), call.signal);
         } catch (error) {
           if (error instanceof McodeThreadControlDeniedError) throw new Error("html_preview works only while a turn is running.");
           throw error;
         }
-        const { html, width, appearance } = await parseInput("html_preview", HtmlPreviewInputSchema, args);
-        const inlined = await prepareHtml(html, deps.files, call.signal);
-        const preview = await deps.preview.render({ html: inlined.html, width, appearance, signal: call.signal });
-        const output = HtmlPreviewOutputSchema.parse({
-          width: preview.width, appearance, contentHeight: preview.contentHeight, frameHeight: preview.frameHeight,
-          inlinedImages: inlined.count, console: preview.console,
-        });
-        const errors = output.console.filter((entry) => entry.level === "error").length;
-        const summary = `Rendered at ${output.width}px (${appearance}). ${heightAdvice(output.contentHeight)} ${errors} ${errors === 1 ? "error" : "errors"} in the console.`;
-        const result = structuredResult(output, `${summary}\n${JSON.stringify(output)}`);
-        if (preview.screenshot) {
-          result.content.push({ type: "image", data: preview.screenshot.data, mimeType: "image/png" });
-        }
-        return result;
       }),
     }],
   });

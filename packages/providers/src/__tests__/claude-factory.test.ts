@@ -3,7 +3,7 @@ import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { ProviderRuntimeEventSchema, type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import { type TurnRequest } from "@mcode/contracts/providers/interfaces";
-import { createClaudeProvider, type ClaudeProviderBoundary, type ProviderFactoryInput, type ProviderEventDraft, type ProviderMcodeAttachment } from "../index.js";
+import { createClaudeProvider, type NativeClaudeProviderBoundary, type ProviderFactoryInput, type ProviderEventDraft, type ProviderMcodeAttachment } from "../index.js";
 import { DeterministicCanonicalSink } from "../conformance/deterministic-sink.js";
 import { fixtureHost } from "../private/claude/__tests__/helpers/provider-fixture.js";
 import { BrowserAutomationSessionLease } from "../private/claude/__tests__/helpers/provider-fixture.js";
@@ -17,6 +17,7 @@ import { ProviderParentEvidenceSchema } from "@mcode/contracts/events/provider-r
 import { queryMethodStubs } from "../private/claude/__tests__/helpers/mock-sdk-query.js";
 import { NO_MCODE_TOOLKITS } from "@mcode/thread-orchestration";
 import { expectInstructionSections } from "./mcode-instruction-sections.js";
+import { completeClaude, runClaudeCommand } from "../private/claude/__tests__/helpers/native-completion.js";
 
 const { sdkQuery } = vi.hoisted(() => ({ sdkQuery: vi.fn() }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: sdkQuery }));
@@ -83,11 +84,11 @@ function fixture() {
   const events = (): ProviderRuntimeEvent[] => drafts.flatMap((draft) => draft.payload.type === "item.recorded" && draft.payload.item.payload.projection === "providerRuntimeEvent" ? [ProviderRuntimeEventSchema().parse(JSON.parse(JSON.stringify(draft.payload.item.payload.runtimeEvent)))] : []);
   return { provider, input, drafts, events, sink };
 }
-const providers: ClaudeProviderBoundary[] = [];
+const providers: NativeClaudeProviderBoundary[] = [];
 const planDirectories: string[] = [];
 beforeEach(() => { sdkQuery.mockReset(); });
 afterEach(async () => {
-  await Promise.allSettled(providers.splice(0).map((provider) => provider.shutdown()));
+  await Promise.allSettled(providers.splice(0).map((provider) => runClaudeCommand(provider.shutdown())));
   for (const directory of planDirectories.splice(0)) await NodeFSPromises.rm(directory, { recursive: true, force: true });
 });
 async function completed(events: () => ProviderRuntimeEvent[], count: number) { await vi.waitFor(() => expect(events().filter(({ event }) => event.type === AgentEventType.TurnComplete)).toHaveLength(count)); }
@@ -109,7 +110,7 @@ it("sends earlier user-only skill instructions before the native Claude command 
   const provider = createClaudeProvider(input);
   providers.push(provider);
 
-  await provider.sendTurn(request({ message: "Start with /to-spec  and /to-tickets" }));
+  await runClaudeCommand(provider.sendTurn(request({ message: "Start with /to-spec  and /to-tickets" })));
 
   await vi.waitFor(() => expect(inputs).toHaveLength(1));
   expect(inputs[0]).toMatchObject({
@@ -143,9 +144,9 @@ describe("Claude Fast flags", () => {
   it("turns Fast off on a reused session that spawned with Fast", async () => {
     const transport = installTransport();
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ providerOptions: { fastMode: true } }));
+    await runClaudeCommand(provider.sendTurn(request({ providerOptions: { fastMode: true } })));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnExecutionId: execution2, providerOptions: { fastMode: false } }));
+    await runClaudeCommand(provider.sendTurn(request({ turnExecutionId: execution2, providerOptions: { fastMode: false } })));
     await completed(events, 2);
     expect(transport.optionsSeen).toHaveLength(1);
     expect(transport.applyFlagSettings.mock.calls).toEqual([[{ fastMode: false }]]);
@@ -153,16 +154,16 @@ describe("Claude Fast flags", () => {
   it("updates only changed Fast flags and recreates a session when the SDK refuses", async () => {
     const transport = installTransport();
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnExecutionId: execution2, providerOptions: { fastMode: true } }));
+    await runClaudeCommand(provider.sendTurn(request({ turnExecutionId: execution2, providerOptions: { fastMode: true } })));
     await completed(events, 2);
     expect(transport.applyFlagSettings.mock.calls).toEqual([[{ fastMode: true }]]);
-    await provider.sendTurn(request({ turnExecutionId: "00000000-0000-4000-8000-000000000003", providerOptions: { fastMode: true } }));
+    await runClaudeCommand(provider.sendTurn(request({ turnExecutionId: "00000000-0000-4000-8000-000000000003", providerOptions: { fastMode: true } })));
     await completed(events, 3);
     expect(transport.applyFlagSettings.mock.calls).toEqual([[{ fastMode: true }]]);
     transport.applyFlagSettings.mockRejectedValueOnce(new Error("flag refused"));
-    await provider.sendTurn(request({ turnExecutionId: "00000000-0000-4000-8000-000000000004" }));
+    await runClaudeCommand(provider.sendTurn(request({ turnExecutionId: "00000000-0000-4000-8000-000000000004" })));
     await completed(events, 4);
     expect(transport.optionsSeen).toHaveLength(2);
     expect(transport.optionsSeen[1]?.settings).toMatchObject({ fastMode: false });
@@ -170,14 +171,14 @@ describe("Claude Fast flags", () => {
   it("sends an explicit Fast choice at spawn", async () => {
     const transport = installTransport();
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ providerOptions: { fastMode: true } }));
+    await runClaudeCommand(provider.sendTurn(request({ providerOptions: { fastMode: true } })));
     await completed(events, 1);
     expect(transport.optionsSeen[0]?.settings).toMatchObject({ fastMode: true });
   });
   it("overrides inherited Fast with explicit standard", async () => {
     const transport = installTransport();
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
     expect(transport.optionsSeen[0]?.settings).toMatchObject({ fastMode: false });
   });
@@ -192,9 +193,9 @@ describe("Claude resolved context window", () => {
       .mockRejectedValueOnce(new Error("Probe unavailable"));
     installTransport(turn => [{ ...result(`RESULT_${turn}`), modelUsage: { model: { contextWindow: 200000 } } }], true, probe);
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ model: "claude-opus-5-5" }));
+    await runClaudeCommand(provider.sendTurn(request({ model: "claude-opus-5-5" })));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2, model: "claude-haiku-4-5" }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2, model: "claude-haiku-4-5" })));
     await completed(events, 2);
     expect(events().filter(({ event }) => event.type === AgentEventType.TurnComplete).map(({ event }) => event.contextWindow))
       .toEqual([300000, 200000]);
@@ -203,7 +204,7 @@ describe("Claude resolved context window", () => {
   it("publishes the resolved window before completion and leaves user compaction settings alone", async () => {
     const transport = installTransport(turn => [modelResult(turn)]);
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ model: "claude-opus-5-5" }));
+    await runClaudeCommand(provider.sendTurn(request({ model: "claude-opus-5-5" })));
     await completed(events, 1);
     const recorded = events().map(({ event }) => event);
     const estimate = recorded.findIndex(event => event.type === AgentEventType.ContextEstimate && event.contextWindow === 300000);
@@ -220,9 +221,9 @@ describe("Claude resolved context window", () => {
       .mockResolvedValueOnce({ rawMaxTokens: 200000, totalTokens: 18000 });
     const transport = installTransport(turn => [modelResult(turn)], true, probe);
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2, model: "claude-haiku-4-5" }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2, model: "claude-haiku-4-5" })));
     await completed(events, 2);
     expect(transport.optionsSeen).toHaveLength(1);
     expect(events().filter(({ event }) => event.type === AgentEventType.TurnComplete).map(({ event }) => event)).toMatchObject([
@@ -239,13 +240,13 @@ describe("Claude resolved context window", () => {
       .mockRejectedValueOnce(new Error("probe unavailable"));
     installTransport(turn => [modelResult(turn)], true, probe);
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 2);
     resolveOld({ rawMaxTokens: 300000, totalTokens: 18000 });
     await old;
-    await provider.sendTurn(request({ turnId: "turn-3", turnExecutionId: "00000000-0000-4000-8000-000000000003" }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-3", turnExecutionId: "00000000-0000-4000-8000-000000000003" })));
     await completed(events, 3);
     expect(events().filter(({ event }) => event.type === AgentEventType.TurnComplete).map(({ event }) => event)).toMatchObject([
       { contextWindow: 1000000 }, { contextWindow: 200000 }, { contextWindow: 200000 },
@@ -255,7 +256,7 @@ describe("Claude resolved context window", () => {
   it("completes with the model maximum when the probe rejects", async () => {
     installTransport(turn => [modelResult(turn)], true, vi.fn().mockRejectedValue(new Error("unsupported request")));
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
     expect(events().find(({ event }) => event.type === AgentEventType.TurnComplete)?.event).toMatchObject({ contextWindow: 1000000 });
   });
@@ -265,20 +266,20 @@ describe("Claude native plan turns", () => {
   it.each(["full", "supervised"] as const)("switches all plan kinds and build on one %s session", async permissionMode => {
     const transport = installTransport();
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ permissionMode, planTurn: { kind: "questions", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ permissionMode, planTurn: { kind: "questions", planFilePath: null } })));
     await completed(events, 1);
     for (const [index, kind] of (["planning", "revise", undefined] as const).entries()) {
-      await provider.sendTurn(request({ permissionMode, turnId: `turn-${index + 2}`,
+      await runClaudeCommand(provider.sendTurn(request({ permissionMode, turnId: `turn-${index + 2}`,
         turnExecutionId: `00000000-0000-4000-8000-00000000000${index + 2}`,
-        planTurn: kind ? { kind, planFilePath: null } : undefined }));
+        planTurn: kind ? { kind, planFilePath: null } : undefined })));
       await completed(events, index + 2);
     }
     expect(transport.optionsSeen).toHaveLength(1);
     expect(transport.optionsSeen[0]).toMatchObject({ permissionMode: "plan", ...(permissionMode === "full" && { allowDangerouslySkipPermissions: true }) });
     expect(transport.optionsSeen[0]?.allowDangerouslySkipPermissions).toBe(permissionMode === "full" ? true : undefined);
     expect(transport.consumedModes).toEqual(["plan", "plan", "plan", permissionMode === "full" ? "bypassPermissions" : "default"]);
-    await provider.sendTurn(request({ permissionMode, turnId: "turn-5", turnExecutionId: "00000000-0000-4000-8000-000000000005",
-      planTurn: { kind: "planning", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ permissionMode, turnId: "turn-5", turnExecutionId: "00000000-0000-4000-8000-000000000005",
+      planTurn: { kind: "planning", planFilePath: null } })));
     await completed(events, 5);
     expect(transport.consumedModes[4]).toBe("plan");
     expect(transport.optionsSeen).toHaveLength(1);
@@ -294,16 +295,16 @@ describe("Claude native plan turns", () => {
     const captures: PlanCapture[] = [];
     provider.on("plan_captured", capture => captures.push(capture));
     const planTurn = { kind: "planning", planFilePath: null } as const;
-    await provider.sendTurn(request({ permissionMode: "full", planTurn: startsInPlan ? planTurn : undefined }));
+    await runClaudeCommand(provider.sendTurn(request({ permissionMode: "full", planTurn: startsInPlan ? planTurn : undefined })));
     await completed(events, 1);
     transport.rejectPermissionSwitch();
-    await provider.sendTurn(request({ permissionMode: "full", turnId: "turn-2", turnExecutionId: execution2,
-      planTurn: startsInPlan ? undefined : planTurn }));
+    await runClaudeCommand(provider.sendTurn(request({ permissionMode: "full", turnId: "turn-2", turnExecutionId: execution2,
+      planTurn: startsInPlan ? undefined : planTurn })));
     await completed(events, 2);
     expect(transport.optionsSeen.map(options => options.permissionMode)).toEqual(startsInPlan
       ? ["plan", "bypassPermissions"] : ["bypassPermissions", "plan"]);
-    await provider.sendTurn(request({ permissionMode: "full", turnId: "turn-3",
-      turnExecutionId: "00000000-0000-4000-8000-000000000003", planTurn: startsInPlan ? planTurn : undefined }));
+    await runClaudeCommand(provider.sendTurn(request({ permissionMode: "full", turnId: "turn-3",
+      turnExecutionId: "00000000-0000-4000-8000-000000000003", planTurn: startsInPlan ? planTurn : undefined })));
     await completed(events, 3);
     expect(transport.optionsSeen).toHaveLength(2);
     expect(transport.consumedModes).toEqual(startsInPlan
@@ -336,13 +337,13 @@ describe("Claude native plan turns", () => {
     const approval = vi.fn();
     provider.on("approval_request", req => {
       approval(req);
-      void provider.resolveApproval?.(req.requestId, { choiceId: "allow" });
+      void runClaudeCommand(provider.resolveApproval?.(req.requestId, { choiceId: "allow" }));
     });
-    await provider.sendTurn(request({ permissionMode: "full", planTurn: { kind, planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ permissionMode: "full", planTurn: { kind, planFilePath: null } })));
     await completed(events, 1);
     expect(replies).toEqual(Array.from({ length: mutations.length }, () => ({ behavior: "deny", message: "Plan mode is read-only. Describe the change in the plan instead." })));
     expect(approval).not.toHaveBeenCalled();
-    await provider.sendTurn(request({ permissionMode: "full", turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.sendTurn(request({ permissionMode: "full", turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 2);
     expect(approval).toHaveBeenCalledTimes(1);
     expect(replies[mutations.length]).toEqual({ behavior: "allow", updatedInput: edit });
@@ -364,13 +365,13 @@ describe("Claude native plan turns", () => {
       return [result()];
     });
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ cwd, permissionMode: "full", planTurn: { kind: "revise", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ cwd, permissionMode: "full", planTurn: { kind: "revise", planFilePath: null } })));
     await completed(events, 1);
     const deny = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: "Plan mode is read-only. Describe the change in the plan instead." } };
     expect(decisions).toEqual([deny, deny, {}, {}]);
     decisions.length = 0;
-    await provider.sendTurn(request({ cwd, permissionMode: "full", turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.sendTurn(request({ cwd, permissionMode: "full", turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 2);
     expect(decisions).toEqual([{}, {}, {}, {}]);
   });
@@ -392,7 +393,7 @@ describe("Claude native plan turns", () => {
       return [result()];
     });
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ cwd, permissionMode: "full", planTurn: { kind: "revise", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ cwd, permissionMode: "full", planTurn: { kind: "revise", planFilePath: null } })));
     await completed(events, 1);
     const deny = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: "Plan mode is read-only. Describe the change in the plan instead." } };
@@ -414,7 +415,7 @@ describe("Claude native plan turns", () => {
     const { provider, events } = fixture();
     const captures: PlanCapture[] = [];
     provider.on("plan_captured", capture => captures.push(capture));
-    await provider.sendTurn(request({ cwd, planTurn: { kind: "revise", planFilePath: path } }));
+    await runClaudeCommand(provider.sendTurn(request({ cwd, planTurn: { kind: "revise", planFilePath: path } })));
     await completed(events, 1);
     expect(captures[0]?.nativePlanFile).toMatchObject({ path, sessionId: "NATIVE_PARENT", root: parent });
   });
@@ -437,9 +438,9 @@ describe("Claude native plan turns", () => {
     provider.on("approval_request", req => {
       const ids = req.body.choices.map(choice => choice.id);
       choices.push(ids);
-      void provider.resolveApproval?.(req.requestId, { choiceId: ids.includes("allow-session") ? "allow-session" : "allow" });
+      void runClaudeCommand(provider.resolveApproval?.(req.requestId, { choiceId: ids.includes("allow-session") ? "allow-session" : "allow" }));
     });
-    await provider.sendTurn(request({ cwd, permissionMode: "full", planTurn: { kind: "planning", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ cwd, permissionMode: "full", planTurn: { kind: "planning", planFilePath: null } })));
     await completed(events, 1);
     expect(replies).toEqual([{ behavior: "allow", updatedInput: input, updatedPermissions: [rule] }]);
     expect(choices).toEqual([["allow", "allow-session", "deny"]]);
@@ -456,7 +457,7 @@ describe("Claude native plan turns", () => {
     const { provider, events } = fixture();
     const captures: PlanCapture[] = [];
     provider.on("plan_captured", capture => captures.push(capture));
-    await provider.sendTurn(request({ planTurn: kind ? { kind, planFilePath: null } : undefined }));
+    await runClaudeCommand(provider.sendTurn(request({ planTurn: kind ? { kind, planFilePath: null } : undefined })));
     await completed(events, 1);
     const capturing = kind === "planning" || kind === "revise";
     expect(captures).toEqual(capturing ? [{ threadId: "thread-1", markdown: "# Plan", source: "native" }] : []);
@@ -488,7 +489,7 @@ describe("Claude native plan turns", () => {
     input.host.environment.snapshot = () => ({ CLAUDE_CONFIG_DIR: configDir });
     const captures: PlanCapture[] = [];
     provider.on("plan_captured", capture => captures.push(capture));
-    await provider.sendTurn(request({ cwd, planTurn: { kind: "planning", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ cwd, planTurn: { kind: "planning", planFilePath: null } })));
     await completed(events, 1);
     const proved = proof === "proved" || proof === "config-root";
     const nativePlanFile = { path, sessionId: "NATIVE_PARENT", root: parent, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" };
@@ -499,7 +500,7 @@ describe("Claude native plan turns", () => {
     assert(restarted.prepareImplement);
     const captured = captures[0];
     assert(captured);
-    expect(await restarted.prepareImplement({ threadId: "thread-1", markdown: "# Edited", nativePlanFile: captured.nativePlanFile ?? null }))
+    expect(await runClaudeCommand(restarted.prepareImplement({ threadId: "thread-1", markdown: "# Edited", nativePlanFile: captured.nativePlanFile ?? null })))
       .toEqual(proved ? { outcome: "synced" } : { outcome: "skipped", reason: "unproven" });
     if (proved) expect(await NodeFSPromises.readFile(path, "utf8")).toBe("# Edited");
   });
@@ -509,7 +510,7 @@ describe("Claude public factory core and capabilities", () => {
   it("publishes one cancellation receipt when stopped", async () => {
     const transport = installTransport(() => []);
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await vi.waitFor(() => expect(transport.optionsSeen.length).toBe(1));
     const canUseTool = transport.optionsSeen[0]?.canUseTool;
     assert(canUseTool);
@@ -519,7 +520,7 @@ describe("Claude public factory core and capabilities", () => {
       assert(registered);
       return registered;
     });
-    await provider.stopSession("mcode-thread-1");
+    await runClaudeCommand(provider.stopSession("mcode-thread-1"));
     await native;
     await vi.waitFor(() => expect(events().filter(({ event }) => event.type === "approvalDecided").map(({ event }) => event)).toEqual([{
       type: "approvalDecided", threadId: "thread-1", requestId: pending.requestId, turnExecutionId: execution1,
@@ -531,7 +532,7 @@ describe("Claude public factory core and capabilities", () => {
   it("cancels a closed permission callback without publishing an approval", async () => {
     const transport = installTransport(() => []);
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await vi.waitFor(() => expect(transport.optionsSeen.length).toBe(1));
     const canUseTool = transport.optionsSeen[0]?.canUseTool;
     assert(canUseTool);
@@ -551,7 +552,7 @@ describe("Claude public factory core and capabilities", () => {
   ])("exposes native command scope and sends the deny message $message", async ({ response, message }) => {
     const transport = installTransport(() => []);
     const { provider } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await vi.waitFor(() => expect(transport.optionsSeen.length).toBe(1));
     const canUseTool = transport.optionsSeen[0]?.canUseTool;
     assert(canUseTool);
@@ -565,7 +566,7 @@ describe("Claude public factory core and capabilities", () => {
       toolCallId: "tool-approval", subject: { kind: "command", command: "bun run lint" },
       noteChoiceId: "deny", origin: { kind: "agent" },
     });
-    expect(await provider.resolveApproval?.(pending[0]!.requestId, response)).toEqual({ status: "resolved" });
+    expect(await runClaudeCommand(provider.resolveApproval?.(pending[0]!.requestId, response))).toEqual({ status: "resolved" });
     expect(await native).toEqual({ behavior: "deny", message });
     expect(provider.listPendingApprovals?.()).toEqual([]);
   });
@@ -573,7 +574,7 @@ describe("Claude public factory core and capabilities", () => {
   it("emits whole oversized commands and reasons for server validation", async () => {
     const transport = installTransport(() => []);
     const { provider } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await vi.waitFor(() => expect(transport.optionsSeen.length).toBe(1));
     const canUseTool = transport.optionsSeen[0]?.canUseTool;
     assert(canUseTool);
@@ -587,7 +588,7 @@ describe("Claude public factory core and capabilities", () => {
     });
     expect(oversized.body).toMatchObject({ subject: { kind: "command", command: "x".repeat(70_000) }, reason: "r".repeat(1_001) });
     expect(emitted.mock.calls).toEqual([[oversized]]);
-    expect(await provider.resolveApproval?.(oversized.requestId, { autoDeny: "too_large" })).toEqual({ status: "resolved" });
+    expect(await runClaudeCommand(provider.resolveApproval?.(oversized.requestId, { autoDeny: "too_large" }))).toEqual({ status: "resolved" });
     expect(await tooLarge).toMatchObject({ behavior: "deny" });
     expect(provider.listPendingApprovals?.()).toEqual([]);
   });
@@ -609,7 +610,7 @@ describe("Claude public factory core and capabilities", () => {
     const { provider, events } = fixture();
     const capture = vi.fn();
     provider.on("plan_captured", capture);
-    await provider.sendTurn(request({ planTurn: { kind: "planning", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ planTurn: { kind: "planning", planFilePath: null } })));
     await completed(events, 1);
     expect(await Promise.all(decisions)).toEqual([{ behavior: "deny", message: reply }]);
     expect(capture.mock.calls).toEqual(kind === "captured" ? [[{ threadId: "thread-1", markdown, source: "native" }]] : []);
@@ -630,14 +631,14 @@ describe("Claude public factory core and capabilities", () => {
     const { provider, events } = fixture();
     const capture = vi.fn();
     provider.on("plan_captured", capture);
-    await provider.sendTurn(request({ planTurn: { kind: "planning", planFilePath: null } }));
+    await runClaudeCommand(provider.sendTurn(request({ planTurn: { kind: "planning", planFilePath: null } })));
     await completed(events, 1);
     expect(await Promise.all(decisions)).toEqual([{ behavior: "deny",
       message: "The client captured your proposed plan. Reply with a one or two sentence summary of it, then stop and wait for the user to review it." }]);
     expect(capture).toHaveBeenCalledExactlyOnceWith({
       threadId: "thread-1", markdown: "# Native plan\n## Build\nShip it.", source: "native",
     });
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 2);
     expect(events().filter((runtime) => runtime.planCapture).map((runtime) => ({
       type: runtime.event.type, executionId: runtime.event.turnExecutionId, capture: runtime.planCapture,
@@ -659,9 +660,9 @@ describe("Claude public factory core and capabilities", () => {
     const { provider, events, drafts } = fixture();
     const direct = vi.fn();
     provider.on("event", direct);
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 2);
     expect(sdkQuery).toHaveBeenCalledTimes(1);
     expect(transport.inputs).toHaveLength(2);
@@ -669,16 +670,16 @@ describe("Claude public factory core and capabilities", () => {
     expect(events().find(({ event }) => event.type === AgentEventType.TurnComplete)?.event).toMatchObject({ costUsd: 0.01, tokensIn: 1, tokensOut: 2 });
     expect(transport.optionsSeen[0]?.pathToClaudeCodeExecutable).toBe(process.execPath);
     expect(direct).not.toHaveBeenCalled();
-    await provider.stopSession("mcode-thread-1");
-    await provider.stopSession("mcode-thread-1");
+    await runClaudeCommand(provider.stopSession("mcode-thread-1"));
+    await runClaudeCommand(provider.stopSession("mcode-thread-1"));
   });
 
   it("recreates spawn-fixed permissions and resume settings while preserving native parent identity", async () => {
     const transport = installTransport();
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2, permissionMode: "full", resumeFrom: "NATIVE_PARENT" }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2, permissionMode: "full", resumeFrom: "NATIVE_PARENT" })));
     await completed(events, 2);
     expect(sdkQuery).toHaveBeenCalledTimes(2);
     expect(transport.optionsSeen[1]).toMatchObject({ resume: "NATIVE_PARENT", permissionMode: "bypassPermissions" });
@@ -688,7 +689,7 @@ describe("Claude public factory core and capabilities", () => {
     installTransport(() => [{ type: "result", is_error: false, result: "fixture completion" }]);
     const { provider, events } = fixture();
     expect(provider.complete).toBeTypeOf("function");
-    expect(await provider.complete?.("fixture", "claude-sonnet-4-6", process.cwd())).toBe("fixture completion");
+    expect(await completeClaude(provider, "fixture", "claude-sonnet-4-6", process.cwd())).toBe("fixture completion");
     expect(events()).toEqual([]);
   });
 
@@ -696,14 +697,14 @@ describe("Claude public factory core and capabilities", () => {
     const transport = installTransport();
     const { provider, input, events } = fixture();
     input.host.grants.consume = vi.fn(() => true);
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
     const canUseTool = transport.optionsSeen[0]?.canUseTool;
     expect(canUseTool).toBeTypeOf("function");
     const granted = await canUseTool?.("Read", { path: "fixture.md" }, { signal: new AbortController().signal, toolUseID: "READ_1" });
     expect(granted?.behavior).toBe("allow");
     input.host.grants.consume = () => false;
-    const permission = new Promise<string>((resolve) => { provider.on("approval_request", (req) => { void provider.resolveApproval?.(req.requestId, { choiceId: "allow" }).then((result) => { expect(result).toEqual({ status: "resolved" }); resolve(req.requestId); }); }); });
+    const permission = new Promise<string>((resolve) => { provider.on("approval_request", (req) => { void runClaudeCommand(provider.resolveApproval?.(req.requestId, { choiceId: "allow" })).then((result) => { expect(result).toEqual({ status: "resolved" }); resolve(req.requestId); }); }); });
     const pending = canUseTool?.("Read", { path: "other.md" }, { signal: new AbortController().signal, toolUseID: "READ_2" });
     await permission;
     expect((await pending)?.behavior).toBe("allow");
@@ -724,7 +725,7 @@ describe("Claude public factory core and capabilities", () => {
     const { provider, events, drafts } = fixture();
     const failures: Error[] = [];
     provider.setCanonicalTurnDeliveryFailureHandler((_routing, error) => { failures.push(error); });
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     try { await completed(events, 1); } catch (error) { throw failures[0] ?? new Error(JSON.stringify(events()), { cause: error }); }
     expect(events().filter(({ event }) => event.type === AgentEventType.ToolUse).map(({ event, parentEvidence }) => [event.toolCallId, parentEvidence])).toEqual([
       ["CHILD_A", { kind: "native", identity: { providerId: "claude", scope: "parentItem", value: "PARENT_A", provenance: "native" } }],
@@ -744,10 +745,10 @@ describe("Claude public factory core and capabilities", () => {
     input.host.events.submit = async () => { throw new Error("sink rejected"); };
     const failed = vi.fn();
     provider.setCanonicalTurnDeliveryFailureHandler(failed);
-    await provider.sendTurn(request({ deliveryAttempt: 3 }));
+    await runClaudeCommand(provider.sendTurn(request({ deliveryAttempt: 3 })));
     await vi.waitFor(() => expect(failed).toHaveBeenCalledWith({ threadId: "thread-1", turnId: "turn-1", executionId: execution1, deliveryAttempt: 3 }, expect.objectContaining({ message: "sink rejected" })));
     expect(failed).toHaveBeenCalledTimes(1);
-    await expect(provider.shutdown()).rejects.toThrow("shutdown failed");
+    await expect(runClaudeCommand(provider.shutdown())).rejects.toThrow("shutdown failed");
   });
 
   it("publishes metadata and notification projections from one native envelope without a replay conflict", async () => {
@@ -757,7 +758,7 @@ describe("Claude public factory core and capabilities", () => {
     const failure = vi.fn();
     provider.setCanonicalTurnDeliveryFailureHandler(failure);
 
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
 
     expect(events().filter(({ event }) => event.type === AgentEventType.System).map(({ event, parentEvidence }) => [event.subtype, parentEvidence])).toEqual([
@@ -765,14 +766,14 @@ describe("Claude public factory core and capabilities", () => {
       ["notification", { kind: "root" }],
     ]);
     expect(failure).not.toHaveBeenCalled();
-    await provider.shutdown();
+    await runClaudeCommand(provider.shutdown());
   });
 
   it("ends a required resume of a missing conversation without a fresh query", async () => {
     const missing = { type: "result", uuid: "RESUME_MISSING", is_error: true, errors: ["No conversation found with session ID: GONE"] };
     installTransport(() => [missing], false);
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ resumeFrom: "GONE", resumeRequired: true }));
+    await runClaudeCommand(provider.sendTurn(request({ resumeFrom: "GONE", resumeRequired: true })));
     expect(sdkQuery).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(events().map(({ event }) => event.type)).toContain(AgentEventType.Ended));
     expect(events().find(({ event }) => event.type === AgentEventType.Error)?.event)
@@ -784,7 +785,7 @@ describe("Claude public factory core and capabilities", () => {
     const missing = { type: "result", uuid: "RESUME_MISSING", is_error: true, errors: ["No conversation found with session ID: GONE"] };
     installTransport((_turn, options) => options.resume ? [missing] : [result()], false);
     const { provider, events } = fixture();
-    await provider.sendTurn(request({ resumeFrom: "GONE" }));
+    await runClaudeCommand(provider.sendTurn(request({ resumeFrom: "GONE" })));
     await completed(events, 1);
     expect(sdkQuery).toHaveBeenCalledTimes(2);
     expect(events().filter(({ event }) => event.type === AgentEventType.System).map(({ event }) => event.subtype)).toContain("session_restarted");
@@ -805,8 +806,8 @@ describe("Claude public factory core and capabilities", () => {
     input.host.browser = browser;
     input.host.mcode.attach = vi.fn(async () => mcodeAttachment());
     input.host.mcode.close = vi.fn(async () => undefined);
-    await provider.setGoal("mcode-thread-1", "fixture objective");
-    await provider.sendTurn(request({ interactionMode: "plan", planTurn: { kind: "planning", planFilePath: null }, orchestrationMode: "proactive" }));
+    await runClaudeCommand(provider.setGoal("mcode-thread-1", "fixture objective"));
+    await runClaudeCommand(provider.sendTurn(request({ interactionMode: "plan", planTurn: { kind: "planning", planFilePath: null }, orchestrationMode: "proactive" })));
     await completed(events, 1);
     const options = transport.optionsSeen[0];
     assert(options);
@@ -817,7 +818,7 @@ describe("Claude public factory core and capabilities", () => {
     expectInstructionSections(append, mcodeAttachment().toolkits);
     expect(append).not.toContain("Source thread:");
     expect(append).not.toContain("thread-1");
-    expect(await provider.getGoal("mcode-thread-1")).toMatchObject({ objective: "fixture objective" });
+    expect(await runClaudeCommand(provider.getGoal("mcode-thread-1"))).toMatchObject({ objective: "fixture objective" });
     assert(options.hooks);
     assert(options.hooks.Stop);
     const stop = options.hooks.Stop[0];
@@ -831,11 +832,11 @@ describe("Claude public factory core and capabilities", () => {
     provider.on("plan_captured", plan);
     await canUseTool("ExitPlanMode", { plan: "fixture plan" }, { signal: new AbortController().signal, toolUseID: "PLAN_1" });
     expect(plan).toHaveBeenCalledExactlyOnceWith({ threadId: "thread-1", markdown: "fixture plan", source: "native" });
-    expect(await provider.clearGoal("mcode-thread-1")).toBe(true);
-    await provider.discardSession("mcode-thread-1");
+    expect(await runClaudeCommand(provider.clearGoal("mcode-thread-1"))).toBe(true);
+    await runClaudeCommand(provider.discardSession("mcode-thread-1"));
     expect(browser.status()).toEqual({ active: 0, pending: 0 });
     expect(input.host.mcode.close).toHaveBeenCalledWith("mcode-thread-1");
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 2);
     expect(sdkQuery).toHaveBeenCalledTimes(2);
   });
@@ -851,7 +852,7 @@ describe("Claude public factory core and capabilities", () => {
     browser.configure({ worktreeIdentity: "fixture" });
     input.host.browser = browser;
     input.host.mcode.attach = vi.fn(async () => mcodeAttachment(toolkits));
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
     const prompt = transport.optionsSeen[0]?.systemPrompt;
     assert(typeof prompt === "object" && !Array.isArray(prompt));
@@ -862,7 +863,7 @@ describe("Claude public factory core and capabilities", () => {
   it("emits no Mcode server and grants nothing when the server declines to attach", async () => {
     const transport = installTransport();
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
     const options = transport.optionsSeen[0];
     expect(options?.mcpServers).toEqual({});
@@ -879,7 +880,7 @@ describe("Claude public factory core and capabilities", () => {
     input.host.browser = browser;
     const attach = vi.fn(async () => mcodeAttachment());
     input.host.mcode.attach = attach;
-    await provider.sendTurn(request({ resumeFrom: "NATIVE_RESUME" }));
+    await runClaudeCommand(provider.sendTurn(request({ resumeFrom: "NATIVE_RESUME" })));
     await completed(events, 1);
     const staged = stage.mock.calls[0]?.[0];
     assert(staged);
@@ -893,9 +894,9 @@ describe("Claude public factory core and capabilities", () => {
       return [result(`RESULT_${turn}`)];
     });
     const { provider, events, drafts } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, 1);
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 2);
     await vi.waitFor(() => expect(events().filter(({ event }) => event.type === AgentEventType.CompactSummary)).toHaveLength(1));
     expect(drafts.find((draft) => draft.payload.type === "item.recorded" && draft.payload.item.payload.projection === "providerRuntimeEvent" && draft.payload.item.payload.runtimeEvent.event.type === AgentEventType.CompactSummary)?.routing.executionId).toBe(execution2);
@@ -908,17 +909,17 @@ describe("Claude public factory core and capabilities", () => {
     const attach = new Promise<void>((resolve) => { release = resolve; });
     const attached = vi.fn(async () => { await attach; return null; });
     input.host.mcode.attach = attached;
-    const sending = provider.sendTurn(request());
+    const sending = runClaudeCommand(provider.sendTurn(request()));
     await vi.waitFor(() => expect(attached).toHaveBeenCalledOnce());
-    await provider.stopSession("mcode-thread-1");
+    await runClaudeCommand(provider.stopSession("mcode-thread-1"));
     release();
     await sending;
     expect(sdkQuery).not.toHaveBeenCalled();
-    await provider.stopSession("mcode-thread-1");
-    await provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 }));
+    await runClaudeCommand(provider.stopSession("mcode-thread-1"));
+    await runClaudeCommand(provider.sendTurn(request({ turnId: "turn-2", turnExecutionId: execution2 })));
     await completed(events, 1);
-    await Promise.all([provider.shutdown(), provider.shutdown()]);
-    await expect(provider.sendTurn(request())).rejects.toThrow("shutting down");
+    await Promise.all([runClaudeCommand(provider.shutdown()), runClaudeCommand(provider.shutdown())]);
+    await expect(runClaudeCommand(provider.sendTurn(request()))).rejects.toThrow("shutting down");
   });
 
   it("replays the safe synthetic native assistant/user envelopes through the real factory", async () => {
@@ -927,7 +928,7 @@ describe("Claude public factory core and capabilities", () => {
     if (!trace) throw new Error("Claude native fixture is missing");
     installTransport(() => trace.nativeMessages);
     const { provider, events } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await completed(events, trace.expected.terminalCount);
     expect(manifest.provenance).toBe("synthetic");
     expect(events().filter(({ event }) => event.type === AgentEventType.ToolUse).map(({ event, parentEvidence }) => [event.toolCallId, parentEvidence?.kind === "native" ? parentEvidence.identity.value : null])).toEqual(trace.expected.toolStarts);
@@ -955,7 +956,7 @@ describe("Claude public factory core and capabilities", () => {
       return Object.assign(stream, queryMethodStubs(), { close: vi.fn(() => { void stream.return(); }) });
     });
     const { provider, events, drafts } = fixture();
-    await provider.sendTurn(request());
+    await runClaudeCommand(provider.sendTurn(request()));
     await vi.waitFor(() => expect(events().filter(({ event }) => event.type === AgentEventType.Ended)).toHaveLength(trace.expected.terminalCount));
     expect(events().filter(({ event }) => event.type === AgentEventType.Error || event.type === AgentEventType.Ended || event.type === AgentEventType.TurnComplete).map(({ event }) => event.type)).toEqual([AgentEventType.Error, AgentEventType.Ended]);
     expect(events().flatMap(({ event }) => event.type === AgentEventType.Error ? [event.failure] : [])).toEqual([{ kind: "auth", code: "authentication_failed" }]);

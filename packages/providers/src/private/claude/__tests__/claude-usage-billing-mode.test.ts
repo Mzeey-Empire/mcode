@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ProviderUsageInfo } from "@mcode/contracts/providers/usage";
+import { runClaudeCommand } from "./helpers/native-completion.js";
 
 const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }));
 
@@ -30,7 +32,7 @@ function withUsageSources(
     categories = [],
   }: {
     oauthAvailable: boolean;
-    categories?: Awaited<ReturnType<ClaudeProvider["getUsage"]>>["quotaCategories"] | null;
+    categories?: ProviderUsageInfo["quotaCategories"] | null;
   },
 ): ClaudeProvider {
   (claude as any).oauthUsageSource = {
@@ -47,7 +49,7 @@ describe("ClaudeProvider usage billing mode", () => {
     const claude = withUsageSources(provider(), { oauthAvailable: true });
     (claude as any).lastSessionCostUsd = 12.34;
 
-    await expect(claude.getUsage()).resolves.toMatchObject({
+    await expect(runClaudeCommand(claude.getUsage())).resolves.toMatchObject({
       providerId: "claude",
       billingMode: "plan",
       sessionCostUsd: 12.34,
@@ -58,7 +60,7 @@ describe("ClaudeProvider usage billing mode", () => {
     const claude = withUsageSources(provider(), { oauthAvailable: false });
     (claude as any).lastSessionCostUsd = 12.34;
 
-    await expect(claude.getUsage()).resolves.toMatchObject({
+    await expect(runClaudeCommand(claude.getUsage())).resolves.toMatchObject({
       providerId: "claude",
       billingMode: "api_key",
       sessionCostUsd: 12.34,
@@ -69,20 +71,20 @@ describe("ClaudeProvider usage billing mode", () => {
     const claude = withUsageSources(provider(), { oauthAvailable: true, categories: null });
     (claude as any).lastNumTurns = 3;
 
-    await expect(claude.getUsage()).rejects.toThrow("Claude usage source unavailable");
+    await expect(runClaudeCommand(claude.getUsage())).rejects.toThrow("Claude usage source unavailable");
   });
 
   it("keeps API-key session usage when no quota source answers", async () => {
     const claude = withUsageSources(provider(), { oauthAvailable: false, categories: null });
     (claude as any).lastSessionCostUsd = 1.5;
 
-    await expect(claude.getUsage()).resolves.toMatchObject({ quotaCategories: [], billingMode: "api_key", sessionCostUsd: 1.5 });
+    await expect(runClaudeCommand(claude.getUsage())).resolves.toMatchObject({ quotaCategories: [], billingMode: "api_key", sessionCostUsd: 1.5 });
   });
 
   it("marks usage as unknown when OAuth is absent and session cost is missing", async () => {
     const claude = withUsageSources(provider(), { oauthAvailable: false });
 
-    await expect(claude.getUsage()).resolves.toMatchObject({
+    await expect(runClaudeCommand(claude.getUsage())).resolves.toMatchObject({
       providerId: "claude",
       billingMode: "unknown",
     });

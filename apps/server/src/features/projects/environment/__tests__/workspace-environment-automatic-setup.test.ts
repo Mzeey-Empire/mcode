@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -13,8 +12,8 @@ import { ThreadStartupRepo } from "../../../thread-startup/persistence/thread-st
 import { ThreadStartupService } from "../../../thread-startup/thread-startup-service.js";
 import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../../terminal/testing/action-terminal-test-fixture.js";
-import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
-import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../project-action-service.js";
+import type { PtyHostCommand } from "../../../terminal/host/pty-host-adapter.js";
+import { ProjectActionService } from "../project-action-service.js";
 import { ProjectActionRunRepo } from "../persistence/project-action-run-repo.js";
 import { WorkspaceEnvironmentService } from "../workspace-environment-service.js";
 import { StartupFixService, type StartupFixDeps } from "../../../startup-fix/startup-fix-service.js";
@@ -74,10 +73,6 @@ async function harness({ actions = [action("install")], shared = false, managed 
   const projectActions = new ProjectActionService(
     new ProjectActionRunRepo(reader, owned.writer), service, threads, fixture.backend,
   );
-  fixture.scope.registerInstance(WorkspaceEnvironmentService, service);
-  fixture.scope.registerInstance(TERMINAL_BACKEND_TOKEN, fixture.backend);
-  fixture.scope.registerInstance(PROJECT_ACTION_CLOCK_TOKEN, () => new Date());
-  fixture.scope.registerInstance(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, NodeCrypto.randomUUID);
   const document = legacy
     ? { version: "0.0.1", setup: { default: "bun install" }, actions: [] }
     : { version: "0.1.0", actions };
@@ -756,7 +751,8 @@ describe("startup actions through the real action service and port probe", () =>
   it("skips a live sibling in the same normalized worktree", async () => {
     const f = await harness({ managed: false });
     const sibling = NodeCrypto.randomUUID();
-    const checkout = f.options.workspaces.findById().path;
+    const checkout = f.options.workspaces.findById(ACTION_TEST_WORKSPACE)?.path;
+    if (!checkout) throw new Error("Expected the fixture workspace");
     f.owned.db.prepare("INSERT INTO threads (id, workspace_id, title, mode, branch, worktree_managed, worktree_path, provider) VALUES (?, ?, 'Sibling', 'worktree', 'main', 0, ?, 'claude')")
       .run(sibling, ACTION_TEST_WORKSPACE, checkout.toUpperCase().replaceAll("/", "\\") + "\\");
     const service = new WorkspaceEnvironmentService({ ...f.options, runtimePhase: (id) => id === sibling ? "running" : undefined });

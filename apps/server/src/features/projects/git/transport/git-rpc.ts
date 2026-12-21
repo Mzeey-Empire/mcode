@@ -62,16 +62,16 @@ type GitHandlerMap = {
 };
 
 const gitHandlers: GitHandlerMap = {
-  "git.searchCommits": (deps, params) => {
+  "git.searchCommits": async (deps, params) => {
     const thread = params.threadId ? deps.threadRepo.findById(params.threadId) : null;
     return deps.gitComparison.searchCommits(
       params,
-      resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
+      await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
       thread?.checkout_state === "branchless" ? thread.base_branch ?? thread.branch : null,
     );
   },
-  "git.refs.list": (deps, params) => deps.gitRepository.listRefsAt(
-    resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true), params,
+  "git.refs.list": async (deps, params) => deps.gitRepository.listRefsAt(
+    await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true), params,
   ),
   "git.currentBranch": (deps, params) =>
     isGitWorkspace(deps, params.workspaceId)
@@ -86,18 +86,18 @@ const gitHandlers: GitHandlerMap = {
     isGitWorkspace(deps, params.workspaceId)
       ? deps.gitWorktrees.listWorktrees(params.workspaceId)
       : [],
-  "git.getRemoteUrl": (deps, params) =>
+  "git.getRemoteUrl": async (deps, params) =>
     deps.gitRepository.getRemoteUrl(
-      resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId),
+      await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId),
     ),
-  "git.log": (deps, params) =>
+  "git.log": async (deps, params) =>
     isGitWorkspace(deps, params.workspaceId)
       ? deps.gitComparison.listCommits(
         params.workspaceId,
         params.branch,
         params.limit,
         params.baseBranch,
-        resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
+        await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
         params.skip,
         params.includeStats,
       )
@@ -114,7 +114,7 @@ const gitHandlers: GitHandlerMap = {
     isGitWorkspace(deps, params.workspaceId)
       ? deps.gitComparison.listCommitChangedFiles(params.workspaceId, params.sha)
       : [],
-  "git.workingTreeDiff": (deps, params) =>
+  "git.workingTreeDiff": async (deps, params) =>
     isGitWorkspace(deps, params.workspaceId)
       ? deps.gitComparison.readWorkingTreeDiff(
         params.workspaceId,
@@ -122,7 +122,7 @@ const gitHandlers: GitHandlerMap = {
         {
           filePath: params.filePath,
           maxLines: params.maxLines,
-          repoPath: resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
+          repoPath: await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
           untracked: params.untracked,
           previousPath: params.previousPath,
           ignoreWhitespace: params.ignoreWhitespace,
@@ -131,7 +131,7 @@ const gitHandlers: GitHandlerMap = {
       : "",
   // Hydration needs the real old/new contents; a soft "" here would let the
   // diff renderer merge inconsistent metadata, so failures must propagate.
-  "git.fileAtRef": (deps, params) => {
+  "git.fileAtRef": async (deps, params) => {
     if (!isGitWorkspace(deps, params.workspaceId)) {
       throw new Error(`Workspace ${params.workspaceId} is not a git repository`);
     }
@@ -139,10 +139,10 @@ const gitHandlers: GitHandlerMap = {
       params.workspaceId,
       params.ref,
       params.filePath,
-      resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
+      await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
     );
   },
-  "git.branchDiff": (deps, params) =>
+  "git.branchDiff": async (deps, params) =>
     isGitWorkspace(deps, params.workspaceId)
       ? deps.gitComparison.readBranchComparisonDiff(
         params.workspaceId,
@@ -151,48 +151,48 @@ const gitHandlers: GitHandlerMap = {
         {
           filePath: params.filePath,
           maxLines: params.maxLines,
-          repoPath: resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
+          repoPath: await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
           ignoreWhitespace: params.ignoreWhitespace,
         },
       )
       : "",
-  "git.branchComparison": (deps, params) => {
+  "git.branchComparison": async (deps, params) => {
     if (!isGitWorkspace(deps, params.workspaceId)) {
       return { base: null, compare: null, isUnborn: false, isComparisonAvailable: false };
     }
     const thread = params.threadId ? deps.threadRepo.findById(params.threadId) : null;
     return deps.gitComparison.resolveBranchComparison(
       params.workspaceId,
-      resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
+      await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
       thread?.checkout_state === "branchless" ? thread.base_branch ?? thread.branch : null,
     );
   },
-  "git.reviewState": (deps, params) => {
+  "git.reviewState": async (deps, params) => {
     if (!isGitWorkspace(deps, params.workspaceId)) return { isGitRepo: false };
-    const cwd = resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true);
+    const cwd = await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true);
     const thread = params.threadId ? deps.threadRepo.findById(params.threadId) : null;
     return deps.gitComparison.readReviewState(params.workspaceId, cwd,
       thread?.checkout_state === "branchless" ? thread.base_branch ?? thread.branch : null);
   },
-  "git.reviewComparison": (deps, params) =>
+  "git.reviewComparison": async (deps, params) =>
     isGitWorkspace(deps, params.workspaceId)
       ? deps.gitComparison.readReviewComparison(
         params.workspaceId,
         params.view,
         { base: params.base, compare: params.compare, sha: params.sha, ignoreWhitespace: params.ignoreWhitespace },
-        resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
+        await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId, true),
       )
       : { status: "unavailable", reason: "no-base" },
   "git.push": routeGitPush,
-  "git.generateCommitMessage": (deps, params) => deps.commitMessages.generate(
-    resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId),
+  "git.generateCommitMessage": async (deps, params) => deps.commitMessages.generate(
+    await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId),
     params.paths,
   ),
-  "git.commit": (deps, params) => deps.gitCommit.commit({
+  "git.commit": async (deps, params) => deps.gitCommit.commit({
     requestId: params.requestId,
     workspaceId: params.workspaceId,
     threadId: params.threadId ?? null,
-    repoPath: resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId),
+    repoPath: await resolveWorkspaceRepoPath(deps, params.workspaceId, params.threadId),
     expectedHead: params.expectedHead,
     files: params.files,
     message: params.message,
@@ -252,12 +252,12 @@ function broadcastThreadCheckoutChange(deps: GitRouterDeps, threadId: string): v
   });
 }
 
-function resolveWorkspaceRepoPath(
+async function resolveWorkspaceRepoPath(
   deps: GitRouterDeps,
   workspaceId: string,
   threadId?: string,
   allowDraftThread = false,
-): string {
+): Promise<string> {
   const workspace = deps.workspaceService.findById(workspaceId);
   if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`);
   if (!threadId) return workspace.path;
@@ -271,7 +271,7 @@ function resolveWorkspaceRepoPath(
   }
   if (thread.mode === "worktree" && !thread.worktree_path) throw new ReviewWorktreeMissingError("Thread worktree path is missing");
   const cwd = deps.gitWorktrees.resolveWorkingDir(workspace.path, thread.mode, thread.worktree_path);
-  assertReviewWorktree(cwd);
+  await assertReviewWorktree(cwd);
   return cwd;
 }
 

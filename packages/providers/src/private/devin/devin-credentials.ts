@@ -6,7 +6,7 @@
  * explicit `_meta.api_key` after `initialize`.
  */
 
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -25,15 +25,15 @@ const MISSING_CREDENTIALS_MESSAGE =
   "Devin credentials not found. Run `devin auth login` or set WINDSURF_API_KEY.";
 
 /** Resolves the Devin API key and optional API server URL for ACP authentication. */
-export function resolveDevinAcpCredentials(
+export async function resolveDevinAcpCredentials(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform,
-): DevinAcpCredentials {
+): Promise<DevinAcpCredentials> {
   for (const name of API_KEY_ENV_NAMES) {
     const value = env[name]?.trim();
     if (value) return { apiKey: value, apiServerUrl: validatedApiServerUrl(env) };
   }
-  const fromFile = readDevinCredentialsFile(env, platform);
+  const fromFile = await readDevinCredentialsFile(env, platform);
   if (fromFile) return fromFile;
   throw new ProviderTurnError(MISSING_CREDENTIALS_MESSAGE, { kind: "auth", code: "missing_credentials" });
 }
@@ -42,12 +42,12 @@ export function resolveDevinAcpCredentials(
  * Reports Devin sign-in from the same lookup ACP authentication uses, so the
  * bell says "signed out" exactly when a Devin thread would fail to start.
  */
-export function describeDevinAuth(
+export async function describeDevinAuth(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform,
-): ProviderStatusFacts {
+): Promise<ProviderStatusFacts> {
   try {
-    resolveDevinAcpCredentials(env, platform);
+    await resolveDevinAcpCredentials(env, platform);
     return { auth: { state: "signed_in" } };
   } catch {
     return { auth: { state: "signed_out", signIn: { kind: "terminal", argv: ["devin", "auth", "login"] } } };
@@ -77,14 +77,14 @@ function credentialsFileCandidates(
   ];
 }
 
-function readDevinCredentialsFile(
+async function readDevinCredentialsFile(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform,
-): DevinAcpCredentials | undefined {
+): Promise<DevinAcpCredentials | undefined> {
   for (const filePath of credentialsFileCandidates(env, platform)) {
     let parsed: Record<string, unknown>;
     try {
-      parsed = parseToml(NodeFS.readFileSync(filePath, "utf-8")) as Record<string, unknown>;
+      parsed = parseToml(await NodeFSPromises.readFile(filePath, "utf-8")) as Record<string, unknown>;
     } catch {
       continue;
     }

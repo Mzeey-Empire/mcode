@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -166,7 +165,7 @@ describe("ParentAssistantTextCheckpointService", () => {
     }
   });
 
-  it("drains a recovery journal and seals its retained prefix on overflow", async () => {
+  it("retains a recovery journal while sealing its checkpoint prefix on overflow", async () => {
     const journalDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-parent-text-overflow-"));
     const journalService = new ParentAssistantTextCheckpointService(
       db,
@@ -184,7 +183,10 @@ describe("ParentAssistantTextCheckpointService", () => {
       expect(journalService.restore(EXECUTION_ID)).toBe("full");
 
       journalService.recoveryJournal.drain(EXECUTION_ID, (record) => recovered.push(record));
-      expect(recovered).toEqual([]);
+      expect(recovered).toEqual([{
+        executionId: EXECUTION_ID, threadId: THREAD_ID, turnId: TURN_ID,
+        firstSequence: 2, lastSequence: 2, text: "tail", byteLength: 4,
+      }]);
     } finally {
       NodeFS.rmSync(journalDirectory, { recursive: true, force: true });
     }
@@ -202,6 +204,41 @@ describe("ParentAssistantTextCheckpointService", () => {
       expect(NodeFS.existsSync(journalPath)).toBe(true);
     } finally {
       NodeFS.rmSync(journalDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("imports every safely named journal in the worker and ignores other files", () => {
+    const journalDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-parent-text-worker-import-"));
+    const journalService = new ParentAssistantTextCheckpointService(db, undefined, { directory: journalDirectory });
+    try {
+      journalService.recoveryJournal.append([input(1, "journaled")]);
+      NodeFS.writeFileSync(NodePath.join(journalDirectory, "notes.txt"), "keep");
+      NodeFS.writeFileSync(NodePath.join(journalDirectory, "not-an-execution.journal"), "keep");
+
+      expect(journalService.importRecoveryJournals()).toEqual([EXECUTION_ID]);
+
+      expect(journalService.restore(EXECUTION_ID)).toBe("journaled");
+      expect(NodeFS.readdirSync(journalDirectory).sort()).toEqual([
+        EXECUTION_ID + ".journal", "not-an-execution.journal", "notes.txt",
+      ]);
+    } finally {
+      NodeFS.rmSync(journalDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("never deletes outside its directory for an unsafe execution identity in the worker", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-parent-text-worker-escape-"));
+    const journalService = new ParentAssistantTextCheckpointService(db, undefined, { directory: NodePath.join(root, "journal") });
+    try {
+      journalService.recoveryJournal.append([input(1, "journaled")]);
+      NodeFS.writeFileSync(NodePath.join(root, "victim.journal"), "outside");
+
+      expect(() => journalService.discardRecoveryJournal("../victim")).not.toThrow();
+
+      expect(NodeFS.readFileSync(NodePath.join(root, "victim.journal"), "utf8")).toBe("outside");
+      expect(NodeFS.existsSync(NodePath.join(root, "journal", EXECUTION_ID + ".journal"))).toBe(true);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
 

@@ -644,11 +644,17 @@ describe("BrowserToolkit", () => {
     const held = deferred<BrowserAutomationResponse>();
     execute.mockImplementationOnce(() => held.promise);
     const controller = new AbortController();
+    const add = vi.spyOn(controller.signal, "addEventListener");
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
 
     const pending = call("browser_inspect", {}, { signal: controller.signal });
     await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
     controller.abort();
 
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toMatchObject({ code: "OPERATION_CANCELLED", correlationId: requestAt(0).requestId });
+    expect(cancelFromProvider).toHaveBeenCalledTimes(1);
     expect(cancelFromProvider).toHaveBeenCalledWith(
       expect.objectContaining({ credentialId: "credential-a" }),
       requestAt(0).requestId,
@@ -656,6 +662,19 @@ describe("BrowserToolkit", () => {
     );
     held.resolve(responseFor(requestAt(0), inspectResult));
     await pending;
+    expect(add.mock.calls).toHaveLength(1);
+    expect(remove.mock.calls).toEqual([["abort", add.mock.calls[0]![1]]]);
+    await expect(call("browser_inspect")).resolves.toMatchObject({ isError: false });
+    expect(cancelFromProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing to the broker when the call is already aborted", async () => {
+    const { call, execute, cancelFromProvider } = setup();
+    const result = await call("browser_inspect", {}, { signal: AbortSignal.abort() });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toMatchObject({ code: "OPERATION_CANCELLED", retryable: false });
+    expect(execute).not.toHaveBeenCalled();
+    expect(cancelFromProvider).not.toHaveBeenCalled();
   });
 
   it("numbers requests per credential and bounds that state with explicit release", async () => {

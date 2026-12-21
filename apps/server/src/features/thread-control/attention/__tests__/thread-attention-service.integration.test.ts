@@ -1,5 +1,4 @@
 import { createMockApproval, createMockThreadAttention } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest } from "@mcode/contracts/models/approval";
@@ -28,7 +27,7 @@ import { ToolCallRecordRepo } from "../../../agents/tools/persistence/tool-call-
 import { ThoughtSegmentRepo } from "../../../agents/conversation/narrative/persistence/thought-segment-repo.js";
 import { HookExecutionRepo } from "../../../agents/events/persistence/hook-execution-repo.js";
 import { ThreadControlApprovalRepo } from "../../authority/persistence/thread-control-approval-repo.js";
-import { ProviderRegistry } from "../../../providers/composition/provider-registry.js";
+import { ProviderResources } from "../../../providers/composition/provider-resources.js";
 import { notifyCommittedCanonicalEvents, subscribeCommittedCanonicalEvents } from "../../../agents/canonical/committed-canonical-events.js";
 import { approvalWaitingSource } from "../approval-waiting-source.js";
 import { plannedRestartNoticeText } from "@mcode/shared/planned-restart";
@@ -63,7 +62,7 @@ async function fixture() {
   const narrative = new NarrativeStore(new MessageRepo(reader, writer), new ToolCallRecordRepo(reader, writer),
     new ThoughtSegmentRepo(reader, writer), new HookExecutionRepo(reader, writer), reader);
   const canonical = new CanonicalAgentBoundary(reader, writer, new CanonicalAgentWriterClient(writer), () => {});
-  const roster = new SubagentRosterService(canonical, new ProviderRegistry([]), narrative, reader);
+  const roster = new SubagentRosterService(canonical, ProviderResources.make().nativeRegistry, narrative, reader);
   roster.bindPendingInput(approvals, new ThreadControlApprovalRepo(reader, writer));
   const rosterSource = threadDescendantsSource(roster, subagents, new BackgroundCommandStore(reader, writer));
   const descendants = {

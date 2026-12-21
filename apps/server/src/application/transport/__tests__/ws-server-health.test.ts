@@ -4,7 +4,6 @@
  * don't need the full DI container.
  */
 
-import "reflect-metadata";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import * as NodeHTTP from "node:http";
 import * as NodeNet from "node:net";

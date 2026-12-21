@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import type { Database } from "bun:sqlite";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

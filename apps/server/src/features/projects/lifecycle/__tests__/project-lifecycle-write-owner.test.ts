@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import type { Database } from "bun:sqlite";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

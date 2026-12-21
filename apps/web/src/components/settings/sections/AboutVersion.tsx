@@ -10,6 +10,7 @@ import { useUpdateStore } from "@/stores/updateStore";
 import type { UpdateStatus } from "@/transport/desktop-bridge";
 import type { BuildStage } from "@mcode/contracts/build-stage";
 import { SettingRowFrame } from "../Setting";
+import { SettingsTag } from "../SettingsTag";
 import type { SettingRowProps } from "../setting-def";
 import { HoldToRestartButton } from "./HoldToRestartButton";
 
@@ -321,7 +322,7 @@ function VersionLabel({ notesVersion }: { readonly notesVersion: string | null }
     <span className="inline-flex flex-wrap items-baseline gap-x-2">
       <span>Version</span>
       <span className="font-mono font-normal text-muted tabular-nums">{version ? `v${version}` : "Unknown"}</span>
-      {stageLabel && <span className="font-normal text-muted">{stageLabel}</span>}
+      {stageLabel && <SettingsTag>{stageLabel}</SettingsTag>}
       {notesVersion && <WhatsNewLink version={notesVersion} />}
     </span>
   );

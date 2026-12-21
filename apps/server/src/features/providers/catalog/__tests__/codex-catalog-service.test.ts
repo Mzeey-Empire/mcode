@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";

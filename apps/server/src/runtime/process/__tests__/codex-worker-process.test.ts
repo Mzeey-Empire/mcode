@@ -8,7 +8,21 @@ import { createProcessStartWorker, ProcessStartWorkerClient } from "../process-s
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFile: vi.fn(actual.execFile) };
+  const { promisify } = await import("node:util");
+  const execFile = vi.fn(actual.execFile);
+  Object.defineProperty(execFile, promisify.custom, {
+    value: (file: string, args: string[], options: NodeChildProcess.ExecFileOptions) => {
+      let child!: NodeChildProcess.ChildProcess;
+      const result = new Promise<{ stdout: string | Buffer; stderr: string | Buffer }>((resolve, reject) => {
+        child = execFile(file, args, options, (error, stdout, stderr) => {
+          if (error) reject(Object.assign(error, { stdout, stderr }));
+          else resolve({ stdout, stderr });
+        });
+      });
+      return Object.assign(result, { child });
+    },
+  });
+  return { ...actual, execFile };
 });
 
 function killTestChild(pid: number | undefined): void {
@@ -114,8 +128,20 @@ describe("worker-backed Codex process", () => {
     const script = "process.stdin.resume(); setInterval(() => {}, 1000);";
     const child = launch(process.execPath, ["-e", script], {});
     let replacement: ReturnType<typeof launch> | undefined;
+    const execFile = vi.mocked(NodeChildProcess.execFile);
+    const originalExecFile = execFile.getMockImplementation()!;
     try {
       await NodeEvents.once(child, "spawn");
+      execFile.mockImplementation((file, args, options, callback) => {
+        if (file === "powershell.exe") {
+          const snapshot = isProcessRunning(child.pid!) ? [{
+            Name: "test-child", ProcessId: child.pid!, ParentProcessId: process.pid, CreationDate: "worker-loss-test",
+          }] : [];
+          callback!(null, JSON.stringify(snapshot), "");
+          return new NodeChildProcess.ChildProcess();
+        }
+        return originalExecFile(file, args, options, callback);
+      });
       expect(isProcessRunning(child.pid!)).toBe(true);
       const lostWorker = worker!;
       const exit = NodeEvents.once(child, "exit");
@@ -129,6 +155,7 @@ describe("worker-backed Codex process", () => {
     } finally {
       killTestChild(child.pid);
       await replacement?.terminate?.();
+      execFile.mockRestore();
     }
   });
 

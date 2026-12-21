@@ -1384,6 +1384,24 @@ describe("BrowserAutomationHost", () => {
     view.unmount();
   });
 
+  it("cancels pending target discovery retries when the host unmounts", async () => {
+    vi.useFakeTimers();
+    try {
+      describeTarget.mockResolvedValue({ ok: false, error: "TAB_UNAVAILABLE" });
+      const view = render(<BrowserAutomationHost />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(describeTarget).toHaveBeenCalledTimes(1);
+      expect(harness.transport.updateBrowserAutomationHostTargets).toHaveBeenCalledTimes(1);
+
+      view.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(describeTarget).toHaveBeenCalledTimes(1);
+      expect(harness.transport.updateBrowserAutomationHostTargets).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps duplicate bookkeeping stable and correlates cancel by request id plus sequence", async () => {
     const first = deferred<BrowserAutomationResponse>();
     const second = deferred<BrowserAutomationResponse>();

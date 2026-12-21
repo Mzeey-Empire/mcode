@@ -63,7 +63,7 @@ export function SettingsSearchResults({ query }: { readonly query: string }) {
 
   if (matches.length === 0) {
     return (
-      <p className="px-1 text-body-small text-muted">
+      <p className="text-body-small text-muted">
         No settings match "{query}".
       </p>
     );
@@ -73,8 +73,8 @@ export function SettingsSearchResults({ query }: { readonly query: string }) {
   return (
     <div className="flex flex-col gap-8">
       <section className="flex flex-col gap-2">
-        <h2 ref={headingRef} tabIndex={-1} className="px-1 text-body-small text-muted outline-none">
-          Best match for <span className="text-ink">"{query}"</span>
+        <h2 ref={headingRef} tabIndex={-1} className="text-body-small font-semibold text-ink outline-none">
+          Best match for "{query}"
         </h2>
         <div className="rounded-lg bg-panel inset-ring inset-ring-border">
           <div className="px-3 pt-2">

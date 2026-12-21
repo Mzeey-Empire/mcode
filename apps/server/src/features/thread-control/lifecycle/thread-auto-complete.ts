@@ -1,4 +1,6 @@
 import { logger } from "@mcode/shared";
+import { Cause, Data, Effect, Exit, Fiber, Result, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { effectiveAutoCompleteOnMerge, type Thread } from "@mcode/contracts/models/thread";
 import { threadAttentionNeedsUser, type ThreadAttention } from "@mcode/contracts/models/thread-attention";
 import { pullRequestsSettledMerged, type ThreadPullRequest, type ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
@@ -36,6 +38,15 @@ export type AutoCompleteStateInput = Pick<Thread,
  */
 export type AutoCompleteState = "inactive" | "off" | "held" | "waiting-for-merge" | "waiting-for-notice" | "waiting-for-user" | "ready";
 
+/** Auto-completion failure retaining the original read or completion error. */
+export class ThreadAutoCompletionError extends Data.TaggedError("ThreadAutoCompletionError")<{
+  readonly cause: unknown;
+}> {}
+
+function autoCompletionPromise<A>(operation: () => Promise<A>) {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new ThreadAutoCompletionError({ cause }) });
+}
+
 /** Explain the auto-complete state from the current durable facts. */
 export function autoCompleteState(facts: AutoCompleteStateInput): AutoCompleteState {
   if (facts.deleted_at !== null || facts.user_completed_at !== null) return "inactive";
@@ -52,8 +63,12 @@ export class ThreadAutoCompleteService {
   private readonly inFlight = new Set<string>();
   private readonly queued = new Set<string>();
   private readonly expected = new Map<string, string>();
-  private readonly retries = new Map<string, { attempt: number; dueAt: number; timer: ReturnType<typeof setTimeout> }>();
-  private readonly unsubscribers: Array<() => void> = [];
+  private readonly retries = new Map<string, { attempt: number; dueAt: number; scope: Scope.Closeable }>();
+  private readonly scope = Scope.makeUnsafe();
+  private readonly subscriptions = Scope.forkUnsafe(this.scope);
+  private started = false;
+  private stopped = false;
+  private stopping: Promise<void> | undefined;
 
   constructor(
     private readonly threads: Pick<ThreadRepo, "findById" | "listAutoCompleteCandidates" | "hasPendingPullRequestNotices" | "hasUnrepairedPullRequestLinks" | "onAutoCompleteOverrideChanged">,
@@ -65,10 +80,11 @@ export class ThreadAutoCompleteService {
       read: (pr: ThreadPullRequest, threadId: string) => Promise<ThreadPullRequestState>;
       userStopped?: (threadId: string) => boolean;
     },
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     completion.setAutoCompletionGuard((id) => {
       const thread = this.threads.findById(id);
-      return thread !== null && this.state(thread) === "ready"
+      return !this.stopped && thread !== null && this.state(thread) === "ready"
         && this.expected.get(id) === this.fingerprint(thread);
     });
   }
@@ -87,7 +103,8 @@ export class ThreadAutoCompleteService {
 
   /** Connect every decision input and reconcile already-merged threads on startup. */
   start(): void {
-    if (this.unsubscribers.length > 0) return;
+    if (this.started || this.stopped) return;
+    this.started = true;
     const hint = (threadId: string) => {
       void this.evaluate(threadId).catch((error: unknown) => {
         logger.error("Thread auto-completion failed", { threadId, error: error instanceof Error ? error.message : String(error) });
@@ -97,87 +114,118 @@ export class ThreadAutoCompleteService {
     const sweep = () => {
       for (const thread of this.threads.listAutoCompleteCandidates()) hint(thread.id);
     };
-    this.unsubscribers.push(
-      this.attention.onPublished(hint),
-      this.threads.onAutoCompleteOverrideChanged(hint),
-      this.funnel.onChanged(hint),
+    const subscriptions = [
+      () => this.attention.onPublished(hint),
+      () => this.threads.onAutoCompleteOverrideChanged(hint),
+      () => this.funnel.onChanged(hint),
       // Retry refused completion even when activity leaves the deduplicated attention value unchanged.
-      subscribeThreadActivity(hint),
-      this.settings.on("change", (next) => {
+      () => subscribeThreadActivity(hint),
+      () => this.settings.on("change", (next) => {
         const nextEnabled = next.thread.completion.completeOnPrMerge;
         if (!enabled && nextEnabled) sweep();
         enabled = nextEnabled;
       }),
-    );
+    ];
+    this.effectRunner.start(Effect.gen(function* () {
+      for (const subscribe of subscriptions) {
+        yield* Effect.acquireRelease(Effect.sync(subscribe), (unsubscribe) => Effect.sync(unsubscribe));
+      }
+    }).pipe(Scope.provide(this.subscriptions)));
     sweep();
   }
 
   /** Re-read current facts; completion refusals wait for the next hint without a timer. */
   async evaluate(threadId: string): Promise<void> {
-    if (this.inFlight.has(threadId)) {
-      this.queued.add(threadId);
-      return;
+    if (this.stopped) return;
+    const exit = await this.effectRunner.run(this.evaluateEffect(threadId).pipe(
+      Effect.result,
+      Effect.forkIn(this.scope, { startImmediately: true }),
+      Effect.flatMap(Fiber.await),
+    ));
+    if (Exit.isFailure(exit)) {
+      if (Cause.hasInterruptsOnly(exit.cause)) return;
+      throw Cause.squash(exit.cause);
     }
-    const retry = this.retries.get(threadId);
-    if (retry && Date.now() < retry.dueAt) return;
-    const thread = this.threads.findById(threadId);
-    if (!thread) return;
-    const state = this.state(thread);
-    if (state !== "ready") return;
-    await this.completeReadyThread(thread);
+    if (Result.isFailure(exit.value)) throw exit.value.failure.cause;
   }
 
-  private async completeReadyThread(thread: Thread): Promise<void> {
-    const threadId = thread.id;
-    this.inFlight.add(threadId);
-    this.expected.set(threadId, this.fingerprint(thread));
-    try {
-      if (!await this.verifyClosedLinks(thread)) return;
-      const current = this.threads.findById(threadId);
-      if (!current || this.fingerprint(current) !== this.expected.get(threadId)) {
+  private evaluateEffect(threadId: string): Effect.Effect<void, ThreadAutoCompletionError> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.stopped) return;
+      if (this.inFlight.has(threadId)) {
         this.queued.add(threadId);
         return;
       }
-      await this.completion.complete(threadId, 0, "auto");
-    } finally {
-      this.inFlight.delete(threadId);
-      this.expected.delete(threadId);
-      if (this.queued.delete(threadId)) await this.evaluate(threadId);
-    }
+      const retry = this.retries.get(threadId);
+      if (retry && Date.now() < retry.dueAt) return;
+      const thread = this.threads.findById(threadId);
+      if (!thread || this.state(thread) !== "ready") return;
+      this.inFlight.add(threadId);
+      this.expected.set(threadId, this.fingerprint(thread));
+      let reevaluate = false;
+      const result = yield* Effect.result(Effect.gen({ self: this }, function* () {
+        if (!(yield* this.verifyClosedLinks(thread))) return;
+        const current = this.threads.findById(threadId);
+        if (!current || this.fingerprint(current) !== this.expected.get(threadId)) {
+          this.queued.add(threadId);
+          return;
+        }
+        // Once completion admits a mutation, its acknowledged outcome must settle before shutdown continues.
+        yield* autoCompletionPromise(() => this.completion.complete(threadId, 0, "auto")).pipe(Effect.uninterruptible);
+      }).pipe(Effect.ensuring(Effect.sync(() => {
+        this.inFlight.delete(threadId);
+        this.expected.delete(threadId);
+        reevaluate = this.queued.delete(threadId);
+      }))));
+      if (reevaluate) yield* this.evaluateEffect(threadId);
+      if (Result.isFailure(result)) return yield* Effect.fail(result.failure);
+    });
   }
 
-  private async verifyClosedLinks(thread: Thread): Promise<boolean> {
-    try {
-      for (const pr of thread.pull_requests) {
-        if (pr.state !== "closed") continue;
-        if (!this.closedLinks) throw new Error("Closed-link reader unavailable");
-        const state = await this.closedLinks.read(pr, thread.id);
-        if (state !== "closed" && state !== "merged") return false;
+  private verifyClosedLinks(thread: Thread): Effect.Effect<boolean> {
+    return Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.result(Effect.gen({ self: this }, function* () {
+        for (const pr of thread.pull_requests) {
+          if (pr.state !== "closed") continue;
+          const reader = this.closedLinks;
+          if (!reader) return yield* Effect.fail(new ThreadAutoCompletionError({ cause: new Error("Closed-link reader unavailable") }));
+          const state = yield* autoCompletionPromise(() => reader.read(pr, thread.id));
+          if (state !== "closed" && state !== "merged") return false;
+        }
+        return true;
+      }));
+      if (Result.isFailure(result)) {
+        this.retryClosedLinks(thread.id, result.failure.cause);
+        return false;
       }
+      if (!result.success) return false;
       const retry = this.retries.get(thread.id);
-      if (retry) clearTimeout(retry.timer);
+      if (retry) yield* Scope.close(retry.scope, Exit.void);
       this.retries.delete(thread.id);
       return true;
-    } catch (error) {
-      this.retryClosedLinks(thread.id, error);
-      return false;
-    }
+    });
   }
 
   private retryClosedLinks(threadId: string, error: unknown): void {
     const previous = this.retries.get(threadId);
     if (!previous) logger.warn("Closed pull request verification failed", { threadId, error: String(error) });
-    if (previous) clearTimeout(previous.timer);
+    if (previous) this.effectRunner.start(Scope.close(previous.scope, Exit.void));
     const attempt = previous?.attempt ?? 0;
     const delay = ([1, 2, 5][attempt] ?? 15) * 60_000;
-    const timer = setTimeout(() => { void this.evaluate(threadId); }, delay);
-    this.retries.set(threadId, { attempt: attempt + 1, dueAt: Date.now() + delay, timer });
+    const scope = Scope.forkUnsafe(this.scope);
+    // Existing auto-completion tests advance Node fake timers; Effect owns their release.
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => setTimeout(() => { void this.evaluate(threadId); }, delay)),
+      (timer) => Effect.sync(() => clearTimeout(timer)),
+    ).pipe(Scope.provide(scope)));
+    this.retries.set(threadId, { attempt: attempt + 1, dueAt: Date.now() + delay, scope });
   }
 
-  /** Stop receiving hints during server shutdown. */
-  dispose(): void {
-    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
-    for (const retry of this.retries.values()) clearTimeout(retry.timer);
+  /** Stop hints and discard pending reads, draining completion mutations already admitted. */
+  dispose(): Promise<void> {
+    this.stopped = true;
+    this.effectRunner.start(Scope.close(this.subscriptions, Exit.void));
     this.retries.clear();
+    return this.stopping ??= this.effectRunner.run(Scope.close(this.scope, Exit.void));
   }
 }

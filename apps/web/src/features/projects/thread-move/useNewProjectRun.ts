@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
+import { startTimeout } from "@mcode/shared/effect";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import type { WorkspaceMoveFrame, WorkspaceMoveStatusInput } from "@mcode/contracts/ws/workspace-move";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -27,21 +28,21 @@ function readStatusWithRetry(
   onGaveUp: () => void,
 ): () => void {
   let cancelled = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelTimer: (() => void) | undefined;
   const attempt = (number: number) => {
     getTransport().readWorkspaceMoveStatus(input).then(
       (frame) => { if (!cancelled) onRead(frame); },
       () => {
         if (cancelled) return;
         if (number >= STATUS_READ_ATTEMPTS) onGaveUp();
-        else timer = setTimeout(() => attempt(number + 1), STATUS_READ_BACKOFF_MS * number);
+        else cancelTimer = startTimeout(STATUS_READ_BACKOFF_MS * number, () => attempt(number + 1));
       },
     );
   };
   attempt(1);
   return () => {
     cancelled = true;
-    clearTimeout(timer);
+    cancelTimer?.();
   };
 }
 

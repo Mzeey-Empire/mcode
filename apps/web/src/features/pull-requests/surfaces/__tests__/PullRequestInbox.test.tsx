@@ -683,6 +683,34 @@ describe("PullRequestInbox", () => {
     }
   });
 
+  it("stops polling when the inbox unmounts", async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const transport = fakeTransport();
+    vi.mocked(transport.list).mockResolvedValue(okList([summary(1)]));
+    try {
+      const view = render(<PullRequestInbox transport={transport} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(transport.list).toHaveBeenCalledTimes(1);
+      usePullRequestStore.setState({ staleAt: 0 });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(119_999); });
+      expect(transport.list).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(transport.list).toHaveBeenCalledTimes(2);
+
+      view.unmount();
+      usePullRequestStore.setState({ staleAt: 0 });
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(transport.list).toHaveBeenCalledTimes(2);
+    } finally {
+      focus.mockRestore();
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a team-scope capability notice without hiding rows", () => {
     seedRows(1);
     usePullRequestStore.setState({

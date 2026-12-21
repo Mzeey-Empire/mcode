@@ -1,3 +1,4 @@
+import { startInterval } from "@mcode/shared/effect";
 import { useEffect, useRef, useState } from "react";
 import { getTransport, type PrInfo } from "@/transport";
 
@@ -23,7 +24,7 @@ export function useBranchPr(
     cwd: string | null;
     pr: PrInfo | null;
   }>({ branch: null, cwd: null, pr: null });
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cancelIntervalRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!branch || !cwd) {
@@ -44,25 +45,25 @@ export function useBranchPr(
     };
 
     fetchPr();
-    intervalRef.current = setInterval(fetchPr, POLL_INTERVAL_MS);
+    cancelIntervalRef.current = startInterval(POLL_INTERVAL_MS, fetchPr);
 
     const onVisibilityChange = () => {
       if (document.hidden) {
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-          intervalRef.current = null;
+        if (cancelIntervalRef.current) {
+          cancelIntervalRef.current();
+          cancelIntervalRef.current = null;
         }
       } else {
-        if (intervalRef.current) clearInterval(intervalRef.current);
+        cancelIntervalRef.current?.();
         fetchPr();
-        intervalRef.current = setInterval(fetchPr, POLL_INTERVAL_MS);
+        cancelIntervalRef.current = startInterval(POLL_INTERVAL_MS, fetchPr);
       }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       cancelled = true;
-      if (intervalRef.current) clearInterval(intervalRef.current);
+      cancelIntervalRef.current?.();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [branch, cwd]);

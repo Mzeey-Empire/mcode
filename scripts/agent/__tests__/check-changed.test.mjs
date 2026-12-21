@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { agentTestFiles, gitChangedFiles, gitRemovedLines, lintJobs, parseCheckArgs, planChecks, selectVerificationSkills, summarize } from "../check-changed.mjs";
+import { agentTestFiles, gitChangedFiles, gitRemovedLines, lintJobs, parseCheckArgs, planChecks, selectVerificationSkills, summarize, workspacePatterns } from "../check-changed.mjs";
 
 const WORKSPACES = [
   { dir: "packages/shared", name: "@mcode/shared", scripts: { test: "vitest run", typecheck: "tsc" }, dependsOn: [] },
@@ -178,6 +178,7 @@ NodeTest.test("a shared package change runs tests in its workspace and typecheck
     "typecheck packages/contracts",
     "typecheck apps/web",
     "lint 1 file",
+    "Effect coverage",
     "server blocking-call budget",
   ]);
   NodeAssertStrict.deepEqual(selectedTests(plan), ["src/id.test.ts"]);
@@ -298,7 +299,7 @@ NodeTest.test("a source without related tests reports the gap and starts no test
     "apps/web/src/__tests__/unrelated.test.ts": "",
   });
 
-  NodeAssertStrict.deepEqual(labels(plan), ["typecheck apps/web", "lint 1 file"]);
+  NodeAssertStrict.deepEqual(labels(plan), ["typecheck apps/web", "lint 1 file", "Effect coverage"]);
   NodeAssertStrict.deepEqual(plan.notes, ["no direct tests for apps/web/src/internal/uncovered.ts"]);
 });
 
@@ -311,7 +312,7 @@ NodeTest.test("a deleted file still selects its workspace but never reaches the 
     listFiles: () => [],
   });
 
-  NodeAssertStrict.deepEqual(labels(plan), ["typecheck apps/server", "server blocking-call budget"]);
+  NodeAssertStrict.deepEqual(labels(plan), ["typecheck apps/server", "Effect coverage", "server blocking-call budget"]);
   NodeAssertStrict.deepEqual(plan.notes, ["no direct tests for apps/server/src/gone.ts"]);
 });
 
@@ -344,10 +345,85 @@ NodeTest.test("server source, checker policy, and tsconfig changes select one ro
     { files: [], expected: [] },
   ]) {
     const plan = planChecks({ files, workspaces: [], exists: () => false, listFiles: () => [] });
-    NodeAssertStrict.deepEqual(plan.jobs, expected, files.join(", "));
+    NodeAssertStrict.deepEqual(plan.jobs.filter((job) => job.label === "server blocking-call budget"), expected, files.join(", "));
   }
 });
 
+NodeTest.test("a caller-only edit runs full Effect coverage to recheck unchanged helper owners", () => {
+  const plan = planWithFiles(["apps/server/src/caller.ts"], {
+    "apps/server/src/caller.ts": 'import { open } from "./helper.js"; open();',
+    "apps/server/src/helper.ts": 'export function open() { return new WebSocket("ws://localhost"); }',
+  });
+
+  NodeAssertStrict.deepEqual(plan.jobs.filter((job) => job.label === "Effect coverage"), [
+    { label: "Effect coverage", cwd: ".", args: ["run", "check:effect-coverage"] },
+  ]);
+});
+
+NodeTest.test("Effect coverage runs for every scanned area and extension, including deleted sources", () => {
+  for (const area of ["apps/server", "packages/providers", "packages/shared", "packages/agent-model", "packages/browser-conformance", "apps/desktop/src", "apps/web"]) {
+    for (const extension of ["ts", "tsx", "js", "mjs", "cjs"]) {
+      for (const present of [true, false]) {
+        const file = `${area}/owner.${extension}`;
+        const plan = planChecks({ files: [file], workspaces: [], exists: () => present });
+        NodeAssertStrict.deepEqual(plan.jobs.filter((job) => job.label === "Effect coverage"), [
+          { label: "Effect coverage", cwd: ".", args: ["run", "check:effect-coverage"] },
+        ], `${file}, present=${present}`);
+      }
+    }
+  }
+});
+
+NodeTest.test("Effect coverage policy or scanner changes select one full scan without source edits", () => {
+  const policy = "scripts/agent/effect-coverage-allowlist.json";
+  const scanner = "scripts/agent/check-effect-coverage.mjs";
+  for (const files of [[policy], [scanner], [policy, scanner]]) {
+    const plan = planChecks({ files, workspaces: [], exists: () => false });
+    NodeAssertStrict.deepEqual(plan.jobs, [
+      { label: "Effect coverage", cwd: ".", args: ["run", "check:effect-coverage"] },
+    ], files.join(", "));
+  }
+});
+
+NodeTest.test("Effect coverage policy edits select scanner tests once alongside the full scan", () => {
+  const policy = "scripts/agent/effect-coverage-allowlist.json";
+  const scanner = "scripts/agent/check-effect-coverage.mjs";
+  const scannerTest = "scripts/agent/__tests__/check-effect-coverage.test.mjs";
+  for (const files of [[policy], [policy, scanner], [policy, scannerTest]]) {
+    const plan = planChecks({ files, workspaces: [], exists: (file) => file === scannerTest });
+    NodeAssertStrict.deepEqual(plan.jobs.filter((job) => job.label !== "lint 1 file"), [
+      { label: "Effect coverage", cwd: ".", args: ["run", "check:effect-coverage"] },
+      { label: "agent script tests (1)", cwd: ".", args: ["scripts/agent/test-scripts.mjs", scannerTest] },
+    ], files.join(", "));
+  }
+});
+
+NodeTest.test("a deleted caller together with a policy edit selects one full scan and the scanner tests", () => {
+  const caller = "apps/server/src/caller.ts";
+  const policy = "scripts/agent/effect-coverage-allowlist.json";
+  const scannerTest = "scripts/agent/__tests__/check-effect-coverage.test.mjs";
+  const plan = planChecks({
+    files: [caller, policy],
+    workspaces: [],
+    exists: (file) => file === scannerTest,
+  });
+
+  NodeAssertStrict.deepEqual(plan.jobs.filter((job) => job.label !== "server blocking-call budget"), [
+    { label: "Effect coverage", cwd: ".", args: ["run", "check:effect-coverage"] },
+    { label: "agent script tests (1)", cwd: ".", args: ["scripts/agent/test-scripts.mjs", scannerTest] },
+  ]);
+});
+
+NodeTest.test("Effect coverage skips documentation and sources outside the scanner's areas", () => {
+  const plan = planChecks({
+    files: ["apps/server/README.md", "apps/web/package.json", "apps/desktop/scripts/build.ts", "packages/contracts/src/index.ts", "packages/shared-extra/src/index.ts", "scripts/agent/agent-up.mjs"],
+    workspaces: [],
+    exists: () => false,
+  });
+  NodeAssertStrict.deepEqual(plan.jobs, [
+    { label: "server blocking-call budget", cwd: ".", args: ["run", "check:server-blocking"] },
+  ]);
+});
 NodeTest.test("--full restores Vitest changed jobs for touched and dependent workspaces in either flag order", () => {
   for (const [argv, changed] of [
     [["--full"], "--changed"],
@@ -521,4 +597,45 @@ NodeTest.test("change detection reads staged, unstaged, untracked, and with --si
   } finally {
     NodeFS.rmSync(repo, { recursive: true, force: true });
   }
+});
+
+for (const committed of [false, true]) {
+  NodeTest.test(`${committed ? "committed" : "staged"} renames out of scanned areas still select Effect coverage`, { timeout: 60_000 }, () => {
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-changed-rename-"));
+    const git = (...args) => NodeChildProcess.execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    const source = "apps/server/src/owner.ts";
+    const destination = "docs/owner.ts";
+    try {
+      git("init", "--quiet", "--initial-branch=main");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      git("config", "diff.renames", "true");
+      NodeFS.mkdirSync(NodePath.join(repo, "apps/server/src"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(repo, source), "export const owner = 1;\n");
+      git("add", ".");
+      git("commit", "--quiet", "-m", "base");
+      NodeFS.mkdirSync(NodePath.join(repo, "docs"));
+      git("mv", source, destination);
+      if (committed) git("commit", "--quiet", "-m", "move owner");
+
+      const files = gitChangedFiles(repo, committed ? "HEAD~1" : null);
+      const plan = planChecks({ files, workspaces: [], exists: () => false });
+      NodeAssertStrict.deepEqual(plan.jobs, [
+        { label: "Effect coverage", cwd: ".", args: ["run", "check:effect-coverage"] },
+        { label: "server blocking-call budget", cwd: ".", args: ["run", "check:server-blocking"] },
+      ]);
+      NodeAssertStrict.deepEqual(files, [source, destination]);
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+}
+
+NodeTest.test("workspace patterns come from the array form and from the object form that carries a catalog", () => {
+  NodeAssertStrict.deepEqual(workspacePatterns({ workspaces: ["packages/*", "apps/web"] }), ["packages/*", "apps/web"]);
+  NodeAssertStrict.deepEqual(
+    workspacePatterns({ workspaces: { packages: ["packages/*", "apps/web"], catalog: { effect: "~4.2.1" } } }),
+    ["packages/*", "apps/web"],
+  );
+  NodeAssertStrict.deepEqual(workspacePatterns({}), []);
 });

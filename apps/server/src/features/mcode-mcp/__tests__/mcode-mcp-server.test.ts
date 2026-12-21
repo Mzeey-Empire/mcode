@@ -2,6 +2,9 @@ import * as NodeFS from "node:fs";
 import * as NodeHTTP from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { Layer, ManagedRuntime } from "effect";
+import { makeBoundaryRunner, type AbortableBoundaryRunner } from "@mcode/shared/effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { diag, parseDiagLine, threadRecordingFileId, type DiagRecord } from "@mcode/shared/diagnostics";
 import { ThreadSendResultSchema, ThreadWaitResultSchema } from "@mcode/contracts/thread-control";
@@ -33,13 +36,16 @@ interface RpcResponse {
 
 const servers: NodeHTTP.Server[] = [];
 const mcodeServers: McodeMcpServer[] = [];
+const runtimes: ManagedRuntime.ManagedRuntime<never, never>[] = [];
 
 afterEach(async () => {
   await Promise.all(mcodeServers.splice(0).map((mcode) => mcode.close()));
+  await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => {
     server.closeAllConnections();
     server.close(() => resolve());
   })));
+  vi.restoreAllMocks();
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,7 +112,7 @@ function createBrowserBroker() {
   } satisfies BrowserToolkitOptions["broker"];
 }
 
-function createHarness() {
+function createHarness(effectRunner?: AbortableBoundaryRunner<never>) {
   const authority = new McodeSessionAuthority();
   const lease = new BrowserAutomationSessionLease({
     worktreeIdentity: "worktree-a",
@@ -115,6 +121,7 @@ function createHarness() {
   const service = createThreadService();
   const logger = { error: vi.fn<(message: string, meta?: Record<string, unknown>) => void>() };
   const mcode = new McodeMcpServer({
+    effectRunner,
     authority,
     toolkits: [
       new BrowserToolkit({ lease, broker }),
@@ -167,12 +174,14 @@ interface Listening {
   call(token: string, name: string, args?: unknown, id?: number | string): Promise<RpcResponse>;
 }
 
-async function listen(harness: Harness): Promise<Listening> {
+async function listen(harness: Harness, observe?: (res: NodeHTTP.ServerResponse, completion: Promise<void>) => void): Promise<Listening> {
   const server = NodeHTTP.createServer((req, res) => {
     // A test-only header stands in for a non-loopback peer, which a loopback client cannot be.
     const remote = req.headers["x-test-remote-address"];
     if (typeof remote === "string") Object.defineProperty(req.socket, "remoteAddress", { value: remote });
-    void harness.mcode.handle(req, res);
+    const completion = harness.mcode.handle(req, res);
+    observe?.(res, completion);
+    void completion;
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -542,6 +551,81 @@ describe("McodeMcpServer diagnostics", () => {
 });
 
 describe("McodeMcpServer cancellation", () => {
+  it("closes the transport, removes the close listener and interrupts work without writing after disconnect", async () => {
+    const runtime = ManagedRuntime.make(Layer.empty);
+    runtimes.push(runtime);
+    const harness = createHarness(makeBoundaryRunner(runtime));
+    const token = harness.attach(SESSION_A);
+    harness.activateTurn(SESSION_A);
+    const started = deferred<AbortSignal | undefined>();
+    const interrupted = deferred();
+    harness.service.threadWait.mockImplementation(async (_authority, _input, signal) => {
+      started.resolve(signal);
+      await waitUntilAborted(signal);
+      interrupted.resolve();
+      return ThreadWaitResultSchema().parse({ status: "success", timedOut: true, results: [] });
+    });
+    const transportClose = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
+    const observed = deferred<{ completion: Promise<void>; writes: string[]; registered: unknown[]; removed: unknown[] }>();
+    const { url } = await listen(harness, (res, completion) => {
+      const writes: string[] = [];
+      res.once("close", () => {
+        vi.spyOn(res, "writeHead").mockImplementation(() => { writes.push("writeHead"); return res; });
+        vi.spyOn(res, "end").mockImplementation(() => { writes.push("end"); return res; });
+      });
+      const registered: unknown[] = [];
+      const removed: unknown[] = [];
+      const once = res.once.bind(res);
+      const remove = res.removeListener.bind(res);
+      vi.spyOn(res, "once").mockImplementation((event, listener) => {
+        if (event === "close") registered.push(listener);
+        return once(event, listener);
+      });
+      vi.spyOn(res, "removeListener").mockImplementation((event, listener) => {
+        if (event === "close") removed.push(listener);
+        return remove(event, listener);
+      });
+      observed.resolve({ completion, writes, registered, removed });
+    });
+    const client = new AbortController();
+    const response = fetch(url, {
+      method: "POST", signal: client.signal,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "thread_wait", arguments: { threadIds: ["destination"], timeoutSeconds: 10 } } }),
+    }).catch(() => undefined);
+    const signal = await started.promise;
+    const { completion, writes, registered, removed } = await observed.promise;
+    client.abort();
+    await interrupted.promise;
+    await completion;
+    await response;
+
+    expect(signal?.aborted).toBe(true);
+    expect(transportClose.mock.calls.length).toBe(1);
+    expect(registered.length).toBe(1);
+    expect(removed).toContain(registered[0]);
+    expect(writes).toEqual([]);
+  });
+
+  it("denies the next call after lease revocation with the existing tool error shape", async () => {
+    const harness = createHarness();
+    const token = harness.attach(SESSION_A);
+    harness.activateTurn(SESSION_A);
+    harness.service.workspaceSearch.mockReturnValue({ workspaces: [] });
+    const { call } = await listen(harness);
+    expect(resultOf(await call(token, "workspace_search", {}, 1)).structuredContent).toEqual({ workspaces: [] });
+
+    harness.authority.revoke(SESSION_A.sessionId);
+    const denied = await call(token, "workspace_search", { invalid: true }, 2);
+
+    expect(denied.status).toBe(200);
+    expect(resultOf(denied)).toEqual({
+      content: [{ type: "text", text: "Mcode thread control is unavailable because no user turn is active for this session. Thread-control tools work only while a user turn runs." }],
+      isError: true,
+    });
+    expect(harness.service.workspaceSearch.mock.calls.length).toBe(1);
+  });
+
   async function startPendingWait(harness: Harness, token: string, id: number | string) {
     const started = deferred<AbortSignal | undefined>();
     harness.service.threadWait.mockImplementation(async (_authority, _input, signal) => {
@@ -553,6 +637,34 @@ describe("McodeMcpServer cancellation", () => {
     const response = listening.call(token, "thread_wait", { threadIds: ["destination"], timeoutSeconds: 10 }, id);
     return { listening, response, signal: await started.promise };
   }
+
+  it("aborts in-flight work and closes its transport when the owning runtime is disposed", async () => {
+    const runtime = ManagedRuntime.make(Layer.empty);
+    runtimes.push(runtime);
+    const harness = createHarness(makeBoundaryRunner(runtime));
+    const token = harness.attach(SESSION_A);
+    harness.activateTurn(SESSION_A);
+    const transportClose = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
+    const started = deferred<AbortSignal | undefined>();
+    harness.service.threadWait.mockImplementation(async (_authority, _input, signal) => {
+      started.resolve(signal);
+      await waitUntilAborted(signal);
+      return ThreadWaitResultSchema().parse({ status: "success", timedOut: true, results: [] });
+    });
+    const { call } = await listen(harness, (res, completion) => {
+      // Runtime disposal rejects the handler; the HTTP host owns its response.
+      void completion.catch(() => undefined).finally(() => res.destroy());
+    });
+    const response = call(token, "thread_wait", { threadIds: ["destination"], timeoutSeconds: 10 }, 13).catch(() => undefined);
+    const signal = await started.promise;
+    expect(signal?.aborted).toBe(false);
+
+    await runtime.dispose();
+    await response;
+
+    expect(signal?.aborted).toBe(true);
+    expect(transportClose).toHaveBeenCalledTimes(1);
+  });
 
   it("aborts a browser call and cancels the broker request when the client disconnects", async () => {
     const harness = createHarness();

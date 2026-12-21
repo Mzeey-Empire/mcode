@@ -1,8 +1,10 @@
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CopilotSession, PermissionRequest, SessionConfig, SessionEvent } from "@github/copilot-sdk";
 import { ProviderRuntimeEventSchema } from "@mcode/contracts/events/provider-runtime-event";
 import { type TurnRequest } from "@mcode/contracts/providers/interfaces";
-import { createCopilotProvider, type CopilotProviderBoundary, type ProviderHostPorts, type ProviderMcodeAttachment } from "../../../index.js";
+import { type ProviderHostPorts, type ProviderMcodeAttachment } from "../../../index.js";
+import { createTestCopilotProvider as createCopilotProvider, type TestCopilotProvider as CopilotProviderBoundary } from "./test-provider.js";
 import { DeterministicCanonicalSink } from "../../../conformance/deterministic-sink.js";
 import { loadProviderFixtureManifest } from "../../../conformance/fixture-safety.js";
 import * as NodeURL from "node:url";
@@ -61,6 +63,7 @@ function host(sink: DeterministicCanonicalSink): ProviderHostPorts {
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: vi.fn(() => ({})) }, processes: { open: () => { throw new Error("copilot-factory.test.ts fixture does not support process sessions"); }, run: async () => { throw new Error("copilot-factory.test.ts fixture does not support process runs"); }, attach: vi.fn(), terminateTree: vi.fn(async () => {}) },
     browser: { stage: vi.fn(() => ({ leaseId: "lease", expiresAt: 1_000 })), releaseSession: vi.fn(() => 0), isConfigured: () => false, issue: () => null, refresh: (leaseId) => ({ ok: false, leaseId, reason: "not-found" }), release: (leaseId) => ({ leaseId, released: true }), revokeCredential: () => false },
     mcode: { attach: vi.fn(async () => null), close: vi.fn(async () => {}) },
@@ -850,6 +853,26 @@ describe("Copilot public factory", () => {
     await provider.sendTurn(request());
     await vi.waitFor(() => expect(failure).toHaveBeenCalledWith(expect.objectContaining({ executionId: "00000000-0000-4000-8000-000000000001" }), expect.objectContaining({ message: "sink rejected" })));
     expect(session.abort).toHaveBeenCalled();
+  });
+
+  it.each([false, true])("settles cancelled client startup while preserving cleanup failures: %s", async (cleanupFails) => {
+    const started = Promise.withResolvers<void>();
+    const startup = Promise.withResolvers<void>();
+    const startupFailure = new Error("SDK startup cancelled");
+    const cleanupFailure = new Error("SDK cleanup failed");
+    sdk.start.mockImplementationOnce(() => { started.resolve(); return startup.promise; });
+    sdk.forceStop.mockImplementationOnce(async () => {
+      startup.reject(startupFailure);
+      if (cleanupFails) throw cleanupFailure;
+    });
+    const sent = Promise.allSettled([provider.sendTurn(request())]);
+    await started.promise;
+    const closed = await Promise.allSettled([provider.shutdown()]);
+    expect(await sent).toMatchObject([{ status: "rejected", reason: { name: "AbortError" } }]);
+    expect(closed).toEqual(cleanupFails
+      ? [{ status: "rejected", reason: cleanupFailure }]
+      : [{ status: "fulfilled", value: undefined }]);
+    expect(sdk.create).not.toHaveBeenCalled();
   });
 
   it("stops a late spawn and rejects new turns during idempotent shutdown", async () => {

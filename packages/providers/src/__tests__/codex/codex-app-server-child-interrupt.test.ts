@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as NodeStream from "node:stream";
+import { runBoundary } from "@mcode/shared/effect";
+import { Exit, Scope } from "effect";
 import { CodexRpcClient } from "../../private/codex/codex-rpc-client.js";
 import {
   CodexAppServer as NativeCodexAppServer,
@@ -13,6 +15,34 @@ class CodexAppServer extends NativeCodexAppServer {
 }
 
 describe("CodexAppServer interrupt drains", () => {
+  it("releases an in-flight interrupt listener when its session scope closes", async () => {
+    vi.useFakeTimers();
+    const stdin = new NodeStream.PassThrough();
+    const stdout = new NodeStream.PassThrough();
+    const rpc = new CodexRpcClient(stdin, stdout);
+    const server = new CodexAppServer({ cliPath: "codex", workingDirectory: process.cwd() });
+    const scope = Scope.makeUnsafe();
+    Reflect.set(server, "rpc", rpc);
+    Reflect.set(server, "_threadId", "native-thread");
+    Reflect.set(server, "processScope", scope);
+    const stopped = server.interruptTurnAndDrain("native-turn").then(() => "completed", () => "cancelled");
+    try {
+      expect(server.listenerCount("notification")).toBe(1);
+      await runBoundary(Scope.close(scope, Exit.void));
+      expect(server.listenerCount("notification")).toBe(0);
+      expect(await stopped).toBe("cancelled");
+      rpc.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      rpc.dispose();
+      await stopped;
+      stdin.destroy();
+      stdout.destroy();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["main", "child"])("handles both timeouts when the %s interrupt receives no response", async (kind) => {
     vi.useFakeTimers();
     const stdin = new NodeStream.PassThrough();

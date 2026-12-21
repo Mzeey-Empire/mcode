@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -342,7 +341,7 @@ describe("TurnRecoveryService", () => {
         quoted_text: "quoted input", mentions, previewAnnotations: { schemaVersion: 2, pages: [], annotations: annotation.annotations } });
       expect(retryMessage?.attachments?.map(({ name, mimeType, sizeBytes }) => ({ name, mimeType, sizeBytes })))
         .toEqual([{ name: "input.txt", mimeType: "text/plain", sizeBytes: 14 }]);
-      const retryFile = attachments.prepareRetryAttachments(THREAD_ID, retryMessage?.attachments ?? [])[0];
+      const retryFile = (await attachments.prepareRetryAttachments(THREAD_ID, retryMessage?.attachments ?? []))[0];
       if (!retryFile) throw new Error("Retry attachment missing");
       expect(NodeFS.readFileSync(retryFile.sourcePath, "utf8")).toBe("original bytes");
       expect(sink.loadTurn(result.turnId)).toMatchObject({ status: "Running", attemptOf: TURN_ID });
@@ -1358,7 +1357,7 @@ describe("TurnRecoveryService", () => {
   });
 
   it("removes a stale checkpoint when a completed canonical message already exists", async () => {
-    const checkpoints = new ParentAssistantTextCheckpointService(db, agentStorageTestWriter(db));
+    const checkpoints = defaultCheckpoints;
     await checkpoints.appendChunk([{
       executionId: EXECUTION_ID,
       threadId: THREAD_ID,
@@ -1366,6 +1365,17 @@ describe("TurnRecoveryService", () => {
       sequence: 1,
       text: "stale checkpoint text",
     }]);
+    checkpoints.recoveryJournal.append([{
+      executionId: EXECUTION_ID, threadId: THREAD_ID, turnId: TURN_ID,
+      sequence: 1, text: "stale checkpoint text",
+    }]);
+    const journalPath = NodePath.join(
+      NodePath.dirname(db.filename),
+      NodePath.basename(db.filename) + ".recovery",
+      "parent-assistant-text",
+      EXECUTION_ID + ".journal",
+    );
+    expect(NodeFS.existsSync(journalPath)).toBe(true);
     const completed = messageRepo.createAssistantIdempotent({
       id: "completed-canonical-message",
       threadId: THREAD_ID,
@@ -1410,6 +1420,7 @@ describe("TurnRecoveryService", () => {
       outcome: "completed",
     });
     expect(checkpoints.restore(EXECUTION_ID)).toBe("");
+    expect(NodeFS.existsSync(journalPath)).toBe(false);
   });
 
   it("marks an unresolved child delivery unknown before interrupting its parent execution", async () => {

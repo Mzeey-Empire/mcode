@@ -1,10 +1,12 @@
-import { injectable, inject } from "tsyringe";
+import { Cause, Context, Effect, Layer } from "effect";
 import { logger } from "@mcode/shared";
-import { isCompletionCapable } from "@mcode/contracts/providers/interfaces";
-import type { CompletionOptions, IProviderRegistry, ProviderId } from "@mcode/contracts/providers/interfaces";
+import { isNativeCompletionCapable } from "@mcode/providers";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import type { CompletionOptions, ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import { SettingsService } from "../../features/settings/settings-service.js";
 import { ProviderAvailabilityService } from "../../features/providers/availability/provider-availability-service.js";
+import { NativeProviderRegistry } from "../../features/providers/composition/provider-resources.js";
 
 interface UtilityModelDefault {
   readonly id: string;
@@ -39,22 +41,52 @@ export interface UtilityCompletion {
  * Middleware that resolves the configured utility provider+model
  * and exposes a single `complete()` method for all lightweight AI tasks.
  */
-@injectable()
 export class UtilityCompletionService {
+  private readonly pending = new Set<Promise<UtilityCompletion>>();
+  private disposed = false;
+
   constructor(
-    @inject(SettingsService)
-    private readonly settingsService: SettingsService,
-    @inject("IProviderRegistry")
-    private readonly providerRegistry: IProviderRegistry,
-    @inject(ProviderAvailabilityService)
-    private readonly availability: ProviderAvailabilityService,
+    private readonly settingsService: Pick<SettingsService, "get">,
+    private readonly providerRegistry: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly availability: Pick<ProviderAvailabilityService, "assertUsable">,
+    private readonly runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
   ) {}
+
+  /** Owns admitted completions until their providers finish, without cancelling their cleanup. */
+  static layer(
+    settings: Pick<SettingsService, "get">,
+    providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    availability: Pick<ProviderAvailabilityService, "assertUsable">,
+    runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
+  ) {
+    return Layer.effect(UtilityCompletionEffects)(Effect.acquireRelease(
+      Effect.sync(() => new UtilityCompletionService(settings, providers, availability, runner)),
+      (service) => Effect.promise(() => service.dispose()),
+    ));
+  }
+
+  /** Stops admission and drains every accepted request, including failed completions. */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await Promise.allSettled(this.pending);
+  }
 
   /**
    * Run a one-shot completion using the configured utility model.
    * Returns the generated text and the provider and model ID that produced it.
    */
   async complete(prompt: string, cwd: string, options: CompletionOptions = {}): Promise<UtilityCompletion> {
+    if (this.disposed) throw new Error("Utility completion service is stopped");
+    const completion = this.runCompletion(prompt, cwd, options);
+    this.pending.add(completion);
+    try {
+      return await completion;
+    } finally {
+      this.pending.delete(completion);
+    }
+  }
+
+  private async runCompletion(prompt: string, cwd: string, options: CompletionOptions): Promise<UtilityCompletion> {
     const settings = this.settingsService.get();
     const { provider: resolvedProvider, model: resolvedModel } =
       this.resolveProviderAndModel(settings);
@@ -65,7 +97,7 @@ export class UtilityCompletionService {
 
     let agent = this.providerRegistry.resolve(provider);
 
-    if (!isCompletionCapable(agent)) {
+    if (!isNativeCompletionCapable<{ readonly _tag: string; readonly cause: unknown }>(agent)) {
       logger.warn(
         `Utility provider "${provider}" does not support completion, falling back to claude`,
       );
@@ -74,20 +106,35 @@ export class UtilityCompletionService {
       await this.availability.assertUsable(provider);
       agent = this.providerRegistry.resolve(provider);
 
-      if (!isCompletionCapable(agent)) {
+      if (!isNativeCompletionCapable<{ readonly _tag: string; readonly cause: unknown }>(agent)) {
         throw new NoCompletionProviderError();
       }
     }
 
-    if (model) {
-      const text = await agent.complete(prompt, model, cwd, options);
-      return { text, provider, model };
-    }
-    const fallback = UTILITY_MODEL_DEFAULTS[provider] ?? CLAUDE_UTILITY_DEFAULT;
-    model = fallback.id;
-    const reasoningLevel = options.reasoningLevel ?? fallback.reasoningLevel;
-    const text = await agent.complete(prompt, model, cwd, reasoningLevel === undefined ? options : { ...options, reasoningLevel });
-    return { text, provider, model };
+    const complete = (completionProvider: typeof agent, providerId: ProviderId, configuredModel: string) => {
+      const defaults = UTILITY_MODEL_DEFAULTS[providerId] ?? CLAUDE_UTILITY_DEFAULT;
+      const completionModel = configuredModel || defaults.id;
+      const reasoningLevel = options.reasoningLevel ?? (configuredModel ? undefined : defaults.reasoningLevel);
+      return completionProvider.complete(prompt, completionModel, cwd, reasoningLevel === undefined ? options : { ...options, reasoningLevel }).pipe(
+        Effect.map(text => ({ text, provider: providerId, model: completionModel })),
+      );
+    };
+    return this.runner.run(complete(agent, provider, model).pipe(
+      Effect.catchCause(cause => {
+        if (provider === "claude" || Cause.hasInterrupts(cause) || Cause.hasDies(cause) || !Cause.hasFails(cause)) {
+          return Effect.failCause(cause);
+        }
+        return Effect.gen({ self: this }, function* () {
+          yield* Effect.promise(async () => { await this.availability.assertUsable("claude"); });
+          const fallback = this.providerRegistry.resolve("claude");
+          if (!isNativeCompletionCapable<{ readonly _tag: string; readonly cause: unknown }>(fallback)) {
+            return yield* Effect.die(new NoCompletionProviderError());
+          }
+          return yield* complete(fallback, "claude", "");
+        });
+      }),
+      Effect.catch(failure => Effect.die(failure.cause)),
+    ));
   }
 
   private resolveProviderAndModel(settings: {
@@ -105,3 +152,6 @@ export class UtilityCompletionService {
     return { provider, model };
   }
 }
+
+/** The shared utility completion facade owned by the server runtime. */
+export class UtilityCompletionEffects extends Context.Service<UtilityCompletionEffects, UtilityCompletionService>()("@mcode/server/UtilityCompletion") {}
