@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Effect, ManagedRuntime } from "effect";
+import { TestClock } from "effect/testing";
+import { makeBoundaryRunner, runBoundary, startBoundary } from "@mcode/shared/effect";
 
 const {
   findAdoptedWebContentsForWindow,
   requestRendererSurfaceDiscard,
 } = vi.hoisted(() => ({
-  findAdoptedWebContentsForWindow: vi.fn(() => null),
+  findAdoptedWebContentsForWindow: vi.fn((): { getURL(): string } | null => null),
   requestRendererSurfaceDiscard: vi.fn(() => true),
 }));
 
@@ -36,12 +39,15 @@ import {
   sessions,
   type PreviewSession,
 } from "../../state/window-session.js";
+import { validateResumeUrl } from "../../navigation/local-file.js";
 
 const window = {
   id: 7,
   isDestroyed: () => false,
   webContents: { isDestroyed: () => false, send: vi.fn() },
 };
+
+const runner = { run: runBoundary, start: startBoundary };
 
 function session(): PreviewSession {
   const current = getSession(window as never);
@@ -68,14 +74,14 @@ describe("Preview Memory Saver scheduler", () => {
   it("cancels a hidden discard when Preview becomes visible again", () => {
     const current = session();
 
-    onPreviewVisible(window as never, current);
+    onPreviewVisible(window as never, current, runner);
     expect(current.discardSweepTimer).not.toBeNull();
 
-    onPreviewHidden(window as never, current);
+    onPreviewHidden(window as never, current, runner);
     expect(current.discardSweepTimer).toBeNull();
     expect(current.discardHiddenTimer).not.toBeNull();
 
-    onPreviewVisible(window as never, current);
+    onPreviewVisible(window as never, current, runner);
     expect(current.discardHiddenTimer).toBeNull();
     expect(current.discardSweepTimer).not.toBeNull();
   });
@@ -98,12 +104,110 @@ describe("Preview Memory Saver scheduler", () => {
       maxWarm: 2,
       bgIdleMs: 30_000,
       hiddenIdleMs: 1_000,
-    });
+    }, runner);
 
     expect(requestRendererSurfaceDiscard.mock.calls).toEqual([
       [window, "workspace-A", "thread-A", "tab-older"],
       [window, "workspace-A", "thread-A", "tab-oldest"],
     ]);
     expect(current.discardSweepInProgress).toBe(false);
+  });
+});
+
+function warmSession(): PreviewSession {
+  const current = session();
+  current.tabsByThread.set(previewTabScopeKey("workspace-A", "thread-A"), {
+    threadId: "thread-A",
+    activeTabId: "tab-3",
+    tabs: Array.from({ length: 4 }, (_, index) => ({
+      id: `tab-${index}`, threadId: "thread-A", resumeUrl: null, title: null,
+      faviconUrl: null, lastActiveAt: index, rendererSurfaceGeneration: index + 1,
+    })),
+  });
+  return current;
+}
+
+describe("Effect discard lifetime", () => {
+  beforeEach(() => {
+    // TestClock controls discard time; Effect still needs its host scheduler to run.
+    vi.useRealTimers();
+  });
+
+  it("uses the test clock for visible idle age and stops every timer on window disposal", async () => {
+    const runtime = ManagedRuntime.make(TestClock.layer());
+    const runner = makeBoundaryRunner(runtime);
+    try {
+      await runner.run(Effect.void);
+      await runner.run(TestClock.adjust(1_000));
+      const current = warmSession();
+      onPreviewVisible(window as never, current, runner);
+      await runner.run(TestClock.adjust(299_999));
+      expect(requestRendererSurfaceDiscard.mock.calls).toEqual([]);
+      await runner.run(TestClock.adjust(1));
+      expect(requestRendererSurfaceDiscard.mock.calls).toEqual([
+        [window, "workspace-A", "thread-A", "tab-0"],
+        [window, "workspace-A", "thread-A", "tab-1"],
+        [window, "workspace-A", "thread-A", "tab-2"],
+      ]);
+      clearDiscardTimers(current);
+      await runner.run(TestClock.adjust(600_000));
+      expect(requestRendererSurfaceDiscard.mock.calls).toHaveLength(3);
+      expect(await runner.run(TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps)))).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("cancels the hidden delay on visibility and trims only the idle overflow tab", async () => {
+    const runtime = ManagedRuntime.make(TestClock.layer());
+    const runner = makeBoundaryRunner(runtime);
+    try {
+      await runner.run(Effect.void);
+      await runner.run(TestClock.adjust(1_000));
+      const current = warmSession();
+      onPreviewHidden(window as never, current, runner);
+      await runner.run(TestClock.adjust(59_999));
+      expect(requestRendererSurfaceDiscard.mock.calls).toEqual([]);
+      onPreviewVisible(window as never, current, runner);
+      await runner.run(TestClock.adjust(1));
+      expect(requestRendererSurfaceDiscard.mock.calls).toEqual([]);
+      onPreviewHidden(window as never, current, runner);
+      await runner.run(TestClock.adjust(60_000));
+      expect(requestRendererSurfaceDiscard.mock.calls).toEqual([
+        [window, "workspace-A", "thread-A", "tab-0"],
+      ]);
+      expect(current.tabsByThread.get(previewTabScopeKey("workspace-A", "thread-A"))?.tabs[3]?.lastActiveAt).toBe(61_000);
+      await runner.run(TestClock.adjust(120_000));
+      expect(requestRendererSurfaceDiscard.mock.calls).toHaveLength(1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("interrupts an in-flight sweep before a late URL validation can update or discard its tab", async () => {
+    const runtime = ManagedRuntime.make(TestClock.layer());
+    const runner = makeBoundaryRunner(runtime);
+    let finishValidation: (url: string | null) => void = () => {};
+    const validation = new Promise<string | null>((resolve) => { finishValidation = resolve; });
+    vi.mocked(validateResumeUrl).mockReturnValueOnce(validation);
+    findAdoptedWebContentsForWindow.mockReturnValue({ getURL: () => "https://example.com/late" });
+    try {
+      await runner.run(Effect.void);
+      await runner.run(TestClock.adjust(1_000));
+      const current = warmSession();
+      onPreviewHidden(window as never, current, runner);
+      await runner.run(TestClock.adjust(60_000));
+      expect(current.discardSweepInProgress).toBe(true);
+      clearDiscardTimers(current);
+      expect(current.discardSweepInProgress).toBe(false);
+      finishValidation("https://example.com/late");
+      await runner.run(Effect.promise(() => validation));
+      expect(requestRendererSurfaceDiscard.mock.calls).toEqual([]);
+      expect(current.tabsByThread.get(previewTabScopeKey("workspace-A", "thread-A"))?.tabs[0]?.resumeUrl).toBeNull();
+    } finally {
+      finishValidation(null);
+      await runtime.dispose();
+      findAdoptedWebContentsForWindow.mockReturnValue(null);
+    }
   });
 });

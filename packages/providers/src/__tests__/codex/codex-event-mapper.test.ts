@@ -14,7 +14,7 @@ import type { CompletedItem } from "../../private/codex/codex-types.js";
 import { parseCodexNotification } from "../../private/codex/codex-notification-validation.js";
 import { projectRecordingMetadata } from "../../conformance/recording-privacy.js";
 
-function requireToolResult(events: ReturnType<CodexEventMapper["mapNotification"]>) {
+function requireToolResult(events: Awaited<ReturnType<CodexEventMapper["mapNotification"]>>) {
   const result = events.find((runtimeEvent) => runtimeEvent.event.type === "toolResult");
   if (!result || result.event.type !== "toolResult") throw new Error("Expected a mapped tool result");
   return result;
@@ -38,21 +38,22 @@ function expectChildToolResultIdentity(
 }
 
 describe("CodexEventMapper", () => {
-  it("preserves read classification, terminal accounting and failure classification through recording projection", () => {
-    const map = (payload: Record<string, unknown>) => new CodexEventMapper("thread").mapNotification(
-      projectRecordingMetadata(payload) as Parameters<CodexEventMapper["mapNotification"]>[0]).map(({ event }) => event);
-    const read = map({ method: "item/started", params: { item: { type: "commandExecution", id: "read", command: "cat fixture.txt",
+  it("preserves read classification, terminal accounting and failure classification through recording projection", async () => {
+    const map = async (payload: Record<string, unknown>) => (await new CodexEventMapper("thread").mapNotification(
+      projectRecordingMetadata(payload) as Parameters<CodexEventMapper["mapNotification"]>[0])).map(({ event }) => event);
+    const read = await map({ method: "item/started", params: { item: { type: "commandExecution", id: "read", command: "cat fixture.txt",
       commandActions: [{ type: "read", command: "cat fixture.txt", name: "fixture.txt", path: "fixture.txt" }] } } });
     expect(read).toContainEqual(expect.objectContaining({ type: "toolUse", kind: "read", subject: { paths: ["fixture.txt"] } }));
-    const completed = map({ method: "turn/completed", params: { turn: { id: "turn", status: "completed",
+    const completed = await map({ method: "turn/completed", params: { turn: { id: "turn", status: "completed",
       usage: { input_tokens: 20, cached_input_tokens: 5, output_tokens: 8 } } } });
     expect(completed).toContainEqual(expect.objectContaining({ type: "turnComplete", totalProcessedTokens: 28, tokensIn: 20, tokensOut: 8 }));
-    const failed = map({ method: "turn/completed", params: { turn: { id: "turn", status: "failed",
+    const failed = await map({ method: "turn/completed", params: { turn: { id: "turn", status: "failed",
       error: { message: "Fixture usage exhausted", codexErrorInfo: "usageLimitExceeded" } } } });
     expect(failed).toContainEqual(expect.objectContaining({ type: "error", error: "Fixture usage exhausted", failure: expect.objectContaining({ kind: "usage_limit" }) }));
   });
-  it("preserves the native file diff in tool input", () => {
-    const events = new CodexEventMapper("thread", "native").mapNotification({
+
+  it("preserves the native file diff in tool input", async () => {
+    const events = await new CodexEventMapper("thread", "native").mapNotification({
       jsonrpc: "2.0", method: "item/started", params: { threadId: "native", item: {
         id: "edit-1", type: "fileChange", changes: [{ path: "fixture.txt", kind: "update", diff: "@@ -1 +1 @@\n-old\n+new\n" }],
       } },
@@ -76,8 +77,8 @@ describe("CodexEventMapper", () => {
   // Lifecycle / silently-consumed notifications
   // ---------------------------------------------------------------------------
 
-  it("returns empty array for turn/started", () => {
-    const events = mapper.mapNotification({
+  it("returns empty array for turn/started", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: {},
@@ -85,8 +86,8 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("maps native goal updates into goal state events", () => {
-    const events = mapper.mapNotification({
+  it("maps native goal updates into goal state events", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "thread/goal/updated",
       params: {
@@ -122,8 +123,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("maps native goal completion into state, receipt, and clear events", () => {
-    const events = mapper.mapNotification({
+  it("maps native goal completion into state, receipt, and clear events", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "thread/goal/updated",
       params: {
@@ -164,8 +165,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("maps native goal clear notifications", () => {
-    const events = mapper.mapNotification({
+  it("maps native goal clear notifications", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "thread/goal/cleared",
       params: {
@@ -185,8 +186,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("maps MCP server startup status notifications", () => {
-    const events = mapper.mapNotification({
+  it("maps MCP server startup status notifications", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "mcpServer/startupStatus/updated",
       params: {
@@ -212,8 +213,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("normalizes the legacy MCP startup error status to schema-valid failed", () => {
-    const events = mapper.mapNotification({
+  it("normalizes the legacy MCP startup error status to schema-valid failed", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "mcpServer/startupStatus/updated",
       params: {
@@ -238,10 +239,10 @@ describe("CodexEventMapper", () => {
     expect(AgentEventSchema().parse(events[0]!.event)).toEqual(events[0]!.event);
   });
 
-  it("maps golden MCP startup status without native thread id and null error into schema-safe event", () => {
+  it("maps golden MCP startup status without native thread id and null error into schema-safe event", async () => {
     mapper = new CodexEventMapper("test-thread", "codex-thread");
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "mcpServer/startupStatus/updated",
       params: {
@@ -264,27 +265,27 @@ describe("CodexEventMapper", () => {
     expect(AgentEventSchema().parse(events[0]!.event)).toEqual(events[0]!.event);
   });
 
-  it("maps linked-child MCP startup sequences through parent and child completion while retaining unknown diagnostics", () => {
+  it("maps linked-child MCP startup sequences through parent and child completion while retaining unknown diagnostics", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({ jsonrpc: "2.0", method: "item/completed", params: {
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "item/completed", params: {
       threadId: "main-thread", item: { type: "collabAgentToolCall", id: "spawn-child",
         tool: "spawnAgent", receiverThreadIds: ["native-child"] },
     } });
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started",
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started",
       params: { threadId: "native-child", turn: { id: "child-turn" } } });
     const startup = (params: Record<string, unknown>) => mapper.mapNotification({ jsonrpc: "2.0",
       method: "mcpServer/startupStatus/updated", params: { threadId: "native-child", ...params } });
-    const starting = startup({ name: "native-mcp", status: "starting" });
-    const ready = startup({ name: "native-mcp", status: "ready" });
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed",
+    const starting = await startup({ name: "native-mcp", status: "starting" });
+    const ready = await startup({ name: "native-mcp", status: "ready" });
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed",
       params: { threadId: "main-thread", turn: { status: "completed" } } });
-    const failed = startup({ name: "native-mcp", status: "failed", error: "connection refused",
+    const failed = await startup({ name: "native-mcp", status: "failed", error: "connection refused",
       failureReason: "optional server unavailable" });
-    const otherServer = startup({ name: "other-mcp", status: "ready" });
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed",
+    const otherServer = await startup({ name: "other-mcp", status: "ready" });
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed",
       params: { threadId: "native-child", turn: { id: "child-turn", status: "completed" } } });
-    const cancelled = startup({ name: "native-mcp", status: "cancelled" });
-    const legacyError = startup({ name: "native-mcp", status: "error", error: "legacy failure" });
+    const cancelled = await startup({ name: "native-mcp", status: "cancelled" });
+    const legacyError = await startup({ name: "native-mcp", status: "error", error: "legacy failure" });
     const events = [...starting, ...ready, ...failed, ...otherServer, ...cancelled, ...legacyError];
     const base = { type: "mcpServerStartupStatus", threadId: "test-thread", providerId: "codex",
       serverThreadId: "native-child", name: "native-mcp" };
@@ -301,14 +302,14 @@ describe("CodexEventMapper", () => {
       expect(event.extension?.child?.nativeItemId).toBeUndefined();
     }
     expect(new Set(events.map((event) => event.extension?.child?.nativeEventId)).size).toBe(6);
-    expect(startup({ name: "native-mcp", status: "ready" })).toEqual([]);
-    const unknown = mapper.mapNotification({ jsonrpc: "2.0", method: "future/child-update",
+    expect(await startup({ name: "native-mcp", status: "ready" })).toEqual([]);
+    const unknown = await mapper.mapNotification({ jsonrpc: "2.0", method: "future/child-update",
       params: { threadId: "native-child" } });
     expect(unknown).toEqual([]);
   });
 
-  it("emits Agent toolUse for item/started collabAgentToolCall", () => {
-    const events = mapper.mapNotification({
+  it("emits Agent toolUse for item/started collabAgentToolCall", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -338,9 +339,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("carries receiver-thread and native child-turn evidence without name matching", () => {
+  it("carries receiver-thread and native child-turn evidence without name matching", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-native");
-    const parent = mapper.mapNotification({
+    const parent = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -366,7 +367,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const childStarted = mapper.mapNotification({
+    const childStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-native-b", turn: { id: "child-turn-9" } },
@@ -384,7 +385,7 @@ describe("CodexEventMapper", () => {
         nativeEventId: expect.any(String),
       },
     });
-    const parallelChild = mapper.mapNotification({
+    const parallelChild = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-native-a", turn: { id: "child-turn-10" } },
@@ -404,10 +405,10 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("bounds child identity retention across a parent turn reset", () => {
+  it("bounds child identity retention across a parent turn reset", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-native");
     for (let index = 0; index < 33; index += 1) {
-      mapper.mapNotification({
+      await mapper.mapNotification({
         jsonrpc: "2.0",
         method: "item/started",
         params: {
@@ -422,18 +423,18 @@ describe("CodexEventMapper", () => {
       });
     }
 
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "parent-native", turn: { status: "completed" } },
     });
 
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-bound-0", turn: { id: "child-turn-0" } },
     })).toEqual([]);
-    const retainedChild = mapper.mapNotification({
+    const retainedChild = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-bound-32", turn: { id: "child-turn-32" } },
@@ -449,9 +450,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("buffers receiver items before the exact child turn and replays them once", () => {
+  it("buffers receiver items before the exact child turn and replays them once", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-native");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -465,7 +466,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -478,7 +479,7 @@ describe("CodexEventMapper", () => {
       },
     })).toEqual([]);
 
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -494,7 +495,7 @@ describe("CodexEventMapper", () => {
     })).toEqual([]);
 
     for (let index = 0; index < 100; index += 1) {
-      expect(mapper.mapNotification({
+      expect(await mapper.mapNotification({
         jsonrpc: "2.0",
         method: "item/completed",
         params: {
@@ -510,7 +511,7 @@ describe("CodexEventMapper", () => {
       })).toEqual([]);
     }
 
-    const replayed = mapper.mapNotification({
+    const replayed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-early", turn: { id: "native-turn-early" } },
@@ -550,7 +551,7 @@ describe("CodexEventMapper", () => {
     expect(replayIds.every((id): id is string => Boolean(id))).toBe(true);
     expect(new Set(replayIds).size).toBe(3);
 
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -565,13 +566,13 @@ describe("CodexEventMapper", () => {
       },
     })).toEqual([]);
 
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-early", turn: { id: "native-turn-early" } },
     })).toEqual([]);
 
-    const boundedReplay = mapper.mapNotification({
+    const boundedReplay = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-bound", turn: { id: "native-turn-bound" } },
@@ -581,10 +582,10 @@ describe("CodexEventMapper", () => {
     expect(boundedReplay.length).toBeGreaterThan(1);
   });
 
-  it("uses native item identity when equal-prefix child outputs differ", () => {
+  it("uses native item identity when equal-prefix child outputs differ", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-native");
     const prefix = "x".repeat(256);
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -597,12 +598,12 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-prefix", turn: { id: "turn-prefix" } },
     });
-    const first = mapper.mapNotification({
+    const first = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -616,7 +617,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const second = mapper.mapNotification({
+    const second = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -637,7 +638,7 @@ describe("CodexEventMapper", () => {
     expect(typeof firstNativeEventId).toBe("string");
     expect(typeof secondNativeEventId).toBe("string");
     expect(firstNativeEventId).not.toBe(secondNativeEventId);
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -653,8 +654,8 @@ describe("CodexEventMapper", () => {
     })).toEqual([]);
   });
 
-  it("emits running toolUse for item/started commandExecution", () => {
-    const events = mapper.mapNotification({
+  it("emits running toolUse for item/started commandExecution", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "commandExecution", id: "x" } },
@@ -672,13 +673,13 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("timestamps command events from their native item notifications", () => {
-    const started = mapper.mapNotification({
+  it("timestamps command events from their native item notifications", async () => {
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { startedAtMs: 1793361600000, item: { type: "commandExecution", id: "cmd-timed" } },
     });
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -696,11 +697,11 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("emits an approval-granted command start without the native item start time", () => {
+  it("emits an approval-granted command start without the native item start time", async () => {
     const threadId = "native-thread";
     const itemId = "cmd-approval";
     mapper = new CodexEventMapper("test-thread", threadId);
-    const started = mapper.mapNotification({
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -710,7 +711,7 @@ describe("CodexEventMapper", () => {
       },
     });
     const waiting = mapper.commandApprovalRequested(itemId, threadId);
-    const approved = mapper.commandApprovalResolved(itemId, true, threadId);
+    const approved = await mapper.commandApprovalResolved(itemId, true, threadId);
 
     expect(started.map(({ event }) => event)).toMatchObject([
       { type: "toolUse", toolCallId: itemId, occurredAt: "2026-10-30T12:00:00.000Z" },
@@ -721,13 +722,13 @@ describe("CodexEventMapper", () => {
     expect(approved[0]?.event).not.toHaveProperty("occurredAt");
   });
 
-  it("emits live command start, enriched command use, then command result", () => {
-    const started = mapper.mapNotification({
+  it("emits live command start, enriched command use, then command result", async () => {
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "commandExecution", id: "cmd-live" } },
     });
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -773,7 +774,7 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("preserves the recorded failing command's exit code", () => {
+  it("preserves the recorded failing command's exit code", async () => {
     const line = NodeFS.readFileSync(new URL("./fixtures/codex-protocol-golden.ndjson", import.meta.url), "utf8")
       .split("\n").find((row) => row.includes('"method":"item/completed"') && row.includes('"id":"call_vmPsSALBbbsA6qAyQadKHB1Z"'));
     if (!line) throw new Error("Expected the recorded failing command");
@@ -782,7 +783,7 @@ describe("CodexEventMapper", () => {
     const notification = parseCodexNotification(row.raw);
     if (!notification) throw new Error("Expected a valid Codex notification");
 
-    expect(requireToolResult(mapper.mapNotification(notification)).event).toMatchObject({
+    expect(requireToolResult(await mapper.mapNotification(notification)).event).toMatchObject({
       type: "toolResult", toolCallId: "call_vmPsSALBbbsA6qAyQadKHB1Z", isError: true, exitCode: 124,
     });
   });
@@ -793,8 +794,8 @@ describe("CodexEventMapper", () => {
     { status: "completed", exitCode: 0, isError: false },
     { status: "completed", exitCode: 3, isError: true },
     { status: "completed", exitCode: null, isError: false },
-  ])("maps command status $status and exit code $exitCode", ({ status, exitCode, isError }) => {
-    const result = requireToolResult(mapper.mapNotification({
+  ])("maps command status $status and exit code $exitCode", async ({ status, exitCode, isError }) => {
+    const result = requireToolResult(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: {
@@ -816,13 +817,13 @@ describe("CodexEventMapper", () => {
       + "M".repeat(16 * 1024)
       + "Z".repeat(80 * 1024);
 
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/commandExecution/outputDelta",
       params: { itemId: "cmd-big", delta: fullOutput },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -849,14 +850,14 @@ describe("CodexEventMapper", () => {
     expect(readFileSync(requireOutputArtifactPath(result), "utf8")).toBe(fullOutput);
   });
 
-  it("emits only toolResult at completion when command start already had full details", () => {
-    mapper.mapNotification({
+  it("emits only toolResult at completion when command start already had full details", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "commandExecution", id: "cmd-known", command: "echo hi" } },
     });
 
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -882,13 +883,13 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("enriches sparse mcpToolCall start from completion details", () => {
-    const started = mapper.mapNotification({
+  it("enriches sparse mcpToolCall start from completion details", async () => {
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "mcpToolCall", id: "mcp-live" } },
     });
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -973,8 +974,8 @@ describe("CodexEventMapper", () => {
       status: "completed", result: null, error: "legacy error",
       expectedOutput: "legacy error", expectedError: true,
     },
-  ])("$name", ({ status, result, error, expectedOutput, expectedError }) => {
-    const events = mapper.mapNotification({
+  ])("$name", async ({ status, result, error, expectedOutput, expectedError }) => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -991,8 +992,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("keeps completed-only commandExecution fallback when no item/started arrived", () => {
-    const events = mapper.mapNotification({
+  it("keeps completed-only commandExecution fallback when no item/started arrived", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1027,8 +1028,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("streams text after completed-only commandExecution as narration until turn completion", () => {
-    mapper.mapNotification({
+  it("streams text after completed-only commandExecution as narration until turn completion", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1042,7 +1043,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { delta: "Done" },
@@ -1062,14 +1063,14 @@ describe("CodexEventMapper", () => {
   // item/agentMessage/delta – streaming text tokens
   // ---------------------------------------------------------------------------
 
-  it("emits non-final textDelta for pre-tool item/agentMessage/delta", () => {
+  it("emits non-final textDelta for pre-tool item/agentMessage/delta", async () => {
     // Codex assistant text is classified later by assistantMessageBoundary.
-    const e1 = mapper.mapNotification({
+    const e1 = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "t", turnId: "u", itemId: "i", delta: "Hello" },
     });
-    const e2 = mapper.mapNotification({
+    const e2 = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "t", turnId: "u", itemId: "i", delta: "!" },
@@ -1079,19 +1080,19 @@ describe("CodexEventMapper", () => {
     expect(e2.map((runtimeEvent) => runtimeEvent.event)).toMatchObject([{ type: "textDelta", threadId: "test-thread", delta: "!", isFinalResponse: false }]);
   });
 
-  it("emits non-final textDelta for item/agentMessage/delta after tool completes", () => {
+  it("emits non-final textDelta for item/agentMessage/delta after tool completes", async () => {
     // Even post-tool text can be followed by another tool, so only lookahead promotes it.
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "commandExecution", id: "cmd1" } },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "commandExecution", id: "cmd1", command: "echo hi", output: "hi", exitCode: 0 } },
     });
-    const evt = mapper.mapNotification({
+    const evt = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { delta: "Done" },
@@ -1099,14 +1100,14 @@ describe("CodexEventMapper", () => {
     expect(evt.map((runtimeEvent) => runtimeEvent.event)).toMatchObject([{ type: "textDelta", threadId: "test-thread", delta: "Done", isFinalResponse: false }]);
   });
 
-  it("keeps pre-tool agentMessage delta as thought even while tools run", () => {
+  it("keeps pre-tool agentMessage delta as thought even while tools run", async () => {
     // Some Codex turns interleave: preamble -> tool start -> more text -> tool complete -> final.
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "commandExecution", id: "cmd1" } },
     });
-    const mid = mapper.mapNotification({
+    const mid = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { delta: "thinking..." },
@@ -1114,11 +1115,11 @@ describe("CodexEventMapper", () => {
     expect(mid.map((runtimeEvent) => runtimeEvent.event)).toMatchObject([{ type: "textDelta", threadId: "test-thread", delta: "thinking...", isFinalResponse: false }]);
   });
 
-  it("emits Message with full accumulated text on turn/completed after deltas", () => {
-    mapper.mapNotification({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: "Hello" } as never });
-    mapper.mapNotification({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: " world" } as never });
+  it("emits Message with full accumulated text on turn/completed after deltas", async () => {
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: "Hello" } as never });
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: " world" } as never });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed" } },
@@ -1129,19 +1130,19 @@ describe("CodexEventMapper", () => {
     expect(msg?.event).toMatchObject({ type: "message", content: "Hello world" });
   });
 
-  it("keeps streamed text when item deltas omit ids but completion includes one", () => {
-    mapper.mapNotification({
+  it("keeps streamed text when item deltas omit ids but completion includes one", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { delta: "Legacy streamed answer" },
     });
-    expect(mapper.mapNotification({
+    expect((await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "agentMessage", id: "msg-with-id" } },
-    }).map(({ event }) => event)).toMatchObject([{ type: "assistantMessageBoundary", isFinalResponse: false }]);
+    })).map(({ event }) => event)).toMatchObject([{ type: "assistantMessageBoundary", isFinalResponse: false }]);
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed" } },
@@ -1154,71 +1155,71 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("classifies inter-tool assistant messages as narration and promotes only the last assistant item", () => {
-    expect(mapper.mapNotification({
+  it("classifies inter-tool assistant messages as narration and promotes only the last assistant item", async () => {
+    expect((await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { itemId: "msg-1", delta: "First narration." },
-    }).map((runtimeEvent) => runtimeEvent.event)).toMatchObject([
+    })).map((runtimeEvent) => runtimeEvent.event)).toMatchObject([
       { type: "textDelta", threadId: "test-thread", delta: "First narration.", isFinalResponse: false },
     ]);
-    expect(mapper.mapNotification({
+    expect((await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "agentMessage", id: "msg-1" } },
-    }).map(({ event }) => event)).toMatchObject([{ type: "assistantMessageBoundary", isFinalResponse: false }]);
+    })).map(({ event }) => event)).toMatchObject([{ type: "assistantMessageBoundary", isFinalResponse: false }]);
 
-    const firstTool = mapper.mapNotification({
+    const firstTool = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "commandExecution", id: "cmd-1" } },
     });
     expect(firstTool).toHaveLength(1);
     expect(firstTool[0]!.event).toMatchObject({ type: "toolUse", toolCallId: "cmd-1" });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "commandExecution", id: "cmd-1", command: "pwd", output: "/repo", exitCode: 0 } },
     });
 
-    expect(mapper.mapNotification({
+    expect((await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { itemId: "msg-2", delta: "Middle narration." },
-    }).map((runtimeEvent) => runtimeEvent.event)).toMatchObject([
+    })).map((runtimeEvent) => runtimeEvent.event)).toMatchObject([
       { type: "textDelta", threadId: "test-thread", delta: "Middle narration.", isFinalResponse: false },
     ]);
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "agentMessage", id: "msg-2" } },
     });
 
-    const secondTool = mapper.mapNotification({
+    const secondTool = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "commandExecution", id: "cmd-2" } },
     });
     expect(secondTool).toHaveLength(1);
     expect(secondTool[0]!.event).toMatchObject({ type: "toolUse", toolCallId: "cmd-2" });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "commandExecution", id: "cmd-2", command: "ls", output: "ok", exitCode: 0 } },
     });
 
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { itemId: "msg-final", delta: "Final answer only." },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "agentMessage", id: "msg-final" } },
     });
 
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed" } },
@@ -1236,19 +1237,19 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("promotes a tool-free assistant item to final response on turn completion", () => {
-    mapper.mapNotification({
+  it("promotes a tool-free assistant item to final response on turn completion", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { itemId: "msg-only", delta: "Tool-free final." },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "agentMessage", id: "msg-only" } },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed" } },
@@ -1261,19 +1262,19 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("flushes held assistant text as non-final on failed turn", () => {
-    mapper.mapNotification({
+  it("flushes held assistant text as non-final on failed turn", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { itemId: "msg-fail", delta: "Partial narration." },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "agentMessage", id: "msg-fail" } },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "failed", error: { message: "boom" } } },
@@ -1284,8 +1285,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("returns empty array for item/agentMessage/delta with empty delta", () => {
-    const events = mapper.mapNotification({
+  it("returns empty array for item/agentMessage/delta with empty delta", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { delta: "" },
@@ -1297,8 +1298,8 @@ describe("CodexEventMapper", () => {
   // item/completed – message items (assistant text)
   // ---------------------------------------------------------------------------
 
-  it("emits textDelta for item/completed message with output_text content", () => {
-    const events = mapper.mapNotification({
+  it("emits textDelta for item/completed message with output_text content", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1316,8 +1317,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("emits textDelta for item/completed message with plain 'text' content type (codex format)", () => {
-    const events = mapper.mapNotification({
+  it("emits textDelta for item/completed message with plain 'text' content type (codex format)", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1334,8 +1335,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("keeps separate ID-less completed messages distinct", () => {
-    mapper.mapNotification({
+  it("keeps separate ID-less completed messages distinct", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1343,7 +1344,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1357,8 +1358,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("returns empty array for item/completed message with no new text (same content)", () => {
-    mapper.mapNotification({
+  it("returns empty array for item/completed message with no new text (same content)", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1366,7 +1367,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1377,8 +1378,8 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toMatchObject([]);
   });
 
-  it("closes text for item/completed message with no content parts", () => {
-    const events = mapper.mapNotification({
+  it("closes text for item/completed message with no content parts", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1388,8 +1389,8 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toMatchObject([{ type: "assistantMessageBoundary", content: "", isFinalResponse: false }]);
   });
 
-  it("returns empty array for item/completed with no item", () => {
-    const events = mapper.mapNotification({
+  it("returns empty array for item/completed with no item", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {},
@@ -1397,19 +1398,19 @@ describe("CodexEventMapper", () => {
     expect(events).toEqual([]);
   });
 
-  it("drains a malformed item completion before turn completion can promote pending text", () => {
+  it("drains a malformed item completion before turn completion can promote pending text", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const delta = mapper.mapNotification({
+    const delta = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "main-thread", itemId: "late-text", delta: "Late text" },
     });
-    const malformed = mapper.mapNotification({
+    const malformed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { threadId: "main-thread" },
     });
-    const terminal = mapper.mapNotification({
+    const terminal = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "main-thread", turn: { status: "completed" } },
@@ -1423,8 +1424,8 @@ describe("CodexEventMapper", () => {
     expect(terminal.some((runtimeEvent) => runtimeEvent.event.type === "message")).toBe(false);
   });
 
-  it("returns empty array for item/completed userMessage (echo of user input)", () => {
-    const events = mapper.mapNotification({
+  it("returns empty array for item/completed userMessage (echo of user input)", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1438,8 +1439,8 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("returns empty array for item/completed with unrecognized item type", () => {
-    const events = mapper.mapNotification({
+  it("returns empty array for item/completed with unrecognized item type", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "unknown_item_type" } },
@@ -1447,8 +1448,8 @@ describe("CodexEventMapper", () => {
     expect(events).toEqual([]);
   });
 
-  it.each(["__proto__", "constructor", "toString"])("treats prototype item type %s as unknown", (type) => {
-    const events = mapper.mapNotification({
+  it.each(["__proto__", "constructor", "toString"])("treats prototype item type %s as unknown", async (type) => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type } },
@@ -1461,8 +1462,8 @@ describe("CodexEventMapper", () => {
   // item/completed – function_call items (tool use)
   // ---------------------------------------------------------------------------
 
-  it("emits toolUse + toolResult for function_call item", () => {
-    const events = mapper.mapNotification({
+  it("emits toolUse + toolResult for function_call item", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1495,8 +1496,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("emits update_plan toolUse with parsed plan arguments", () => {
-    const events = mapper.mapNotification({
+  it("emits update_plan toolUse with parsed plan arguments", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1534,8 +1535,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("emits update_plan toolUse from turn plan updates", () => {
-    const events = mapper.mapNotification({
+  it("emits update_plan toolUse from turn plan updates", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/plan/updated",
       params: {
@@ -1577,8 +1578,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("handles function_call with invalid JSON arguments gracefully", () => {
-    const events = mapper.mapNotification({
+  it("handles function_call with invalid JSON arguments gracefully", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1599,8 +1600,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("handles function_call with no output", () => {
-    const events = mapper.mapNotification({
+  it("handles function_call with no output", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1616,8 +1617,8 @@ describe("CodexEventMapper", () => {
     expect(events[1]!.event).toMatchObject({ type: "toolResult", output: "" });
   });
 
-  it("keeps spawnAgent row running when spawn item completes", () => {
-    mapper.mapNotification({
+  it("keeps spawnAgent row running when spawn item completes", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1630,7 +1631,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1647,9 +1648,9 @@ describe("CodexEventMapper", () => {
     expect(events.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("maps native sub-agent activity and attributes child file changes", () => {
+  it("maps native sub-agent activity and attributes child file changes", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const started = mapper.mapNotification({
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1663,7 +1664,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const childStarted = mapper.mapNotification({
+    const childStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1675,7 +1676,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const childCompleted = mapper.mapNotification({
+    const childCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1720,10 +1721,10 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("uses native child thread settings for sub-agent model and reasoning metadata", () => {
+  it("uses native child thread settings for sub-agent model and reasoning metadata", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
 
-    const settings = mapper.mapNotification({
+    const settings = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "thread/settings/updated",
       params: {
@@ -1732,7 +1733,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const started = mapper.mapNotification({
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1769,7 +1770,7 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("normalizes receiver thread IDs before applying single-child metadata", () => {
+  it("normalizes receiver thread IDs before applying single-child metadata", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
     mapper.applyChildThreadMetadata("child-metadata", {
       identity: "metadata_worker",
@@ -1777,7 +1778,7 @@ describe("CodexEventMapper", () => {
       reasoningEffort: "high",
     });
 
-    const started = mapper.mapNotification({
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1803,9 +1804,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("merges split child settings and captures the v2 parent message", () => {
+  it("merges split child settings and captures the v2 parent message", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1820,7 +1821,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const modelUpdate = mapper.mapNotification({
+    const modelUpdate = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "thread/settings/updated",
       params: { threadId: "child-v2-metadata", threadSettings: { model: "gpt-5.6-sol" } },
@@ -1851,9 +1852,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("updates an unnamed spawn with the identity from native child metadata", () => {
+  it("updates an unnamed spawn with the identity from native child metadata", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -1880,9 +1881,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("updates a completed native sub-agent when child settings arrive late", () => {
+  it("updates a completed native sub-agent when child settings arrive late", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1896,18 +1897,18 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-late-settings", delta: "Child output is authoritative." },
     });
 
-    const childCompleted = mapper.mapNotification({
+    const childCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-late-settings", turn: { status: "completed" } },
     });
-    const settings = mapper.mapNotification({
+    const settings = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "thread/settings/updated",
       params: {
@@ -1952,9 +1953,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("ignores goal notifications on child threads instead of emitting an unrecognized-update notice", () => {
+  it("ignores goal notifications on child threads instead of emitting an unrecognized-update notice", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -1970,7 +1971,7 @@ describe("CodexEventMapper", () => {
     });
 
     for (const method of ["thread/goal/updated", "thread/goal/cleared"]) {
-      const events = mapper.mapNotification({
+      const events = await mapper.mapNotification({
         jsonrpc: "2.0",
         method,
         params: {
@@ -1986,7 +1987,7 @@ describe("CodexEventMapper", () => {
     }
   });
 
-  it("emits a distinct parented lifecycle record for every native sub-agent interaction", () => {
+  it("emits a distinct parented lifecycle record for every native sub-agent interaction", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
     const activity = {
       type: "subAgentActivity",
@@ -1996,17 +1997,17 @@ describe("CodexEventMapper", () => {
       kind: "started",
     };
 
-    const first = mapper.mapNotification({
+    const first = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { threadId: "main-thread", item: activity },
     });
-    const duplicate = mapper.mapNotification({
+    const duplicate = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { threadId: "main-thread", item: activity },
     });
-    const firstInteraction = mapper.mapNotification({
+    const firstInteraction = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2014,7 +2015,7 @@ describe("CodexEventMapper", () => {
         item: { ...activity, kind: "interacted" },
       },
     });
-    const secondInteraction = mapper.mapNotification({
+    const secondInteraction = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2022,7 +2023,7 @@ describe("CodexEventMapper", () => {
         item: { ...activity, kind: "interacted" },
       },
     });
-    const interactionCompletion = mapper.mapNotification({
+    const interactionCompletion = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2030,7 +2031,7 @@ describe("CodexEventMapper", () => {
         item: { ...activity, kind: "interacted" },
       },
     });
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { threadId: "main-thread", item: activity },
@@ -2072,9 +2073,9 @@ describe("CodexEventMapper", () => {
     expect(completed.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("uses the notification thread as the authoritative source for nested activity", () => {
+  it("uses the notification thread as the authoritative source for nested activity", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const explorerStarted = mapper.mapNotification({
+    const explorerStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2089,7 +2090,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const nestedStarted = mapper.mapNotification({
+    const nestedStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2103,7 +2104,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const interaction = mapper.mapNotification({
+    const interaction = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2143,9 +2144,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("maps completed-only native sub-agent activity before child file changes", () => {
+  it("maps completed-only native sub-agent activity before child file changes", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const activity = mapper.mapNotification({
+    const activity = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2159,7 +2160,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const childStarted = mapper.mapNotification({
+    const childStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2171,7 +2172,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const childCompleted = mapper.mapNotification({
+    const childCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2206,8 +2207,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("does not duplicate a legacy collab row when same-ID native activity follows", () => {
-    const collab = mapper.mapNotification({
+  it("does not duplicate a legacy collab row when same-ID native activity follows", async () => {
+    const collab = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2218,7 +2219,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const activity = mapper.mapNotification({
+    const activity = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2238,9 +2239,9 @@ describe("CodexEventMapper", () => {
     expect(activity.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("does not duplicate native activity when same-ID collab completion follows", () => {
+  it("does not duplicate native activity when same-ID collab completion follows", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const activity = mapper.mapNotification({
+    const activity = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2254,7 +2255,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const collab = mapper.mapNotification({
+    const collab = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2274,7 +2275,7 @@ describe("CodexEventMapper", () => {
     expect(collab.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("keeps native activity deduplicated after same-ID collab completion", () => {
+  it("keeps native activity deduplicated after same-ID collab completion", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
     const activity = {
       type: "subAgentActivity",
@@ -2283,12 +2284,12 @@ describe("CodexEventMapper", () => {
       agentPath: "/root/explorer",
       kind: "started",
     };
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { threadId: "main-thread", item: activity },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2302,7 +2303,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const duplicate = mapper.mapNotification({
+    const duplicate = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { threadId: "main-thread", item: activity },
@@ -2311,8 +2312,8 @@ describe("CodexEventMapper", () => {
     expect(duplicate.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("suppresses wait rows and completes spawnAgent from wait child state", () => {
-    const started = mapper.mapNotification({
+  it("suppresses wait rows and completes spawnAgent from wait child state", async () => {
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2324,7 +2325,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const spawnCompleted = mapper.mapNotification({
+    const spawnCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2337,7 +2338,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const waitStarted = mapper.mapNotification({
+    const waitStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2349,7 +2350,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const waitCompleted = mapper.mapNotification({
+    const waitCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2387,9 +2388,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("deduplicates a replayed completed child message after streamed text", () => {
+  it("deduplicates a replayed completed child message after streamed text", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2402,12 +2403,12 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-replay", turn: { id: "child-turn-replay" } },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-replay", itemId: "message-replay", delta: "A" },
@@ -2421,14 +2422,14 @@ describe("CodexEventMapper", () => {
       },
     };
 
-    const first = mapper.mapNotification(completed);
-    const immediateReplay = mapper.mapNotification(completed);
-    mapper.mapNotification({
+    const first = await mapper.mapNotification(completed);
+    const immediateReplay = await mapper.mapNotification(completed);
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-replay", turn: { id: "child-turn-replay", status: "completed" } },
     });
-    const replay = mapper.mapNotification(completed);
+    const replay = await mapper.mapNotification(completed);
 
     expect(first.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       { type: "message", threadId: "test-thread", content: "A", tokens: null },
@@ -2436,9 +2437,9 @@ describe("CodexEventMapper", () => {
     expect(immediateReplay).toEqual([]);
     expect(replay).toEqual([]);
   });
-  it("keeps follow-up prompts and assistant output isolated across reused child turns", () => {
+  it("keeps follow-up prompts and assistant output isolated across reused child turns", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2452,22 +2453,22 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const firstStarted = mapper.mapNotification({
+    const firstStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-worker", turn: { id: "child-turn-1" } },
     });
-    const firstDelta = mapper.mapNotification({
+    const firstDelta = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-worker", itemId: "message-1", delta: "First answer." },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-worker", turn: { id: "child-turn-1", status: "completed" } },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2481,17 +2482,17 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const secondStarted = mapper.mapNotification({
+    const secondStarted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-worker", turn: { id: "child-turn-2" } },
     });
-    const secondDelta = mapper.mapNotification({
+    const secondDelta = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-worker", itemId: "message-2", delta: "Second answer." },
     });
-    const secondCompleted = mapper.mapNotification({
+    const secondCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-worker", turn: { id: "child-turn-2", status: "completed" } },
@@ -2522,9 +2523,9 @@ describe("CodexEventMapper", () => {
     }));
   });
 
-  it("passes Codex sub-agent task name, prompt, model, kind, and effort metadata through the result", () => {
+  it("passes Codex sub-agent task name, prompt, model, kind, and effort metadata through the result", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const started = mapper.mapNotification({
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2539,7 +2540,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const spawnCompleted = mapper.mapNotification({
+    const spawnCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2555,13 +2556,13 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-meta", delta: "Metadata verified." },
     });
 
-    const childCompleted = mapper.mapNotification({
+    const childCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-meta", turn: { status: "completed" } },
@@ -2627,10 +2628,10 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("keeps the named child identity from Codex's generated delegation prompt", () => {
+  it("keeps the named child identity from Codex's generated delegation prompt", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2654,9 +2655,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("updates a completed spawnAgent with metadata when parent completion arrives late", () => {
+  it("updates a completed spawnAgent with metadata when parent completion arrives late", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const started = mapper.mapNotification({
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2672,18 +2673,18 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-late-meta", delta: "Child output is authoritative." },
     });
 
-    const childCompleted = mapper.mapNotification({
+    const childCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-late-meta", turn: { status: "completed" } },
     });
-    const parentCompleted = mapper.mapNotification({
+    const parentCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2759,10 +2760,10 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("keeps exact sender and receiver identity on directional child messages", () => {
+  it("keeps exact sender and receiver identity on directional child messages", async () => {
     mapper = new CodexEventMapper("test-thread", "native-parent");
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2794,9 +2795,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("carries a known child identity into later messages to the same sub-agent", () => {
+  it("carries a known child identity into later messages to the same sub-agent", async () => {
     mapper = new CodexEventMapper("test-thread", "native-parent");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2815,7 +2816,7 @@ describe("CodexEventMapper", () => {
       reasoningEffort: "low",
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2846,9 +2847,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("does not infer parent continuation from child evidence and a later main turn", () => {
+  it("does not infer parent continuation from child evidence and a later main turn", async () => {
     mapper = new CodexEventMapper("test-thread", "native-parent");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2861,12 +2862,12 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "native-child", turnId: "child-turn-1" },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: {
@@ -2874,7 +2875,7 @@ describe("CodexEventMapper", () => {
         turn: { id: "parent-turn-1", status: "completed" },
       },
     });
-    const childAction = mapper.mapNotification({
+    const childAction = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2900,7 +2901,7 @@ describe("CodexEventMapper", () => {
       }),
     });
 
-    const continuation = mapper.mapNotification({
+    const continuation = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "native-parent", turnId: "parent-turn-2" },
@@ -2908,9 +2909,9 @@ describe("CodexEventMapper", () => {
     expect(continuation.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("does not classify an unrelated child collaboration item as parent continuation", () => {
+  it("does not classify an unrelated child collaboration item as parent continuation", async () => {
     mapper = new CodexEventMapper("test-thread", "native-parent");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2923,12 +2924,12 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "native-child", turnId: "child-turn-1" },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: {
@@ -2937,7 +2938,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2953,16 +2954,16 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "native-parent", turnId: "parent-turn-2" },
     })).toEqual([]);
   });
 
-  it("completes spawnAgent from child turn completion before wait", () => {
+  it("completes spawnAgent from child turn completion before wait", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -2970,7 +2971,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -2983,18 +2984,18 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-1", delta: "child streamed final" },
     });
 
-    const childCompleted = mapper.mapNotification({
+    const childCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-1", turn: { status: "completed" } },
     });
-    const laterWait = mapper.mapNotification({
+    const laterWait = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3025,9 +3026,9 @@ describe("CodexEventMapper", () => {
     expect(laterWait.map((runtimeEvent) => runtimeEvent.event)).toEqual([]);
   });
 
-  it("preserves an interrupted native child turn outcome", () => {
+  it("preserves an interrupted native child turn outcome", async () => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3035,7 +3036,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "spawn-interrupted", tool: "spawnAgent" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3048,13 +3049,13 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-interrupted", turn: { id: "child-turn-interrupted" } },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: {
@@ -3080,13 +3081,13 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("completes parallel spawnAgents independently from wait states", () => {
-    mapper.mapNotification({
+  it("completes parallel spawnAgents independently from wait states", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "collabAgentToolCall", id: "spawn-a", tool: "spawnAgent" } },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3098,12 +3099,12 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: { item: { type: "collabAgentToolCall", id: "spawn-b", tool: "spawnAgent" } },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3116,7 +3117,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const firstWait = mapper.mapNotification({
+    const firstWait = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3130,7 +3131,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const secondWait = mapper.mapNotification({
+    const secondWait = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3153,8 +3154,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("does not synthesize spawnAgent results on parent turn completion", () => {
-    mapper.mapNotification({
+  it("does not synthesize spawnAgent results on parent turn completion", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3166,18 +3167,18 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const finalText = mapper.mapNotification({
+    const finalText = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { itemId: "msg-final", delta: "Final after rejected spawn." },
     });
-    const finalItem = mapper.mapNotification({
+    const finalItem = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "agentMessage", id: "msg-final" } },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed" } },
@@ -3201,9 +3202,9 @@ describe("CodexEventMapper", () => {
     expect(events.some((event) => event.event.type === "turnComplete")).toBe(true);
   });
 
-  it("nests commandExecution on Codex receiver thread via receiverThreadIds", () => {
+  it("nests commandExecution on Codex receiver thread via receiverThreadIds", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3211,7 +3212,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "collab-a", tool: "spawnAgent", prompt: "x" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3226,7 +3227,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3248,9 +3249,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("replays an early child file mutation after its receiver thread is registered", () => {
+  it("replays an early child file mutation after its receiver thread is registered", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-thread");
-    const earlyStart = mapper.mapNotification({
+    const earlyStart = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3262,7 +3263,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    const earlyCompletion = mapper.mapNotification({
+    const earlyCompletion = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3275,7 +3276,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const registered = mapper.mapNotification({
+    const registered = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3310,10 +3311,10 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("reports native turn identity synchronously with an early child file mutation start", () => {
+  it("reports native turn identity synchronously with an early child file mutation start", async () => {
     const observed: Array<{ nativeThreadId?: string; nativeTurnId?: string; toolCallId: string }> = [];
     mapper = new CodexEventMapper("test-thread", "parent-thread", (event) => observed.push(event));
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/started",
       params: { threadId: "child-thread", turnId: "native-turn", item: {
         type: "fileChange", id: "file-child", changes: [{ path: "src/child.ts", kind: "edit" }],
@@ -3325,9 +3326,9 @@ describe("CodexEventMapper", () => {
     }]);
   });
 
-  it("drops an unrelated unknown-thread notification instead of replaying it", () => {
+  it("drops an unrelated unknown-thread notification instead of replaying it", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-thread");
-    const unknown = mapper.mapNotification({
+    const unknown = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3340,7 +3341,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const registered = mapper.mapNotification({
+    const registered = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3361,9 +3362,9 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("nests commandExecution under inner collab on a nested receiver thread (two-level sub-agents)", () => {
+  it("nests commandExecution under inner collab on a nested receiver thread (two-level sub-agents)", async () => {
     mapper = new CodexEventMapper("test-thread", "parent-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3371,7 +3372,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "collab-outer", tool: "spawnAgent", prompt: "outer" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3385,7 +3386,7 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3393,7 +3394,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "collab-inner", tool: "spawnAgent", prompt: "inner" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3408,7 +3409,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3430,8 +3431,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("nests commandExecution under open collab via parentToolCallId", () => {
-    mapper.mapNotification({
+  it("nests commandExecution under open collab via parentToolCallId", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3439,7 +3440,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3460,9 +3461,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("nests main Codex thread tools under the open parent collab", () => {
+  it("nests main Codex thread tools under the open parent collab", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3471,7 +3472,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3493,8 +3494,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("maps legacy spawnAgent completion to a running Agent toolUse", () => {
-    const events = mapper.mapNotification({
+  it("maps legacy spawnAgent completion to a running Agent toolUse", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3522,8 +3523,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("after legacy collab completion, nests later commandExecution under collab via parentToolCallId", () => {
-    mapper.mapNotification({
+  it("after legacy collab completion, nests later commandExecution under collab via parentToolCallId", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3537,7 +3538,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3562,8 +3563,8 @@ describe("CodexEventMapper", () => {
   // turn/completed
   // ---------------------------------------------------------------------------
 
-  it("emits message + turnComplete for turn/completed when text was accumulated", () => {
-    mapper.mapNotification({
+  it("emits message + turnComplete for turn/completed when text was accumulated", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3571,7 +3572,7 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: {
@@ -3606,8 +3607,8 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("omits message event in turn/completed when no text was accumulated", () => {
-    const events = mapper.mapNotification({
+  it("omits message event in turn/completed when no text was accumulated", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed", usage: { input_tokens: 5, output_tokens: 3 } } },
@@ -3617,18 +3618,18 @@ describe("CodexEventMapper", () => {
     expect(events.some((e) => e.event.type === "turnComplete")).toBe(true);
   });
 
-  it("resets text accumulator after turn/completed", () => {
-    mapper.mapNotification({
+  it("resets text accumulator after turn/completed", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
         item: { type: "message", content: [{ type: "output_text", text: "First" }] },
       },
     });
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { status: "completed" } } });
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { status: "completed" } } });
 
     // Second turn: text accumulator should be empty
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed" } },
@@ -3636,9 +3637,9 @@ describe("CodexEventMapper", () => {
     expect(events.some((e) => e.event.type === "message")).toBe(false);
   });
 
-  it("carries a failed turn's raw Codex message in a schema-valid Error", () => {
+  it("carries a failed turn's raw Codex message in a schema-valid Error", async () => {
     const message = "The 'x' model is not supported when using Codex with a ChatGPT account.";
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "failed", error: { message, codexErrorInfo: "usageLimitExceeded" } } },
@@ -3653,21 +3654,21 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("gives a usage-limited turn the reset of the fullest account window, even one reported before the turn", () => {
+  it("gives a usage-limited turn the reset of the fullest account window, even one reported before the turn", async () => {
     vi.useFakeTimers({ now: 1_791_960_000_000 });
     try {
-      mapper.mapNotification({ jsonrpc: "2.0", method: "account/rateLimits/updated", params: { rateLimits: {
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "account/rateLimits/updated", params: { rateLimits: {
         primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1_791_961_000 },
         secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: 1_791_969_915 },
       } } });
-      mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { status: "completed" } } });
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { status: "completed" } } });
       mapper.prepareForTurn();
       // Sparse update: the secondary window keeps its earlier value.
-      mapper.mapNotification({ jsonrpc: "2.0", method: "account/rateLimits/updated", params: { rateLimits: {
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "account/rateLimits/updated", params: { rateLimits: {
         primary: { usedPercent: 60, windowDurationMins: 300, resetsAt: 1_791_961_000 },
         secondary: null,
       } } });
-      const events = mapper.mapNotification({
+      const events = await mapper.mapNotification({
         jsonrpc: "2.0",
         method: "turn/completed",
         params: { turn: { status: "failed", error: { message: "limit", codexErrorInfo: "usageLimitExceeded" } } },
@@ -3681,19 +3682,19 @@ describe("CodexEventMapper", () => {
     }
   });
 
-  it("classifies a failed turn after Codex retries with the forwarded status and retry count", () => {
+  it("classifies a failed turn after Codex retries with the forwarded status and retry count", async () => {
     const retry = (httpStatusCode: number | null) => mapper.mapNotification({
       jsonrpc: "2.0",
       method: "error",
       params: { willRetry: true, error: { message: "stream disconnected", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode } } } },
     });
-    expect(retry(502).map(({ event }) => ProviderRuntimeEventSchema().parse({ event }).event)).toEqual([
+    expect((await retry(502)).map(({ event }) => ProviderRuntimeEventSchema().parse({ event }).event)).toEqual([
       { type: "apiRetry", threadId: "test-thread", reason: "stream disconnected", attempt: 1, errorStatus: 502 },
     ]);
-    expect(retry(null).map(({ event }) => event)).toEqual([
+    expect((await retry(null)).map(({ event }) => event)).toEqual([
       { type: "apiRetry", threadId: "test-thread", reason: "stream disconnected", attempt: 2 },
     ]);
-    const failed = mapper.mapNotification({
+    const failed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "failed", error: { message: "gave up", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 503 } } } } },
@@ -3706,8 +3707,8 @@ describe("CodexEventMapper", () => {
     }]);
   });
 
-  it("falls back to generic error message when turn/completed failed has no error.message", () => {
-    const events = mapper.mapNotification({
+  it("falls back to generic error message when turn/completed failed has no error.message", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "failed" } },
@@ -3721,8 +3722,8 @@ describe("CodexEventMapper", () => {
   // error notification
   // ---------------------------------------------------------------------------
 
-  it("keeps a standalone error diagnostic nonterminal until turn/completed", () => {
-    const events = mapper.mapNotification({
+  it("keeps a standalone error diagnostic nonterminal until turn/completed", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "error",
       params: { error: { message: "rate limit exceeded" } },
@@ -3733,8 +3734,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("emits fallback message for error notification with no message field", () => {
-    const events = mapper.mapNotification({
+  it("emits fallback message for error notification with no message field", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "error",
       params: {},
@@ -3748,8 +3749,8 @@ describe("CodexEventMapper", () => {
   // reset()
   // ---------------------------------------------------------------------------
 
-  it("reset() clears the text accumulator", () => {
-    mapper.mapNotification({
+  it("reset() clears the text accumulator", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3759,7 +3760,7 @@ describe("CodexEventMapper", () => {
 
     mapper.reset();
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3774,8 +3775,8 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("drops item/plan/delta so plan text only arrives through the completed plan item", () => {
-    const events = mapper.mapNotification({
+  it("drops item/plan/delta so plan text only arrives through the completed plan item", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/plan/delta",
       params: { threadId: "t1", turnId: "u1", itemId: "p1", delta: "Checking repo layout…" },
@@ -3783,13 +3784,13 @@ describe("CodexEventMapper", () => {
     expect(events).toEqual([]);
   });
 
-  it("maps reasoning stream notifications to reasoning deltas keyed by item", () => {
-    const eSummary = mapper.mapNotification({
+  it("maps reasoning stream notifications to reasoning deltas keyed by item", async () => {
+    const eSummary = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/reasoning/summaryTextDelta",
       params: { delta: "Plan: ", itemId: "rs_1" },
     } as never);
-    const eText = mapper.mapNotification({
+    const eText = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/reasoning/textDelta",
       params: { text: "step 1" },
@@ -3800,15 +3801,15 @@ describe("CodexEventMapper", () => {
     expect(eText.map((runtimeEvent) => runtimeEvent.event)).toEqual([
       { type: "reasoningDelta", threadId: "test-thread", delta: "step 1" },
     ]);
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/reasoning/summaryPartAdded",
       params: {},
     } as never)).toEqual([]);
   });
 
-  it("emits a done reasoning delta for item/completed reasoning item (summary + content)", () => {
-    const events = mapper.mapNotification({
+  it("emits a done reasoning delta for item/completed reasoning item (summary + content)", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3826,13 +3827,13 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("dedupes item/completed reasoning against streamed reasoning deltas", () => {
-    mapper.mapNotification({
+  it("dedupes item/completed reasoning against streamed reasoning deltas", async () => {
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/reasoning/textDelta",
       params: { delta: "Hello" },
     } as never);
-    const rest = mapper.mapNotification({
+    const rest = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3844,7 +3845,7 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("dedupes each reasoning item in a turn against its own streamed text", () => {
+  it("dedupes each reasoning item in a turn against its own streamed text", async () => {
     const reasoningDelta = (itemId: string, delta: string) => mapper.mapNotification({
       jsonrpc: "2.0", method: "item/reasoning/summaryTextDelta", params: { itemId, delta },
     } as never);
@@ -3853,10 +3854,10 @@ describe("CodexEventMapper", () => {
     } as never);
 
     const events = [
-      ...reasoningDelta("rs_1", "First idea"),
-      ...completed("rs_1", ["First idea"]),
-      ...reasoningDelta("rs_2", "Second"),
-      ...completed("rs_2", ["Second idea"]),
+      ...await reasoningDelta("rs_1", "First idea"),
+      ...await completed("rs_1", ["First idea"]),
+      ...await reasoningDelta("rs_2", "Second"),
+      ...await completed("rs_2", ["Second idea"]),
     ].map((runtimeEvent) => runtimeEvent.event);
 
     expect(events).toEqual([
@@ -3868,15 +3869,15 @@ describe("CodexEventMapper", () => {
     expect(events.some((event) => event.type === "textDelta")).toBe(false);
   });
 
-  it("opens a reasoning block when the item starts, before its summary text arrives", () => {
+  it("opens a reasoning block when the item starts, before its summary text arrives", async () => {
     const notify = (method: string, params: object) => mapper.mapNotification({ jsonrpc: "2.0", method, params } as never);
     const events = [
-      ...notify("item/started", { item: { type: "reasoning", id: "rs_1" } }),
-      ...notify("item/started", { item: { type: "reasoning", id: "rs_1" } }),
-      ...notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: "Weighing options" }),
-      ...notify("item/completed", { item: { type: "reasoning", id: "rs_1", summary: ["Weighing options"], content: [] } }),
-      ...notify("item/started", { item: { type: "reasoning", id: "rs_2" } }),
-      ...notify("item/completed", { item: { type: "reasoning", id: "rs_2", summary: [], content: [] } }),
+      ...await notify("item/started", { item: { type: "reasoning", id: "rs_1" } }),
+      ...await notify("item/started", { item: { type: "reasoning", id: "rs_1" } }),
+      ...await notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: "Weighing options" }),
+      ...await notify("item/completed", { item: { type: "reasoning", id: "rs_1", summary: ["Weighing options"], content: [] } }),
+      ...await notify("item/started", { item: { type: "reasoning", id: "rs_2" } }),
+      ...await notify("item/completed", { item: { type: "reasoning", id: "rs_2", summary: [], content: [] } }),
     ].map((runtimeEvent) => runtimeEvent.event);
 
     expect(events).toEqual([
@@ -3888,21 +3889,21 @@ describe("CodexEventMapper", () => {
     ]);
   });
 
-  it("separates streamed summary parts into paragraphs and completes without a duplicate suffix", () => {
+  it("separates streamed summary parts into paragraphs and completes without a duplicate suffix", async () => {
     const notify = (method: string, params: object) => mapper.mapNotification({ jsonrpc: "2.0", method, params } as never);
     const events = [
-      ...notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: "**Planning**", summaryIndex: 0 }),
-      ...notify("item/reasoning/summaryPartAdded", { itemId: "rs_1", summaryIndex: 1 }),
-      ...notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: "**Checking", summaryIndex: 1 }),
-      ...notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: " history**", summaryIndex: 1 }),
-      ...notify("item/completed", { item: { type: "reasoning", id: "rs_1", summary: ["**Planning**", "**Checking history**"], content: [] } }),
+      ...await notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: "**Planning**", summaryIndex: 0 }),
+      ...await notify("item/reasoning/summaryPartAdded", { itemId: "rs_1", summaryIndex: 1 }),
+      ...await notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: "**Checking", summaryIndex: 1 }),
+      ...await notify("item/reasoning/summaryTextDelta", { itemId: "rs_1", delta: " history**", summaryIndex: 1 }),
+      ...await notify("item/completed", { item: { type: "reasoning", id: "rs_1", summary: ["**Planning**", "**Checking history**"], content: [] } }),
     ].map((runtimeEvent) => runtimeEvent.event);
 
     expect(events.map((event) => event.type === "reasoningDelta" ? event.delta : event.type)).toEqual(["**Planning**", "\n\n**Checking", " history**", ""]);
   });
 
-  it("emits nothing for a completed reasoning item with no text and no stream", () => {
-    const events = mapper.mapNotification({
+  it("emits nothing for a completed reasoning item with no text and no stream", async () => {
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { item: { type: "reasoning", id: "rs_encrypted", summary: [], content: [] } },
@@ -3914,15 +3915,15 @@ describe("CodexEventMapper", () => {
   // Thread-scoped routing
   // ---------------------------------------------------------------------------
 
-  it("treats notifications with no thread id as main-thread notifications", () => {
+  it("treats notifications with no thread id as main-thread notifications", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
 
-    const delta = mapper.mapNotification({
+    const delta = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { delta: "main text" },
     });
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { turn: { status: "completed" } },
@@ -3936,7 +3937,7 @@ describe("CodexEventMapper", () => {
   it("drops unknown-thread notifications before they mutate main turn state", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
 
-    const unknown = mapper.mapNotification({
+    const unknown = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3944,7 +3945,7 @@ describe("CodexEventMapper", () => {
         item: { type: "commandExecution", id: "cmd-stray", command: "pwd", aggregatedOutput: "x", exitCode: 0 },
       },
     });
-    const main = mapper.mapNotification({
+    const main = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "main-codex-thread", turn: { status: "completed" } },
@@ -3955,9 +3956,9 @@ describe("CodexEventMapper", () => {
     expect(main[0]!.event).toMatchObject({ type: "turnComplete" });
   });
 
-  it("projects child assistant text without adding it to the main final reply", () => {
+  it("projects child assistant text without adding it to the main final reply", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -3965,7 +3966,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "collab-a", tool: "spawnAgent" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -3980,32 +3981,32 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "child-thread", turn: { id: "child-turn" } },
     });
-    const childText = mapper.mapNotification({
+    const childText = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-thread", itemId: "child-message", delta: "child " },
     });
-    const childTextSecond = mapper.mapNotification({
+    const childTextSecond = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-thread", itemId: "child-message", delta: "private text" },
     });
-    const childReasoning = mapper.mapNotification({
+    const childReasoning = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/reasoning/textDelta",
       params: { threadId: "child-thread", delta: "child private reasoning" },
     });
-    const mainText = mapper.mapNotification({
+    const mainText = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "main-codex-thread", delta: "main final" },
     });
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "main-codex-thread", turn: { status: "completed" } },
@@ -4030,7 +4031,7 @@ describe("CodexEventMapper", () => {
       type: "message",
       content: "main final",
     });
-    const lateChildText = mapper.mapNotification({
+    const lateChildText = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-thread", itemId: "child-message", delta: " after parent completion" },
@@ -4038,7 +4039,7 @@ describe("CodexEventMapper", () => {
     expect(lateChildText.map((runtimeEvent) => runtimeEvent.event)).toMatchObject([
       { type: "textDelta", threadId: "test-thread", delta: " after parent completion", isFinalResponse: false },
     ]);
-    const childCompletedMessage = mapper.mapNotification({
+    const childCompletedMessage = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: { threadId: "child-thread", item: { type: "agentMessage", id: "child-message", content: [{ type: "output_text", text: "child private text after parent completion" }] } },
@@ -4049,16 +4050,16 @@ describe("CodexEventMapper", () => {
     expect((childCompletedMessage[0]!).extension).toMatchObject({
       child: { nativeThreadId: "child-thread", nativeItemId: "child-message", itemEventKey: "stream-complete" },
     });
-    expect(mapper.mapNotification({
+    expect((await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-thread", turn: { id: "child-turn", status: "completed" } },
-    }).map((runtimeEvent) => runtimeEvent.event)).not.toContainEqual(expect.objectContaining({ type: "message" }));
+    })).map((runtimeEvent) => runtimeEvent.event)).not.toContainEqual(expect.objectContaining({ type: "message" }));
   });
 
-  it("does not let child turn/completed reset or latch the main turn", () => {
+  it("does not let child turn/completed reset or latch the main turn", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -4066,7 +4067,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "collab-a", tool: "spawnAgent" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -4081,17 +4082,17 @@ describe("CodexEventMapper", () => {
       },
     });
 
-    const childCompleted = mapper.mapNotification({
+    const childCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-thread", turn: { status: "completed" } },
     });
-    const mainText = mapper.mapNotification({
+    const mainText = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "main-codex-thread", delta: "still streaming" },
     });
-    const mainCompleted = mapper.mapNotification({
+    const mainCompleted = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "main-codex-thread", turn: { status: "completed" } },
@@ -4116,9 +4117,9 @@ describe("CodexEventMapper", () => {
     expect(mainCompleted.filter((event) => event.event.type === "turnComplete")).toHaveLength(1);
   });
 
-  it("attributes nested spawn completion to its emitting child thread", () => {
+  it("attributes nested spawn completion to its emitting child thread", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -4131,12 +4132,12 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "direct-child", turn: { id: "direct-turn" } },
     });
-    const nestedSpawn = mapper.mapNotification({
+    const nestedSpawn = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -4180,13 +4181,13 @@ describe("CodexEventMapper", () => {
       }),
       collaboration: { model: "gpt-5.6-sol", reasoningEffort: "medium" },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "nested-child", turn: { id: "nested-turn" } },
     });
 
-    const completion = mapper.mapNotification({
+    const completion = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "nested-child", turn: { id: "nested-turn", status: "completed" } },
@@ -4228,9 +4229,9 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("attributes buffered nested completion and cached replays to the emitting child", () => {
+  it("attributes buffered nested completion and cached replays to the emitting child", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -4243,18 +4244,18 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/started",
       params: { threadId: "direct-child", turn: { id: "direct-turn" } },
     });
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "nested-child", turn: { id: "nested-turn", status: "completed" } },
     })).toEqual([]);
 
-    const nestedSpawn = mapper.mapNotification({
+    const nestedSpawn = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -4292,7 +4293,7 @@ describe("CodexEventMapper", () => {
     expect(metadataReplay.map((runtimeEvent) => runtimeEvent.event)).toContainEqual(directChildCompletion);
     expect((metadataReplay.find((event) => event.event.type === "toolResult")!).extension)
       .toMatchObject(directChildEvidence);
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -4310,9 +4311,9 @@ describe("CodexEventMapper", () => {
     })).toEqual([]);
   });
 
-  it("still maps child-thread tools under the registered sub-agent row", () => {
+  it("still maps child-thread tools under the registered sub-agent row", async () => {
     mapper = new CodexEventMapper("test-thread", "main-codex-thread");
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -4320,7 +4321,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "collab-a", tool: "spawnAgent" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -4334,13 +4335,13 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/commandExecution/outputDelta",
       params: { threadId: "child-thread", itemId: "cmd-child", delta: "ok" },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -4371,7 +4372,7 @@ describe("CodexEventMapper", () => {
       + "M".repeat(16 * 1024)
       + "Z".repeat(80 * 1024);
 
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/started",
       params: {
@@ -4379,7 +4380,7 @@ describe("CodexEventMapper", () => {
         item: { type: "collabAgentToolCall", id: "collab-a", tool: "spawnAgent" },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/completed",
       params: {
@@ -4392,13 +4393,13 @@ describe("CodexEventMapper", () => {
         },
       },
     });
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "item/agentMessage/delta",
       params: { threadId: "child-thread", delta: fullOutput },
     });
 
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "child-thread", turn: { status: "completed" } },
@@ -4422,7 +4423,7 @@ describe("CodexEventMapper", () => {
 
   it("keeps unknown notifications out of the timeline without blocking later terminal events", async () => {
     const { logger } = await import("@mcode/shared");
-    const result = mapper.mapNotificationWithDisposition({
+    const result = await mapper.mapNotificationWithDisposition({
       jsonrpc: "2.0",
       method: "unknown/method",
       params: {},
@@ -4436,12 +4437,12 @@ describe("CodexEventMapper", () => {
       "CodexEventMapper: unrecognized notification",
       expect.objectContaining({ method: "unknown/method" }),
     );
-    expect(mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed",
-      params: { turn: { status: "completed" } } }).map(({ event }) => event.type)).toEqual(["turnComplete"]);
+    expect((await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/completed",
+      params: { turn: { status: "completed" } } })).map(({ event }) => event.type)).toEqual(["turnComplete"]);
   });
 
-  it("ignores provider read-state changes because Mcode owns read state", () => {
-    expect(mapper.mapNotificationWithDisposition({
+  it("ignores provider read-state changes because Mcode owns read state", async () => {
+    expect(await mapper.mapNotificationWithDisposition({
       jsonrpc: "2.0", method: "thread/readState/changed", params: {},
     })).toEqual({
       events: [],
@@ -4449,21 +4450,21 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("keeps malformed notifications out of the timeline with a diagnostic receipt", () => {
-    expect(mapper.mapNotificationWithDisposition({ method: 42 })).toEqual({
+  it("keeps malformed notifications out of the timeline with a diagnostic receipt", async () => {
+    expect(await mapper.mapNotificationWithDisposition({ method: 42 })).toEqual({
       events: [],
       disposition: { kind: "diagnostic", reason: "malformed-notification" },
     });
   });
 
-  it.each(["__proto__", "constructor", "toString"])("treats prototype method %s as unknown without blocking the terminal event", (method) => {
+  it.each(["__proto__", "constructor", "toString"])("treats prototype method %s as unknown without blocking the terminal event", async (method) => {
     mapper = new CodexEventMapper("test-thread", "main-thread");
-    const unknown = mapper.mapNotification({
+    const unknown = await mapper.mapNotification({
       jsonrpc: "2.0",
       method,
       params: { threadId: "main-thread" },
     } as never);
-    const terminal = mapper.mapNotification({
+    const terminal = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "main-thread", turn: { status: "completed" } },
@@ -4475,7 +4476,7 @@ describe("CodexEventMapper", () => {
 
   it("maps ordinary warnings to bounded canonical notices", async () => {
     const { logger } = await import("@mcode/shared");
-    const events = mapper.mapNotification({
+    const events = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "warning",
       params: { message: "configuration degraded", code: "config" },
@@ -4494,15 +4495,15 @@ describe("CodexEventMapper", () => {
     );
   });
 
-  it("maps security, configuration, deprecation, reroute, and recovery notices without raw payloads", () => {
+  it("maps security, configuration, deprecation, reroute, and recovery notices without raw payloads", async () => {
     mapper.setMainCodexThreadId("main-thread");
     const notices = [
-      mapper.mapNotification({ jsonrpc: "2.0", method: "guardianWarning", params: { threadId: "main-thread", message: "guardian warning" } }),
-      mapper.mapNotification({ jsonrpc: "2.0", method: "windows/worldWritableWarning", params: { samplePaths: ["C:/workspace", "C:/shared"], extraCount: 2, failedScan: true } }),
-      mapper.mapNotification({ jsonrpc: "2.0", method: "configWarning", params: { summary: "Bad config", details: "Fix it", path: "C:/config.toml", range: { start: { line: 1, column: 2 }, end: { line: 3, column: 4 } } } }),
-      mapper.mapNotification({ jsonrpc: "2.0", method: "deprecationNotice", params: { summary: "Deprecated", details: "Use the replacement" } }),
-      mapper.mapNotification({ jsonrpc: "2.0", method: "model/rerouted", params: { threadId: "main-thread", turnId: "turn-1", fromModel: "gpt-5", toModel: "gpt-5-safe", reason: "highRiskCyberActivity" } }),
-      mapper.mapNotification({ jsonrpc: "2.0", method: "modelProvider/authRecoveryCompleted", params: { threadId: "main-thread", turnId: "turn-1", provider: "OpenAI", message: "Signed in again" } }),
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "guardianWarning", params: { threadId: "main-thread", message: "guardian warning" } }),
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "windows/worldWritableWarning", params: { samplePaths: ["C:/workspace", "C:/shared"], extraCount: 2, failedScan: true } }),
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "configWarning", params: { summary: "Bad config", details: "Fix it", path: "C:/config.toml", range: { start: { line: 1, column: 2 }, end: { line: 3, column: 4 } } } }),
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "deprecationNotice", params: { summary: "Deprecated", details: "Use the replacement" } }),
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "model/rerouted", params: { threadId: "main-thread", turnId: "turn-1", fromModel: "gpt-5", toModel: "gpt-5-safe", reason: "highRiskCyberActivity" } }),
+      await mapper.mapNotification({ jsonrpc: "2.0", method: "modelProvider/authRecoveryCompleted", params: { threadId: "main-thread", turnId: "turn-1", provider: "OpenAI", message: "Signed in again" } }),
     ].flatMap((events) => events.map((event) => event.event));
 
     expect(notices).toMatchObject([
@@ -4516,8 +4517,8 @@ describe("CodexEventMapper", () => {
     expect(notices.every((notice) => Object.keys(notice).every((key) => ["type", "threadId", "subtype", "message", "systemNotice"].includes(key)))).toBe(true);
   });
 
-  it("drops an out-of-range configuration location while retaining its bounded notice", () => {
-    const [event] = mapper.mapNotification({
+  it("drops an out-of-range configuration location while retaining its bounded notice", async () => {
+    const [event] = (await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "configWarning",
       params: {
@@ -4527,7 +4528,7 @@ describe("CodexEventMapper", () => {
           end: { line: 1_000_001, column: 2 },
         },
       },
-    } as never).map((mapped) => mapped.event);
+    } as never)).map((mapped) => mapped.event);
 
     expect(event).toMatchObject({
       type: "system",
@@ -4536,8 +4537,8 @@ describe("CodexEventMapper", () => {
     expect(event).not.toHaveProperty("systemNotice.configRange");
   });
 
-  it("keeps malformed notice payloads out of the timeline with a diagnostic receipt", () => {
-    expect(mapper.mapNotificationWithDisposition({
+  it("keeps malformed notice payloads out of the timeline with a diagnostic receipt", async () => {
+    expect(await mapper.mapNotificationWithDisposition({
       jsonrpc: "2.0",
       method: "configWarning",
       params: null,
@@ -4547,10 +4548,10 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("does not leak a child-thread safety notice into the parent transcript", () => {
+  it("does not leak a child-thread safety notice into the parent transcript", async () => {
     const parentMapper = new CodexEventMapper("parent-thread", "parent-native");
 
-    expect(parentMapper.mapNotification({
+    expect(await parentMapper.mapNotification({
       jsonrpc: "2.0",
       method: "guardianWarning",
       params: { threadId: "child-native", message: "Unsafe action blocked" },
@@ -4560,7 +4561,7 @@ describe("CodexEventMapper", () => {
   it("logs an unlinked provider-thread notification as a diagnostic", async () => {
     const { logger } = await import("@mcode/shared");
     const parentMapper = new CodexEventMapper("parent-thread", "parent-native");
-    const result = parentMapper.mapNotificationWithDisposition({
+    const result = await parentMapper.mapNotificationWithDisposition({
       jsonrpc: "2.0",
       method: "unknown/notification",
       params: { threadId: "child-native" },
@@ -4577,42 +4578,42 @@ describe("CodexEventMapper", () => {
     });
   });
 
-  it("maps bounded approval-review outcomes and rejects malformed, stale, and duplicate events", () => {
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-current" } } });
+  it("maps bounded approval-review outcomes and rejects malformed, stale, and duplicate events", async () => {
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-current" } } });
     mapper.setApprovalReviewVisible(true);
-    const started = mapper.mapNotification({
+    const started = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/started",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 1, reviewId: "review-1", targetItemId: "item-1", review: { status: "inProgress" } },
     });
-    const completed = mapper.mapNotification({
+    const completed = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/completed",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 1, completedAtMs: 2, reviewId: "review-1", targetItemId: "item-1", review: { status: "approved" } },
     });
-    const duplicate = mapper.mapNotification({
+    const duplicate = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/completed",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 1, completedAtMs: 3, reviewId: "review-1", review: { status: "denied" } },
     });
-    const stale = mapper.mapNotification({
+    const stale = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/started",
       params: { threadId: "codex-thread", turnId: "turn-old", startedAtMs: 1, reviewId: "review-old", review: { status: "inProgress" } },
     });
-    const deniedStarted = mapper.mapNotification({
+    const deniedStarted = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/started",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 4, reviewId: "review-2", review: { status: "inProgress" } },
     });
-    const denied = mapper.mapNotification({
+    const denied = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/completed",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 4, completedAtMs: 5, reviewId: "review-2", review: { status: "denied", rationale: "sensitive native rationale", action: "native action", risk: "native risk" } },
     });
-    const timedOutStarted = mapper.mapNotification({
+    const timedOutStarted = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/started",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 6, reviewId: "review-timeout", review: { status: "inProgress" } },
     });
-    const timedOut = mapper.mapNotification({
+    const timedOut = await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/completed",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 6, completedAtMs: 7, reviewId: "review-timeout", review: { status: "timedOut" } },
     });
-    const malformed = mapper.mapNotificationWithDisposition({
+    const malformed = await mapper.mapNotificationWithDisposition({
       jsonrpc: "2.0", method: "item/autoApprovalReview/completed",
       params: { threadId: "codex-thread", turnId: "turn-current", reviewId: "review-3" },
     });
@@ -4641,19 +4642,19 @@ describe("CodexEventMapper", () => {
     ["completed", "Review aborted"],
     ["failed", "Review failed"],
     ["interrupted", "Review aborted"],
-  ] as const)("closes an active review once when a native turn is %s", (status, expectedOutput) => {
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-current" } } });
+  ] as const)("closes an active review once when a native turn is %s", async (status, expectedOutput) => {
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-current" } } });
     mapper.setApprovalReviewVisible(true);
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/started",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 1, reviewId: `review-${status}`, review: { status: "inProgress" } },
     });
 
-    const terminal = mapper.mapNotification({
+    const terminal = await mapper.mapNotification({
       jsonrpc: "2.0", method: "turn/completed",
       params: { threadId: "codex-thread", turn: { status } },
     });
-    const repeatedTerminal = mapper.mapNotification({
+    const repeatedTerminal = await mapper.mapNotification({
       jsonrpc: "2.0", method: "turn/completed",
       params: { threadId: "codex-thread", turn: { status } },
     });
@@ -4666,17 +4667,17 @@ describe("CodexEventMapper", () => {
     expect(repeatedTerminal).toEqual([]);
   });
 
-  it("shows strict review routing only for a frozen automatic supervised dispatch", () => {
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-current" } } });
+  it("shows strict review routing only for a frozen automatic supervised dispatch", async () => {
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-current" } } });
 
-    const current = mapper.mapNotification({
+    const current = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "autoApprovalReview/strictReviewRequired",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 1, nativeDetail: "do not expose" },
     });
     expect(current).toEqual([]);
     mapper.setApprovalReviewVisible(true);
-    const automatic = mapper.mapNotification({
+    const automatic = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "autoApprovalReview/strictReviewRequired",
       params: { threadId: "codex-thread", turnId: "turn-current", startedAtMs: 2, nativeDetail: "do not expose" },
@@ -4688,7 +4689,7 @@ describe("CodexEventMapper", () => {
     })]);
     expect(automatic.map((mapped) => mapped.event).at(0)).not.toHaveProperty("permissionRequest");
     expect(automatic.map((mapped) => mapped.event).at(0)).not.toHaveProperty("nativeDetail");
-    const stale = mapper.mapNotification({
+    const stale = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "autoApprovalReview/strictReviewRequired",
       params: { threadId: "codex-thread", turnId: "turn-old", startedAtMs: 3 },
@@ -4696,22 +4697,22 @@ describe("CodexEventMapper", () => {
     expect(stale).toEqual([]);
   });
 
-  it("rejects a failed attempt's stale automatic review after its retry starts", () => {
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-failed" } } });
+  it("rejects a failed attempt's stale automatic review after its retry starts", async () => {
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-failed" } } });
     mapper.setApprovalReviewVisible(true);
-    mapper.mapNotification({
+    await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "turn/completed",
       params: { threadId: "codex-thread", turn: { id: "turn-failed", status: "failed" } },
     });
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-retry" } } });
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-retry" } } });
 
-    const stale = mapper.mapNotification({
+    const stale = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "autoApprovalReview/strictReviewRequired",
       params: { threadId: "codex-thread", turnId: "turn-failed", startedAtMs: 1 },
     });
-    const retry = mapper.mapNotification({
+    const retry = await mapper.mapNotification({
       jsonrpc: "2.0",
       method: "autoApprovalReview/strictReviewRequired",
       params: { threadId: "codex-thread", turnId: "turn-retry", startedAtMs: 2 },
@@ -4724,14 +4725,14 @@ describe("CodexEventMapper", () => {
     })]);
   });
 
-  it("suppresses native review events for a frozen Full Access dispatch", () => {
-    mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-full" } } });
+  it("suppresses native review events for a frozen Full Access dispatch", async () => {
+    await mapper.mapNotification({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-full" } } });
 
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0", method: "item/autoApprovalReview/started",
       params: { threadId: "codex-thread", turnId: "turn-full", startedAtMs: 1, reviewId: "review-full", review: { status: "inProgress" } },
     })).toEqual([]);
-    expect(mapper.mapNotification({
+    expect(await mapper.mapNotification({
       jsonrpc: "2.0", method: "autoApprovalReview/strictReviewRequired",
       params: { threadId: "codex-thread", turnId: "turn-full", startedAtMs: 1 },
     })).toEqual([]);
@@ -4752,61 +4753,66 @@ describe("CodexEventMapper context compaction", () => {
   const compacting = (active: boolean) => ({ type: "compacting", threadId: "test-thread", active });
 
   let mapper: CodexEventMapper;
-  const eventsOf = (notification: unknown) => mapper.mapNotification(notification).map(({ event }) => event);
+  const eventsOf = async (notification: unknown) => (await mapper.mapNotification(notification)).map(({ event }) => event);
 
-  beforeEach(() => {
+  beforeEach(async () => {
     mapper = new CodexEventMapper("test-thread", THREAD_ID);
-    eventsOf(turnStarted);
+    await eventsOf(turnStarted);
   });
 
-  it("maps a compaction start to Compacting active", () => {
-    expect(mapper.mapNotificationWithDisposition(compactionStarted)).toMatchObject({ events: [{ event: compacting(true) }], disposition: { kind: "mapped" } });
+  it("maps a compaction start to Compacting active", async () => {
+    expect(await mapper.mapNotificationWithDisposition(compactionStarted)).toMatchObject({ events: [{ event: compacting(true) }], disposition: { kind: "mapped" } });
   });
 
-  it("maps the matching compaction completion to Compacting inactive", () => {
-    eventsOf(compactionStarted);
-    expect(eventsOf(compactionCompleted)).toEqual([compacting(false)]);
+  it("maps the matching compaction completion to Compacting inactive", async () => {
+    await eventsOf(compactionStarted);
+    expect(await eventsOf(compactionCompleted)).toEqual([compacting(false)]);
   });
 
-  it("orders the captured compaction turn as Compacting true, false, then turnComplete", () => {
-    const events = [compactionStarted, tokenUsage, rateLimits, compactionCompleted, turnCompleted("completed")].flatMap(eventsOf);
+  it("orders the captured compaction turn as Compacting true, false, then turnComplete", async () => {
+    const events: Awaited<ReturnType<typeof eventsOf>> = [];
+    for (const notification of [compactionStarted, tokenUsage, rateLimits, compactionCompleted, turnCompleted("completed")]) {
+      events.push(...await eventsOf(notification));
+    }
     const lifecycle = events.filter(({ type }) => type !== "contextEstimate");
     expect(lifecycle.map(({ type }) => type)).toEqual(["compacting", "compacting", "turnComplete"]);
     expect(lifecycle.slice(0, 2)).toEqual([compacting(true), compacting(false)]);
   });
 
-  it("does not repeat Compacting for a duplicate start", () => {
-    eventsOf(compactionStarted);
-    expect(eventsOf(compactionStarted)).toEqual([]);
+  it("does not repeat Compacting for a duplicate start", async () => {
+    await eventsOf(compactionStarted);
+    expect(await eventsOf(compactionStarted)).toEqual([]);
   });
 
-  it("ignores a completion with no matching start", () => {
-    expect(mapper.mapNotificationWithDisposition(compactionCompleted)).toEqual({ events: [], disposition: { kind: "ignored-with-reason", reason: "item-has-no-transcript-projection" } });
+  it("ignores a completion with no matching start", async () => {
+    expect(await mapper.mapNotificationWithDisposition(compactionCompleted)).toEqual({ events: [], disposition: { kind: "ignored-with-reason", reason: "item-has-no-transcript-projection" } });
   });
 
-  it("closes an open compaction before the turn completes", () => {
-    eventsOf(compactionStarted);
-    const events = eventsOf(turnCompleted("completed"));
+  it("closes an open compaction before the turn completes", async () => {
+    await eventsOf(compactionStarted);
+    const events = await eventsOf(turnCompleted("completed"));
     expect(events.map(({ type }) => type)).toEqual(["compacting", "turnComplete"]);
     expect(events[0]).toEqual(compacting(false));
   });
 
-  it.each(["interrupted", "failed"])("closes an open compaction when the turn is %s", (status) => {
-    eventsOf(compactionStarted);
-    expect(eventsOf(turnCompleted(status))[0]).toEqual(compacting(false));
-    eventsOf(turnStarted);
-    expect(eventsOf(compactionCompleted)).toEqual([]);
+  it.each(["interrupted", "failed"])("closes an open compaction when the turn is %s", async (status) => {
+    await eventsOf(compactionStarted);
+    expect((await eventsOf(turnCompleted(status)))[0]).toEqual(compacting(false));
+    await eventsOf(turnStarted);
+    expect(await eventsOf(compactionCompleted)).toEqual([]);
   });
 
-  it("keeps a child thread's compaction silent", () => {
-    eventsOf({ method: "item/started", params: { threadId: THREAD_ID, item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent" } } });
-    eventsOf({ method: "item/completed", params: { threadId: THREAD_ID, item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent", receiverThreadIds: ["child-1"] } } });
-    eventsOf({ method: "turn/started", params: { threadId: "child-1", turn: { id: "child-turn-1" } } });
-    const events = [
+  it("keeps a child thread's compaction silent", async () => {
+    await eventsOf({ method: "item/started", params: { threadId: THREAD_ID, item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent" } } });
+    await eventsOf({ method: "item/completed", params: { threadId: THREAD_ID, item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent", receiverThreadIds: ["child-1"] } } });
+    await eventsOf({ method: "turn/started", params: { threadId: "child-1", turn: { id: "child-turn-1" } } });
+    const notifications = [
       { method: "item/started", params: { threadId: "child-1", turnId: "child-turn-1", item: { type: "contextCompaction", id: "child-compaction" } } },
       { method: "item/completed", params: { threadId: "child-1", turnId: "child-turn-1", item: { type: "contextCompaction", id: "child-compaction" } } },
-    ].flatMap(eventsOf);
+    ];
+    const events: Awaited<ReturnType<typeof eventsOf>> = [];
+    for (const notification of notifications) events.push(...await eventsOf(notification));
     expect(events).toEqual([]);
-    expect(eventsOf(turnCompleted("completed")).map(({ type }) => type)).toEqual(["turnComplete"]);
+    expect((await eventsOf(turnCompleted("completed"))).map(({ type }) => type)).toEqual(["turnComplete"]);
   });
 });

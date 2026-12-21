@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import * as NodeFSPromises from "node:fs/promises";
@@ -335,7 +336,7 @@ async function recordingFixture() {
   const acknowledgment = Promise.withResolvers<ApprovalRespondResult>();
   const service = new ApprovalService({ resolveAll: () => [{ id: "claude", on: () => {},
     listPendingApprovals: () => nativePending,
-    resolveApproval: async (_id, response) => { delivered.push(response); return acknowledgment.promise; },
+    resolveApproval: (_id, response) => Effect.promise(() => { delivered.push(response); return acknowledgment.promise; }),
   }] });
   const respond = (choiceId: string) => routeAgentRpc("approval.respond", { requestId, choiceId },
     { approvalService: service } as Parameters<typeof routeAgentRpc>[2]);

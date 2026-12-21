@@ -1,41 +1,25 @@
-import "reflect-metadata";
+import type { ProviderHostPorts, createClaudeProvider, createCodexProvider } from "@mcode/providers";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
+import type { AgentResources } from "../../composition/agent-resources.js";
 import { observeWorkerPublications } from "./worker-publication-observer.js";
-import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary.js";
-import { PlanQuestionService } from "../../planning/plan-question-service.js";
-import { PlanTurnService } from "../../planning/plan-turn-service.js";
-import { TurnDiffService } from "../../turns/turn-diff-service.js";
 import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Database } from "bun:sqlite";
-import { container } from "tsyringe";
 import { vi } from "vitest";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
-import { AgentEventPublicationRuntimePort } from "../agent-runtime-internal-ports.js";
 import { AgentEventPublicationService } from "../agent-event-publication-service.js";
 import { broadcast } from "../../../../application/transport/push.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IAgentProvider, IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
-import type { ProviderHostPorts } from "@mcode/providers";
-import { setupContainer } from "../../../../application/composition/container.js";
-import { ApplicationDatabaseWriter, type DatabaseWriterWorker } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { AgentService } from "../agent-service.js";
-import { AgentEventPublicationRegistry } from "../agent-event-publication-registry.js";
-import { ProviderAvailabilityService } from "../../../providers/availability/provider-availability-service.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
-import { SnapshotService } from "../../../projects/diffs/snapshots/snapshot-service.js";
+import type { ProviderId, TurnRequest, TurnSteerInput, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProviderRegistry } from "./scripted-provider.js";
+import { createAgentTestComposition, closeAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
+import { type DatabaseWriterWorker } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { TurnFileEvidenceLedger } from "../../execution/turn-file-evidence-ledger.js";
 import { bindTurnFileEvidenceLedger } from "../../execution/turn-persisted-publication.js";
-import { TurnRuntimeController } from "../turn-runtime-controller.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
-import { MessageRepo } from "../../conversation/persistence/message-repo.js";
-import { ToolCallRecordRepo } from "../../tools/persistence/tool-call-record-repo.js";
-import { ThoughtSegmentRepo } from "../../conversation/narrative/persistence/thought-segment-repo.js";
-import { HookExecutionRepo } from "../../events/persistence/hook-execution-repo.js";
 
 /** Reopens the same database and thread, as the next server process would after the previous one ended. */
 interface WorkerFixtureRestart {
@@ -43,8 +27,7 @@ interface WorkerFixtureRestart {
   readonly threadId: string;
 }
 
-async function openFixtureThread(threads: ThreadRepo, directory: string, providerId: ProviderId, restart?: WorkerFixtureRestart) {
-  const workspaces = container.resolve(WorkspaceRepo);
+async function openFixtureThread(workspaces: WorkspaceRepo, threads: ThreadRepo, directory: string, providerId: ProviderId, restart?: WorkerFixtureRestart) {
   if (!restart) {
     const workspace = await workspaces.create("Worker fixture", directory);
     return { workspace, thread: await threads.create(workspace.id, "Worker turn", "direct", "main", true, providerId) };
@@ -57,20 +40,18 @@ async function openFixtureThread(threads: ThreadRepo, directory: string, provide
 
 /** Open the real worker composition with a scripted provider and optional writer faults. */
 export async function openWorkerServiceFixture(providerId: ProviderId = "codex", restart?: WorkerFixtureRestart,
-  createDatabaseWriterWorker?: () => DatabaseWriterWorker, createProvider?: (host: ProviderHostPorts, directory: string) => IAgentProvider) {
-  container.reset();
+  createDatabaseWriterWorker?: () => DatabaseWriterWorker, agentResources?: typeof AgentResources.Service,
+  createProvider?: (host: ProviderHostPorts, directory: string, composition: Awaited<ReturnType<typeof createAgentTestComposition>>) => ReturnType<typeof createClaudeProvider | typeof createCodexProvider>,
+  late: Parameters<typeof createAgentTestComposition>[2] = {}) {
   const directory = restart?.directory ?? NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worker-turn-"));
   const previousDatabasePath = process.env.MCODE_DB_PATH;
   const previousDataDirectory = process.env.MCODE_DATA_DIR;
   process.env.MCODE_DATA_DIR = NodePath.join(directory, "data");
   process.env.MCODE_DB_PATH = NodePath.join(directory, "app.sqlite");
   NodeFS.mkdirSync(process.env.MCODE_DATA_DIR, { recursive: true });
-  await setupContainer(directory, {
-    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-    hostname: "127.0.0.1", port: 0,
-  }, { createDatabaseWriterWorker });
-  const writer = container.resolve(ApplicationDatabaseWriter);
-  const workers = container.resolve(WorkerOwnedTurnRuntime);
+  const composition = await createAgentTestComposition(directory, { createDatabaseWriterWorker, agentResources }, late);
+  const writer = composition.databaseWriter;
+  const workers = composition.agents.workers;
   await workers.whenReady();
   const sent: TurnRequest[] = [];
   const fenced = new Set<string>();
@@ -85,10 +66,14 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
   const published: AgentEvent[] = [];
   const provider = Object.assign(new NodeEvents.EventEmitter(), {
     id: providerId,
-    descriptor: { id: providerId, capabilities: [{ name: "child-cancellation" as const, support: "supported" as const }] },
+    descriptor: { id: providerId, capabilities: [
+      { name: "child-cancellation" as const, support: "supported" as const },
+      { name: "turn-steer" as const, support: "supported" as const },
+    ] },
     supportsCompletion: false,
     maxInputCharactersPerTurn: 100_000,
     sendTurn: vi.fn(async (turn: TurnRequest) => { sent.push(turn); }),
+    steerTurn: vi.fn(async (_input: TurnSteerInput): Promise<TurnSteerOutcome> => ({ outcome: "accepted" })),
     stopSession: vi.fn(async (_sessionId: string): Promise<void> => undefined),
     interruptChildTurn: vi.fn(async (_sessionId: string, _threadId: string, _turnId: string): Promise<void> => undefined),
     shutdown: () => undefined,
@@ -105,43 +90,47 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
       await drain();
     },
   });
-  let activeProvider: IAgentProvider = provider;
-  const providerRegistry: IProviderRegistry = {
-    resolve: () => activeProvider, resolveAll: () => [activeProvider], shutdown: async () => undefined,
+  const providerRegistry: ScriptedProviderRegistry = {
+    resolve: () => provider, resolveAll: () => [provider], shutdown: async () => undefined,
   };
-  container.registerInstance("IProviderRegistry", providerRegistry);
-  vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
-  // Server bootstrap binds this outside the container, after the provider registry exists; turns record their files and native diff through it.
-  const fileEvidence = new TurnFileEvidenceLedger(container.resolve<Database>("Database"), writer, container.resolve(SnapshotService));
-  container.resolve(TurnRuntimeController).bindFileEvidence(fileEvidence);
+  // Native discovery and dispatch must see the scripted provider rather than the real adapter from composition.
+  const nativeProviders = nativeProviderFixture(providerRegistry);
+  const nativeProvider = createProvider?.(composition.providerHost, directory, composition) ?? nativeProviders.resolve(providerId);
+  Object.assign(composition.providerResources.nativeRegistry, {
+    resolve: () => nativeProvider,
+    resolveAll: () => [nativeProvider],
+  });
+  vi.spyOn(composition.providerRuntime.availability, "assertUsable").mockReturnValue(undefined);
+  // Bootstrap binds file evidence after providers exist; turns record their files and native diff through it.
+  const fileEvidence = new TurnFileEvidenceLedger(composition.db, writer, composition.projects.snapshots.snapshots);
+  composition.runtime.bindFileEvidence(fileEvidence);
   bindTurnFileEvidenceLedger(fileEvidence);
-  const publication = container.resolve(AgentEventPublicationRegistry);
-  const threads = container.resolve(ThreadRepo);
+  const publication = composition.agents.publication;
+  const threads = composition.repositories.threads.threads;
   const progress = workers.progress;
   const planFiles = workers.planFiles;
   if (!progress || !planFiles) throw new Error("Worker fixture has no accepted feature owner");
   workers.bindPlanPhaseChanged((threadId) => threads.publishPlanPhase(threadId));
-  container.resolve(PlanQuestionService).bindAcceptedProgress(progress);
-  container.resolve(PlanTurnService).bindPlanProjection(progress, planFiles);
-  container.resolve(CanonicalAgentBoundary).bindAcceptedSynthesizedPublications((threadId, events) =>
+  composition.agents.questions.bindAcceptedProgress(progress);
+  composition.agents.plans.bindPlanProjection(progress, planFiles);
+  composition.agents.projections.canonical.bindAcceptedSynthesizedPublications((threadId, events) =>
     progress.acceptSynthesizedPublications(threadId, events));
-  const { workspace, thread } = await openFixtureThread(threads, directory, providerId, restart);
-  const service = container.resolve(AgentService);
-  const host = container.resolve<ProviderHostPorts>("ProviderHostPorts");
-  if (createProvider) activeProvider = createProvider(host, directory);
+  const { workspace, thread } = await openFixtureThread(composition.repositories.projects.workspaces, threads, directory, providerId, restart);
+  const service = composition.agentFacade;
+  const host = composition.providerHost;
   let sequence = 0;
-  const messages = container.resolve(MessageRepo);
-  const tools = container.resolve(ToolCallRecordRepo);
-  const thoughts = container.resolve(ThoughtSegmentRepo);
-  const hooks = container.resolve(HookExecutionRepo);
-  const db = container.resolve<Database>("Database");
+  const messages = composition.repositories.agents.messages;
+  const tools = composition.repositories.agents.toolCalls;
+  const thoughts = composition.repositories.agents.thoughts;
+  const hooks = composition.repositories.agents.hooks;
+  const db = composition.db;
   const stopObserving = observeWorkerPublications(
     (event) => published.push(event),
     () => db.query<{ id: string }, []>("SELECT id FROM threads").all().map((row) => row.id),
     (events) => canonicalEvents.push(...events),
   );
   const eventPublication = new AgentEventPublicationService({
-    runtime: container.resolve(AgentEventPublicationRuntimePort),
+    runtime: composition.agents.publicationRuntime,
     threads,
     pullRequests: { schedule: () => undefined },
     publishThreadStatus: (payload) => broadcast("thread.status", payload),
@@ -229,11 +218,9 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
     }
     await workers.close();
     fileEvidence.close();
-    await container.resolve(SnapshotRefPins).drain();
+    await composition.projects.snapshots.pins.drain();
     stopObserving();
-    await writer.close();
-    db.close(true);
-    container.reset();
+    await closeAgentTestComposition(composition);
     if (previousDatabasePath === undefined) delete process.env.MCODE_DB_PATH;
     else process.env.MCODE_DB_PATH = previousDatabasePath;
     if (previousDataDirectory === undefined) delete process.env.MCODE_DATA_DIR;
@@ -241,9 +228,9 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
     if (!options.keepDirectory) NodeFS.rmSync(directory, { recursive: true, force: true });
   }
   return {
-    diffs: container.resolve(TurnDiffService), directory, writer, db, workers, service, thread,
-    workspace, provider, providerRegistry, sent, host, threads, messages, tools, thoughts, hooks,
-    canonical: container.resolve(CanonicalAgentBoundary), canonicalEvents, published, emit, deliver, requestStop, drain, stop, assistant, close,
+    composition, diffs: composition.agents.diffs, directory, writer, db, workers, service, thread,
+    workspace, provider, nativeProvider, providerRegistry, sent, host, threads, messages, tools, thoughts, hooks,
+    canonical: composition.agents.projections.canonical, canonicalEvents, published, emit, deliver, requestStop, drain, stop, assistant, close,
     holdDeliveries, deliveredCount: () => delivered,
   };
 }

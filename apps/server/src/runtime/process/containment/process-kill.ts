@@ -10,6 +10,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import { logger } from "@mcode/shared";
 import { ProcessCommandError } from "@mcode/shared/node/process-command-error";
+import { sharedContainmentPolling } from "./containment-polling.js";
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
@@ -151,7 +152,7 @@ function resolveProcessSleep(deps: KillProcessTreeDeps): (ms: number) => Promise
 }
 
 function resolveProcessClock(deps: KillProcessTreeDeps): () => number {
-  return deps.now ?? Date.now;
+  return deps.now ?? sharedContainmentPolling().now;
 }
 
 function createWindowsKillContext(
@@ -185,7 +186,7 @@ function defaultProcessKill(pid: number, signal: string | number): void {
 }
 
 function defaultSleep(ms: number): Promise<void> {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+  return sharedContainmentPolling().sleep(ms);
 }
 
 function createProcessLivenessProbe(

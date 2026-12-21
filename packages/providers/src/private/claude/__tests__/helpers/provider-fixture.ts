@@ -1,3 +1,4 @@
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import sdkMetadata from "../../../../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
 import { ClaudeProvider as RuntimeClaudeProvider } from "../../claude-provider.js";
 import type { ProviderHostPorts, ProviderEventSinkPort, ProviderBrowserPort, ProviderBrowserLeaseRequest, ProviderBrowserLeaseHandle, ProviderBrowserLeaseGrant } from "../../../../host-ports.js";
@@ -10,6 +11,7 @@ export function fixtureHost(overrides: Partial<ProviderHostPorts> = {}): Provide
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: mockProviderHostRuntime,
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: () => ({}) },
     processes: { spawnStdio: (request) => NodeChildProcess.spawn(request.command, [...request.args], {
       cwd: request.cwd, env: request.env, signal: request.signal, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],

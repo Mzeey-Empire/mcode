@@ -1,6 +1,22 @@
 # Blocking-call ledger (#2905)
 
-Status: provisional audit, NOT approved allowances or a final zero claim. No production, CI or policy changes. All raw counts retain proposed exemptions; tracing and provenance gaps remain.
+Status: provisional audit, not approved allowances or a final zero claim. The primitive ledger and totals retain the original snapshot, including proposed exemptions. Ticket-specific updates record later conversions; tracing and provenance gaps remain.
+
+## Attachment conversion (#2983)
+
+The primitive rows below retain the audit snapshot. The #2983 implementation converts `persistDraftImages`, `persist`, `prepareRetryAttachments` and HTTP `serveAttachment` to awaited filesystem work, including all retry callers. Request-owned `.pending-*` directories hold copies until every copy completes, so failed copies leave prior public content intact and public references never expose partial copy bytes.
+
+Counting method: `bun run check:server-blocking` uses the TypeScript parser, resolved bindings and configured server reachability. Counts are invocation sites, not measured runtime operations. `attachment-service.ts` decreases from 19 to 13: `existsSync` 8 to 4, `statSync` 4 to 2; `copyFileSync` 1, `lstatSync` 1, `mkdirSync` 1, `readdirSync` 2, `rmSync` 1 and `unlinkSync` 1 stay unchanged. `ws-server.ts` decreases from 1 to 0 (`existsSync` 1 to 0). The touched recovery service has zero filesystem/process blocking calls before and after. All touched files have zero process blocking calls.
+
+Remaining calls are counted, not exempted:
+
+| Owner | Context and calls | Reason / follow-up |
+|---|---|---|
+| Attachments / Codex adapter (`persistGeneratedImageFromPath`, `mapGeneratedImageEvents`) | Serving provider notification: `existsSync`, `statSync`, `mkdirSync`, `copyFileSync`, one each | Explicit #2983 scope decision keeps this interface synchronous. Awaiting it would reorder Codex notifications against interrupt and turn-start listeners. Notification ordering must be addressed before conversion. The held-copy publication test covers `persist`, not this deferred Codex interface. |
+| #3010 (`removeExpiredDraftImages`, `sweepDraftDirectory`) | Startup pruning: `existsSync` 2, `readdirSync` 2, `lstatSync` 1, `statSync` 1, `unlinkSync` 1 | Stale draft pruning belongs to the supervised cleanup work. |
+| Spec 05 cleanup ticket 05 (`removeForThread`) | Serving Thread/workspace deletion and cleanup worker: `existsSync` 1, `rmSync` 1 | Thread attachment deletion belongs to the cleanup child. |
+
+These 13 residual calls prevent a whole-file or epic zero claim; the converted interfaces contain zero synchronous filesystem/process calls. The workflow owner posts issue count evidence after opening the pull request.
 
 ## Method and totals
 
@@ -47,9 +63,35 @@ Filesystem 262; process 18; server primitives 241; package primitives 39; primit
 | #2997; G2/G4 ownership review | 4 |
 | #2999; G2/G4 ownership review | 4 |
 | #2998; G2/G4 ownership review | 9 |
-| #2921; G2/G4 ownership review | 4 |
+| #2922 (fatal and exit records through `flushSync`; #2921 removed the failure-marker callers); G2/G4 ownership review | 4 |
 
 All 11 proved round 1 startup/worker rows agree with the graph (worker wording becomes worker or child). Three startup-progress.ts rows newly resolve to canonical writer worker only. No proved-context disagreement and no shutdown-only exemption.
+
+## Orphan startup exemption request (#3011)
+
+Request to the blocking-call budget owner (#2905), verified at `82e97a690fb155d5ce14124e080b5ee782d2fbda`: exempt only the eight primitive locations below, and only through the two startup invocations. This is a request, not policy approval. No production code or budget policy changes.
+
+| Startup owner | Primitive locations in `apps/server/src/runtime/process/orphan-cleanup.ts` |
+|---|---|
+| `killOrphanedServer` | `createServerCleanupContext`: `process.kill` at 330:56 and `child_process.execSync` at 331:48; `readOrphanedServerPid`: `fs.existsSync` at 340:8 and `fs.readFileSync` at 341:27 |
+| `reapOrphanedPtys` | `createReapContext`: `process.kill` at 114:56 and `child_process.execSync` at 115:48 |
+| Shared process identity lookup from either owner | `defaultGetProcessName`: `child_process.execSync` at 40:19 and `fs.readFileSync` at 49:14 |
+
+Ownership order in `apps/server/src/application/bootstrap/server-bootstrap.ts`:
+
+```text
+1258 killOrphanedServer returns
+1263 reapOrphanedPtys returns
+1366 bootstrapServer invoked
+1356   await ipcServer.listen(ipcPath)
+1363   startServerAndSubscribe()
+1232     listen(PREFERRED_PORT)
+1164       listenWithPortRetry(httpServer, ...)
+```
+
+Both cleanup entry points return `void` and use synchronous calls, including the forwarded identity, liveness and termination callbacks. Their call trees complete before either listener binds. This does not assert that a signalled OS process has exited. The only production import and invocations are in this bootstrap module; no serving-time orphan inspection was found, so no #3019 closure gap needs posting.
+
+The request grants no directory, file or function-name allowance and does not cover future callers. `PtyPidRegistry.loadStale` at `apps/server/src/features/terminal/host/pty-pid-registry.ts:76-98` is reached synchronously by the reaper, but registry primitives and serving register/unregister/clear operations remain counted under #2992. Shared process containment helpers are also excluded. The existing budget implementation applies lifecycle exemptions by whole file (`scripts/agent/server-blocking/policy.mjs:200-203`); this request does not endorse or expand that inherited entry. The budget owner must retain these call-site and startup restrictions. Any future serving-time orphan inspection stays unexempted and must be reported on #3011 as a #3019 closure blocker. General callback completeness remains G3.
 
 ## Primitive ledger
 
@@ -222,8 +264,8 @@ Each row names its implementation owner and reaching entries. Full context evide
 | [apps/server/src/runtime/diagnostics/reader/recordings.ts:32:46](../../../apps/server/src/runtime/diagnostics/reader/recordings.ts#L32) | `fs.existsSync` | serving (unreachable production module, counted) | none | `segmentsOf` | G2/G4: removal owner unresolved |
 | [apps/server/src/runtime/diagnostics/reader/recordings.ts:45:26](../../../apps/server/src/runtime/diagnostics/reader/recordings.ts#L45) | `fs.statSync` | serving (unreachable production module, counted) | none | `fileIdsModifiedSince` | G2/G4: removal owner unresolved |
 | [apps/server/src/runtime/diagnostics/reader/recordings.ts:81:10](../../../apps/server/src/runtime/diagnostics/reader/recordings.ts#L81) | `fs.readFileSync` | serving (unreachable production module, counted) | none | `linesOf` | G2/G4: removal owner unresolved |
-| [apps/server/src/runtime/diagnostics/server-diagnostics.ts:39:5](../../../apps/server/src/runtime/diagnostics/server-diagnostics.ts#L39) | `fs.mkdirSync` | serving | `apps/server/src/index.ts` | `appendJsonlSync` | #2922 fatal/exit; G7 stall writes; G2/G4 review |
-| [apps/server/src/runtime/diagnostics/server-diagnostics.ts:40:5](../../../apps/server/src/runtime/diagnostics/server-diagnostics.ts#L40) | `fs.appendFileSync` | serving | `apps/server/src/index.ts` | `appendJsonlSync` | #2922 fatal/exit; G7 stall writes; G2/G4 review |
+| [apps/server/src/runtime/diagnostics/exit-record-writer.ts:33](../../../apps/server/src/runtime/diagnostics/exit-record-writer.ts#L33) | `fs.mkdirSync` | shutdown, after listeners stop | `apps/server/src/index.ts` | `appendExitRecordSync` | #2922 terminal-only persistence; lifecycle evidence below |
+| [apps/server/src/runtime/diagnostics/exit-record-writer.ts:34](../../../apps/server/src/runtime/diagnostics/exit-record-writer.ts#L34) | `fs.appendFileSync` | shutdown, after listeners stop | `apps/server/src/index.ts` | `appendExitRecordSync` | #2922 terminal-only persistence; lifecycle evidence below |
 | [apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts:27:21](../../../apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts#L27) | `fs.readFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts` | `readJournal` | G2/G4: removal owner unresolved |
 | [apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts:32:13](../../../apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts#L32) | `fs.readFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts` | `migrationHash` | G2/G4: removal owner unresolved |
 | [apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts:109:30](../../../apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts#L109) | `fs.readFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts` | `bootstrapDrizzle` | G2/G4: removal owner unresolved |
@@ -327,10 +369,10 @@ Each row names its implementation owner and reaching entries. Full context evide
 | [packages/providers/src/private/devin/devin-credentials.ts:87:26](../../../packages/providers/src/private/devin/devin-credentials.ts#L87) | `fs.readFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `readDevinCredentialsFile` | #2999; G2/G4 ownership review |
 | [packages/providers/src/private/devin/devin-provider.ts:1082:22](../../../packages/providers/src/private/devin/devin-provider.ts#L1082) | `fs.readFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `buildPromptBlocks` | #2999; G2/G4 ownership review |
 | [packages/providers/src/private/session-runtime.ts:373:9](../../../packages/providers/src/private/session-runtime.ts#L373) | `process.kill` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `hardKill` | G2/G4: removal owner unresolved |
-| [packages/shared/src/diagnostics/internal/sink.ts:292:5](../../../packages/shared/src/diagnostics/internal/sink.ts#L292) | `fs.appendFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `appendLinesSync` | #2921; G2/G4 ownership review |
-| [packages/shared/src/diagnostics/internal/sink.ts:316:5](../../../packages/shared/src/diagnostics/internal/sink.ts#L316) | `fs.mkdirSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `sizeOfSync` | #2921; G2/G4 ownership review |
-| [packages/shared/src/diagnostics/internal/sink.ts:318:20](../../../packages/shared/src/diagnostics/internal/sink.ts#L318) | `fs.statSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `sizeOfSync` | #2921; G2/G4 ownership review |
-| [packages/shared/src/diagnostics/internal/sink.ts:339:5](../../../packages/shared/src/diagnostics/internal/sink.ts#L339) | `fs.renameSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `rotateIfPresentSync` | #2921; G2/G4 ownership review |
+| [packages/shared/src/diagnostics/internal/sink.ts:352:5](../../../packages/shared/src/diagnostics/internal/sink.ts#L352) | `fs.appendFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `appendLinesSync` | #2922 (fatal and exit records through `flushSync`; #2921 removed the failure-marker callers); G2/G4 ownership review |
+| [packages/shared/src/diagnostics/internal/sink.ts:376:5](../../../packages/shared/src/diagnostics/internal/sink.ts#L376) | `fs.mkdirSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `sizeOfSync` | #2922 (fatal and exit records through `flushSync`; #2921 removed the failure-marker callers); G2/G4 ownership review |
+| [packages/shared/src/diagnostics/internal/sink.ts:378:20](../../../packages/shared/src/diagnostics/internal/sink.ts#L378) | `fs.statSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `sizeOfSync` | #2922 (fatal and exit records through `flushSync`; #2921 removed the failure-marker callers); G2/G4 ownership review |
+| [packages/shared/src/diagnostics/internal/sink.ts:399:5](../../../packages/shared/src/diagnostics/internal/sink.ts#L399) | `fs.renameSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `rotateIfPresentSync` | #2922 (fatal and exit records through `flushSync`; #2921 removed the failure-marker callers); G2/G4 ownership review |
 | [packages/shared/src/logging/index.ts:19:3](../../../packages/shared/src/logging/index.ts#L19) | `fs.mkdirSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/terminal/host/pty-host-entry.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `resolveLogDir` | G2/G4: removal owner unresolved |
 | [packages/shared/src/logging/index.ts:70:3](../../../packages/shared/src/logging/index.ts#L70) | `fs.appendFileSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/terminal/host/pty-host-entry.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `appendLogSync` | G2/G4: removal owner unresolved |
 | [packages/shared/src/logging/index.ts:86:17](../../../packages/shared/src/logging/index.ts#L86) | `fs.readdirSync` | mixed | `apps/server/src/index.ts`, `apps/server/src/features/terminal/host/pty-host-entry.ts`, `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts`, `apps/server/src/features/agents/execution/execution.worker.ts` | `getRecentLogs` | G2/G4: removal owner unresolved |
@@ -340,8 +382,18 @@ Each row names its implementation owner and reaching entries. Full context evide
 
 ## Exemption evidence
 
+### #2922 fatal and exit persistence
+
+The listener owner in `server-bootstrap.ts` registers its exit boundary before IPC or HTTP listen. It terminates WebSocket clients, closes HTTP connections and the HTTP listener, and synchronously stops IPC. It checks both listener states before returning. `appendExitRecordSync` crosses this boundary before creating a directory or appending; the process exit hook also crosses it before `DiagRecorder.flushSync`. Fatal, normal, explicit reliability and watchdog exits use this boundary. If stopping throws, the refusal goes to stderr once, every later synchronous write and flush is skipped, and the fatal handlers still exit with code 1. A shutdown phase label alone grants no exemption.
+
+The four raw synchronous APIs in `packages/shared/src/diagnostics/internal/sink.ts` remain: `appendFileSync`, `mkdirSync`, `statSync`, and `renameSync`, one invocation each. Their remaining production caller is the server exit hook after that boundary; #2922 owns this terminal durability use. The reliability control no longer calls `flushSync` while serving. The mixed shared sink keeps its raw budget counts and has no blanket file exemption. Ordinary recording, failures and retention remain asynchronous.
+
+Counting method: `bun run check:server-blocking`, using its TypeScript binding/import/helper analysis and per-API invocation counts, before and after the change. `server-diagnostics.ts` changes from `mkdirSync 1, appendFileSync 1` to zero filesystem APIs. `exit-record-writer.ts` is new with `mkdirSync 1, appendFileSync 1`, both narrowly exempted as post-serving shutdown work. `server-bootstrap.ts` retains `existsSync 4, readFileSync 2, mkdirSync 1, writeFileSync 2, unlinkSync 3`; reliability control retains `lstatSync 1, readFileSync 1` for startup configuration, but its serving `DiagRecorder.flushSync` invocation drops from one to zero. IPC contains zero direct synchronous filesystem/process APIs. The existing bootstrap and configuration calls belong to other epic slices. All touched files have zero synchronous process APIs. The checker excludes tests, Markdown and JSON from production invocation counts. This diagnostic group has zero serving blocking calls; raw terminal calls remain visible.
+
+Child-process tests run real bootstrap listeners and observe synchronous diagnostic filesystem operations at execution time. They reject an active HTTP/IPC listener at each operation and read the fatal, daily and structured exit artifacts after uncaught exceptions, unhandled rejections, normal shutdown and a 25 ms watchdog expiry. The pre-change fatal cases fail with writes observed while listening. A child process whose listener owner refuses to stop exits with its intended code, prints one stderr refusal and leaves no fatal, daily or structured exit artifact. Existing tests retain torn-batch recovery, target-write failure, bounded errors and pending-warning loss accounting. These counts and evidence are posted on [#2922](https://github.com/Mzeey-Empire/mcode/issues/2922#issuecomment-7710027091).
+
 - `apps/server/src/features/pull-requests/links/pull-request-link-repair.ts` (worker or child), only bun.spawnSync: Worker-owned bootstrap remote listing; no conversion ticket. Only production repairPullRequestLinks caller: canonical-agent-writer.worker.ts:2,45-49 -> openBootstrapDatabase({repairPullRequestLinks}) -> database.ts:206-217 synchronous migration callback. application-database-writer.ts:358-365 creates the canonical writer Worker; build-server-dev-bundle.mjs:465 bundles its separate entry. repositoryForFolder at :26 runs git -C <folder> remote -v. No serving main-thread caller found. Entries: apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts.
-- `apps/server/src/runtime/process/orphan-cleanup.ts` (startup), only child_process.execSync, fs.readFileSync, process.kill, fs.existsSync: Only the killOrphanedServer and reapOrphanedPtys startup call trees, not a general directory exemption. Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3. Entries: apps/server/src/index.ts.
+- `apps/server/src/runtime/process/orphan-cleanup.ts` (startup), only child_process.execSync, fs.readFileSync, process.kill, fs.existsSync: #3011 requests only orphan-cleanup.ts primitive locations 40:19, 49:14, 114:56, 115:48, 330:56, 331:48, 340:8 and 341:27 through the two startup invocations; no file, directory or name-based exemption. Verified at 82e97a690fb155d5ce14124e080b5ee782d2fbda: server-bootstrap.ts:1258 calls killOrphanedServer and :1263 calls reapOrphanedPtys synchronously, before bootstrapServer is invoked at :1366. IPC binds at :1356; HTTP follows at :1363 -> startServerAndSubscribe:1232 -> listen:1164 -> listenWithPortRetry. Both cleanup functions return void and finish their synchronous call trees before either bind; this proves call completion, not OS process-exit acknowledgement. No other production invocation found. Callback forwarding remains G3; see ledger.md orphan startup request for scope and exclusions. Entries: apps/server/src/index.ts.
 - `apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts` (worker or child), only fs.existsSync: Worker entry openDatabase path check. createDatabaseWriterWorker in application-database-writer.ts:358-365 instantiates this separate entry; build-server-dev-bundle.mjs:465 explicitly bundles it. Entries: apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts.
 - `apps/server/src/features/terminal/io/terminal-io.worker.ts` (worker or child), only process.kill: checkHostLiveness(pid,0) in terminal data worker. Separate Worker entry bundled by build-server-dev-bundle.mjs:480; terminal-io.worker.ts owns terminal data sockets and host IPC. Main-side containment is explicitly separate and stays counted. Entries: apps/server/src/features/terminal/io/terminal-io.worker.ts.
 - `apps/server/src/application/bootstrap/startup-progress.ts` (worker or child), only fs.mkdirSync, fs.writeFileSync, fs.renameSync: Three newly resolved worker-only primitive rows. startup-progress.ts:13-15; runtime import graph reaches this module only from the canonical writer entry. Entries: apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts.

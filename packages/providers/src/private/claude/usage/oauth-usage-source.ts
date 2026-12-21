@@ -1,8 +1,14 @@
 import type { QuotaCategory } from "@mcode/contracts/providers/usage";
 import type { AnthropicOauthToken, IUsageSource } from "@mcode/shared/usage";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect } from "effect";
 
 const ENDPOINT = "https://api.anthropic.com/api/oauth/usage";
 const BETA_HEADER = "oauth-2025-04-20";
+
+class ClaudeCredentialReadFailed extends Data.TaggedError("ClaudeCredentialReadFailed")<{ readonly cause: unknown }> {}
+class ClaudeUsageHttpFailed extends Data.TaggedError("ClaudeUsageHttpFailed")<{ readonly cause: unknown }> {}
+class ClaudeUsageParseFailed extends Data.TaggedError("ClaudeUsageParseFailed")<{ readonly cause: unknown }> {}
 
 interface RawUsageLimit {
   kind?: string | null;
@@ -34,67 +40,89 @@ export class AnthropicOAuthUsageSource implements IUsageSource {
   constructor(
     private readonly readToken: () => Promise<AnthropicOauthToken | null>,
     private readonly userAgent = "mcode",
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** True when a valid OAuth token can be obtained. */
-  async isAvailable(): Promise<boolean> {
-    return (await this.getToken()) !== null;
+  async isAvailable(runner: BoundaryRunner<never> = this.runner): Promise<boolean> {
+    return await this.run(this.getToken().pipe(Effect.map((token) => token !== null)), runner);
   }
 
   /** Returns quota categories, or null if the token is missing or the request fails. */
   async fetch(): Promise<QuotaCategory[] | null> {
-    const token = await this.getToken();
-    if (!token) return null;
+    const self = this;
+    return await this.run(Effect.gen(function* () {
+      const token = yield* self.getToken();
+      if (!token) return null;
+      const controller = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        // The same signal covers headers and the body, including an owner closing mid-read.
+        (controller) => Effect.sync(() => controller.abort()),
+      );
+      return yield* Effect.gen(function* () {
+        const response = yield* Effect.tryPromise({
+          try: () => globalThis.fetch(ENDPOINT, {
+            method: "GET",
+            signal: controller.signal,
+            headers: {
+              Authorization: `Bearer ${token.accessToken}`,
+              "anthropic-beta": BETA_HEADER,
+              "User-Agent": self.userAgent,
+            },
+          }),
+          catch: (cause) => new ClaudeUsageHttpFailed({ cause }),
+        });
 
-    let response: Response;
-    try {
-      response = await globalThis.fetch(ENDPOINT, {
-        method: "GET",
-        signal: AbortSignal.timeout(5_000),
-        headers: {
-          Authorization: `Bearer ${token.accessToken}`,
-          "anthropic-beta": BETA_HEADER,
-          "User-Agent": this.userAgent,
-        },
-      });
-    } catch {
-      return null;
-    }
+        if (response.status === 401) {
+          // The SDK refreshes credentials on its own turns; retry the store after rejection.
+          self.cachedToken = null;
+          return null;
+        }
+        if (!response.ok) return null;
 
-    if (response.status === 401) {
-      // Token rejected — clear cache so the next call re-reads from disk.
-      // The SDK refreshes credentials on its own turns.
-      this.cachedToken = null;
-      return null;
-    }
-    if (!response.ok) return null;
+        const body = yield* Effect.tryPromise({
+          try: async () => (await response.json()) as RawUsageResponse,
+          catch: (cause) => new ClaudeUsageParseFailed({ cause }),
+        });
+        return mapToCategories(body);
+      }).pipe(
+        Effect.catch(() => Effect.succeed(null)),
+        Effect.timeoutOrElse({ duration: 5_000, orElse: () => Effect.succeed(null) }),
+      );
+    }).pipe(Effect.scoped));
+  }
 
-    let body: RawUsageResponse;
-    try {
-      body = (await response.json()) as RawUsageResponse;
-    } catch {
-      return null;
-    }
-
-    return mapToCategories(body);
+  private async run<A>(program: Effect.Effect<A, ClaudeCredentialReadFailed>, runner = this.runner): Promise<A> {
+    const result = await runner.run(program.pipe(Effect.match({
+      onSuccess: (value) => ({ ok: true, value } as const),
+      onFailure: (error) => ({ ok: false, error } as const),
+    })));
+    if (!result.ok) throw result.error.cause;
+    return result.value;
   }
 
   /**
    * Returns a valid cached token, or fetches a fresh one when the cache is
    * absent, expired, or was evicted after a 401.
    */
-  private async getToken(): Promise<AnthropicOauthToken | null> {
-    if (this.cachedToken && this.cachedToken.expiresAt > Date.now()) {
-      return this.cachedToken;
-    }
-    // Re-read: token is absent, expired, or evicted after a 401.
-    this.cachedToken = await this.readToken();
-    // Discard immediately if the credential store itself returned a stale token
-    // (avoids burning one HTTP round-trip on a guaranteed 401).
-    if (this.cachedToken && this.cachedToken.expiresAt <= Date.now()) {
-      this.cachedToken = null;
-    }
-    return this.cachedToken;
+  private getToken(): Effect.Effect<AnthropicOauthToken | null, ClaudeCredentialReadFailed> {
+    return Effect.suspend(() => {
+      if (this.cachedToken && this.cachedToken.expiresAt > Date.now()) {
+        return Effect.succeed(this.cachedToken);
+      }
+      // Re-read: token is absent, expired, or evicted after a 401.
+      return Effect.tryPromise({
+        try: this.readToken,
+        catch: (cause) => new ClaudeCredentialReadFailed({ cause }),
+      }).pipe(Effect.map((token) => {
+        this.cachedToken = token;
+        // Avoid an HTTP round-trip if the credential store itself returned a stale token.
+        if (this.cachedToken && this.cachedToken.expiresAt <= Date.now()) {
+          this.cachedToken = null;
+        }
+        return this.cachedToken;
+      }));
+    });
   }
 }
 

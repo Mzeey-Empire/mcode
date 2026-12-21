@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeTurnDiffRpc } from "../turn-diff-rpc.js";
 import { deriveTurnAssistantMessageId } from "../../../../agents/turns/turn-assistant-message-id.js";

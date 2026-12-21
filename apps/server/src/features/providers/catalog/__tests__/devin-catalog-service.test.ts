@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import { DevinCatalogService } from "../devin-catalog-service.js";
 

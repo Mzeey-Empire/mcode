@@ -1,5 +1,4 @@
 import { createMockApproval } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import { ApprovalService } from "../../../agents/approvals/approval-service.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingThreadCreateApproval, PendingThreadSendApproval, PendingThreadStopApproval } from "../persistence/thread-control-approval-repo.js";

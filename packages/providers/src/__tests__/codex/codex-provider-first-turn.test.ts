@@ -31,6 +31,7 @@ const { sendTurnMock, startCompactionMock, readConfigMock, appServers, startErro
     isAlive: boolean;
     outputPaused: boolean;
     resumeFailed: boolean;
+    notify(notification: unknown): Promise<void>;
     options: CodexAppServerOptions;
     spawnedEnv?: Record<string, string>;
   }>,
@@ -41,6 +42,14 @@ const { sendTurnMock, startCompactionMock, readConfigMock, appServers, startErro
 vi.mock("../../private/codex/codex-app-server.js", async () => {
   const { EventEmitter } = await import("node:events");
   class MockCodexAppServer extends EventEmitter {
+    readonly lastFatalKind = "fatal";
+    private projection: ((notification: unknown) => Promise<void>) | undefined;
+    setNotificationProjection(handler: (notification: unknown) => Promise<void>): void { this.projection = handler; }
+    async waitForNotifications(): Promise<void> {}
+    async notify(notification: unknown): Promise<void> {
+      await this.projection?.(notification);
+      this.emit("notification", notification);
+    }
     isAlive = true;
     threadId = "sdk-thread-1";
     resumeFailed = false;
@@ -76,7 +85,7 @@ vi.mock("../../private/codex/codex-app-server.js", async () => {
     releaseOutput(): void { this.outputPaused = false; }
     async interruptTurn(): Promise<void> {}
     async interruptTurnAndDrain(turnId: string): Promise<void> {
-      this.emit("notification", {
+      await this.notify({
         method: "turn/completed",
         params: {
           threadId: this.threadId,
@@ -117,8 +126,8 @@ function submittedRuntimeEvents(batches: readonly ProviderEventBatch[]): Provide
 }
 
 /** Settles the startup wait the way a connected Codex app-server does. */
-function emitMcpStartup(server: (typeof appServers)[number], name: string, status: string): void {
-  server.emit("notification", {
+async function emitMcpStartup(server: (typeof appServers)[number], name: string, status: string): Promise<void> {
+  await server.notify({
     method: "mcpServer/startupStatus/updated",
     params: { threadId: "sdk-thread-1", name, status },
   });
@@ -217,7 +226,7 @@ describe("CodexProvider first turn on new session", () => {
       const item = { type: "commandExecution", id: "command-1", command: "echo approved" };
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date("2026-10-30T12:00:00.000Z"));
-      server.emit("notification", { method: "item/started", params: { ...scope, item: { ...item, status: "inProgress" } } });
+      await server.notify({ method: "item/started", params: { ...scope, item: { ...item, status: "inProgress" } } });
       const request: CodexApprovalRequest = {
         rpcId: 15, method: "item/commandExecution/requestApproval",
         params: { ...scope, itemId: item.id, command: item.command, cwd: process.cwd() },
@@ -230,7 +239,7 @@ describe("CodexProvider first turn on new session", () => {
       const delivery = provider.resolveApproval(approval.requestId, { choiceId: "allow" });
       expect(await response).toEqual({ decision: "accept" });
       vi.setSystemTime(new Date("2026-10-30T12:00:46.250Z"));
-      server.emit("notification", {
+      await server.notify({
         method: "item/completed", params: { ...scope, item: { ...item, status: "completed", exitCode: 0, aggregatedOutput: "approved\n" } },
       });
       request.responseWritten?.(true);
@@ -271,7 +280,7 @@ describe("CodexProvider first turn on new session", () => {
       assert(server?.options.approvalHandler);
       const scope = { threadId: "sdk-thread-1", turnId: "turn-test-id" };
       const item = { type: "commandExecution", id: "command-1", command: "echo approved", status: "inProgress" };
-      server.emit("notification", { method: "item/started", params: { ...scope, item } });
+      await server.notify({ method: "item/started", params: { ...scope, item } });
       const request: CodexApprovalRequest = {
         rpcId: 15, method: "item/commandExecution/requestApproval",
         params: { ...scope, itemId: item.id, command: item.command, cwd: process.cwd() },
@@ -321,13 +330,13 @@ describe("CodexProvider first turn on new session", () => {
       assert(handler);
       const nativeScope = { threadId: "sdk-thread-1", turnId: "turn-test-id" };
       const command = { type: "commandExecution", id: "command-1", command: "echo approved" };
-      const notifyCommand = (method: string, item: Record<string, unknown>) => {
-        server.emit("notification", { method, params: { ...nativeScope, item } });
+      const notifyCommand = async (method: string, item: Record<string, unknown>) => {
+        await server.notify({ method, params: { ...nativeScope, item } });
       };
       const commandEvents = () => events.map(({ event }) => event)
         .filter(event => event.type === AgentEventType.ToolUse || event.type === AgentEventType.ToolResult);
 
-      notifyCommand("item/started", { ...command, status: "inProgress" });
+      await notifyCommand("item/started", { ...command, status: "inProgress" });
       await provider.flushCanonicalEvents();
       expect(commandEvents()).toMatchObject([{ type: "toolUse", toolCallId: "command-1" }]);
 
@@ -367,13 +376,13 @@ describe("CodexProvider first turn on new session", () => {
       if (choiceId === "allow") {
         expect(commandEvents().slice(2)).toMatchObject([{ type: "toolUse", toolCallId: "command-1", status: "running" }]);
         expect(commandEvents().at(-1)).not.toHaveProperty("phase");
-        notifyCommand("item/completed", { ...command, status: "completed", exitCode: 0, aggregatedOutput: "approved\n" });
+        await notifyCommand("item/completed", { ...command, status: "completed", exitCode: 0, aggregatedOutput: "approved\n" });
         await provider.flushCanonicalEvents();
         expect(commandEvents().slice(3)).toMatchObject([{ type: "toolResult", toolCallId: "command-1", isError: false, output: "approved\n" }]);
       } else {
         expect(commandEvents().slice(2)).toMatchObject([{ type: "toolResult", toolCallId: "command-1", denied: true, isError: false }]);
-        notifyCommand("item/started", { ...command, status: "inProgress" });
-        notifyCommand("item/completed", { ...command, status: "failed", exitCode: 1 });
+        await notifyCommand("item/started", { ...command, status: "inProgress" });
+        await notifyCommand("item/completed", { ...command, status: "failed", exitCode: 1 });
         await provider.flushCanonicalEvents();
         expect(commandEvents()).toHaveLength(3);
       }
@@ -429,13 +438,13 @@ describe("CodexProvider first turn on new session", () => {
     assert(server?.options.approvalHandler);
     const changes = [{ path: "fixture.txt", kind: { type: "update" }, diff: "--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1 +1 @@\n-old\n+new\n" }];
     const started = { jsonrpc: "2.0", method: "item/started", params: { threadId: "sdk-thread-1", turnId: "turn-test-id", item: { type: "fileChange", id: "edit-1", changes } } };
-    if (!late) server.emit("notification", started);
+    if (!late) await server.notify(started);
     await provider.flushCanonicalEvents();
     const request: CodexApprovalRequest = { rpcId: 1, method: "item/fileChange/requestApproval", params: { threadId: "sdk-thread-1", itemId: "edit-1" } };
     const native = server.options.approvalHandler(request);
     const initial = emitted[0];
     assert(initial);
-    if (late) server.emit("notification", { jsonrpc: "2.0", method: "item/fileChange/patchUpdated", params: { threadId: "sdk-thread-1", turnId: "turn-test-id", itemId: "edit-1", changes } });
+    if (late) await server.notify({ jsonrpc: "2.0", method: "item/fileChange/patchUpdated", params: { threadId: "sdk-thread-1", turnId: "turn-test-id", itemId: "edit-1", changes } });
     await provider.flushCanonicalEvents();
     const pending = provider.listPendingApprovals();
     expect(pending).toEqual([emitted.at(-1)]);
@@ -448,7 +457,7 @@ describe("CodexProvider first turn on new session", () => {
     expect(await native).toEqual({ decision: "decline" });
     request.responseWritten?.(true);
     expect(await result).toEqual({ status: "resolved" });
-    server.emit("notification", started);
+    await server.notify(started);
     await provider.flushCanonicalEvents();
     expect(provider.listPendingApprovals()).toEqual([]);
     expect(emitted).toHaveLength(late ? 2 : 1);
@@ -525,7 +534,7 @@ describe("CodexProvider first turn on new session", () => {
     const server = appServers[0]!;
     const deltas = 1_500;
     for (let index = 0; index < deltas; index++) {
-      server.emit("notification", { method: "item/agentMessage/delta",
+      await server.notify({ method: "item/agentMessage/delta",
         params: { threadId: "sdk-thread-1", turnId: "turn-test-id", itemId: "answer", delta: `${index} ` } });
     }
     expect(server.outputPaused).toBe(true);
@@ -616,20 +625,20 @@ describe("CodexProvider first turn on new session", () => {
     });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const server = appServers[0]!;
-    const notify = (turnId: string, diff: string) => server.emit("notification", {
+    const notify = (turnId: string, diff: string) => server.notify({
       method: "turn/diff/updated", params: { threadId: "sdk-thread-1", turnId, diff },
     });
-    notify("foreign-turn", "ignored");
-    notify("turn-test-id", "first aggregate");
-    notify("turn-test-id", "replacement aggregate");
-    notify("turn-test-id", "");
+    await notify("foreign-turn", "ignored");
+    await notify("turn-test-id", "first aggregate");
+    await notify("turn-test-id", "replacement aggregate");
+    await notify("turn-test-id", "");
     expect(updates).toEqual([
       { turnId: "mcode-turn", turnExecutionId: schemaValidExecutionId, deliveryAttempt: 2, revision: 1, state: "snapshot", nativeFidelity: "agent", patch: "first aggregate" },
       { turnId: "mcode-turn", turnExecutionId: schemaValidExecutionId, deliveryAttempt: 2, revision: 2, state: "snapshot", nativeFidelity: "agent", patch: "replacement aggregate" },
       { turnId: "mcode-turn", turnExecutionId: schemaValidExecutionId, deliveryAttempt: 2, revision: 3, state: "indeterminate-empty" },
     ]);
     unsubscribe();
-    notify("turn-test-id", "unsubscribed");
+    await notify("turn-test-id", "unsubscribed");
     expect(updates).toHaveLength(3);
     provider.shutdown();
   });
@@ -663,12 +672,12 @@ describe("CodexProvider first turn on new session", () => {
     await provider.sendTurn({ ...request, deliveryAttempt: 2, resumeFrom: undefined });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const retryServer = appServers[1]!;
-    const notify = (server: (typeof appServers)[number], turnId: string, diff: string) => server.emit("notification", {
+    const notify = (server: (typeof appServers)[number], turnId: string, diff: string) => server.notify({
       method: "turn/diff/updated",
       params: { threadId: "sdk-thread-1", turnId, diff },
     });
-    notify(failedServer, "failed-native-turn", "stale aggregate");
-    notify(retryServer, "retry-native-turn", "retry aggregate");
+    await notify(failedServer, "failed-native-turn", "stale aggregate");
+    await notify(retryServer, "retry-native-turn", "retry aggregate");
 
     expect(updates).toEqual([
       { turnId: "mcode-turn", turnExecutionId: schemaValidExecutionId, deliveryAttempt: 2, revision: 1, state: "snapshot", nativeFidelity: "agent", patch: "retry aggregate" },
@@ -690,14 +699,14 @@ describe("CodexProvider first turn on new session", () => {
       model: "gpt-5.4", interactionMode: "build" as const, providerOptions: {},
       permissionMode: "supervised" as const, approvalReviewMode: "automatic" as const,
     };
-    const notifyTool = (server: (typeof appServers)[number], turnId: string) => server.emit("notification", {
+    const notifyTool = (server: (typeof appServers)[number], turnId: string) => server.notify({
       method: "item/started",
       params: {
         threadId: "sdk-thread-1", turnId,
         item: { type: "fileChange", id: "same-native-item", changes: [{ path: "tracked.txt", kind: "edit" }] },
       },
     });
-    const notifyUnknownChild = (server: (typeof appServers)[number]) => server.emit("notification", {
+    const notifyUnknownChild = (server: (typeof appServers)[number]) => server.notify({
       method: "item/started",
       params: {
         threadId: "unknown-child",
@@ -708,18 +717,18 @@ describe("CodexProvider first turn on new session", () => {
     await provider.sendTurn(request);
     await new Promise<void>((resolve) => setImmediate(resolve));
     const firstServer = appServers[0]!;
-    notifyTool(firstServer, "native-attempt-1");
-    notifyUnknownChild(firstServer);
+    await notifyTool(firstServer, "native-attempt-1");
+    await notifyUnknownChild(firstServer);
     await provider.discardSession(sessionId);
 
     await provider.sendTurn({ ...request, deliveryAttempt: 2, resumeFrom: undefined });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const retryServer = appServers[1]!;
-    notifyTool(firstServer, "native-attempt-1");
-    notifyUnknownChild(firstServer);
-    notifyTool(retryServer, "native-attempt-2");
-    notifyUnknownChild(retryServer);
-    retryServer.emit("notification", {
+    await notifyTool(firstServer, "native-attempt-1");
+    await notifyUnknownChild(firstServer);
+    await notifyTool(retryServer, "native-attempt-2");
+    await notifyUnknownChild(retryServer);
+    await retryServer.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "native-attempt-2", status: "completed", usage: {} } },
     });
@@ -757,7 +766,7 @@ describe("CodexProvider first turn on new session", () => {
       resumeFrom: "native-thread-to-resume",
     });
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
-    emitMcpStartup(appServers.at(-1)!, "mcode", "ready");
+    await emitMcpStartup(appServers.at(-1)!, "mcode", "ready");
     await send;
 
     const server = appServers.at(-1)!;
@@ -806,7 +815,7 @@ describe("CodexProvider first turn on new session", () => {
       permissionMode: "supervised",
     });
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
-    emitMcpStartup(appServers.at(-1)!, "mcode", "ready");
+    await emitMcpStartup(appServers.at(-1)!, "mcode", "ready");
     await send;
 
     const server = appServers.at(-1)!;
@@ -835,7 +844,7 @@ describe("CodexProvider first turn on new session", () => {
       permissionMode: "supervised",
     });
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
-    emitMcpStartup(appServers.at(-1)!, "mcode", "ready");
+    await emitMcpStartup(appServers.at(-1)!, "mcode", "ready");
     await send;
 
     expect(attach).toHaveBeenCalledExactlyOnceWith({ providerId: "codex", sessionId, threadId, threadControl: true });
@@ -863,11 +872,11 @@ describe("CodexProvider first turn on new session", () => {
     }).then(() => { settled = true; });
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
     const server = appServers.at(-1)!;
-    emitMcpStartup(server, "mcode_internal_thread_control", "failed");
-    emitMcpStartup(server, "other-server", "ready");
+    await emitMcpStartup(server, "mcode_internal_thread_control", "failed");
+    await emitMcpStartup(server, "other-server", "ready");
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(settled).toBe(false);
-    emitMcpStartup(server, "mcode", "ready");
+    await emitMcpStartup(server, "mcode", "ready");
     await send;
     expect(settled).toBe(true);
     await provider.stopSession(sessionId);
@@ -1257,12 +1266,12 @@ describe("CodexProvider first turn on new session", () => {
 
     const pool = (
       provider as unknown as {
-        runtime: { get: (id: string) => { server: { emit: (e: string, n: unknown) => void } } | undefined };
+        runtime: { get: (id: string) => { server: { notify: (notification: unknown) => Promise<void> } } | undefined };
       }
     ).runtime;
     const state = pool.get(sessionId);
     expect(state).toBeDefined();
-    state!.server.emit("notification", {
+    await state!.server.notify({
       method: "turn/completed",
       params: { turn: { id: "turn-test-id", status: "completed" } },
     });
@@ -1281,10 +1290,10 @@ describe("CodexProvider first turn on new session", () => {
     const events: ProviderRuntimeEvent[] = [];
     provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
     const notify = (method: string, params: Record<string, unknown>) =>
-      appServers[0]!.emit("notification", { method, params: { threadId: "sdk-thread-1", ...params } });
+      appServers[0]!.notify({ method, params: { threadId: "sdk-thread-1", ...params } });
     // Codex answers thread/compact/start with {} and announces the turn id only on turn/started.
     startCompactionMock.mockImplementation(async () => {
-      notify("turn/started", { turn: { id: "compact-turn", status: "inProgress" } });
+      await notify("turn/started", { turn: { id: "compact-turn", status: "inProgress" } });
       return "compact-turn";
     });
 
@@ -1295,9 +1304,9 @@ describe("CodexProvider first turn on new session", () => {
     });
     await vi.waitFor(() => expect(startCompactionMock).toHaveBeenCalledTimes(1));
     await new Promise<void>((resolve) => setImmediate(resolve));
-    notify("item/started", { turnId: "compact-turn", item: { type: "contextCompaction", id: "compaction-1" } });
-    notify("item/completed", { turnId: "compact-turn", item: { type: "contextCompaction", id: "compaction-1" } });
-    notify("turn/completed", { turn: { id: "compact-turn", status: "completed" } });
+    await notify("item/started", { turnId: "compact-turn", item: { type: "contextCompaction", id: "compaction-1" } });
+    await notify("item/completed", { turnId: "compact-turn", item: { type: "contextCompaction", id: "compaction-1" } });
+    await notify("turn/completed", { turn: { id: "compact-turn", status: "completed" } });
 
     await vi.waitFor(() => expect(events.at(-1)?.event.type).toBe(AgentEventType.Ended));
     expect(sendTurnMock).not.toHaveBeenCalled();
@@ -1378,7 +1387,7 @@ describe("CodexProvider first turn on new session", () => {
       await provider.sendTurn(request);
       await vi.waitFor(() => expect(sendTurnMock).toHaveBeenCalledTimes(1));
       const server = appServers[0]!;
-      server.emit("notification", { method: "turn/completed", params: {
+      await server.notify({ method: "turn/completed", params: {
         threadId: "sdk-thread-1", turn: { id: "turn-test-id", status: "completed" },
       } });
     await provider.flushCanonicalEvents();
@@ -1396,7 +1405,7 @@ describe("CodexProvider first turn on new session", () => {
         { type: AgentEventType.System, threadId, subtype: "sdk_session_id:sdk-thread-1", turnExecutionId: schemaValidExecutionId },
         { type: AgentEventType.System, threadId, subtype: "sdk_session_id:sdk-thread-2", turnExecutionId: secondExecutionId },
       ]);
-      server.emit("notification", { method: "turn/completed", params: {
+      await server.notify({ method: "turn/completed", params: {
         threadId: "sdk-thread-2", turn: { id: "turn-test-id", status: "completed" },
       } });
     await provider.flushCanonicalEvents();
@@ -1433,7 +1442,7 @@ describe("CodexProvider first turn on new session", () => {
     });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const server = appServers[0]!;
-    server.emit("notification", {
+    await server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "turn-test-id", delta: "Hello" },
     });
@@ -1462,7 +1471,7 @@ describe("CodexProvider first turn on new session", () => {
     const handler = server?.options.approvalHandler;
     assert(server && handler);
     void handler({ rpcId: 1, method: "item/commandExecution/requestApproval", params: { command: "bun run lint", itemId: "tool-1" } });
-    server.emit("notification", {
+    await server.notify({
       method: "item/started",
       params: { threadId: "sdk-thread-1", turnId: "turn-test-id", item: {
         type: "subAgentActivity", id: "spawn-child", kind: "started",
@@ -1470,9 +1479,9 @@ describe("CodexProvider first turn on new session", () => {
       } },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", { method: "turn/started", params: { threadId: "native-child", turn: { id: "child-turn" } } });
+    await server.notify({ method: "turn/started", params: { threadId: "native-child", turn: { id: "child-turn" } } });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "turn/completed", params: { threadId: "native-child", turn: { id: "child-turn", status: "completed" } },
     });
     await provider.flushCanonicalEvents();
@@ -1482,7 +1491,7 @@ describe("CodexProvider first turn on new session", () => {
     expect(provider.listPendingApprovals(threadId)).toHaveLength(1);
     expect(receipts()).toEqual([]);
 
-    server.emit("notification", {
+    await server.notify({
       method: "turn/completed", params: { threadId: "sdk-thread-1", turn: { id: "turn-test-id", status: "completed" } },
     });
     await provider.flushCanonicalEvents();
@@ -1506,7 +1515,7 @@ describe("CodexProvider first turn on new session", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const server = appServers[0];
     if (!server) throw new Error("Expected native app-server session");
-    server.emit("notification", {
+    await server.notify({
       method: "item/started",
       params: { threadId: "sdk-thread-1", turnId: "turn-test-id", item: {
         type: "subAgentActivity", id: "spawn-child", kind: "started",
@@ -1514,27 +1523,27 @@ describe("CodexProvider first turn on new session", () => {
       } },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "turn/started", params: { threadId: "native-child", turn: { id: "child-turn" } },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "item/agentMessage/delta", params: {
         threadId: "native-child", turnId: "child-turn", itemId: "child-message", delta: "Child answer",
       },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "turn/completed", params: { threadId: "native-child", turn: { id: "child-turn", status: "completed" } },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "item/agentMessage/delta", params: {
         threadId: "sdk-thread-1", turnId: "turn-test-id", itemId: "parent-message", delta: "Parent continues",
       },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "turn/completed", params: { threadId: "sdk-thread-1", turn: { id: "turn-test-id", status: "completed" } },
     });
     await provider.flushCanonicalEvents();
@@ -1572,23 +1581,23 @@ describe("CodexProvider first turn on new session", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const server = appServers[0];
     if (!server) throw new Error("Expected native app-server session");
-    server.emit("notification", { method: "item/started", params: { threadId: "sdk-thread-1",
+    await server.notify({ method: "item/started", params: { threadId: "sdk-thread-1",
       turnId: "turn-test-id", item: { type: "subAgentActivity", id: "spawn-child", kind: "started",
         agentThreadId: "native-child", agentPath: "/root/worker" } } });
     await provider.flushCanonicalEvents();
-    const startup = (status: string, details: Record<string, unknown> = {}) => server.emit("notification", {
+    const startup = (status: string, details: Record<string, unknown> = {}) => server.notify({
       method: "mcpServer/startupStatus/updated", params: { threadId: "native-child", name: "native-mcp", status, ...details },
     });
-    startup("starting");
-    server.emit("notification", { method: "turn/started",
+    await startup("starting");
+    await server.notify({ method: "turn/started",
       params: { threadId: "native-child", turn: { id: "child-turn" } } });
     await provider.flushCanonicalEvents();
-    startup("ready");
-    server.emit("notification", { method: "turn/completed",
+    await startup("ready");
+    await server.notify({ method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-test-id", status: "completed" } } });
     await provider.flushCanonicalEvents();
-    startup("failed", { error: "connection refused", failureReason: "optional server unavailable" });
-    server.emit("notification", { method: "turn/completed",
+    await startup("failed", { error: "connection refused", failureReason: "optional server unavailable" });
+    await server.notify({ method: "turn/completed",
       params: { threadId: "native-child", turn: { id: "child-turn", status: "completed" } } });
     await provider.flushCanonicalEvents();
     await provider.waitForCanonicalTurnEvents({ threadId, turnId: "test-turn",
@@ -1623,13 +1632,13 @@ describe("CodexProvider first turn on new session", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const server = appServers[0];
     if (!server) throw new Error("Expected native app-server session");
-    server.emit("notification", { method: "item/started", params: { threadId: "sdk-thread-1",
+    await server.notify({ method: "item/started", params: { threadId: "sdk-thread-1",
       turnId: "turn-test-id", item: { type: "subAgentActivity", id: "spawn-child", kind: "started",
         agentThreadId: "native-child", agentPath: "/root/worker" } } });
     await provider.flushCanonicalEvents();
-    server.emit("notification", { method: "future/childStartupNotice", params: { threadId: "native-child", ...nativeTurn } });
+    await server.notify({ method: "future/childStartupNotice", params: { threadId: "native-child", ...nativeTurn } });
     await provider.flushCanonicalEvents();
-    server.emit("notification", { method: "warning", params: { threadId: "native-child", ...nativeTurn,
+    await server.notify({ method: "warning", params: { threadId: "native-child", ...nativeTurn,
       message: "Child startup warning" } });
     await provider.flushCanonicalEvents();
     await provider.waitForCanonicalTurnEvents({ threadId, turnId: "test-turn",
@@ -1637,13 +1646,13 @@ describe("CodexProvider first turn on new session", () => {
     expect(submittedRuntimeEvents(submit.mock.calls.map(([batch]) => batch))
       .filter((event) => event.event.type === AgentEventType.System && event.extension?.child)).toEqual([]);
 
-    server.emit("notification", { method: "turn/started",
+    await server.notify({ method: "turn/started",
       params: { threadId: "native-child", turn: { id: "child-turn" } } });
     await provider.flushCanonicalEvents();
-    server.emit("notification", { method: "turn/completed",
+    await server.notify({ method: "turn/completed",
       params: { threadId: "native-child", turn: { id: "child-turn", status: "completed" } } });
     await provider.flushCanonicalEvents();
-    server.emit("notification", { method: "turn/completed",
+    await server.notify({ method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "turn-test-id", status: "completed" } } });
     await provider.flushCanonicalEvents();
     await provider.waitForCanonicalTurnEvents({ threadId, turnId: "test-turn",
@@ -1678,17 +1687,17 @@ describe("CodexProvider first turn on new session", () => {
       sessionId, workspaceId: "workspace-test", threadId, message: "delegate", cwd: process.cwd(),
       model: "gpt-5.4", interactionMode: "build", providerOptions: {}, permissionMode: "auto",
     };
-    const childProgress = (server: (typeof appServers)[number], nativeParentTurnId: string, delta: string) => {
-      server.emit("notification", {
+    const childProgress = async (server: (typeof appServers)[number], nativeParentTurnId: string, delta: string) => {
+      await server.notify({
         method: "item/started", params: { threadId: "sdk-thread-1", turnId: nativeParentTurnId, item: {
           type: "subAgentActivity", id: "spawn-child", kind: "started",
           agentThreadId: "native-child", agentPath: "/root/worker",
         } },
       });
-      server.emit("notification", {
+      await server.notify({
         method: "turn/started", params: { threadId: "native-child", turn: { id: "child-turn" } },
       });
-      server.emit("notification", {
+      await server.notify({
         method: "item/agentMessage/delta", params: {
           threadId: "native-child", turnId: "child-turn", itemId: "child-message", delta,
         },
@@ -1699,7 +1708,7 @@ describe("CodexProvider first turn on new session", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const firstServer = appServers[0];
     if (!firstServer) throw new Error("Expected first native app-server session");
-    childProgress(firstServer, "native-attempt-1", "First child");
+    await childProgress(firstServer, "native-attempt-1", "First child");
     await provider.waitForCanonicalTurnEvents({
       threadId, turnId: "test-turn", executionId: schemaValidExecutionId, deliveryAttempt: 1,
     });
@@ -1708,8 +1717,8 @@ describe("CodexProvider first turn on new session", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const retryServer = appServers[1];
     if (!retryServer) throw new Error("Expected retry native app-server session");
-    childProgress(firstServer, "native-attempt-1", "Stale child");
-    childProgress(retryServer, "native-attempt-2", "Retry child");
+    await childProgress(firstServer, "native-attempt-1", "Stale child");
+    await childProgress(retryServer, "native-attempt-2", "Retry child");
     await provider.waitForCanonicalTurnEvents({
       threadId, turnId: "test-turn", executionId: schemaValidExecutionId, deliveryAttempt: 2,
     });
@@ -1737,7 +1746,7 @@ describe("CodexProvider first turn on new session", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const server = appServers[0];
     if (!server) throw new Error("Expected native app-server session");
-    server.emit("notification", {
+    await server.notify({
       method: "turn/completed", params: { threadId: "sdk-thread-1", turn: { id: "turn-test-id", status: "completed" } },
     });
     await provider.flushCanonicalEvents();
@@ -1748,21 +1757,21 @@ describe("CodexProvider first turn on new session", () => {
     await provider.sendTurn({ ...request, turnId: "next-turn", turnExecutionId: nextExecutionId });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const legacyBeforeStartup = legacy.length;
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated", params: { threadId: "unlinked-child", name: "native-mcp", status: "ready" },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated", params: {
         threadId: "unlinked-child", turnId: "turn-test-id", name: "stale-mcp", status: "ready",
       },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated", params: { threadId: "sdk-thread-1", name: "current-mcp", status: "ready" },
     });
     await provider.flushCanonicalEvents();
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated", params: {
         threadId: "sdk-thread-1", turnId: "turn-test-id", name: "stale-main-mcp", status: "ready",
       },
@@ -1836,7 +1845,7 @@ describe("CodexProvider first turn on new session", () => {
     });
     await vi.waitFor(() => expect(sendTurnMock).toHaveBeenCalled());
     const server = appServers[0]!;
-    server.emit("notification", {
+    await server.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "early-native-turn", delta: "Early" },
     });
@@ -1852,7 +1861,7 @@ describe("CodexProvider first turn on new session", () => {
     expect(legacy.some((event) => event.event.type === AgentEventType.TextDelta)).toBe(false);
 
     resolveNativeTurn("early-native-turn");
-    server.emit("notification", {
+    await server.notify({
       method: "turn/completed",
       params: { threadId: "sdk-thread-1", turn: { id: "early-native-turn", status: "completed" } },
     });
@@ -1873,15 +1882,15 @@ describe("CodexProvider first turn on new session", () => {
       model: "gpt-5.4", interactionMode: "build", providerOptions: {}, permissionMode: "auto",
     });
     await new Promise<void>((resolve) => setImmediate(resolve));
-    const emitText = (delta: string) => appServers[0]!.emit("notification", {
+    const emitText = (delta: string) => appServers[0]!.notify({
       method: "item/agentMessage/delta",
       params: { threadId: "sdk-thread-1", turnId: "turn-test-id", delta },
     });
-    emitText("Before stop");
+    await emitText("Before stop");
     const drained = provider.fenceCanonicalTurnEvents({
       threadId, turnId: "test-turn", executionId: schemaValidExecutionId, deliveryAttempt: 2,
     });
-    emitText("After stop");
+    await emitText("After stop");
     await drained;
 
     expect(submittedRuntimeEvents(submit.mock.calls.map(([batch]) => batch))
@@ -1941,13 +1950,13 @@ describe("CodexProvider first turn on new session", () => {
       });
       await vi.waitFor(() => expect(sendTurnMock).toHaveBeenCalledTimes(2));
       expect(appServers).toHaveLength(1);
-      appServers[0]!.emit("notification", {
+      await appServers[0]!.notify({
         method: "turn/completed",
         params: { threadId: "sdk-thread-1", turn: { id: "turn-test-id", status: "completed" } },
       });
     await provider.flushCanonicalEvents();
       expect(events.filter(({ event }) => event.type === AgentEventType.TurnComplete)).toEqual([]);
-      appServers[0]!.emit("notification", {
+      await appServers[0]!.notify({
         method: "turn/completed",
         params: { threadId: "sdk-thread-1", turn: { id: "next-native-turn", status: "completed" } },
       });
@@ -1987,7 +1996,7 @@ describe("CodexProvider first turn on new session", () => {
       const drainGate = new Promise<void>((resolve) => { releaseDrain = resolve; });
       server.interruptTurnAndDrain = vi.fn(async (turnId: string) => {
         await drainGate;
-        server.emit("notification", {
+        await server.notify({
           method: "turn/completed",
           params: { threadId: "sdk-thread-1", turn: { id: turnId, status: "interrupted" } },
         });
@@ -2086,7 +2095,7 @@ describe("CodexProvider first turn on new session", () => {
     const drainGate = new Promise<void>((resolve) => { releaseDrain = resolve; });
     server.interruptTurnAndDrain = vi.fn(async (turnId: string) => {
       await drainGate;
-      server.emit("notification", {
+      await server.notify({
         method: "turn/completed",
         params: { threadId: "sdk-thread-1", turn: { id: turnId, status: "interrupted" } },
       });
@@ -2292,11 +2301,11 @@ describe("CodexProvider first turn on new session", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(checkCodexVersionMock).toHaveBeenCalledTimes(1);
     const runtime = (provider as unknown as {
-      runtime: { get: (id: string) => { server: { emit: (event: string, value: unknown) => void } } | undefined };
+      runtime: { get: (id: string) => { server: { notify: (notification: unknown) => Promise<void> } } | undefined };
     }).runtime;
     const state = runtime.get(sessionId);
     expect(state).toBeDefined();
-    state!.server.emit("notification", {
+    await state!.server.notify({
       method: "turn/completed",
       params: { turn: { id: "turn-test-id", status: "completed" } },
     });
@@ -2306,7 +2315,7 @@ describe("CodexProvider first turn on new session", () => {
     await provider.sendTurn({ ...request, message: "second" });
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(checkCodexVersionMock).toHaveBeenCalledTimes(1);
-    state!.server.emit("notification", {
+    await state!.server.notify({
       method: "turn/completed",
       params: { turn: { id: "turn-test-id", status: "completed" } },
     });
@@ -2945,7 +2954,7 @@ describe("CodexProvider first turn on new session", () => {
 
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
     const server = appServers.at(-1)!;
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated",
       params: {
         threadId: "sdk-thread-1",
@@ -3007,7 +3016,7 @@ describe("CodexProvider first turn on new session", () => {
 
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
     const server = appServers.at(-1)!;
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated",
       params: {
         threadId: "sdk-thread-1",
@@ -3066,7 +3075,7 @@ describe("CodexProvider first turn on new session", () => {
 
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
     const server = appServers.at(-1)!;
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated",
       params: {
         threadId: "sdk-thread-1",
@@ -3139,7 +3148,7 @@ describe("CodexProvider first turn on new session", () => {
 
     await vi.waitFor(() => expect(appServers.at(-1)).toBeDefined());
     const server = appServers.at(-1)!;
-    server.emit("notification", {
+    await server.notify({
       method: "mcpServer/startupStatus/updated",
       params: {
         threadId: "sdk-thread-1",
@@ -3196,7 +3205,7 @@ describe("CodexProvider first turn on new session", () => {
 
     const first = provider.sendTurn(request);
     await vi.waitFor(() => expect(appServers).toHaveLength(1));
-    emitMcpStartup(appServers[0]!, "mcode", "ready");
+    await emitMcpStartup(appServers[0]!, "mcode", "ready");
     await first;
 
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -3204,7 +3213,7 @@ describe("CodexProvider first turn on new session", () => {
       vi.setSystemTime(Date.now() + 60_000);
       const second = provider.sendTurn({ ...request, turnExecutionId: "59bc6e42-5312-4482-89ad-6730967bcc84" });
       await vi.waitFor(() => expect(appServers).toHaveLength(2));
-      emitMcpStartup(appServers[1]!, "mcode", "ready");
+      await emitMcpStartup(appServers[1]!, "mcode", "ready");
       await second;
     } finally {
       vi.useRealTimers();

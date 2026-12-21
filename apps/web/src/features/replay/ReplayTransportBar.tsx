@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Pause, Play, Repeat2, RotateCcw, SkipBack, SkipForward, MoreHorizontal } from "lucide-react";
 import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
 import { Button } from "@/components/ui/button";
@@ -97,9 +97,30 @@ export function ReplayTransportBar({ status, command }: {
   const offset = previewActive ? preview.offsetMs : elapsed;
   const atStart = stepCommand(status, -1) === null;
   const atEnd = status.cursor >= status.eventCount;
+  const deferred = useRef(new Set<() => void>());
+  // A command still waiting for its frame has no reader once the bar is gone.
+  useEffect(() => {
+    const pending = deferred.current;
+    return () => {
+      for (const cancel of pending) cancel();
+      pending.clear();
+    };
+  }, []);
   const send = (next: ReplayCommand) => {
     // Defer server work until the control's own pressed feedback has painted.
-    requestAnimationFrame(() => window.setTimeout(() => command(next), 0));
+    let timer: number | undefined;
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+      deferred.current.delete(cancel);
+    };
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        deferred.current.delete(cancel);
+        command(next);
+      }, 0);
+    });
+    deferred.current.add(cancel);
   };
   const toggle = () => send({ type: status.playing ? "pause" : "play" });
   const step = (direction: -1 | 1) => {

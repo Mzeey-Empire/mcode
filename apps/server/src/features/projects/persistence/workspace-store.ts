@@ -4,7 +4,6 @@
  */
 
 import * as NodeCrypto from "node:crypto";
-import { injectable, inject } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notExists, or, sql } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -50,11 +49,10 @@ function normalizeLastOpenedAt(value: number | string | null): number | null {
 }
 
 /** Repository for workspace CRUD operations against SQLite. */
-@injectable()
 export class WorkspaceStore {
   private readonly orm: BunSQLiteDatabase;
 
-  constructor(@inject("Database") db: Database) {
+  constructor(db: Database) {
     this.orm = drizzle(db);
   }
 

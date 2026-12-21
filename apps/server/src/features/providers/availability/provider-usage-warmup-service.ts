@@ -1,47 +1,51 @@
-import { inject, injectable } from "tsyringe";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { NativeProviderRegistry, ProviderResources } from "../composition/provider-resources.js";
 import { logger } from "@mcode/shared";
 import { SettingsService } from "../../settings/settings-service.js";
 import { providerReplayMode } from "../../replay/provider-replay-runtime.js";
 
-interface WarmableUsageProvider extends IAgentProvider {
-  warmUsageCache?: (force?: boolean) => Promise<unknown>;
-}
+type UsageProvider = ReturnType<typeof NativeProviderRegistry.Service.resolveAll>[number];
+type UsageFailure = Effect.Error<ReturnType<NonNullable<UsageProvider["getUsage"]>>>;
+type WarmableUsageProvider = Pick<UsageProvider, "id" | "getUsage"> & {
+  warmUsageCache?: (force?: boolean) => Effect.Effect<unknown, UsageFailure>;
+};
 
 /**
  * Primes provider-owned usage caches for enabled providers before users open
  * usage UI on threads that have not sent a message yet.
  */
-@injectable()
 export class ProviderUsageWarmupService {
   constructor(
-    @inject(SettingsService) private readonly settings: SettingsService,
-    @inject("IProviderRegistry") private readonly registry: IProviderRegistry,
+    private readonly settings: Pick<SettingsService, "get">,
+    private readonly registry: { resolveAll(): readonly WarmableUsageProvider[] },
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Refreshes usage for each enabled provider that exposes it, concurrently. Resolves once every refresh settles. */
-  async warmEnabledProviders(force = false): Promise<void> {
-    // Usage is served from recordings; warming Codex would open an unrecorded catalog process.
-    if (providerReplayMode === "replay") return;
-    const enabled = this.settings.get().provider.enabled;
-    const warmups = this.registry.resolveAll()
-      .filter((provider) => enabled[provider.id] && provider.getUsage)
-      .map((provider) => this.warmProvider(provider as WarmableUsageProvider, force));
-    await Promise.all(warmups);
+  warmEnabledProviders(force = false): Promise<void> {
+    if (providerReplayMode === "replay") return Promise.resolve();
+    return this.resources.run(this.effectRunner, Effect.suspend(() => {
+      const enabled = this.settings.get().provider.enabled;
+      return Effect.forEach(this.registry.resolveAll().filter((provider) => enabled[provider.id] && provider.getUsage),
+        (provider) => this.warmProvider(provider, force), { concurrency: "unbounded", discard: true });
+    }));
   }
 
-  private async warmProvider(provider: WarmableUsageProvider, force: boolean): Promise<void> {
-    try {
-      if (provider.warmUsageCache) {
-        await provider.warmUsageCache(force);
-        return;
-      }
-      await provider.getUsage?.();
-    } catch (error) {
-      logger.debug("Provider usage warm-up failed", {
-        providerId: provider.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+  private warmProvider(provider: WarmableUsageProvider, force: boolean): Effect.Effect<void> {
+    const command: Effect.Effect<unknown, UsageFailure> = provider.warmUsageCache
+      ? provider.warmUsageCache(force) : provider.getUsage?.() ?? Effect.void;
+    return command.pipe(Effect.match({
+      onSuccess: () => {},
+      onFailure: (failure) => {
+        const error = failure.cause;
+        if (this.resources.closed) return;
+        logger.debug("Provider usage warm-up failed", {
+          providerId: provider.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    }));
   }
 }

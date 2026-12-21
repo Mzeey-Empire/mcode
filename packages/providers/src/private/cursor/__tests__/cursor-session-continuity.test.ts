@@ -1,3 +1,4 @@
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -11,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProviderHostPorts } from "../../../host-ports.js";
 import { AcpSessionRuntime, SessionRecoveryFailedError } from "../../protocols/acp/acp-session-runtime.js";
 import type { CursorSessionState } from "../cursor-session-state.js";
-import { CursorProvider } from "../cursor-provider.js";
+import { createTestCursorProvider } from "./test-provider.js";
 
 type FakeRuntime = {
   runtime: AcpSessionRuntime;
@@ -23,6 +24,7 @@ function createHost(): ProviderHostPorts {
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: vi.fn(() => ({})) },
     processes: {
       open: () => { throw new Error("cursor-session-continuity.test.ts fixture does not support process sessions"); }, run: async () => { throw new Error("cursor-session-continuity.test.ts fixture does not support process runs"); },
@@ -137,7 +139,7 @@ describe("CursorProvider session continuity", () => {
     NodeFS.writeFileSync(NodePath.join(root, "outside.txt"), "outside content");
     const fake = createFakeRuntime("cursor-session-1", 101);
     const start = vi.spyOn(AcpSessionRuntime, "start").mockResolvedValue(fake.runtime);
-    const provider = new CursorProvider(createHost(), {
+    const provider = createTestCursorProvider(createHost(), {
       settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] },
     }, 60_000);
     try {
@@ -170,7 +172,7 @@ describe("CursorProvider session continuity", () => {
     const start = vi.spyOn(AcpSessionRuntime, "start").mockResolvedValue(fake.runtime);
     const ending = Promise.withResolvers<{ stopReason: "end_turn" }>();
     vi.mocked(fake.runtime.prompt).mockImplementation(() => ending.promise);
-    const provider = new CursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
+    const provider = createTestCursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
     const running = provider.sendTurn(turn("prompt", "execution-1"));
     try {
       await vi.waitFor(() => expect(fake.runtime.prompt).toHaveBeenCalledOnce());
@@ -193,7 +195,7 @@ describe("CursorProvider session continuity", () => {
     const host = createHost();
     const fake = createFakeRuntime("cursor-session-1", 101);
     const start = vi.spyOn(AcpSessionRuntime, "start").mockResolvedValue(fake.runtime);
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000);
@@ -220,7 +222,7 @@ describe("CursorProvider session continuity", () => {
     host.events.submit = vi.fn(async () => { throw new Error("writer unavailable"); });
     const fake = createFakeRuntime("cursor-session-1", 101);
     const start = vi.spyOn(AcpSessionRuntime, "start").mockResolvedValue(fake.runtime);
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000);
@@ -247,7 +249,7 @@ describe("CursorProvider session continuity", () => {
       if (!runtime) throw new Error("Unexpected Cursor ACP spawn");
       return runtime;
     });
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000);
@@ -292,7 +294,7 @@ describe("CursorProvider session continuity", () => {
       if (!runtime) throw new Error("Unexpected Cursor ACP spawn");
       return runtime;
     });
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => settings },
       skills: { list: async () => [] },
     }, 60_000);
@@ -321,7 +323,7 @@ describe("CursorProvider session continuity", () => {
     const failed = createFakeRuntime("replacement", 303);
     vi.mocked(failed.runtime.openSession).mockRejectedValue(new SessionRecoveryFailedError());
     const start = vi.spyOn(AcpSessionRuntime, "start").mockResolvedValue(failed.runtime);
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000);
@@ -361,7 +363,7 @@ describe("CursorProvider session continuity", () => {
       await start.mock.calls[0]![0].callbacks.onSessionUpdate?.(chunk("NEW"));
       return { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } };
     });
-    const provider = new CursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
+    const provider = createTestCursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
 
     try {
       await provider.sendTurn(turn("prompt", "execution-1", "cursor-session-1"));
@@ -389,7 +391,7 @@ describe("CursorProvider session continuity", () => {
       if (!runtime) throw new Error("Unexpected Cursor ACP spawn");
       return runtime;
     });
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000);
@@ -480,7 +482,7 @@ describe("CursorProvider session continuity", () => {
     const host = createHost();
     const fake = createFakeRuntime("cursor-session-1", 101);
     const start = vi.spyOn(AcpSessionRuntime, "start").mockResolvedValue(fake.runtime);
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000);
@@ -522,7 +524,7 @@ describe("CursorProvider session continuity", () => {
         cursor: { ...defaults.provider.cursor, retryTransientFailuresOnce: true, rateLimitRetryBackoffMs: 0 },
       },
     };
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => settings },
       skills: { list: async () => [] },
     }, 60_000);
@@ -566,7 +568,7 @@ describe("CursorProvider session continuity", () => {
     const host = createHost();
     const first = createFakeRuntime("cursor-session-1", 101);
     const start = vi.spyOn(AcpSessionRuntime, "start").mockResolvedValue(first.runtime);
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000);
@@ -602,7 +604,7 @@ describe("CursorProvider session continuity", () => {
       if (!runtime) throw new Error("Unexpected Cursor ACP spawn");
       return runtime;
     });
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000, 1_000);
@@ -642,7 +644,7 @@ describe("CursorProvider session continuity", () => {
       if (!runtime) throw new Error("Unexpected Cursor ACP spawn");
       return runtime;
     });
-    const provider = new CursorProvider(host, {
+    const provider = createTestCursorProvider(host, {
       settings: { get: () => getDefaultSettings() },
       skills: { list: async () => [] },
     }, 60_000, 25);

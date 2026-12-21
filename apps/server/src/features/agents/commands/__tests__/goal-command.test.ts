@@ -1,7 +1,7 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Database } from "bun:sqlite";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { GoalState } from "@mcode/contracts/models/goal";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
@@ -9,8 +9,7 @@ import * as NodeEvents from "node:events";
 import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { MessageRepo } from "../../conversation/persistence/message-repo.js";
-import { GoalCommand } from "../goal-command.js";
-import type { CommandContext } from "../command-router.js";
+import { GoalCommand, type GoalCommandContext } from "../goal-command.js";
 
 /** Seed a workspace + thread so message foreign keys are satisfied. */
 function seedThread(db: Database): string {
@@ -47,7 +46,7 @@ function fakeGoalCapableProvider() {
     hasNativeGoalCommand: vi.fn<(sid: string) => boolean>(() => false),
     setNativeGoalMirror: vi.fn<(sid: string, condition: string) => GoalState>((_, condition) => makeGoal(condition)),
     clearNativeGoalMirror: vi.fn<(sid: string) => boolean>(() => true),
-  }) as unknown as IAgentProvider & {
+  }) as unknown as ScriptedProvider & {
     setGoal: ReturnType<typeof vi.fn>;
     clearGoal: ReturnType<typeof vi.fn>;
     getGoal: ReturnType<typeof vi.fn>;
@@ -61,7 +60,7 @@ function fakeGoalCapableProvider() {
 function fakeNonGoalProvider() {
   return Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const,
-  }) as unknown as IAgentProvider;
+  }) as unknown as ScriptedProvider;
 }
 
 describe("GoalCommand", () => {
@@ -88,8 +87,8 @@ describe("GoalCommand", () => {
   }
 
   /** Build a routing context for the given content and provider. */
-  function ctx(content: string, provider: IAgentProvider): CommandContext {
-    return { threadId, content, provider };
+  function ctx(content: string, provider: ScriptedProvider): GoalCommandContext {
+    return { threadId, content, provider: nativeProviderFixture({ resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} }).resolve(provider.id) };
   }
 
   describe("matching and capability", () => {
@@ -103,8 +102,8 @@ describe("GoalCommand", () => {
 
     it("requires the goal capability on the resolved provider", () => {
       const cmd = build();
-      expect(cmd.requiredCapability(fakeGoalCapableProvider())).toBe(true);
-      expect(cmd.requiredCapability(fakeNonGoalProvider())).toBe(false);
+      expect(cmd.requiredCapability(ctx("", fakeGoalCapableProvider()).provider)).toBe(true);
+      expect(cmd.requiredCapability(ctx("", fakeNonGoalProvider()).provider)).toBe(false);
     });
   });
 

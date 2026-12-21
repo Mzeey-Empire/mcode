@@ -8,14 +8,18 @@
  * unchanged so we avoid pointless SQLite churn.
  */
 
-import { inject, injectable } from "tsyringe";
+import { Effect, Result } from "effect";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
-import type { ProviderId, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { broadcast } from "../../../application/transport/push.js";
 import { ModelCacheRepo } from "./persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../status/model-sightings-repo.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import { runProviderWrite } from "../composition/provider-write.js";
+import { NativeProviderRegistry } from "../composition/provider-resources.js";
 
 /** How long a cached entry is considered "fresh" (no background refresh). */
 const CACHE_FRESH_MS = 60 * 60 * 1000; // 1 hour
@@ -45,7 +49,6 @@ function parseSqliteUtc(value: string): number {
  * Stale-while-revalidate model list cache backed by SQLite for persistence
  * and an in-memory map for instant reads.
  */
-@injectable()
 export class ModelCacheService {
   /** In-memory cache: provider ID -> model list. */
   private memoryCache = new Map<string, ProviderModelInfo[]>();
@@ -55,7 +58,7 @@ export class ModelCacheService {
 
   /** In-flight refresh promises to coalesce concurrent fetches. */
   private inflight = new Map<string, Promise<ProviderModelInfo[]>>();
-  private readonly activeRefreshes = new Set<Promise<ProviderModelInfo[]>>();
+  private readonly activeRefreshes = new Set<Promise<Result.Result<ProviderModelInfo[], unknown>>>();
   private closing = false;
   private closeTask: Promise<void> | undefined;
 
@@ -67,9 +70,11 @@ export class ModelCacheService {
   private readonly listeners = new Set<(providerId: ProviderId) => void>();
 
   constructor(
-    @inject(ModelCacheRepo) private repo: ModelCacheRepo,
-    @inject("IProviderRegistry") private registry: IProviderRegistry,
-    @inject(ModelSightingsRepo) private readonly sightings: ModelSightingsRepo,
+    private repo: ModelCacheRepo,
+    private registry: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly sightings: ModelSightingsRepo,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence?: PersistenceScope,
   ) {
     // Wrap in try/catch: a single corrupt JSON row in `provider_model_cache`
     // would otherwise crash the DI container at boot. We prefer an empty
@@ -160,7 +165,7 @@ export class ModelCacheService {
     this.inflight.delete(providerId);
     this.memoryCache.delete(providerId);
     this.fetchedAt.delete(providerId);
-    await this.repo.delete(providerId);
+    await runProviderWrite(this.repo.deleteEffect(providerId), this.effectRunner, this.persistence);
   }
 
   /**
@@ -173,15 +178,16 @@ export class ModelCacheService {
     const existing = this.inflight.get(providerId);
     if (existing) return existing;
 
-    const promise = this.doRefresh(providerId);
+    const refresh = this.doRefresh(providerId);
+    const promise = refresh.then((result) => Result.getOrThrowWith(result, (cause) => cause));
     this.inflight.set(providerId, promise);
-    this.activeRefreshes.add(promise);
+    this.activeRefreshes.add(refresh);
 
     try {
       return await promise;
     } finally {
       if (this.inflight.get(providerId) === promise) this.inflight.delete(providerId);
-      this.activeRefreshes.delete(promise);
+      this.activeRefreshes.delete(refresh);
     }
   }
 
@@ -195,11 +201,17 @@ export class ModelCacheService {
     await Promise.allSettled(promises);
   }
 
-  private async doRefresh(providerId: string): Promise<ProviderModelInfo[]> {
+  private async doRefresh(providerId: string): Promise<Result.Result<ProviderModelInfo[], unknown>> {
     const genAtStart = this.generation.get(providerId) ?? 0;
     const provider = this.registry.resolve(providerId as never);
-    const models = await provider.listModels();
+    const command: Effect.Effect<ProviderModelInfo[], Effect.Error<ReturnType<typeof provider.listModels>>> = provider.listModels();
+    const result = await this.effectRunner.run(Effect.result(command));
+    // Discovery failures belong to the lookup caller. Only failed cache saves fail shutdown.
+    if (Result.isFailure(result)) return Result.fail(result.failure.cause);
+    return Result.succeed(await this.saveModels(providerId, provider.id, result.success, genAtStart));
+  }
 
+  private async saveModels(providerId: string, registeredProviderId: ProviderId, models: ProviderModelInfo[], genAtStart: number): Promise<ProviderModelInfo[]> {
     if ((this.generation.get(providerId) ?? 0) !== genAtStart) {
       return models;
     }
@@ -213,7 +225,7 @@ export class ModelCacheService {
     this.fetchedAt.set(providerId, now);
 
     if (changed) {
-      await this.repo.upsert(providerId, models);
+      await runProviderWrite(this.repo.upsertEffect(providerId, models), this.effectRunner, this.persistence);
       if ((this.generation.get(providerId) ?? 0) !== genAtStart) return models;
       // Push the diff to clients so pickers converge without polling; the TTL
       // refetch stays as a fallback for missed pushes.
@@ -224,9 +236,9 @@ export class ModelCacheService {
       });
     }
 
-    await this.recordSightings(provider.id, models, now);
+    await this.recordSightings(registeredProviderId, models, now);
     if ((this.generation.get(providerId) ?? 0) === genAtStart && changed) {
-      this.listeners.forEach((listener) => listener(provider.id));
+      this.listeners.forEach((listener) => listener(registeredProviderId));
     }
     return models;
   }
@@ -234,7 +246,7 @@ export class ModelCacheService {
   private async recordSightings(providerId: ProviderId, models: ProviderModelInfo[], now: number): Promise<void> {
     if (providerId === "opencode") return;
     try {
-      await this.sightings.record(providerId, models.map((model) => model.id), new Date(now).toISOString());
+      await runProviderWrite(this.sightings.recordEffect(providerId, models.map((model) => model.id), new Date(now).toISOString()), this.effectRunner, this.persistence);
     } catch (error) {
       logger.warn("Failed to record provider model sightings", {
         providerId,

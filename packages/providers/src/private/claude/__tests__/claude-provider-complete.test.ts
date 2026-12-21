@@ -97,6 +97,7 @@ vi.mock("@mcode/shared", () => ({
 }));
 
 import { ClaudeProvider } from "./helpers/provider-fixture.js";
+import { completeClaude, runClaudeCommand } from "./helpers/native-completion.js";
 import { stubEnvService } from "./helpers/provider-fixture.js";
 import { stubJobObject } from "./helpers/provider-fixture.js";
 import { fixtureHost } from "./helpers/provider-fixture.js";
@@ -113,7 +114,7 @@ describe("ClaudeProvider.complete()", () => {
     const installed = new RuntimeClaudeProvider(host, { cliPath: process.execPath, idleSessionTtlMs: 600_000 });
     mockQuery.mockImplementation(createMockSdkQuery("completed"));
     try {
-      expect(await installed.complete("hello", "model", process.cwd())).toBe("completed");
+      expect(await completeClaude(installed, "hello", "model", process.cwd())).toBe("completed");
     } finally {
       await installed.shutdown();
     }
@@ -129,10 +130,10 @@ describe("ClaudeProvider.complete()", () => {
     const installed = new RuntimeClaudeProvider(host, { cliPath: executable, idleSessionTtlMs: 600_000 });
     mockQuery.mockImplementation(createMockSdkQuery("completed"));
     try {
-      expect(await installed.complete("hello", "model", process.cwd())).toBe("completed");
+      expect(await completeClaude(installed, "hello", "model", process.cwd())).toBe("completed");
       expect(run).not.toHaveBeenCalled();
       expect(mockQuery.mock.calls[0][0].options).toMatchObject({ executable: "node", pathToClaudeCodeExecutable: executable });
-      await installed.describeStatus();
+      await runClaudeCommand(installed.describeStatus());
       const probe = run.mock.calls.find(([request]) => request.args?.includes("--version"))?.[0];
       expect(probe).toMatchObject({ args: [executable, "--version"] });
       expect(NodePath.basename(probe.command).toLowerCase()).toMatch(/^node(?:\.exe)?$/);
@@ -159,7 +160,7 @@ describe("ClaudeProvider.complete()", () => {
     // This would hang forever before the fix due to the queue deadlock.
     // Use a timeout to detect the deadlock.
     const result = await Promise.race([
-      provider.complete("Generate PR draft", "claude-haiku-4-5-20251001", "/tmp"),
+      completeClaude(provider, "Generate PR draft", "claude-haiku-4-5-20251001", "/tmp"),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error("complete() deadlocked — timed out after 3s")), 3000),
       ),
@@ -204,7 +205,7 @@ describe("ClaudeProvider.complete()", () => {
 
     await expect(
       Promise.race([
-        provider.complete("fail prompt", "claude-haiku-4-5-20251001", "/tmp"),
+        completeClaude(provider, "fail prompt", "claude-haiku-4-5-20251001", "/tmp"),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error("complete() deadlocked")), 3000),
         ),

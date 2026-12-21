@@ -1,4 +1,5 @@
 import type { ProviderSessionKey, ProviderSessionOccupancy, ProviderSessionOccupancyPort } from "@mcode/providers";
+import { Context, Layer } from "effect";
 
 interface OpenRecord extends ProviderSessionOccupancy { epoch: number }
 /** Admission-time identity, invalidated when a session closes. */
@@ -58,3 +59,9 @@ export class SessionOccupancyRegistry implements ProviderSessionOccupancyPort {
 
   private id(key: ProviderSessionKey): string { return JSON.stringify([key.providerId, key.threadId]); }
 }
+
+/** The registry shared by server admission and every provider host port. */
+export class SessionOccupancyEffects extends Context.Service<SessionOccupancyEffects, SessionOccupancyRegistry>()("@mcode/server/SessionOccupancy") {}
+
+/** Owns one synchronous occupancy authority for the server runtime. */
+export const SessionOccupancyLive = Layer.sync(SessionOccupancyEffects, () => new SessionOccupancyRegistry({ now: Date.now }));

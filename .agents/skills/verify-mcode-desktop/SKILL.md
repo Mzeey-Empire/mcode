@@ -43,7 +43,7 @@ var page = desktop.page;
 - For Browser lifecycle changes, cover an existing tab, multiple tabs, hidden-tab preservation, focus stealing, popup targeting, and restart.
 - If Playwright's ESM import lacks a default export, load its CommonJS entry with `createRequire(root + "/.dev/playwright-scratch/package.json")("playwright")`.
 
-Features: read the [feature index](../verify-mcode/references/features/README.md) and take the rows whose Hosts is `desktop` or `both`. Each feature file holds its scenarios and gotchas.
+Features: read the [feature index](../verify-mcode/references/features/README.md) and take the rows whose Hosts is `desktop` or `both` and Layer is `app`. A `both` row also needs [verify-mcode-web](../verify-mcode-web/SKILL.md). Use this skill for the Electron steps of `integrated` rows, then run their cross-process assertions through [verify-mcode](../verify-mcode/SKILL.md). Each feature file holds its scenarios and gotchas.
 
 ### Hand-launched Electron
 

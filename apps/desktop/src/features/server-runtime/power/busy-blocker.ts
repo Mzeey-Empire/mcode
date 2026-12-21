@@ -1,6 +1,9 @@
+import { Effect } from "effect";
+
 interface ServerBusySender {
   readonly id: number;
   once: (event: "destroyed", listener: () => void) => void;
+  removeListener?: (event: "destroyed", listener: () => void) => void;
 }
 
 interface ServerPowerSaveBlocker {
@@ -18,29 +21,48 @@ export class BusyBlocker {
   private readonly blocker: ServerPowerSaveBlocker;
   private readonly log: (...args: unknown[]) => void;
   private readonly busySenders = new Set<number>();
-  private readonly cleanupRegistered = new Set<number>();
+  private readonly cleanupRegistered = new Map<number, { sender: ServerBusySender; listener: () => void }>();
   private blockerId: number | null = null;
+  private disposed = false;
 
   constructor(deps: BusyBlockerDeps) {
     this.blocker = deps.blocker;
     this.log = deps.log ?? ((...args) => console.log(...args));
   }
 
+  /** Acquire desktop ownership before a sender can start a native blocker. */
+  acquire() {
+    return Effect.acquireRelease(Effect.succeed(this), (blocker) => Effect.sync(() => blocker.dispose()));
+  }
+
   report(sender: ServerBusySender, busy: boolean): void {
+    if (this.disposed) return;
     const id = sender.id;
     if (busy) {
       this.busySenders.add(id);
       if (!this.cleanupRegistered.has(id)) {
-        this.cleanupRegistered.add(id);
-        sender.once("destroyed", () => {
+        const listener = () => {
           this.busySenders.delete(id);
           this.cleanupRegistered.delete(id);
           this.update();
-        });
+        };
+        this.cleanupRegistered.set(id, { sender, listener });
+        sender.once("destroyed", listener);
       }
     } else {
       this.busySenders.delete(id);
     }
+    this.update();
+  }
+
+  /** Release the blocker and sender listeners when desktop supervision ends. */
+  dispose(): void {
+    this.disposed = true;
+    for (const { sender, listener } of this.cleanupRegistered.values()) {
+      sender.removeListener?.("destroyed", listener);
+    }
+    this.cleanupRegistered.clear();
+    this.busySenders.clear();
     this.update();
   }
 

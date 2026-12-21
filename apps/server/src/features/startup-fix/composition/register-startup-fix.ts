@@ -37,5 +37,5 @@ export function registerStartupFix(input: {
     });
   });
   observer.start();
-  return { service, stop: async () => { unsubscribeRuntime(); await observer.stop(); unsubscribe(); } };
+  return { service, stop: async () => { service.dispose(); unsubscribeRuntime(); await observer.stop(); unsubscribe(); } };
 }

@@ -10,11 +10,14 @@
 6. Run the health command named by the affected feature file before proof collection.
 7. Use each area cleanup command after you inspect its evidence.
 
+Cursor, OpenCode, and Devin must be enabled before their model picker or `provider.listModels` can supply a live model. A disabled-provider response establishes that prerequisite only; it does not establish whether the CLI is installed, the account is authenticated, or quota is available. Record the attempted route and the missing prerequisite instead of choosing an unverified model.
+
 ## Proof and skip rules
 
 - Drive a production UI, API, or CLI path. Do not treat a launch screen as proof.
 - Capture the visual and non-visual evidence specified by the feature file.
 - Record unavailable provider accounts, models, desktop controls, or cleanup failures as coverage gaps.
+- A source audit, provider preflight, or partial journey does not pass a feature. Report the assertions actually proved and leave the remaining UI, reload, recovery, and provider variants unverified.
 - Update this index and the affected feature file when observed behavior differs from this system. Run the affected proof again.
 
 ## Feature index
@@ -25,7 +28,7 @@ Hosts names the apps a feature runs on: `web`, `desktop`, `both`, or `api`. Laye
 | --- | --- | --- | --- | --- |
 | Thread cache restores the reading position and mounts only a transcript window | [Thread transcript](thread-transcript.md) | both | app | Electron scroll and cache proof, active turn, and reload |
 | External local edits refresh Files, autocomplete, Mcode Browser Preview, and live Review without changing Last turn attribution | [Local workspace file invalidation](workspace-file-invalidation.md) | both | app | Runtime health and check, Mcode Browser journey, and focused watcher tests |
-| Last turn shows native agent changes, settles durably, and identifies Git fallback | [Last turn native diff](turn-diff-review.md) | both | integrated | Codex composer and Review Electron proof, plus focused Git/RPC and migration checks |
+| Turn shows native agent changes, settles durably, and identifies Git fallback | [Turn native diff](turn-diff-review.md) | both | integrated | Codex composer and Review Electron proof, plus focused Git/RPC and migration checks |
 | A thread starts, runs, stops, clears active state, and retains a cancelled reconnect snapshot | [Thread lifecycle](thread-lifecycle.md) | api | integrated | `runtime live --scenario stop` |
 | Provider events become durable assistant conversation data | [Provider events and durability](provider-events-and-durability.md) | both | integrated | `runtime live --scenario completion` |
 | Progress and terminal state update while saves wait; Retry save preserves event identities and does not rerun the provider | [Live progress and saving](provider-events-and-durability.md#live-progress-and-saving) | both | integrated | Native fixture Electron/web journeys and `live-durability.mjs check` |
@@ -34,7 +37,7 @@ Hosts names the apps a feature runs on: `web`, `desktop`, `both`, or `api`. Laye
 | Codex reroutes, warnings, diagnostics, and authentication recovery remain bounded, durable, and thread-scoped | [Provider events and durability](provider-events-and-durability.md) | both | integrated | Composer notice journey and `runtime health` |
 | Approval review offers only valid access modes, waits for a real permission request, and keeps Full Access review-free | [Provider events and durability](provider-events-and-durability.md) | both | integrated | Approval review journey and focused policy and mapper tests |
 | Provider-complete Review preserves native or fallback evidence, review safety, and local file refreshes across web and Electron | [Multi-surface journeys](multi-surface-journeys.md#provider-completeness) | both | integrated | Provider-completeness matrix, public state, web and Electron evidence, and owned-resource cleanup |
-| Codex subagents retain task, state, transcript, navigation, and provider icon across both protocol shapes | [Codex subagent view](codex-subagent-view.md) | both | integrated | `runtime check`, Terra `runtime live --scenario subagent`, and Electron UI proof |
+| Codex subagents retain task, state, transcript, navigation, and provider icon across both protocol shapes | [Codex subagent view](codex-subagent-view.md) | both | integrated | `runtime check`, `runtime live --provider codex --model <available-id> --scenario subagent --confirm-provider-call`, and Electron UI proof |
 | Thread deletion and provider-session cleanup retain runtime ownership | [Resource lifecycle](resource-lifecycle.md) | api | integrated | `runtime check` and controlled thread cleanup |
 | Pointer-selected assistant text opens a compact comment editor and retains native copy actions | [Selected text comments](selected-text-comments.md) | desktop | app | Electron public UI proof |
 | A lost New-worktree create response can be retried with one startup ID; checkout completes before automatic Setup and held Setup can be cancelled safely | [Managed-worktree Setup readiness](managed-worktree-setup.md) | api | app | `runtime worktree-setup --confirm-cleanup` and `runtime check` |
@@ -42,13 +45,14 @@ Hosts names the apps a feature runs on: `web`, `desktop`, `both`, or `api`. Laye
 | A user completes a worktree thread and the app schedules its cleanup | [Completed-thread cleanup](completed-thread-cleanup.md) | both | app | `thread-lifecycle proof --confirm-cleanup` and `thread-lifecycle check` |
 | Queued composer messages continue in FIFO order after completion and stay paused after Stop | [Composer queue](composer-queue.md) | both | app | `composer-queue proof --cursor-model <id> --allow-enable-cursor --confirm-provider-calls --confirm-cleanup` |
 | Enter submits the Composer and accepts a follow-up Enter while a prior send is still in flight | [Composer Enter to send](composer-enter-send.md) | both | app | Electron live-testing Enter proof plus focused Composer submit tests |
+| The `/`, `@` and `#` Composer menus find rows by typo, initials or part of a name, best match first, with the matched letters in bold | [Composer menus](composer-menus.md) | both | app | Web UI proof of typed queries plus the focused matcher and menu tests |
 | An OpenCode thread streams a pooled-serve turn to completion, stops to aborted, shares one server per worktree, routes supervised permission and question cards through the shared request flow, renders canonical notices once, and attaches to an external serve URL that it never closes | [OpenCode pooled serve](opencode-pooled-serve.md) | api | integrated | `runtime live --provider opencode --model <provider/model-id> --scenario completion` and `--scenario stop`; `runtime live --provider opencode --scenario opencode-attach --confirm-provider-call` |
-| Thread Overview docks when the right panel is closed; panes at least 896 pixels wide reserve 328 pixels, while narrower panes use an overlay, and it is unavailable while the panel is maximized | [Thread Overview and right panel](thread-overview-right-panel.md) | both | app | Electron public UI proof with the stable live-testing interface |
+| Thread Overview docks when the right panel is closed and the chat canvas has room; narrower canvases and an open panel use an overlay, while a maximized panel hides Overview | [Thread Overview and right panel](thread-overview-right-panel.md) | both | app | Web and Electron public UI proof of docking, overlay, maximize, restore, and visibility after navigation |
 | An existing thread title is renamed or cancelled from the Project tree | [Thread-list inline rename](thread-list-inline-rename.md) | both | app | Electron public UI proof with the stable live-testing interface |
 | A thread workspace opens in each detected external editor without showing a Windows console window | [Open in editor](open-in-editor.md) | desktop | app | Electron Open in menu proof and focused Windows launch tests |
 | A Devin thread authenticates headlessly, streams a turn over local ACP, resumes via session/load, and reports tokens without cost | [Devin provider over local ACP](devin-provider.md) | api | app | `runtime live --provider devin --model <id> --scenario completion --confirm-provider-call --allow-enable-devin` |
 | ACP reasoning renders as thought segments and tool cards hold invocation order through out-of-order completions | [ACP narrative ordering](acp-narrative.md) | both | integrated | `desktop acp-narrative` fixture through owned Electron proof, plus `runtime check --phase acp` |
-| Server startup, provider children, and cleanup tasks never open a visible Windows console window | [Windows console hygiene](windows-console-hygiene.md) | api | app | `runtime console-audit` snapshot and `--watch` during restart |
+| Server startup, provider children, and cleanup tasks never open a visible Windows console window | [Windows console hygiene](windows-console-hygiene.md) | api | app | `runtime console-audit` snapshot and `--watch` alongside an owned action; fresh audit after restart |
 
 Read [Multi-surface journeys](multi-surface-journeys.md) for a workflow that crosses the server, web or Electron UI, provider adapters, persistence, or managed worktrees.
 
@@ -81,5 +85,6 @@ Read [Multi-surface journeys](multi-surface-journeys.md) for a workflow that cro
 - Saved-comment edit, delete, and focus return need the card and marker entry points planned for #1557 and #1558.
 - Thread retention has a minimum of one day. The live proof shows the scheduled deletion, while focused integration checks show later worktree cleanup.
 - If `thread.create` creates a managed-worktree thread but its response is lost before the ID arrives, the lifecycle verifier has no safe cleanup identifier. Record this as a coverage gap. Do not delete threads by heuristic.
-- The ACP narrative fixture does not emit permission prompts, plans, subagents, or usage updates; those paths still need live provider coverage or focused tests.
+- The ACP narrative fixture emits nested subagents when the prompt contains `subagent`. It does not emit permission prompts, plans, or usage updates; those paths still need live provider coverage or focused tests.
+- The Composer queue helper still needs its removed `thread.list` calls and old region, reorder, and Resume selectors migrated. The current public surface is a `Queued messages` list with `Queue message` and `Resume queued messages` actions. A manual queue-and-Stop check does not establish FIFO dispatch, Resume, editing, reload, or the provider matrix.
 - The Windows console audit cannot attribute Windows Terminal-hosted console windows to a process tree; watch-mode sightings need manual correlation, and an uncorrelated sighting is a gap rather than a pass or defect.

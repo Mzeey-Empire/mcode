@@ -15,13 +15,15 @@ import { REPLAY_WORKSPACE_ID } from "@mcode/contracts/models/replay";
 import { broadcast, registerReplayChannels } from "./push.js";
 import type { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
 import type { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
+import type { NativeProviderRegistry } from "../../features/providers/composition/provider-resources.js";
 import * as NodeHTTP from "node:http";
 import type { z } from "zod";
+import { Data, Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 
 import { TERMINAL_V1_METHODS, TERMINAL_RPC_MAX_BYTES } from "@mcode/contracts/ws/terminal";
 import { ProviderReplayMethods, WS_METHODS, type WsMethodName } from "@mcode/contracts/ws/methods";
 import { WebSocketRequestSchema, type WebSocketRequest, type WebSocketResponse } from "@mcode/contracts/ws/protocol";
-import { type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
 import { workspaceEnvironmentValidationIssues } from "@mcode/contracts/models/workspace-environment";
 import type { GitPushFailure } from "@mcode/contracts/models/git-push";
 import { logger } from "@mcode/shared";
@@ -189,6 +191,26 @@ type TerminalDiagnosticsMethod =
   | "terminal.diagnostics.report"
   | "terminal.diagnostics.getBundle";
 
+class MalformedJson extends Data.TaggedError("MalformedJson")<{}> {}
+class InvalidRequest extends Data.TaggedError("InvalidRequest")<{
+  readonly id: string;
+  readonly message: string;
+}> {}
+class MethodNotFound extends Data.TaggedError("MethodNotFound")<{
+  readonly request: WebSocketRequest;
+}> {}
+class InvalidParams extends Data.TaggedError("InvalidParams")<{
+  readonly id: string;
+  readonly message: string;
+}> {}
+class WorkspaceEnvironmentInvalid extends Data.TaggedError("WorkspaceEnvironmentInvalid")<{
+  readonly id: string;
+  readonly issues: ReturnType<typeof workspaceEnvironmentValidationIssues>;
+}> {}
+class RpcHandlerFailed extends Data.TaggedError("RpcHandlerFailed")<{
+  readonly cause: unknown;
+}> {}
+
 function isTerminalDiagnosticsMethod(method: string): method is TerminalDiagnosticsMethod {
   return method === "terminal.diagnostics.report" || method === "terminal.diagnostics.getBundle";
 }
@@ -330,6 +352,7 @@ export interface RouterDeps {
   turnRevertService: TurnRevertService;
   turnRevertStore: TurnRevertStore;
   settingsService: SettingsService;
+  effectRunner: import("@mcode/shared/effect").BoundaryRunner<never>;
   /** Watcher service for tracking per-workspace HEAD file changes. */
   gitWatcherService: GitWatcherService;
   /** Manages lifecycle-aware memory pressure (idle timers, SQLite cache, GC). */
@@ -340,7 +363,9 @@ export interface RouterDeps {
   /** Repository for structured plan records. */
   planService: Pick<PlanService, "saveVersion" | "snapshot" | "implement" | "createComment" | "updateComment" | "setCommentStatus" | "deleteComment">;
   /** Registry of AI provider adapters for model discovery. */
-  providerRegistry: IProviderRegistry;
+  providerRegistry: typeof NativeProviderRegistry.Service;
+  /** Effect-native provider commands served by provider transport routes. */
+  nativeProviderRegistry: import("../../features/providers/transport/providers-rpc.js").ProviderRouterDeps["nativeProviderRegistry"];
   /** Tracks per-provider enabled flag and CLI verification state. */
   providerAvailability: ProviderAvailabilityService;
   /** Per-provider sign-in and rate-limit state behind the sidebar bell. */
@@ -402,87 +427,78 @@ export async function routeMessage(
   context: { client?: WebSocket; connection?: { conn: string; client: string }; browserAutomationAuthorization?: BrowserAutomationHostConnectionAuthorization | null } = {},
 ): Promise<WebSocketResponse> {
   const receivedAt = Date.now();
-  const parsedRequest = parseWebSocketRequest(raw);
-  if (!parsedRequest.ok) return parsedRequest.response;
-  const request = parsedRequest.request;
+  const program = Effect.gen(function* () {
+    const request = yield* parseWebSocketRequest(raw);
+    if (request.method.startsWith("replay.")) {
+      if (providerReplayMode === "replay") return yield* Effect.promise(() => routeProviderTransport(request, deps));
+      return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Replay requires --replay" } };
+    }
+    if (request.method.startsWith("providerReplay.")) {
+      return yield* Effect.promise(() => routeProviderReplayRequest(request, deps));
+    }
+    if (isTerminalDiagnosticsMethod(request.method)) {
+      return routeTerminalDiagnostics(request.id, request.method, request.params, deps.terminalDiagnosticsService);
+    }
 
-  if (request.method.startsWith("replay.")) {
-    if (providerReplayMode === "replay") return routeProviderTransport(request, deps);
-    return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Replay requires --replay" } };
-  }
-  if (request.method.startsWith("providerReplay.")) return routeProviderReplayRequest(request, deps);
+    const methodDef = WS_METHODS()[request.method as WsMethodName];
+    if (!methodDef) return yield* Effect.fail(new MethodNotFound({ request }));
+    const params = yield* validateRpcParameters(request, methodDef);
 
-  return routeStandardRequest(request, deps, context, receivedAt);
-}
-
-async function routeStandardRequest(
-  request: WebSocketRequest,
-  deps: RouterDeps,
-  context: { client?: WebSocket; connection?: { conn: string; client: string }; browserAutomationAuthorization?: BrowserAutomationHostConnectionAuthorization | null },
-  receivedAt: number,
-): Promise<WebSocketResponse> {
-  if (isTerminalDiagnosticsMethod(request.method)) {
-    return routeTerminalDiagnostics(
-      request.id,
-      request.method,
-      request.params,
-      deps.terminalDiagnosticsService,
-    );
-  }
-
-  const methodDef = WS_METHODS()[request.method as WsMethodName];
-  if (!methodDef) {
-    return {
-      id: request.id,
-      error: {
-        code: "METHOD_NOT_FOUND",
-        message: `Unknown method: ${request.method}`,
+    return yield* Effect.tryPromise({
+      try: async (): Promise<WebSocketResponse> => {
+        const replay = requestProviderGeneration(params);
+        const result = await dispatch(request.method as WsMethodName, params, deps, context);
+        assertTerminalRpcResponseBudget(request.method as WsMethodName, request.id, result);
+        getTransportPayloadValidator().validateRpcResult(request.method, result, methodDef.result);
+        if (context.connection) {
+          recordRequest(request.method, params, result, {
+            method: request.method, req: request.id, ...context.connection,
+            receivedAt, ms: Date.now() - receivedAt, outcome: "ok",
+          });
+        }
+        return { id: request.id, result, replay };
       },
-    };
-  }
-
-  const validatedParams = validateRpcParameters(request, methodDef);
-  if (!validatedParams.ok) return validatedParams.response;
-
-  try {
-    const replay = requestProviderGeneration(validatedParams.params);
-    const result = await dispatch(
-      request.method as WsMethodName,
-      validatedParams.params,
-      deps,
-      context,
-    );
-
-    assertTerminalRpcResponseBudget(request.method as WsMethodName, request.id, result);
-
-    getTransportPayloadValidator().validateRpcResult(
-      request.method,
-      result,
-      methodDef.result,
-    );
-
-    if (context.connection) {
-      recordRequest(request.method, validatedParams.params, result, {
-        method: request.method, req: request.id, ...context.connection,
-        receivedAt, ms: Date.now() - receivedAt, outcome: "ok",
+      catch: (cause) => new RpcHandlerFailed({ cause }),
+    }).pipe(Effect.catchTag("RpcHandlerFailed", (error) => Effect.sync(() => {
+      const response = mapRouteError(request, error.cause);
+      if (context.connection) {
+        recordRequest(request.method, params, undefined, {
+          method: request.method, req: request.id, ...context.connection,
+          receivedAt, ms: Date.now() - receivedAt, outcome: "error", error: response.error?.code,
+        });
+      }
+      return response;
+    })));
+  }).pipe(Effect.catchTags({
+    MalformedJson: () => Effect.succeed<WebSocketResponse>({
+      id: "unknown", error: { code: "PARSE_ERROR", message: "Invalid JSON" },
+    }),
+    InvalidRequest: (error) => Effect.succeed<WebSocketResponse>({
+      id: error.id, error: { code: "INVALID_REQUEST", message: error.message },
+    }),
+    MethodNotFound: ({ request }) => Effect.succeed<WebSocketResponse>({
+      id: request.id, error: { code: "METHOD_NOT_FOUND", message: `Unknown method: ${request.method}` },
+    }),
+    InvalidParams: (error) => Effect.succeed<WebSocketResponse>({
+      id: error.id, error: { code: "INVALID_PARAMS", message: error.message },
+    }),
+    WorkspaceEnvironmentInvalid: (error) => {
+      const unsupported = error.issues.some((issue) => issue.reason === "unsupported_version");
+      return Effect.succeed<WebSocketResponse>({
+        id: error.id,
+        error: {
+          code: unsupported ? "WORKSPACE_ENVIRONMENT_UNSUPPORTED_VERSION" : "WORKSPACE_ENVIRONMENT_VALIDATION",
+          message: unsupported
+            ? "Workspace environment version is not supported"
+            : "Workspace environment request failed validation",
+          data: { issues: error.issues },
+        },
       });
-    }
-    return { id: request.id, result, replay };
-  } catch (error) {
-    const response = mapRouteError(request, error);
-    if (context.connection) {
-      recordRequest(request.method, validatedParams.params, undefined, {
-        method: request.method, req: request.id, ...context.connection,
-        receivedAt, ms: Date.now() - receivedAt, outcome: "error", error: response.error?.code,
-      });
-    }
-    return response;
-  }
+    },
+  }));
+  // Service-free callers can use the router before a managed runtime is wired.
+  return deps.effectRunner ? deps.effectRunner.run(program) : runBoundary(program);
 }
-
-type ParsedWebSocketRequest =
-  | { ok: true; request: WebSocketRequest }
-  | { ok: false; response: WebSocketResponse };
 
 let providerReplayPlaying = false;
 function requestProviderGeneration(params: unknown) {
@@ -491,6 +507,15 @@ function requestProviderGeneration(params: unknown) {
   return typeof id === "string" ? providerReplayGeneration(id) : undefined;
 }
 let providerDriver: ProviderReplayDriver | undefined;
+let releaseReplayEvents: (() => void) | undefined;
+
+/** Releases the replay transport at the server admission boundary. */
+export function disposeProviderReplayTransport(): void {
+  releaseReplayEvents?.();
+  releaseReplayEvents = undefined;
+  providerDriver?.dispose();
+  providerDriver = undefined;
+}
 
 async function routeProviderTransport(request: WebSocketRequest, deps: RouterDeps): Promise<WebSocketResponse> {
   if (!providerDriver) {
@@ -520,7 +545,7 @@ async function routeProviderTransport(request: WebSocketRequest, deps: RouterDep
       publish: (status) => broadcast("replay.status", status),
     });
     const driver = providerDriver;
-    subscribeCommittedCanonicalEvents((events) => {
+    releaseReplayEvents = subscribeCommittedCanonicalEvents((events) => {
       for (const id of new Set(events.map((event) => event.routing.threadId))) {
         const batch = events.filter((event) => event.routing.threadId === id);
         const state = [...batch].reverse().find((event) => event.payload.type === "turn.started"
@@ -572,57 +597,37 @@ async function routeProviderReplayRequest(request: WebSocketRequest, deps: Route
   } catch (error) { return mapRouteError(request, error); }
 }
 
-type ValidatedRpcParameters =
-  | { ok: true; params: unknown }
-  | { ok: false; response: WebSocketResponse };
 
-function parseWebSocketRequest(raw: string): ParsedWebSocketRequest {
-  try {
-    const parsed = JSON.parse(raw) as unknown;
+function parseWebSocketRequest(raw: string) {
+  return Effect.gen(function* () {
+    const parsed: unknown = yield* Effect.try({
+      try: () => JSON.parse(raw),
+      catch: () => new MalformedJson(),
+    });
     const validated = WebSocketRequestSchema().safeParse(parsed);
-    if (validated.success) return { ok: true, request: validated.data };
-    return {
-      ok: false,
-      response: {
-        id: (parsed as { id?: string })?.id ?? "unknown",
-        error: { code: "INVALID_REQUEST", message: validated.error.message },
-      },
-    };
-  } catch {
-    return {
-      ok: false,
-      response: { id: "unknown", error: { code: "PARSE_ERROR", message: "Invalid JSON" } },
-    };
-  }
+    if (validated.success) return validated.data;
+    return yield* Effect.fail(new InvalidRequest({
+      id: (parsed as { id?: string })?.id ?? "unknown",
+      message: validated.error.message,
+    }));
+  });
 }
 
 function validateRpcParameters(
   request: WebSocketRequest,
   methodDef: ReturnType<typeof WS_METHODS>[WsMethodName],
-): ValidatedRpcParameters {
-  const paramsResult = methodDef.params.safeParse(request.params);
-  if (paramsResult.success) return { ok: true, params: paramsResult.data };
-  if (isWorkspaceEnvironmentMethod(request.method)) {
-    const issues = workspaceEnvironmentValidationIssues(paramsResult.error);
-    const unsupported = issues.some((candidate) => candidate.reason === "unsupported_version");
-    return {
-      ok: false,
-      response: {
+) {
+  return Effect.gen(function* () {
+    const paramsResult = methodDef.params.safeParse(request.params);
+    if (paramsResult.success) return paramsResult.data;
+    if (isWorkspaceEnvironmentMethod(request.method)) {
+      return yield* Effect.fail(new WorkspaceEnvironmentInvalid({
         id: request.id,
-        error: {
-          code: unsupported ? "WORKSPACE_ENVIRONMENT_UNSUPPORTED_VERSION" : "WORKSPACE_ENVIRONMENT_VALIDATION",
-          message: unsupported
-            ? "Workspace environment version is not supported"
-            : "Workspace environment request failed validation",
-          data: { issues },
-        },
-      },
-    };
-  }
-  return {
-    ok: false,
-    response: { id: request.id, error: { code: "INVALID_PARAMS", message: paramsResult.error.message } },
-  };
+        issues: workspaceEnvironmentValidationIssues(paramsResult.error),
+      }));
+    }
+    return yield* Effect.fail(new InvalidParams({ id: request.id, message: paramsResult.error.message }));
+  });
 }
 
 const CODED_ROUTE_ERRORS = [

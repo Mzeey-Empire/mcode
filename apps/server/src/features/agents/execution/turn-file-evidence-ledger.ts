@@ -2,7 +2,10 @@ import type { Database } from "bun:sqlite";
 import type { z } from "zod";
 import type { TurnFileEvidence } from "@mcode/contracts/models/turn-file-evidence";
 import { logger } from "@mcode/shared";
+import { Effect, Exit, Fiber, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { broadcast } from "../../../application/transport/push.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { SNAPSHOT_CAPTURE_BUDGET_MS, type SnapshotService } from "../../projects/diffs/snapshots/snapshot-service.js";
 import { gitWasKilled } from "../../projects/git/execution/git-failure.js";
@@ -21,7 +24,8 @@ interface Entry {
   write?: () => Promise<void>;
   /** Starts a full collection budget once, when the ending is saved, so no save can spend it. */
   startBudget?: () => void;
-  retry?: ReturnType<typeof setTimeout>;
+  collection?: Fiber.Fiber<void>;
+  retry?: Fiber.Fiber<void>;
   attempts: number;
   published: boolean;
   observed?: PreparedExecutionFileEvidence;
@@ -30,18 +34,21 @@ interface Entry {
 /** Separates terminal durability from bounded file collection and durable evidence retries. */
 export class TurnFileEvidenceLedger {
   private readonly entries = new Map<string, Entry>();
+  private readonly collectionScope = Scope.makeUnsafe();
   private closed = false;
 
   constructor(private readonly db: Database, private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
     private readonly snapshots: Pick<SnapshotService, "captureRef" | "compareTrees">,
-    private readonly resolved: (execution: ExecutionIdentity) => void = () => {}) {}
+    private readonly resolved: (execution: ExecutionIdentity) => void = () => {},
+    private readonly persistenceScope = new PersistenceScope(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }) {}
 
   /** Insert the marker wherever tracking starts, with or without a baseline. */
   begin(execution: ExecutionIdentity): Promise<null> { return this.writer.execute(beginTurnFileEvidence, execution); }
 
   /** Resolve an early dispatch failure whose generation was never opened. */
   expectUnsent(execution: ExecutionIdentity, providerOriginated = false): void {
-    if (this.entries.has(execution.executionId)) return;
+    if (this.closed || this.entries.has(execution.executionId)) return;
     const entry: Entry = { collected: Promise.resolve(), facts: Promise.resolve(null), tracked: () => {}, attempts: 0, published: false };
     entry.write = () => this.persist(execution, entry, { evidence: providerOriginated
       ? { state: "unavailable", reason: "observation-lost", knownPaths: [] }
@@ -51,7 +58,7 @@ export class TurnFileEvidenceLedger {
 
   /** Start capture synchronously at seal, before another baseline can claim the Git lock. */
   expect(execution: ExecutionIdentity, frozen: FrozenExecutionFileEvidence): void {
-    if (this.entries.has(execution.executionId)) return;
+    if (this.closed || this.entries.has(execution.executionId)) return;
     const capture: Promise<Capture> = frozen.handoff.baselineRef ? this.snapshots.captureRef(frozen.handoff.cwd).then(
       (ref) => ({ ref }), (error: unknown) => ({ ref: null, reason: gitWasKilled(error) ? "timed-out" : "capture-failed" }),
     ) : Promise.resolve({ ref: null, reason: "capture-failed" });
@@ -59,30 +66,39 @@ export class TurnFileEvidenceLedger {
     const facts = new Promise<PreparedExecutionFileEvidence | null>((resolve) => { tracked = resolve; });
     const entry: Entry = { facts, tracked, collected: Promise.resolve(), attempts: 0, published: false };
     this.entries.set(execution.executionId, entry);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let armBudget!: () => void;
-    const timeout = new Promise<TurnFileEvidence>((resolve) => {
-      armBudget = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          logger.warn("Turn file evidence collection timed out", execution);
-          resolve({ state: "unavailable", reason: "timed-out", knownPaths: [...entry.observed?.filesChanged ?? []],
-            ...(entry.observed?.fileEffects.fileCount ? { fileEffects: entry.observed.fileEffects } : {}) });
-        }, SNAPSHOT_CAPTURE_BUDGET_MS);
-      };
-    });
-    // A save that keeps failing never calls terminalSaved; it must not hold the next turn forever.
-    const backstop = setTimeout(armBudget, SNAPSHOT_CAPTURE_BUDGET_MS);
-    // A save that lands after the backstop restarts the budget, so collection always gets a full one after it.
-    entry.startBudget = () => { entry.startBudget = undefined; clearTimeout(backstop); armBudget(); };
-    const prepared = this.prepare(frozen, capture, facts);
-    entry.collected = Promise.race([prepared, timeout.then((evidence) => ({ evidence, snapshot: null, diff: entry.observed?.selectedTurnDiff ?? null }))]).then((result) => {
-      clearTimeout(timer);
-      clearTimeout(backstop);
-      entry.startBudget = undefined;
-      entry.write = () => this.persist(execution, entry, result);
-      void entry.write();
-    });
+    let collected!: () => void;
+    entry.collected = new Promise((resolve) => { collected = resolve; });
+    this.runner.start(Effect.gen({ self: this }, function* () {
+      entry.collection = yield* Effect.forkIn(Effect.scoped(Effect.gen({ self: this }, function* () {
+        // Keep Node timers: existing callers/tests control the collection clock with fake timers.
+        const timeout = yield* Effect.acquireRelease(Effect.sync(() => {
+          let cancelBudget: (() => void) | undefined;
+          let armBudget!: () => void;
+          const promise = new Promise<Resolution>((resolve) => {
+            armBudget = () => {
+              cancelBudget?.();
+              cancelBudget = this.runner.start(Effect.callback<void>((resume) => {
+                const timer = setTimeout(() => {
+                  logger.warn("Turn file evidence collection timed out", execution);
+                  resolve({ evidence: { state: "unavailable", reason: "timed-out", knownPaths: [...entry.observed?.filesChanged ?? []],
+                    ...(entry.observed?.fileEffects.fileCount ? { fileEffects: entry.observed.fileEffects } : {}) },
+                    snapshot: null, diff: entry.observed?.selectedTurnDiff ?? null });
+                  resume(Effect.void);
+                }, SNAPSHOT_CAPTURE_BUDGET_MS);
+                return Effect.sync(() => clearTimeout(timer));
+              }));
+            };
+          });
+          // Unsaved endings cannot hold the next turn forever; a saved ending gets a fresh budget.
+          const backstop = setTimeout(armBudget, SNAPSHOT_CAPTURE_BUDGET_MS);
+          entry.startBudget = () => { entry.startBudget = undefined; clearTimeout(backstop); armBudget(); };
+          return { promise, release: () => { cancelBudget?.(); clearTimeout(backstop); entry.startBudget = undefined; } };
+        }), (owned) => Effect.sync(owned.release));
+        const result = yield* Effect.raceFirst(Effect.promise(() => this.prepare(frozen, capture, facts)), Effect.promise(() => timeout.promise));
+        entry.write = () => this.persist(execution, entry, result);
+        void entry.write();
+      })).pipe(Effect.onExit(() => Effect.sync(collected))), this.collectionScope, { startImmediately: true });
+    }));
   }
 
   /** Supply the worker's final tracked facts, or explicitly report a lost receipt. */
@@ -95,6 +111,7 @@ export class TurnFileEvidenceLedger {
 
   /** Called only after turn.persisted was broadcast, including the accepted-save path. */
   terminalSaved(execution: ExecutionIdentity): void {
+    if (this.closed) return;
     const entry = this.entries.get(execution.executionId);
     // A lost worker or failed seal never registered an entry; its saved ending must still resolve the row.
     if (!entry) {
@@ -137,12 +154,18 @@ export class TurnFileEvidenceLedger {
 
   /** Drop an entry whose ending was never written; startup resolves its row if one exists. */
   forget(execution: ExecutionIdentity): void {
-    clearTimeout(this.entries.get(execution.executionId)?.retry);
+    const entry = this.entries.get(execution.executionId);
+    if (entry?.collection) startBoundary(Fiber.interrupt(entry.collection));
+    if (entry?.retry) startBoundary(Fiber.interrupt(entry.retry));
     this.entries.delete(execution.executionId);
   }
 
-  /** Stop retry timers during server shutdown. */
-  close(): void { this.closed = true; for (const entry of this.entries.values()) clearTimeout(entry.retry); }
+  /** Release collection resources and stop this ledger's retries during server shutdown. */
+  close(): void {
+    this.closed = true;
+    startBoundary(Scope.close(this.collectionScope, Exit.void));
+    for (const entry of this.entries.values()) if (entry.retry) startBoundary(Fiber.interrupt(entry.retry));
+  }
 
   private async prepare(frozen: FrozenExecutionFileEvidence, capture: Promise<Capture>, facts: Entry["facts"]): Promise<Resolution> {
     const tracked = await facts;
@@ -176,20 +199,40 @@ export class TurnFileEvidenceLedger {
   }
 
   private async persist(execution: ExecutionIdentity, entry: Entry, result: Resolution): Promise<void> {
-    if (this.closed || !entry.published) return;
-    try {
-      const saved = await this.writer.execute(recordTurnFileEvidence, { ...execution, ...result });
-      if (saved === "terminal-not-saved") return;
-      this.publish(execution);
-      this.resolved(execution);
-      clearTimeout(entry.retry);
-      this.entries.delete(execution.executionId);
-    } catch (error) {
-      logger.warn("Turn file evidence save failed; retrying", { ...execution, error: String(error) });
-      clearTimeout(entry.retry);
-      entry.retry = setTimeout(() => { void entry.write?.(); }, Math.min(60_000, 1000 * 2 ** Math.min(entry.attempts++, 6)));
-      entry.retry.unref();
-    }
+    if (this.closed || !entry.published || entry.retry) return;
+    await new Promise<void>((resolve) => {
+      this.runner.start(Effect.gen({ self: this }, function* () {
+        entry.retry = yield* Effect.forkIn(Effect.gen({ self: this }, function* () {
+          while (!this.closed) {
+            const saved = yield* Effect.result(Effect.tryPromise({
+              try: () => this.writer.execute(recordTurnFileEvidence, { ...execution, ...result }), catch: (error) => error,
+            }).pipe(Effect.flatMap((saved) => Effect.try({ try: () => {
+              if (saved !== "terminal-not-saved") {
+                this.publish(execution);
+                this.resolved(execution);
+                this.entries.delete(execution.executionId);
+              }
+            }, catch: (error) => error }))));
+            // Callers wait for the first attempt only; recovery must not hold startup or the next turn.
+            resolve();
+            if (saved._tag === "Success") return;
+            logger.warn("Turn file evidence save failed; retrying", { ...execution, error: String(saved.failure) });
+            const delay = Math.min(60_000, 1000 * 2 ** Math.min(entry.attempts++, 6));
+            yield* Effect.scoped(Effect.gen(function* () {
+              let wake!: () => void;
+              const elapsed = new Promise<void>((done) => { wake = done; });
+              // Node timers preserve the existing fake-clock seam and unref shutdown behavior.
+              yield* Effect.acquireRelease(Effect.sync(() => {
+                const timer = setTimeout(wake, delay);
+                timer.unref();
+                return timer;
+              }), (timer) => Effect.sync(() => clearTimeout(timer)));
+              yield* Effect.promise(() => elapsed);
+            }));
+          }
+        }).pipe(Effect.onExit(() => Effect.sync(() => { entry.retry = undefined; resolve(); }))), this.persistenceScope.scope, { startImmediately: true });
+      }));
+    });
   }
 
   private publish(execution: Pick<ExecutionIdentity, "threadId" | "executionId">): void {

@@ -1,4 +1,6 @@
-import "reflect-metadata";
+import * as NodeFSPromises from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openMemoryDatabase } from "../../../../runtime/persistence/sqlite/database.js";
 import { WorkspaceStore } from "../../../projects/persistence/workspace-store.js";
@@ -27,7 +29,7 @@ it("replaces only the unchanged seed title", () => {
   }
 });
 
-it.runIf(process.platform === "win32")("finds another thread at a Windows worktree with non-ASCII capitals", () => {
+it.runIf(process.platform === "win32")("finds another thread at a Windows worktree with non-ASCII capitals", async () => {
   const db = openMemoryDatabase();
   try {
     const workspace = new WorkspaceStore(db).create("Fixture", "C:/Users/Élodie/repo");
@@ -36,11 +38,36 @@ it.runIf(process.platform === "win32")("finds another thread at a Windows worktr
     const other = threads.create(workspace.id, "Other thread", "worktree", "main");
     threads.updateWorktreePath(other.id, "C:\\Users\\Élodie\\repo\\checkout\\");
 
-    expect(threads.hasOtherThreadAtWorktree(moving.id, "c:/users/élodie/REPO/checkout")).toBe(true);
-    expect(threads.hasOtherThreadAtWorktree(moving.id, "c:/users/élodie/repo/different")).toBe(false);
-    expect(threads.hasOtherThreadAtWorktree(other.id, "c:/users/élodie/repo/checkout")).toBe(false);
+    expect(await threads.hasOtherThreadAtWorktree(moving.id, "c:/users/élodie/REPO/checkout")).toBe(true);
+    expect(await threads.hasOtherThreadAtWorktree(moving.id, "c:/users/élodie/repo/different")).toBe(false);
+    expect(await threads.hasOtherThreadAtWorktree(other.id, "c:/users/élodie/repo/checkout")).toBe(false);
   } finally {
     db.close(true);
+  }
+});
+
+it("recognizes shared real directories without matching unrelated paths or the same thread", async () => {
+  const root = await NodeFSPromises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "thread-path-"));
+  const db = openMemoryDatabase();
+  try {
+    const checkout = NodePath.join(root, "Élodie checkout");
+    const unrelated = NodePath.join(root, "unrelated");
+    await NodeFSPromises.mkdir(checkout);
+    await NodeFSPromises.mkdir(unrelated);
+    const workspace = new WorkspaceStore(db).create("Fixture", root);
+    const threads = new ThreadStore(db);
+    const moving = threads.create(workspace.id, "Moving", "direct", "main");
+    const other = threads.create(workspace.id, "Other", "worktree", "feature");
+    threads.updateWorktreePath(other.id, checkout);
+    const spelling = process.platform === "win32"
+      ? `\\\\?\\${checkout.toUpperCase()}\\`
+      : `${checkout}/child/..`;
+    expect(await threads.hasOtherThreadAtWorktree(moving.id, spelling)).toBe(true);
+    expect(await threads.hasOtherThreadAtWorktree(moving.id, unrelated)).toBe(false);
+    expect(await threads.hasOtherThreadAtWorktree(other.id, spelling)).toBe(false);
+  } finally {
+    db.close(true);
+    await NodeFSPromises.rm(root, { recursive: true, force: true });
   }
 });
 

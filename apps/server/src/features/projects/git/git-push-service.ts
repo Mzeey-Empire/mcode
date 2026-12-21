@@ -2,7 +2,6 @@
  * One push path for `git.push` and for commit requests, including Review task targets and the
  * CI bumps that follow a push.
  */
-import { inject, injectable } from "tsyringe";
 import type { GitPushFailureKind } from "@mcode/contracts/models/git-push";
 import { logger, validateBranchName } from "@mcode/shared";
 import { CiWatcherService } from "../../pull-requests/status/ci-watcher.js";
@@ -62,19 +61,14 @@ export class GitPushError extends Error {
 }
 
 /** Pushes branches and commit SHAs to standard or Review task targets without force. */
-@injectable()
 export class GitPushService {
   constructor(
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(GitRepositoryService)
+    private readonly gitExecutor: GitExecutor,
     private readonly gitRepository: Pick<GitRepositoryService, "getCurrentBranchAt">,
-    @inject(PullRequestReviewGitService)
     private readonly pullRequestReviews: Pick<PullRequestReviewGitService, "pushPullRequestReviewBranch">,
-    @inject(ReviewWorktreeService)
     private readonly reviewWorktrees: Pick<ReviewWorktreeService, "resolvePushTarget">,
-    @inject(CiWatcherService)
     private readonly ciWatcher: Pick<CiWatcherService, "findByWorkspaceBranch" | "scheduleBumpAfterPush">,
-    @inject("ThreadRepo") private readonly threadRepo: Pick<ThreadRepo, "findById">,
+    private readonly threadRepo: Pick<ThreadRepo, "findById">,
   ) {}
 
   /** Push the checked-out branch to its own name on origin or a linked Review task's persisted target. */

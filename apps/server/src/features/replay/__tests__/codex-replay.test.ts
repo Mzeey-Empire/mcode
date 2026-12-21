@@ -16,7 +16,7 @@ describe("Codex replay JSON-RPC", () => {
     expect(JSON.parse(ids.output('{"id":1,"result":{"turn":{"id":"turn"}}}', "/a", "/b"))).toEqual({ id: 7, result: { turn: { id: "turn" } } });
   });
 
-  it("completes translated native spawns from wait states and reverses only agentsStates keys", () => {
+  it("completes translated native spawns from wait states and reverses only agentsStates keys", async () => {
     const spawn = { jsonrpc: "2.0", method: "item/completed", params: { threadId: "parent", item: {
       type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: ["child"],
     } } };
@@ -39,9 +39,9 @@ describe("Codex replay JSON-RPC", () => {
     expect(identities.input(translatedSpawn)).toEqual(spawn);
     expect(identities.input(translatedWait)).toEqual(wait);
     const mapper = new CodexEventMapper("runtime-thread", translatedSpawn.params.threadId);
-    mapper.mapNotification({ ...translatedSpawn, method: "item/started" });
-    mapper.mapNotification(translatedSpawn);
-    const completed = mapper.mapNotification(translatedWait).map((event) => event.event);
+    await mapper.mapNotification({ ...translatedSpawn, method: "item/started" });
+    await mapper.mapNotification(translatedSpawn);
+    const completed = (await mapper.mapNotification(translatedWait)).map((event) => event.event);
     expect(completed).toEqual([{
       type: "toolResult", threadId: "runtime-thread", toolCallId: translatedSpawn.params.item.id, output: "child done", isError: false,
     }]);

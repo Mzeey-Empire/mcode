@@ -1,5 +1,6 @@
-import { inject, injectable } from "tsyringe";
+import { Effect, Exit, Scope } from "effect";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { CompletedThreadRetentionDays, Settings } from "@mcode/contracts/models/settings";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { ThreadCompletionRefusal, ThreadCompletionResult } from "@mcode/contracts/ws/methods";
@@ -23,7 +24,6 @@ function completionFailureMessage(result: PromiseRejectedResult): string {
 }
 
 /** Owns durable user completion and reopen transitions for one thread. */
-@injectable()
 export class ThreadCompletionService {
   private retentionRecalculation: Promise<void> = Promise.resolve();
   private autoCompletionGuard: ((threadId: string) => boolean) | null = null;
@@ -35,62 +35,77 @@ export class ThreadCompletionService {
   private readonly resourceOwners = new Map<string, (threadId: string) => Promise<ThreadResourceOwnerRelease>>();
   private deadlineChangesListener: ((threads: readonly Thread[]) => void) | null = null;
   private lastRetentionDays: CompletedThreadRetentionDays | undefined;
-  private unsubscribeSettings: (() => void) | null = null;
+  private readonly scope = Scope.makeUnsafe();
+  private started = false;
+  private stopped = false;
+  private stopping: Promise<void> | undefined;
   private retentionRecalculationGeneration = 0;
 
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(AgentService) private readonly agentService: {
+    private readonly threadRepo: ThreadRepo,
+    private readonly agentService: {
       runtimeAccess(): Pick<ReturnType<AgentService["runtimeAccess"]>, "activeThreadIds">;
     },
-    @inject(ApprovalService) private readonly permissions: Pick<ApprovalService, "listPendingApprovals">,
-    @inject(ThreadTeardownService) private readonly teardownService: Pick<ThreadTeardownService, "teardownThread">,
-    @inject(ThreadControlMutationReservationService)
+    private readonly permissions: Pick<ApprovalService, "listPendingApprovals">,
+    private readonly teardownService: Pick<ThreadTeardownService, "teardownThread">,
     private readonly mutationReservations: ThreadControlMutationReservationService,
-    @inject(SettingsService) private readonly settingsService: Pick<SettingsService, "get" | "on">,
-    @inject("ThreadCompletionClock", { isOptional: true })
+    private readonly settingsService: Pick<SettingsService, "get" | "on">,
     private readonly clock: (() => Date) | undefined,
-    @inject(CleanupJobRepo)
     private readonly cleanupJobRepo: CleanupJobRepo,
-    @inject(CompletionHolds) private readonly completionHolds: CompletionHolds = new CompletionHolds(),
-  ) {}
+    private readonly completionHolds: CompletionHolds = new CompletionHolds(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {
+    this.effectRunner.start(Effect.gen({ self: this }, function* () {
+      // Registered first so listener and hold release stop admission before this drain.
+      yield* Effect.acquireRelease(Effect.void, () => Effect.promise(() => this.retentionRecalculation));
+      yield* Effect.acquireRelease(
+        Effect.sync(() => this.completionHolds),
+        (holds) => Effect.sync(() => holds.stop()),
+      );
+    }).pipe(Scope.provide(this.scope)));
+  }
 
   /** Start retention reconciliation for settings changes. */
   start(): void {
-    if (this.unsubscribeSettings) return;
+    if (this.started || this.stopped) return;
+    this.started = true;
     const initialSettings = this.settingsService.get();
     this.lastRetentionDays = this.retentionDays(initialSettings);
-    this.unsubscribeSettings = this.settingsService.on("change", (settings) => {
-      const nextRetentionDays = this.retentionDays(settings);
-      const previousRetentionDays = this.lastRetentionDays;
-      if (previousRetentionDays === undefined) {
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => this.settingsService.on("change", (settings) => {
+        if (this.stopped) return;
+        const nextRetentionDays = this.retentionDays(settings);
+        const previousRetentionDays = this.lastRetentionDays;
+        if (previousRetentionDays === undefined) {
+          this.lastRetentionDays = nextRetentionDays;
+          return;
+        }
         this.lastRetentionDays = nextRetentionDays;
-        return;
-      }
-      this.lastRetentionDays = nextRetentionDays;
-      if (previousRetentionDays !== nextRetentionDays) {
-        const generation = ++this.retentionRecalculationGeneration;
-        this.retentionRecalculation = this.retentionRecalculation
-          .then(() => this.recalculateDeadlineBatch(previousRetentionDays, nextRetentionDays, null, generation))
-          .catch((error: unknown) => {
-            logger.error("Thread retention deadline recalculation failed", { error: error instanceof Error ? error.message : String(error) });
-          });
-      }
-    });
+        if (previousRetentionDays !== nextRetentionDays) {
+          const generation = ++this.retentionRecalculationGeneration;
+          this.retentionRecalculation = this.retentionRecalculation
+            .then(() => this.recalculateDeadlineBatch(previousRetentionDays, nextRetentionDays, null, generation))
+            .catch((error: unknown) => {
+              logger.error("Thread retention deadline recalculation failed", { error: error instanceof Error ? error.message : String(error) });
+            });
+        }
+      })),
+      (unsubscribe) => Effect.sync(unsubscribe),
+    ).pipe(Scope.provide(this.scope)));
   }
 
   /** Stop retention reconciliation for settings changes. */
   stop(): void {
-    this.completionHolds.stop();
-    this.unsubscribeSettings?.();
-    this.unsubscribeSettings = null;
+    if (this.stopped) return;
+    this.stopped = true;
     this.retentionRecalculationGeneration += 1;
+    this.stopping = this.effectRunner.run(Scope.close(this.scope, Exit.void));
   }
 
   /** Stop new recalculations and await already admitted retention effects before writer shutdown. */
   async shutdown(): Promise<void> {
     this.stop();
-    await this.retentionRecalculation;
+    await this.stopping;
   }
 
   /** Register the push publisher for recalculated thread deadlines. */
@@ -295,7 +310,7 @@ export class ThreadCompletionService {
     if (generation !== this.retentionRecalculationGeneration) return;
     if (records.length < RETENTION_RECALCULATION_BATCH_SIZE) return;
     const nextAfterId = records.at(-1)!.id;
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await this.effectRunner.run(Effect.sleep(0));
     await this.recalculateDeadlineBatch(previousRetentionDays, nextRetentionDays, nextAfterId, generation);
   }
 }

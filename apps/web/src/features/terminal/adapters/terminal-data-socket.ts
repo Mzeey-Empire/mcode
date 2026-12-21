@@ -15,6 +15,8 @@ import {
   type PtyExitPayload,
 } from "./pty-data-registry";
 import type { TerminalClientReattachResult } from "./terminal-client";
+import { Effect } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 
 const RECONNECT_MIN_MS = 250;
 const RECONNECT_MAX_MS = 5_000;
@@ -88,6 +90,8 @@ export class TerminalDataSocket implements TerminalDataClient {
   private hasOpened = false;
   private reconnectDelay = RECONNECT_MIN_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelReconnect: () => void = () => undefined;
+  private closeSocket: () => void = () => undefined;
   private attempts = 0;
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRequest>();
@@ -124,12 +128,12 @@ export class TerminalDataSocket implements TerminalDataClient {
   /** Stops reconnecting and closes the socket. */
   dispose(): void {
     this.disposed = true;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.cancelReconnect();
     this.reconnectTimer = null;
     this.rejectPending(new Error("Terminal data socket closed"));
     this.onOpen.length = 0;
     this.reconnectOutput.clear();
-    this.socket?.close();
+    this.closeSocket();
     this.socket = null;
   }
 
@@ -238,11 +242,22 @@ export class TerminalDataSocket implements TerminalDataClient {
     return new Promise((resolve, reject) => {
       const id = this.nextRequestId;
       this.nextRequestId += 1;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error("Terminal data socket request timed out"));
-      }, REQUEST_TIMEOUT_MS);
-      this.pending.set(id, { resolve, reject, timer });
+      let timer!: ReturnType<typeof setTimeout>;
+      let finishTimer: () => void = () => undefined;
+      startBoundary(Effect.callback<void>((resume) => {
+        finishTimer = () => resume(Effect.void);
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error("Terminal data socket request timed out"));
+          finishTimer();
+        }, REQUEST_TIMEOUT_MS);
+        return Effect.sync(() => clearTimeout(timer));
+      }));
+      this.pending.set(id, {
+        resolve: (value) => { finishTimer(); resolve(value); },
+        reject: (error) => { finishTimer(); reject(error); },
+        timer,
+      });
       const send = () => {
         // A reconnect rejected this request already; the reply would find nobody.
         if (this.pending.has(id)) this.socket?.send(JSON.stringify(frame(id)));
@@ -258,12 +273,31 @@ export class TerminalDataSocket implements TerminalDataClient {
   private openSocket(url: string): void {
     this.connecting = false;
     if (this.disposed) return;
-    const socket = (this.options.connect ?? ((target) => new WebSocket(target)))(url);
-    socket.binaryType = "arraybuffer";
-    this.socket = socket;
-    socket.onopen = () => this.handleOpen(socket);
-    socket.onmessage = (event) => this.handleMessage(event.data);
-    socket.onclose = () => this.handleClose(socket);
+    let opened = false;
+    let failure: unknown;
+    this.closeSocket = startBoundary(Effect.callback<void>((resume) => {
+      let socket: TerminalDataWebSocket;
+      try {
+        socket = this.options.connect ? this.options.connect(url) : new WebSocket(url);
+      } catch (cause) {
+        failure = cause;
+        resume(Effect.void);
+        return;
+      }
+      opened = true;
+      let closed = false;
+      socket.binaryType = "arraybuffer";
+      this.socket = socket;
+      socket.onopen = () => this.handleOpen(socket);
+      socket.onmessage = (event) => this.handleMessage(event.data);
+      socket.onclose = () => {
+        closed = true;
+        this.handleClose(socket);
+        resume(Effect.void);
+      };
+      return Effect.sync(() => { if (!closed) socket.close(); });
+    }));
+    if (!opened) throw failure;
   }
 
   private handleOpen(socket: TerminalDataWebSocket): void {
@@ -330,10 +364,15 @@ export class TerminalDataSocket implements TerminalDataClient {
 
   private scheduleReconnect(): void {
     if (this.disposed || this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
-    }, this.reconnectDelay);
+    this.cancelReconnect = startBoundary(Effect.callback<void>((resume) => {
+      const timer = setTimeout(() => {
+        this.reconnectTimer = null;
+        resume(Effect.void);
+        this.connect();
+      }, this.reconnectDelay);
+      this.reconnectTimer = timer;
+      return Effect.sync(() => clearTimeout(timer));
+    }));
     this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_MAX_MS);
   }
 

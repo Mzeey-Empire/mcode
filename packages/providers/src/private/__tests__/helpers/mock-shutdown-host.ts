@@ -1,3 +1,4 @@
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import sdkMetadata from "../../../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
 import * as NodeChildProcess from "node:child_process";
 import type { ProviderHostPorts } from "../../../host-ports.js";
@@ -14,6 +15,7 @@ export function mockShutdownHost(
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: () => ({}) },
     // Shutdown tests drive a real child through the production spawn hook, so the port launches it as the server host would.
     processes: { spawnStdio: (request) => NodeChildProcess.spawn(request.command, [...request.args], {

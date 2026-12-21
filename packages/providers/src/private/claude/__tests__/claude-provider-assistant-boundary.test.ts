@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }));
@@ -59,7 +60,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
   });
 
   afterEach(() => {
-    provider.shutdown();
+    runClaudeCommand(provider.shutdown());
   });
 
   it("emits isFinalResponse=true when stop_reason is end_turn", async () => {
@@ -81,7 +82,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       if (runtimeEvent.event.type === AgentEventType.AssistantMessageBoundary) boundaries.push(runtimeEvent);
     });
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-boundary-final",
       threadId: "thread-boundary-final",
@@ -91,7 +92,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(boundaries).toHaveLength(1);
@@ -125,7 +126,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       if (runtimeEvent.event.type === AgentEventType.AssistantMessageBoundary) boundaries.push(runtimeEvent);
     });
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-boundary-preamble",
       threadId: "thread-boundary-preamble",
@@ -135,7 +136,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(boundaries).toHaveLength(1);
@@ -146,7 +147,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
     mockQuery.mockImplementation(mockSdkStream(messages));
     const events: ProviderRuntimeEvent[] = [];
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: `mcode-${threadId}`,
       threadId,
@@ -156,7 +157,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((r) => setTimeout(r, 10));
     return events.map((runtimeEvent) => runtimeEvent.event);
   }
@@ -239,7 +240,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       if (runtimeEvent.event.type === AgentEventType.AssistantMessageBoundary) boundaries.push(runtimeEvent);
     });
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-boundary-no-text",
       threadId: "thread-boundary-no-text",
@@ -249,7 +250,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(boundaries).toHaveLength(0);
@@ -355,7 +356,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       },
     );
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "A",
       sessionId: "mcode-thread-ordering",
       threadId: "thread-ordering",
@@ -365,10 +366,10 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     await turnCompleteSeen;
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "B",
       sessionId: "mcode-thread-ordering",
       threadId: "thread-ordering",
@@ -378,7 +379,7 @@ describe("ClaudeProvider AssistantMessageBoundary from stop_reason", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
     releaseContinuation();
     await bTextSeen;
 

@@ -20,7 +20,8 @@
     "./html-visual-document": "./src/html-visual/html-visual-document.ts",
     "./plan-fence": "./src/plan-fence-parser.ts",
     "./turn-admission": "./src/turn-admission/index.ts",
-    "./planned-restart": "./src/planned-restart/index.ts"
+    "./planned-restart": "./src/planned-restart/index.ts",
+    "./effect": "./src/effect/index.ts"
   },
   "scripts": {
     "typecheck": "tsc-rs --noEmit",
@@ -33,6 +34,7 @@
   "dependencies": {
     "@mcode/contracts": "workspace:*",
     "diff": "8.0.4",
+    "effect": "catalog:",
     "winston": "^3.17.0",
     "winston-daily-rotate-file": "^5.0.0"
   }

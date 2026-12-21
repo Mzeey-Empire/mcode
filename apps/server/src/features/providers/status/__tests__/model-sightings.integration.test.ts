@@ -1,22 +1,22 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { container, type DependencyContainer } from "tsyringe";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { eq } from "drizzle-orm";
 import { CLAUDE_STATIC_MODELS } from "@mcode/contracts/providers/claude-static-fallback";
 import { SettingsSchema } from "@mcode/contracts/models/settings";
 import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ProviderModelInfo } from "@mcode/contracts/providers/models";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { providerModelSightings } from "../../../../runtime/persistence/sqlite/schema.js";
-import { SettingsService } from "../../../settings/settings-service.js";
+import type { SettingsService } from "../../../settings/settings-service.js";
 import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../../projects/testing/owned-test-database.js";
-import { registerProviderRepositories } from "../../composition/register-provider-repositories.js";
-import { registerProviderRuntimeServices } from "../../composition/register-provider-services.js";
-import { ModelCacheRepo } from "../../models/persistence/model-cache-repo.js";
+import { createProviderRepositories } from "../../composition/register-provider-repositories.js";
+import { ProviderResources } from "../../composition/provider-resources.js";
+import { nativeProviderFixture } from "../../../agents/orchestration/__tests__/native-provider-fixture.js";
+import type { ScriptedProvider } from "../../../agents/orchestration/__tests__/scripted-provider.js";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { ModelCacheService } from "../../models/model-cache-service.js";
 import { ModelSightingsRepo } from "../model-sightings-repo.js";
 import { ProviderStatusService } from "../provider-status-service.js";
+import { ProviderRateLimitStore } from "../provider-rate-limit-store.js";
 
 const { broadcastMock } = vi.hoisted(() => ({ broadcastMock: vi.fn() }));
 vi.mock("../../../../application/transport/push.js", () => ({ broadcast: broadcastMock }));
@@ -26,22 +26,27 @@ const LAUNCH_AT = "2026-01-02T00:00:00.000Z";
 
 describe("model sightings with SQLite and the application writer", () => {
   let owned: OwnedTestDatabase;
-  let scope: DependencyContainer;
+  let settingsService: Pick<SettingsService, "get" | "on">;
+  let registry: ReturnType<typeof nativeProviderFixture>;
   let sightings: ModelSightingsRepo;
   let cache: ModelCacheService;
+  let repositories: ReturnType<typeof createProviderRepositories>;
   let status: ProviderStatusService;
   const catalogs = new Map<ProviderId, ProviderModelInfo[]>();
   let failFetch = false;
 
   beforeEach(() => {
     owned = createOwnedTestDatabase();
-    scope = container.createChildContainer();
     catalogs.clear();
     catalogs.set("claude", [...CLAUDE_STATIC_MODELS]);
     catalogs.set("opencode", [{ id: "upstream-old", name: "Upstream old" }]);
     failFetch = false;
-    const sources = [...catalogs.keys()].map((id) => ({
+    const sources: ScriptedProvider[] = [...catalogs.keys()].map((id) => ({
       id,
+      descriptor: { id, capabilities: [] },
+      subagentReporting: null, supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
+      sendTurn: async () => { throw new Error("Unexpected provider turn"); },
+      stopSession: () => {}, shutdown: () => {}, on: () => {},
       listModels: async () => {
         if (failFetch) throw new Error("Catalog unavailable");
         return catalogs.get(id) ?? [];
@@ -50,32 +55,39 @@ describe("model sightings with SQLite and the application writer", () => {
     const settings = SettingsSchema().parse({});
     settings.provider.enabled.claude = true;
     settings.provider.enabled.opencode = true;
-    scope.register("Database", { useValue: owned.db });
-    scope.register(ApplicationDatabaseWriter, { useValue: owned.writer });
-    scope.register(SettingsService, { useValue: { get: () => settings, on: () => () => undefined } });
-    scope.register("IProviderRegistry", { useValue: {
+    settingsService = { get: () => settings, on: () => () => undefined };
+    registry = nativeProviderFixture({
+      resolveAll: () => sources,
       resolve: (id: ProviderId) => {
         const source = sources.find((provider) => provider.id === id);
         if (!source) throw new Error(`Unknown provider ${id}`);
         return source;
       },
-      resolveAll: () => sources,
-    } });
-    registerProviderRepositories(scope);
-    registerProviderRuntimeServices(scope);
-    sightings = scope.resolve(ModelSightingsRepo);
+      shutdown: async () => {},
+    });
+    repositories = createProviderRepositories({ db: owned.db, writer: owned.writer });
+    sightings = repositories.sightings;
     broadcastMock.mockClear();
   });
 
   afterEach(async () => {
     await cache?.close();
     await owned.close();
-    scope.reset();
   });
 
   function startServices(): void {
-    cache = scope.resolve(ModelCacheService);
-    status = scope.resolve(ProviderStatusService);
+    const runner = { run: runBoundary, start: startBoundary };
+    const resources = ProviderResources.make();
+    cache = new ModelCacheService(repositories.models, registry, sightings, runner);
+    status = new ProviderStatusService(
+      settingsService, registry, new ProviderRateLimitStore(Date.now, resources, runner), sightings, cache,
+      { latest: async () => { throw new Error("Unexpected release lookup"); } },
+      {
+        canUpdate: async () => { throw new Error("Unexpected CLI probe"); },
+        update: async () => { throw new Error("Unexpected CLI update"); },
+      },
+      resources, runner,
+    );
   }
 
   function rows(providerId: ProviderId) {
@@ -88,7 +100,7 @@ describe("model sightings with SQLite and the application writer", () => {
   }
 
   it("baselines every current model even when the identical cache was persisted before upgrading", async () => {
-    await scope.resolve(ModelCacheRepo).upsert("claude", [...CLAUDE_STATIC_MODELS]);
+    await repositories.models.upsert("claude", [...CLAUDE_STATIC_MODELS]);
     startServices();
     await cache.refreshProvider("claude");
     expect(rows("claude").map(({ modelId }) => modelId).sort()).toEqual(CLAUDE_STATIC_MODELS.map(({ id }) => id).sort());

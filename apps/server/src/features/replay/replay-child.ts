@@ -1,3 +1,4 @@
+import { startTimeout } from "@mcode/shared/effect";
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import * as NodeUtil from "node:util";
@@ -148,7 +149,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   private accepted = 0;
   private cursor = 0;
   private crossedInputs = 0;
-  private timer?: ReturnType<typeof setTimeout>;
+  private timer?: () => void;
   private ended = false;
   private pendingInput = "";
   private readonly started = performance.now();
@@ -184,7 +185,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
     } });
     signal?.addEventListener("abort", this.abort, { once: true });
     this.unsubscribePacing = pacing?.subscribe(() => {
-      clearTimeout(this.timer);
+      this.timer?.();
       this.timer = undefined;
       this.pump();
     });
@@ -269,7 +270,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
     const delay = this.pacing?.delay(entry.t) ?? (entry.t - this.spawnTime) / 1000 - (performance.now() - this.started);
     if (!Number.isFinite(delay)) { this.releaseControlReplies(); return false; }
     if (delay > 0) {
-      this.timer = setTimeout(() => { this.timer = undefined; this.pump(); }, delay);
+      this.timer = startTimeout(delay, () => { this.timer = undefined; this.pump(); });
       return false;
     }
     return true;
@@ -327,7 +328,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
     if (this.ended) return;
     this.ended = true;
     this.unsubscribePacing?.();
-    clearTimeout(this.timer);
+    this.timer?.();
     this.signal?.removeEventListener("abort", this.abort);
     this.exitCode = code;
     this.signalCode = signal;

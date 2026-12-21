@@ -84,12 +84,13 @@ describe("CodexAppServer notification ingress", () => {
       expect(mockSpawn.mock.calls.length).toBe(starts);
     } finally { vi.unstubAllEnvs(); }
   });
-  it("forwards the world-writable warning to the mapper boundary", () => {
+
+  it("forwards the world-writable warning to the mapper boundary", async () => {
     const server = new CodexAppServer({ cliPath: "codex", workingDirectory: "/tmp", getSpawnEnv: () => ({}) });
     const received = vi.fn();
     server.on("notification", received);
 
-    (server as unknown as { handleNotification: (notification: unknown) => void }).handleNotification({
+    await (server as unknown as { handleNotification: (notification: unknown) => Promise<void> }).handleNotification({
       jsonrpc: "2.0",
       method: "windows/worldWritableWarning",
       params: { samplePaths: ["/tmp"], extraCount: 0, failedScan: false },
@@ -1115,4 +1116,57 @@ describe("CodexAppServer.start (failed handshake teardown)", () => {
     expect(methods).not.toContain("thread/start");
     await server.kill();
   }, 10_000);
+});
+
+
+describe("CodexAppServer teardown with a held artifact projection", () => {
+  let originalPlatform: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    // taskkill is mocked, so stdout stays open and the drain ends only at its deadline.
+    Object.defineProperty(process, "platform", { value: "win32" });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
+  });
+
+  it("publishes nothing once kill resolves while an artifact write outlasts the output drain", async () => {
+    const { child } = harnessFakeServer((req): Record<string, unknown> =>
+      req.method === "thread/start" ? { result: { thread: { id: "main-thread" } } } : { result: {} });
+    const server = new CodexAppServer({ cliPath: "codex", workingDirectory: "/tmp", getSpawnEnv: () => ({}) });
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const write = new Promise<void>((resolve) => { release = resolve; });
+    const written: string[] = [];
+    const published: unknown[] = [];
+    server.setNotificationProjection(async (notification) => {
+      enter();
+      await write;
+      written.push(notification?.method ?? "invalid");
+    });
+    server.on("notification", (notification) => { published.push(notification); });
+    server.on("invalidNotification", () => { published.push("invalid"); });
+
+    await server.start();
+    child.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", method: "windows/worldWritableWarning",
+      params: { samplePaths: ["/tmp"], extraCount: 0, failedScan: false },
+    }) + "\n");
+    await entered;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const killed = server.kill({ interruptActiveTurn: false });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await killed;
+    vi.useRealTimers();
+
+    release();
+    await vi.waitFor(() => expect(written).toEqual(["windows/worldWritableWarning"]));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(published).toEqual([]);
+  });
 });

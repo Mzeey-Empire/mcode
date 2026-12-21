@@ -1,4 +1,5 @@
 import type { PullRequestCreateReviewTaskResult, PullRequestDetail, PullRequestError, PullRequestWorkspaceCandidate } from "@mcode/contracts/pull-requests";
+import { startTimeout } from "@mcode/shared/effect";
 import type { Thread } from "@/transport";
 import type { AttachedWorktree } from "@/lib/worktree";
 import type { WorkspaceThread } from "@/lib/workspace-thread";
@@ -59,19 +60,19 @@ function createOperationId(): string {
 async function prepareWithinTimeout(
   operation: Promise<PullRequestCreateReviewTaskResult>,
 ): Promise<PullRequestCreateReviewTaskResult> {
-  let timeout: ReturnType<typeof setTimeout> | null = null;
+  let cancelTimeout = () => {};
   const deadline = new Promise<never>((_, reject) => {
-    timeout = setTimeout(() => {
+    cancelTimeout = startTimeout(PREPARE_TIMEOUT_MS, () => {
       reject(
         new Error("Project and worktree lookup timed out. Retry in a moment."),
       );
-    }, PREPARE_TIMEOUT_MS);
+    });
   });
 
   try {
     return await Promise.race([operation, deadline]);
   } finally {
-    if (timeout !== null) clearTimeout(timeout);
+    cancelTimeout();
   }
 }
 

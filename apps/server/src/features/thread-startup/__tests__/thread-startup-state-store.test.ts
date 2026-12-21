@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { openMemoryDatabase } from "../../../runtime/persistence/sqlite/database.js";
 import { THREAD_STARTUP_TRANSCRIPT_MAX_ENTRIES, type ThreadStartupStartInput } from "@mcode/contracts/thread-startup";

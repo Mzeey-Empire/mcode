@@ -1,19 +1,29 @@
-import { createClaudeProvider, type ClaudeProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import { Effect } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { providerRecordedUsage, providerReplayMode, replayClaudeExecutable } from "../../replay/provider-replay-runtime.js";
+import { createClaudeProvider, type NativeClaudeProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import type { ProviderResources } from "./provider-resources.js";
 
-/** Registers the single usable Claude factory instance under both server tokens. */
+/** Construct the single native Claude adapter in the provider lifetime. */
 export function registerClaudeProvider(
-  registry: { registerInstance(token: "IAgentProvider" | "ClaudeProvider", provider: ClaudeProviderBoundary): unknown },
-  input: ProviderFactoryInput,
-): ClaudeProviderBoundary {
-  const provider = createClaudeProvider(providerReplayMode === "replay"
-    ? { ...input, configuration: { ...input.configuration, cliPath: replayClaudeExecutable() } }
-    : input);
-  if (providerReplayMode && provider.getUsage) {
-    const getUsage = provider.getUsage.bind(provider);
-    provider.getUsage = () => providerRecordedUsage(getUsage);
-  }
-  registry.registerInstance("IAgentProvider", provider);
-  registry.registerInstance("ClaudeProvider", provider);
-  return provider;
+  input: () => ProviderFactoryInput,
+  resources: Pick<typeof ProviderResources.Service, "register">,
+): NativeClaudeProviderBoundary {
+  return resources.register(() => {
+    const configuration = input();
+    const provider = createClaudeProvider(providerReplayMode === "replay"
+      ? { ...configuration, configuration: { ...configuration.configuration, cliPath: replayClaudeExecutable() } }
+      : configuration);
+    if (providerReplayMode) {
+      const getUsage = provider.getUsage.bind(provider);
+      const liveUsage = () => configuration.host.effect.runner.run(
+        getUsage().pipe(Effect.catch((failure) => Effect.die(failure.cause))),
+      );
+      provider.getUsage = () => Effect.tryPromise({
+        try: () => providerRecordedUsage(liveUsage, "claude"),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: "claude", operation: "getUsage" }),
+      });
+    }
+    return provider;
+  });
 }

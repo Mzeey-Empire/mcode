@@ -1,4 +1,68 @@
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, type Scope } from "effect";
+
+/** A native HTTP failure with its original cause and provider operation. */
+export class OpenCodeHttpFailed extends Data.TaggedError("OpenCodeHttpFailed")<{
+  readonly operation: string;
+  readonly status: number | undefined;
+  readonly cause: unknown;
+}> {
+  readonly provider = "opencode";
+}
+
+/** Native HTTP operations whose scoped requests are interruptible by their caller. */
+export type NativeOpenCodeHttpClient = {
+  [Operation in keyof OpenCodeHttpClient]: (...input: Parameters<OpenCodeHttpClient[Operation]>) => Effect.Effect<Awaited<ReturnType<OpenCodeHttpClient[Operation]>>, OpenCodeHttpFailed>;
+};
+
+function httpOperation<A>(operation: () => Promise<A>, status?: number): Effect.Effect<A, OpenCodeHttpFailed> {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new OpenCodeHttpFailed({ operation: "request", status, cause }) });
+}
+
+function requestDeadline(signal?: AbortSignal, timeout?: { ms: number; message: string }): Effect.Effect<never, OpenCodeHttpFailed> {
+  return Effect.callback((resume) => {
+    const fail = (cause: unknown) => resume(Effect.fail(new OpenCodeHttpFailed({ operation: "request", status: undefined, cause })));
+    const abort = () => fail(signal?.reason ?? new DOMException("aborted", "AbortError"));
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    const timer = timeout ? setTimeout(() => fail(new Error(timeout.message)), timeout.ms) : undefined;
+    timer?.unref?.();
+    return Effect.sync(() => {
+      signal?.removeEventListener("abort", abort);
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  });
+}
+
+function responseReader(res: Response) {
+  return Effect.acquireRelease(Effect.sync(() => res.body?.getReader()), (reader) => Effect.promise(async () => {
+    if (!reader) return;
+    try {
+      await reader.cancel();
+    } catch {
+      // An aborted fetch can already have errored the stream; still release its lock.
+    } finally {
+      reader.releaseLock();
+    }
+  }));
+}
+
+function responseJson(res: Response): Effect.Effect<unknown, OpenCodeHttpFailed> {
+  return Effect.scoped(Effect.gen(function* () {
+    const reader = yield* responseReader(res);
+    if (!reader) return yield* httpOperation(() => res.json(), res.status);
+    const decoder = new TextDecoder();
+    let text = "";
+    for (;;) {
+      const { done, value } = yield* httpOperation(() => reader.read(), res.status);
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new OpenCodeHttpFailed({ operation: "request", status: res.status, cause }) });
+  }));
+}
 
 /** Upstream API generation that owns an ask and its reply endpoint. */
 export type OpenCodeRequestVersion = "legacy" | "v2";
@@ -131,80 +195,21 @@ function clampHistoryLimit(limit: number | undefined): number {
   return Math.max(1, Math.min(OPENCODE_HISTORY_MAX_LIMIT, Math.floor(limit as number)));
 }
 
-function fetchSessionHistory(url: string, timeoutMs: number, signal: AbortSignal | undefined): Promise<Response> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let abortListener: (() => void) | undefined;
-  return new Promise<Response>((resolve, reject) => {
-    timer = setTimeout(() => reject(new Error("OpenCode session history timed out")), timeoutMs);
-    timer.unref?.();
-    abortListener = () => reject(signal?.reason ?? new DOMException("aborted", "AbortError"));
-    if (signal?.aborted) {
-      abortListener();
-      return;
-    }
-    signal?.addEventListener("abort", abortListener, { once: true });
-    fetch(url, { signal }).then(resolve, reject);
-  }).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-    if (abortListener) signal?.removeEventListener("abort", abortListener);
-  });
-}
-
-function fetchSessionStatus(
-  url: string,
-  timeoutMs: number,
-  signal: AbortSignal | undefined,
-): Promise<unknown> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let abortListener: (() => void) | undefined;
-  return new Promise<unknown>((resolve, reject) => {
-    const rejectWith = (error: Error | DOMException): void => {
-      controller.abort(error);
-      reject(error);
-    };
-    timer = setTimeout(() => rejectWith(new Error("OpenCode session status timed out")), timeoutMs);
-    timer.unref?.();
-    abortListener = () => rejectWith(signal?.reason ?? new DOMException("aborted", "AbortError"));
-    if (signal?.aborted) {
-      abortListener();
-      return;
-    }
-    signal?.addEventListener("abort", abortListener, { once: true });
-    void fetch(url, { signal: controller.signal })
-      .then((res) => {
-        checkStatus(res, "read session status");
-        return res.json();
-      })
-      .then(resolve, reject);
-  }).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-    if (abortListener) signal?.removeEventListener("abort", abortListener);
-  });
-}
-
 function boundedStatusTimeout(timeoutMs: number | undefined): number {
   if (!Number.isFinite(timeoutMs)) return OPENCODE_STATUS_TIMEOUT_MS;
   return Math.max(1, Math.min(OPENCODE_STATUS_TIMEOUT_MS, Math.floor(timeoutMs as number)));
 }
 
-async function consumeReplyNotFound(res: Response, expectedTag: string, what: string): Promise<void> {
-  if (res.status !== 404) {
-    checkStatus(res, what);
-    return;
-  }
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    checkStatus(res, what);
-    return;
-  }
-  if (isRecord(body) && body._tag === expectedTag) return;
-  if (isRecord(body) && body._tag === "SessionNotFoundError") {
-    throw new OpenCodeReplySessionNotFoundError();
-  }
-  checkStatus(res, what);
+function consumeReplyNotFound(res: Response, expectedTag: string, what: string): Effect.Effect<void, OpenCodeHttpFailed> {
+  return Effect.gen(function* () {
+    if (res.status !== 404) return yield* httpOperation(async () => checkStatus(res, what), res.status);
+    const body = yield* responseJson(res).pipe(Effect.catchTag("OpenCodeHttpFailed", () => Effect.succeed(undefined)));
+    return yield* httpOperation(async () => {
+      if (isRecord(body) && body._tag === expectedTag) return;
+      if (isRecord(body) && body._tag === "SessionNotFoundError") throw new OpenCodeReplySessionNotFoundError();
+      checkStatus(res, what);
+    }, res.status);
+  });
 }
 
 function boundedStatusType(sessionId: string, status: unknown): { type: string } | undefined {
@@ -278,170 +283,225 @@ function emitSseFrame(
   return true;
 }
 
-async function drainSseStream(
+function drainSseStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   onEnvelope: (envelope: unknown) => void,
   waitForCapacity: () => Promise<void>,
-): Promise<void> {
-  const decoder = new TextDecoder();
-  let incomplete: Uint8Array<ArrayBufferLike> = new Uint8Array();
-  for (;;) {
-    await waitForCapacity();
-    const { done, value } = await reader.read();
-    if (done) return;
-    let offset = 0;
-    if (hasSseDelimiterAcrossBoundary(incomplete, value)) {
-      if (!emitSseFrame(incomplete.subarray(0, incomplete.byteLength - 1), decoder, onEnvelope)) {
-        await reader.cancel();
-        return;
-      }
-      incomplete = new Uint8Array();
-      offset = 1;
-    }
+): Effect.Effect<void, OpenCodeHttpFailed> {
+  return Effect.gen(function* () {
+    const decoder = new TextDecoder();
+    let incomplete: Uint8Array<ArrayBufferLike> = new Uint8Array();
     for (;;) {
-      const delimiter = nextSseDelimiter(value, offset);
-      if (delimiter === -1) break;
-      if (incomplete.byteLength + delimiter - offset > MAX_SSE_BUFFER_BYTES) {
+      yield* httpOperation(waitForCapacity);
+      const { done, value } = yield* httpOperation(() => reader.read());
+      if (done) return;
+      let offset = 0;
+      if (hasSseDelimiterAcrossBoundary(incomplete, value)) {
+        if (!emitSseFrame(incomplete.subarray(0, incomplete.byteLength - 1), decoder, onEnvelope)) {
+          return;
+        }
+        incomplete = new Uint8Array();
+        offset = 1;
+      }
+      for (;;) {
+        const delimiter = nextSseDelimiter(value, offset);
+        if (delimiter === -1) break;
+        if (incomplete.byteLength + delimiter - offset > MAX_SSE_BUFFER_BYTES) {
+          onEnvelope(OVERSIZED_SSE_ENVELOPE);
+          return;
+        }
+        const frame = sseFrameBytes(incomplete, value.subarray(offset, delimiter));
+        incomplete = new Uint8Array();
+        if (!emitSseFrame(frame, decoder, onEnvelope)) {
+          return;
+        }
+        offset = delimiter + 2;
+      }
+      const remainder = value.subarray(offset);
+      if (incomplete.byteLength + remainder.byteLength > MAX_SSE_BUFFER_BYTES) {
         onEnvelope(OVERSIZED_SSE_ENVELOPE);
-        await reader.cancel();
         return;
       }
-      const frame = sseFrameBytes(incomplete, value.subarray(offset, delimiter));
-      incomplete = new Uint8Array();
-      if (!emitSseFrame(frame, decoder, onEnvelope)) {
-        await reader.cancel();
-        return;
-      }
-      offset = delimiter + 2;
+      incomplete = sseFrameBytes(incomplete, remainder);
     }
-    const remainder = value.subarray(offset);
-    if (incomplete.byteLength + remainder.byteLength > MAX_SSE_BUFFER_BYTES) {
-      onEnvelope(OVERSIZED_SSE_ENVELOPE);
-      await reader.cancel();
-      return;
-    }
-    incomplete = sseFrameBytes(incomplete, remainder);
+  });
+}
+
+/** Builds native requests without starting a runner or owning another runtime. */
+export function makeNativeOpenCodeHttpClient(): NativeOpenCodeHttpClient {
+  function request<A>(
+    operation: string,
+    url: string,
+    init: RequestInit,
+    consume: (response: Response) => Effect.Effect<A, OpenCodeHttpFailed, Scope.Scope>,
+    signal?: AbortSignal,
+    timeout?: { ms: number; message: string },
+  ): Effect.Effect<A, OpenCodeHttpFailed> {
+    return Effect.scoped(Effect.gen(function* () {
+      const controller = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()));
+      if (signal?.aborted) return yield* Effect.fail(new OpenCodeHttpFailed({ operation, status: undefined, cause: signal.reason }));
+      const response = Effect.scoped(Effect.gen(function* () {
+        const res = yield* Effect.acquireRelease(httpOperation(() => fetch(url, { ...init, signal: controller.signal })),
+          (res) => Effect.promise(async () => {
+            if (res.body && !res.bodyUsed && !res.body.locked) await res.body.cancel();
+          }), { interruptible: true });
+        return yield* consume(res);
+      }));
+      return yield* Effect.raceFirst(response, requestDeadline(signal, timeout));
+    })).pipe(Effect.mapError((failure) => new OpenCodeHttpFailed({ operation, status: failure.status, cause: failure.cause })));
   }
+
+  return {
+    createSession(endpoint, title) {
+      return request("createSession", endpointUrl(endpoint, "/session"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(title ? { title } : {}),
+      }, (res) => Effect.gen(function* () {
+        yield* httpOperation(async () => checkStatus(res, "create session"), res.status);
+        const data = yield* responseJson(res);
+        return yield* httpOperation(async () => {
+          if (!isRecord(data) || typeof data.id !== "string") throw new Error("OpenCode create session returned no id");
+          return { id: data.id };
+        }, res.status);
+      }));
+    },
+
+    promptAsync(endpoint, sessionId, body) {
+      return request("promptAsync", endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/prompt_async`), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }, (res) => httpOperation(async () => {
+        if (res.status !== 204 && !res.ok) throw new Error(`OpenCode prompt_async failed with HTTP ${res.status}`);
+      }, res.status));
+    },
+
+    abortSession(endpoint, sessionId) {
+      return request("abortSession", endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/abort`), { method: "POST" },
+        (res) => httpOperation(async () => {
+          if (!res.ok && res.status !== 404) throw new Error(`OpenCode abort failed with HTTP ${res.status}`);
+        }, res.status));
+    },
+
+    replyPermission(endpoint, sessionId, permissionId, response, version, options) {
+      const path = version === "v2"
+        ? `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(permissionId)}/reply`
+        : `/session/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`;
+      return request(
+        "replyPermission",
+        endpointUrl(endpoint, path),
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(version === "v2" ? { reply: response } : { response }),
+        },
+        (res) => consumeReplyNotFound(res, "PermissionNotFoundError", "reply permission"), options?.signal,
+      );
+    },
+
+    replyQuestion(endpoint, sessionId, requestId, answers, version, options) {
+      const path = version === "v2"
+        ? `/api/session/${encodeURIComponent(sessionId)}/question/${encodeURIComponent(requestId)}/reply`
+        : `/question/${encodeURIComponent(requestId)}/reply`;
+      return request("replyQuestion", endpointUrl(endpoint, path), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ answers }),
+      }, (res) => consumeReplyNotFound(res, "QuestionNotFoundError", "reply question"), options?.signal);
+    },
+
+    rejectQuestion(endpoint, sessionId, requestId, version, options) {
+      const path = version === "v2"
+        ? `/api/session/${encodeURIComponent(sessionId)}/question/${encodeURIComponent(requestId)}/reject`
+        : `/question/${encodeURIComponent(requestId)}/reject`;
+      return request("rejectQuestion", endpointUrl(endpoint, path), { method: "POST" },
+        (res) => consumeReplyNotFound(res, "QuestionNotFoundError", "reject question"), options?.signal);
+    },
+
+    getSessionStatus(endpoint, options) {
+      return request("getSessionStatus", endpointUrl(endpoint, "/session/status"), {}, (res) => Effect.gen(function* () {
+        yield* httpOperation(async () => checkStatus(res, "read session status"), res.status);
+        return boundedSessionStatuses(yield* responseJson(res));
+      }), options?.signal, { ms: boundedStatusTimeout(options?.timeoutMs), message: "OpenCode session status timed out" });
+    },
+
+    listModels(endpoint) {
+      return request("listModels", endpointUrl(endpoint, "/config/providers"), {}, (res) => Effect.gen(function* () {
+        yield* httpOperation(async () => checkStatus(res, "list providers"), res.status);
+        const data = (yield* responseJson(res)) as {
+          providers?: Array<{ id: string; name: string; models?: Record<string, { id?: string; name?: string; limit?: { context?: number } }> }>;
+        };
+        const out: ProviderModelInfo[] = [];
+        for (const provider of data.providers ?? []) {
+          for (const [modelKey, model] of Object.entries(provider.models ?? {})) {
+            const id = `${provider.id}/${model.id ?? modelKey}`;
+            out.push({
+              id,
+              name: model.name ?? modelKey,
+              group: provider.name,
+              contextWindow: model.limit?.context,
+            });
+          }
+        }
+        return out;
+      }));
+    },
+
+    subscribeEvents(endpoint, signal, onEnvelope, waitForCapacity) {
+      return request("subscribeEvents", endpointUrl(endpoint, "/event"), {
+        headers: { accept: "text/event-stream" },
+      }, (res) => Effect.gen(function* () {
+        yield* httpOperation(async () => checkStatus(res, "subscribe events"), res.status);
+        const reader = yield* responseReader(res);
+        if (reader) yield* drainSseStream(reader, onEnvelope, waitForCapacity);
+      }), signal);
+    },
+
+    listSessionMessages(endpoint, sessionId, options) {
+      const limit = clampHistoryLimit(options?.limit);
+      const timeoutMs = options?.timeoutMs ?? OPENCODE_HISTORY_TIMEOUT_MS;
+      const url = endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/message`, { limit: String(limit) });
+      return request("listSessionMessages", url, {}, (res) => Effect.gen(function* () {
+        yield* httpOperation(async () => {
+          if (res.status === 404) throw new Error(`OpenCode session history failed with HTTP 404 for ${sessionId}`);
+          if (!res.ok) throw new Error(`OpenCode session history failed with HTTP ${res.status}`);
+        }, res.status);
+        const data = yield* responseJson(res);
+        return yield* httpOperation(async () => {
+          if (!Array.isArray(data)) throw new Error("OpenCode session history returned a malformed payload");
+          return data;
+        }, res.status);
+      }), options?.signal, { ms: timeoutMs, message: "OpenCode session history timed out" });
+    },
+  };
+}
+
+/** Temporary Promise boundary for the adapter until its native command cutover. */
+export function makeOpenCodeHttpClient(runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary }): OpenCodeHttpClient {
+  const native = makeNativeOpenCodeHttpClient();
+  const run = async <A>(operation: Effect.Effect<A, OpenCodeHttpFailed>): Promise<A> => {
+    const result = await runner.run(operation.pipe(Effect.match({
+      onSuccess: (value) => ({ ok: true, value } as const),
+      onFailure: ({ cause }) => ({ ok: false, cause } as const),
+    })));
+    if (!result.ok) throw result.cause;
+    return result.value;
+  };
+  return {
+    createSession: (...input) => run(native.createSession(...input)),
+    promptAsync: (...input) => run(native.promptAsync(...input)),
+    abortSession: (...input) => run(native.abortSession(...input)),
+    replyPermission: (...input) => run(native.replyPermission(...input)),
+    replyQuestion: (...input) => run(native.replyQuestion(...input)),
+    rejectQuestion: (...input) => run(native.rejectQuestion(...input)),
+    getSessionStatus: (...input) => run(native.getSessionStatus(...input)),
+    listModels: (...input) => run(native.listModels(...input)),
+    subscribeEvents: (...input) => run(native.subscribeEvents(...input)),
+    listSessionMessages: (...input) => run(native.listSessionMessages(...input)),
+  };
 }
 
 /** Default fetch-based client over the `opencode serve` REST + SSE surface. */
-export const defaultOpenCodeHttpClient: OpenCodeHttpClient = {
-  async createSession(endpoint, title) {
-    const res = await fetch(endpointUrl(endpoint, "/session"), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(title ? { title } : {}),
-    });
-    checkStatus(res, "create session");
-    const data = (await res.json()) as { id: string };
-    if (!data || typeof data.id !== "string") throw new Error("OpenCode create session returned no id");
-    return { id: data.id };
-  },
-
-  async promptAsync(endpoint, sessionId, body) {
-    const res = await fetch(endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/prompt_async`), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (res.status !== 204 && !res.ok) throw new Error(`OpenCode prompt_async failed with HTTP ${res.status}`);
-  },
-
-  async abortSession(endpoint, sessionId) {
-    const res = await fetch(endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/abort`), { method: "POST" });
-    if (!res.ok && res.status !== 404) throw new Error(`OpenCode abort failed with HTTP ${res.status}`);
-  },
-
-  async replyPermission(endpoint, sessionId, permissionId, response, version, options) {
-    const path = version === "v2"
-      ? `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(permissionId)}/reply`
-      : `/session/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`;
-    const res = await fetch(
-      endpointUrl(endpoint, path),
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(version === "v2" ? { reply: response } : { response }),
-        signal: options?.signal,
-      },
-    );
-    await consumeReplyNotFound(res, "PermissionNotFoundError", "reply permission");
-  },
-
-  async replyQuestion(endpoint, sessionId, requestId, answers, version, options) {
-    const path = version === "v2"
-      ? `/api/session/${encodeURIComponent(sessionId)}/question/${encodeURIComponent(requestId)}/reply`
-      : `/question/${encodeURIComponent(requestId)}/reply`;
-    const res = await fetch(endpointUrl(endpoint, path), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ answers }),
-      signal: options?.signal,
-    });
-    await consumeReplyNotFound(res, "QuestionNotFoundError", "reply question");
-  },
-
-  async rejectQuestion(endpoint, sessionId, requestId, version, options) {
-    const path = version === "v2"
-      ? `/api/session/${encodeURIComponent(sessionId)}/question/${encodeURIComponent(requestId)}/reject`
-      : `/question/${encodeURIComponent(requestId)}/reject`;
-    const res = await fetch(endpointUrl(endpoint, path), { method: "POST", signal: options?.signal });
-    await consumeReplyNotFound(res, "QuestionNotFoundError", "reject question");
-  },
-
-  async getSessionStatus(endpoint, options) {
-    const data = await fetchSessionStatus(
-      endpointUrl(endpoint, "/session/status"),
-      boundedStatusTimeout(options?.timeoutMs),
-      options?.signal,
-    );
-    return boundedSessionStatuses(data);
-  },
-
-  async listModels(endpoint) {
-    const res = await fetch(endpointUrl(endpoint, "/config/providers"));
-    checkStatus(res, "list providers");
-    const data = (await res.json()) as {
-      providers?: Array<{ id: string; name: string; models?: Record<string, { id?: string; name?: string; limit?: { context?: number } }> }>;
-    };
-    const out: ProviderModelInfo[] = [];
-    for (const provider of data.providers ?? []) {
-      for (const [modelKey, model] of Object.entries(provider.models ?? {})) {
-        const id = `${provider.id}/${model.id ?? modelKey}`;
-        out.push({
-          id,
-          name: model.name ?? modelKey,
-          group: provider.name,
-          contextWindow: model.limit?.context,
-        });
-      }
-    }
-    return out;
-  },
-
-  async subscribeEvents(endpoint, signal, onEnvelope, waitForCapacity) {
-    const res = await fetch(endpointUrl(endpoint, "/event"), {
-      headers: { accept: "text/event-stream" },
-      signal,
-    });
-    checkStatus(res, "subscribe events");
-    const reader = res.body?.getReader();
-    if (!reader) return;
-    await drainSseStream(reader, onEnvelope, waitForCapacity);
-  },
-
-  async listSessionMessages(endpoint, sessionId, options) {
-    const limit = clampHistoryLimit(options?.limit);
-    const timeoutMs = options?.timeoutMs ?? OPENCODE_HISTORY_TIMEOUT_MS;
-    // Race the fetch against the timeout so a stalled upstream fails visibly
-    // instead of hanging the turn behind an endless spinner. Listeners come
-    // off in the finally so repeated resumes never accumulate them.
-    const url = endpointUrl(endpoint, `/session/${encodeURIComponent(sessionId)}/message`, { limit: String(limit) });
-    const res = await fetchSessionHistory(url, timeoutMs, options?.signal);
-    if (res.status === 404) throw new Error(`OpenCode session history failed with HTTP 404 for ${sessionId}`);
-    if (!res.ok) throw new Error(`OpenCode session history failed with HTTP ${res.status}`);
-    const data = (await res.json()) as unknown;
-    if (!Array.isArray(data)) throw new Error("OpenCode session history returned a malformed payload");
-    return data;
-  },
-};
+export const defaultOpenCodeHttpClient: OpenCodeHttpClient = makeOpenCodeHttpClient();

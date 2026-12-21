@@ -378,15 +378,15 @@ export class CodexEventMapper {
     return buffer;
   }
 
-  private boundedOutput(
+  private async boundedOutput(
     toolCallId: string,
     output: string | BoundedToolOutputBuffer | undefined,
     fallback = "",
-  ): BoundedToolOutputResult {
+  ): Promise<BoundedToolOutputResult> {
     if (output instanceof BoundedToolOutputBuffer) {
-      return output.finalize(fallback);
+      return await output.finalize(fallback);
     }
-    return boundToolOutput({
+    return await boundToolOutput({
       threadId: this.threadId,
       toolCallId,
       output: output ?? fallback,
@@ -394,7 +394,7 @@ export class CodexEventMapper {
     });
   }
 
-  private toolResultEvent(args: {
+  private async toolResultEvent(args: {
     toolCallId: string;
     output: string | BoundedToolOutputBuffer | undefined;
     isError: boolean;
@@ -402,8 +402,8 @@ export class CodexEventMapper {
     exitCode?: number;
     toolInput?: Record<string, unknown>;
     fallback?: string;
-  }): ToolResultAgentEvent {
-    const bounded = this.boundedOutput(args.toolCallId, args.output, args.fallback);
+  }): Promise<ToolResultAgentEvent> {
+    const bounded = await this.boundedOutput(args.toolCallId, args.output, args.fallback);
     return {
       type: AgentEventType.ToolResult,
       threadId: this.threadId,
@@ -650,13 +650,13 @@ export class CodexEventMapper {
   }
 
   /** Child receiver threads project assistant text and tool rows into their own canonical timeline. */
-  private mapChildThreadNotification(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapChildThreadNotification(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const childThreadId = this.notificationThreadId(notification);
     this.rememberChildTurnId(notification, childThreadId);
     const context = this.childNotificationContext(notification);
-    const notice = this.mapDirectNotification(notification);
+    const notice = await this.mapDirectNotification(notification);
     if (notice) return this.withChildNotificationEvidence(notice, context, undefined, "notice");
-    const handlers: Record<string, () => CodexMappedEvent[]> = {
+    const handlers: Record<string, () => CodexMappedEvent[] | Promise<CodexMappedEvent[]>> = {
       "turn/started": () => this.mapChildTurnStarted(context),
       "mcpServer/startupStatus/updated": () => this.mapChildMcpStartupStatus(notification, context),
       "thread/tokenUsage/updated": () => [],
@@ -669,7 +669,7 @@ export class CodexEventMapper {
       "item/completed": () => this.mapChildItemCompleted(notification, context),
       "turn/completed": () => this.mapChildTurnCompleted(notification, context),
     };
-    const events = dispatchNativeHandler<CodexMappedEvent[]>(handlers, notification.method);
+    const events = await dispatchNativeHandler<CodexMappedEvent[] | Promise<CodexMappedEvent[]>>(handlers, notification.method);
     if (events !== undefined) return events;
     const ignoredReason = codexIgnoredNotificationReason(notification.method);
     if (ignoredReason) {
@@ -707,7 +707,7 @@ export class CodexEventMapper {
     this.childTurnIdByThreadId.set(childThreadId, nativeTurnId);
   }
 
-  private mapChildTurnStarted(context: ChildNotificationContext): CodexMappedEvent[] {
+  private async mapChildTurnStarted(context: ChildNotificationContext): Promise<CodexMappedEvent[]> {
     const { childThreadId, parentCollaborationItemId, nativeTurnId } = context;
     if (!childThreadId || !parentCollaborationItemId || !nativeTurnId) return [];
     const startKey = `${childThreadId}:${nativeTurnId}`;
@@ -719,7 +719,11 @@ export class CodexEventMapper {
     const prompt = this.childTurnPrompt(childThreadId, parentCollaborationItemId);
     const evidence = { nativeThreadId: childThreadId, nativeTurnId, parentCollaborationItemId };
     const turnStarted: CodexMappedEvent = { type: AgentEventType.TurnStarted, threadId: this.threadId, codexChild: { ...evidence, ...(prompt ? { prompt } : {}), nativeEventId: this.childNativeEventId("turnStarted", evidence) } };
-    return [turnStarted, ...this.drainChildNotificationsBeforeTurn(childThreadId).flatMap((pending) => this.mapChildThreadNotification(pending))];
+    const events: CodexMappedEvent[] = [turnStarted];
+    for (const pending of this.drainChildNotificationsBeforeTurn(childThreadId)) {
+      events.push(...await this.mapChildThreadNotification(pending));
+    }
+    return events;
   }
 
   private childTurnPrompt(childThreadId: string, parentCollaborationItemId: string): string | undefined {
@@ -728,18 +732,18 @@ export class CodexEventMapper {
     return prompt;
   }
 
-  private mapChildCommandOutputDelta(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapChildCommandOutputDelta(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const { itemId, delta } = notification.params as { itemId?: string; delta?: string };
-    if (itemId && delta) this.commandOutputBuffer(itemId).append(delta);
+    if (itemId && delta) await this.commandOutputBuffer(itemId).append(delta);
     return [];
   }
 
-  private mapChildAssistantDelta(notification: CodexNotification, context: ChildNotificationContext): CodexMappedEvent[] {
+  private async mapChildAssistantDelta(notification: CodexNotification, context: ChildNotificationContext): Promise<CodexMappedEvent[]> {
     const params = notification.params as { itemId?: unknown; delta?: string };
     const itemId = typeof params.itemId === "string" ? params.itemId : undefined;
     const delta = params.delta ?? "";
     if (context.childThreadId && itemId) this.childAssistantItemIdByThreadId.set(context.childThreadId, itemId);
-    this.appendChildAssistantText(context.childThreadId, delta);
+    await this.appendChildAssistantText(context.childThreadId, delta);
     if (!context.childThreadId || !context.parentCollaborationItemId || !itemId || !delta) return [];
     return this.withChildEvidence([
       { type: AgentEventType.TextDelta, threadId: this.threadId, delta, isFinalResponse: false },
@@ -761,30 +765,30 @@ export class CodexEventMapper {
     return this.withChildEvidence([{ type: AgentEventType.Error, threadId: this.threadId, error, failure: { kind: "fatal" } }], { nativeThreadId: childThreadId, nativeTurnId, parentCollaborationItemId, nativeItemId: "turn-error", itemEventKey: "error", outcome: "errored" });
   }
 
-  private mapChildItemStarted(notification: CodexNotification, context: ChildNotificationContext): CodexMappedEvent[] {
+  private async mapChildItemStarted(notification: CodexNotification, context: ChildNotificationContext): Promise<CodexMappedEvent[]> {
     const item = (notification.params as { item?: CompletedItem }).item;
     const itemId = typeof item?.id === "string" ? item.id : undefined;
     if (!item || !itemId) return this.consumeChildItemNotification(notification.method, item?.type);
-    if (item.type === "subAgentActivity") return this.withChildNotificationEvidence(this.mapSubAgentActivityStart(item, itemId, true, notification), context, itemId, "started");
-    if (item.type === "collabAgentToolCall") return this.mapChildCollabStarted(item, itemId, notification, context);
+    if (item.type === "subAgentActivity") return this.withChildNotificationEvidence(await this.mapSubAgentActivityStart(item, itemId, true, notification), context, itemId, "started");
+    if (item.type === "collabAgentToolCall") return await this.mapChildCollabStarted(item, itemId, notification, context);
     return this.mapChildToolStarted(item, itemId, notification, context);
   }
 
-  private mapChildCollabStarted(item: CompletedItem, itemId: string, notification: CodexNotification, context: ChildNotificationContext): CodexMappedEvent[] {
+  private async mapChildCollabStarted(item: CompletedItem, itemId: string, notification: CodexNotification, context: ChildNotificationContext): Promise<CodexMappedEvent[]> {
     if (this.isWaitCollab(item)) return [];
     this.rememberPendingChildPrompt(item);
     this.collabToolUseFromStartIds.add(itemId);
-    this.prepareChildSpawnStart(item, itemId, notification);
+    await this.prepareChildSpawnStart(item, itemId, notification);
     if (this.emittedAgentToolUseIds.has(itemId)) return [];
     this.emittedAgentToolUseIds.add(itemId);
     return this.withChildNotificationEvidence([this.buildCollabToolUseEvent(item, itemId, notification)], context, itemId, "started");
   }
 
-  private prepareChildSpawnStart(item: CompletedItem, itemId: string, notification: CodexNotification): void {
+  private async prepareChildSpawnStart(item: CompletedItem, itemId: string, notification: CodexNotification): Promise<void> {
     if (!this.isSpawnAgentCollab(item)) return;
     this.rememberChildSpawnEvidence(itemId, this.childSpawnEvidenceFromNotification(notification, itemId, "started"));
     this.openSpawnAgentIds.add(itemId);
-    if (this.registerCollabReceiverThreads(itemId, item, true) === 0) this.openSpawnAgentIds.delete(itemId);
+    if (await this.registerCollabReceiverThreads(itemId, item, true) === 0) this.openSpawnAgentIds.delete(itemId);
   }
 
   private mapChildToolStarted(item: CompletedItem, itemId: string, notification: CodexNotification, context: ChildNotificationContext): CodexMappedEvent[] {
@@ -794,13 +798,13 @@ export class CodexEventMapper {
     return this.withChildNotificationEvidence([toolUse], context, itemId, "started");
   }
 
-  private mapChildItemCompleted(notification: CodexNotification, context: ChildNotificationContext): CodexMappedEvent[] {
+  private async mapChildItemCompleted(notification: CodexNotification, context: ChildNotificationContext): Promise<CodexMappedEvent[]> {
     const item = (notification.params as { item?: CompletedItem }).item;
     const itemId = typeof item?.id === "string" ? item.id : undefined;
     if (!item) return this.consumeChildItemNotification(notification.method, undefined);
-    if (item.type === "subAgentActivity" && itemId) return this.withChildNotificationEvidence(this.mapSubAgentActivityStart(item, itemId, false, notification), context, itemId, "completed");
-    if (this.childCompletedItemMaps(item.type)) return this.withChildNotificationEvidence(this.mapItemCompleted(item, notification, "child"), context, itemId, "completed");
-    if (item.type === "agentMessage" || item.type === "message") return this.mergeChildCompletedMessage(item, itemId, context);
+    if (item.type === "subAgentActivity" && itemId) return this.withChildNotificationEvidence(await this.mapSubAgentActivityStart(item, itemId, false, notification), context, itemId, "completed");
+    if (this.childCompletedItemMaps(item.type)) return this.withChildNotificationEvidence(await this.mapItemCompleted(item, notification, "child"), context, itemId, "completed");
+    if (item.type === "agentMessage" || item.type === "message") return await this.mergeChildCompletedMessage(item, itemId, context);
     return this.consumeChildItemNotification(notification.method, item.type);
   }
 
@@ -808,10 +812,10 @@ export class CodexEventMapper {
     return new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "function_call", "reasoning", "collabAgentToolCall"]).has(itemType);
   }
 
-  private mergeChildCompletedMessage(item: CompletedItem, itemId: string | undefined, context: ChildNotificationContext): CodexMappedEvent[] {
+  private async mergeChildCompletedMessage(item: CompletedItem, itemId: string | undefined, context: ChildNotificationContext): Promise<CodexMappedEvent[]> {
     if (context.childThreadId && itemId) this.childAssistantItemIdByThreadId.set(context.childThreadId, itemId);
     const content = this.completedMessageText(item);
-    this.mergeChildAssistantFullText(context.childThreadId, content);
+    await this.mergeChildAssistantFullText(context.childThreadId, content);
     const streamed = context.childThreadId && itemId
       ? this.childAssistantTextEventCountByItemId.has(`${context.childThreadId}:${itemId}`)
       : false;
@@ -832,12 +836,12 @@ export class CodexEventMapper {
     return [];
   }
 
-  private mapChildTurnCompleted(notification: CodexNotification, context: ChildNotificationContext): CodexMappedEvent[] {
+  private async mapChildTurnCompleted(notification: CodexNotification, context: ChildNotificationContext): Promise<CodexMappedEvent[]> {
     const { childThreadId } = context;
     const collabId = childThreadId ? this.collabReceiverThreadToCollabId.get(childThreadId) : undefined;
     const turn = (notification.params as { turn?: { status?: string; error?: { message?: string } } }).turn;
     const output = this.childTurnOutput(childThreadId, turn?.error?.message);
-    const completion = this.completeSpawnAgent(collabId, output, turn?.status === "failed");
+    const completion = await this.completeSpawnAgent(collabId, output, turn?.status === "failed");
     if (collabId) this.childSpawnEvidenceByCollabId.delete(collabId);
     return [...this.childTurnCompletionEvents(context, output, turn?.status), ...completion];
   }
@@ -894,14 +898,14 @@ export class CodexEventMapper {
    * Registers Codex receiver child threads so later notifications on those threads
    * nest under the matching `collabAgentToolCall` Agent row.
    */
-  private registerCollabReceiverThreads(
+  private async registerCollabReceiverThreads(
     collabId: string,
     item: CompletedItem,
     requireTurnEvidence = false,
-  ): number {
+  ): Promise<number> {
     const receiverThreadIds = this.receiverThreadIds(item);
     for (const id of receiverThreadIds) {
-      this.registerReceiverThread(collabId, id);
+      await this.registerReceiverThread(collabId, id);
       if (requireTurnEvidence) this.strictChildTurnThreads.add(id);
     }
     return receiverThreadIds.size;
@@ -930,7 +934,7 @@ export class CodexEventMapper {
   }
 
   /** Registers one child thread and replays mutations that arrived before its parent activity. */
-  private registerReceiverThread(agentToolCallId: string, childThreadId: string): void {
+  private async registerReceiverThread(agentToolCallId: string, childThreadId: string): Promise<void> {
     this.retainChildThread(childThreadId);
     this.collabReceiverThreadToCollabId.set(childThreadId, agentToolCallId);
     const pending = this.earlyChildNotificationsByThread.get(childThreadId);
@@ -938,7 +942,7 @@ export class CodexEventMapper {
       this.earlyChildNotificationsByThread.delete(childThreadId);
       this.earlyChildNotificationCount -= pending.length;
       for (const notification of pending) {
-        this.replayedChildEvents.push(...this.mapChildThreadNotification(notification));
+        this.replayedChildEvents.push(...await this.mapChildThreadNotification(notification));
       }
     }
   }
@@ -1132,17 +1136,17 @@ export class CodexEventMapper {
   }
 
   /** Maps native Codex sub-agent activity to Agent and persisted lifecycle records. */
-  private mapSubAgentActivityStart(
+  private async mapSubAgentActivityStart(
     item: CompletedItem,
     toolCallId: string,
     includeInteractions: boolean,
     notification?: CodexNotification,
-  ): CodexMappedEvent[] {
+  ): Promise<CodexMappedEvent[]> {
     const activity = this.subAgentActivityDetails(item, notification);
     if (!activity) return [];
-    if (item.kind === "interacted") return includeInteractions ? this.mapSubAgentInteraction(toolCallId, activity) : [];
+    if (item.kind === "interacted") return includeInteractions ? await this.mapSubAgentInteraction(toolCallId, activity) : [];
     if (item.kind !== "started") return [];
-    return this.mapSubAgentStart(toolCallId, activity, includeInteractions, notification);
+    return await this.mapSubAgentStart(toolCallId, activity, includeInteractions, notification);
   }
 
   private subAgentActivityDetails(item: CompletedItem, notification?: CodexNotification): {
@@ -1171,43 +1175,43 @@ export class CodexEventMapper {
     return notificationThreadId ? this.collabReceiverThreadToCollabId.get(notificationThreadId) : undefined;
   }
 
-  private mapSubAgentInteraction(
+  private async mapSubAgentInteraction(
     toolCallId: string,
     activity: { agentName: string; agentPath: string; sourceAgentToolCallId: string | undefined; sourceAgentName: string | undefined },
-  ): CodexMappedEvent[] {
+  ): Promise<CodexMappedEvent[]> {
     this.subagentInteractionSequence += 1;
     const lifecycleToolCallId = `subagent-activity:${toolCallId.slice(0, MAX_LIFECYCLE_PARENT_ID_LENGTH)}:${this.subagentInteractionSequence}`;
     const toolInput: Record<string, unknown> = { lifecycle: "updated", agentName: activity.agentName, agentPath: activity.agentPath };
     this.addInputField(toolInput, "sourceAgentName", activity.sourceAgentName);
     this.addInputField(toolInput, "sourceAgentToolCallId", activity.sourceAgentToolCallId);
-    return [{ type: AgentEventType.ToolUse, threadId: this.threadId, toolCallId: lifecycleToolCallId, toolName: SUBAGENT_LIFECYCLE_TOOL_NAME, toolInput, parentToolCallId: toolCallId }, this.toolResultEvent({ toolCallId: lifecycleToolCallId, output: "", isError: false })];
+    return [{ type: AgentEventType.ToolUse, threadId: this.threadId, toolCallId: lifecycleToolCallId, toolName: SUBAGENT_LIFECYCLE_TOOL_NAME, toolInput, parentToolCallId: toolCallId }, await this.toolResultEvent({ toolCallId: lifecycleToolCallId, output: "", isError: false })];
   }
 
-  private mapSubAgentStart(
+  private async mapSubAgentStart(
     toolCallId: string,
     activity: { agentThreadId: string; agentPath: string; agentName: string; sourceAgentToolCallId: string | undefined },
     includeInteractions: boolean,
     notification: CodexNotification | undefined,
-  ): CodexMappedEvent[] {
+  ): Promise<CodexMappedEvent[]> {
     const toolInput = { codexCollabKind: "spawnAgent", agentName: activity.agentName, agentPath: activity.agentPath, description: activity.agentName, receiverThreadIds: [activity.agentThreadId], ...this.childThreadMetadataById.get(activity.agentThreadId) };
     this.spawnAgentToolInputById.set(toolCallId, toolInput);
-    this.rememberSubAgentStart(activity, toolCallId, includeInteractions, notification);
+    await this.rememberSubAgentStart(activity, toolCallId, includeInteractions, notification);
     if (this.emittedAgentToolUseIds.has(toolCallId)) return [];
     this.collabToolUseFromStartIds.add(toolCallId);
     this.emittedAgentToolUseIds.add(toolCallId);
     return [this.subAgentToolUseEvent(toolCallId, toolInput, activity, includeInteractions, notification)];
   }
 
-  private rememberSubAgentStart(
+  private async rememberSubAgentStart(
     activity: { agentThreadId: string; sourceAgentToolCallId: string | undefined },
     toolCallId: string,
     includeInteractions: boolean,
     notification: CodexNotification | undefined,
-  ): void {
+  ): Promise<void> {
     if (activity.sourceAgentToolCallId) this.parentAgentToolCallIdById.set(toolCallId, activity.sourceAgentToolCallId);
     this.rememberChildSpawnEvidence(toolCallId, this.childSpawnEvidenceFromNotification(notification, toolCallId, includeInteractions ? "started" : "completed"));
     this.openSpawnAgentIds.add(toolCallId);
-    this.registerReceiverThread(toolCallId, activity.agentThreadId);
+    await this.registerReceiverThread(toolCallId, activity.agentThreadId);
   }
 
   private subAgentToolUseEvent(
@@ -1326,26 +1330,26 @@ export class CodexEventMapper {
   }
 
   /** Accumulates private child-thread final text without emitting it into the parent reply. */
-  private appendChildAssistantText(childThreadId: string | undefined, delta: string): void {
+  private async appendChildAssistantText(childThreadId: string | undefined, delta: string): Promise<void> {
     if (!childThreadId || !delta) return;
-    this.childAssistantBuffer(childThreadId).append(delta);
+    await this.childAssistantBuffer(childThreadId).append(delta);
   }
 
   /** Stores a child-thread full-text snapshot as a delta against any streamed text. */
-  private mergeChildAssistantFullText(childThreadId: string | undefined, fullText: string): void {
+  private async mergeChildAssistantFullText(childThreadId: string | undefined, fullText: string): Promise<void> {
     if (!childThreadId || !fullText) return;
     const buffer = this.childAssistantBuffer(childThreadId);
     const prev = buffer.retainedText();
     if (buffer.isPreviewTruncated() && fullText.length >= prev.length) {
-      buffer.replaceWith(fullText);
+      await buffer.replaceWith(fullText);
       return;
     }
     if (fullText.length > prev.length && fullText.startsWith(prev)) {
-      buffer.replaceWith(fullText);
+      await buffer.replaceWith(fullText);
       return;
     }
     if (!prev.includes(fullText)) {
-      buffer.append(fullText);
+      await buffer.append(fullText);
     }
   }
 
@@ -1360,19 +1364,21 @@ export class CodexEventMapper {
   }
 
   /** Emits the spawn Agent ToolResult once; later child/wait completions are ignored. */
-  private completeSpawnAgent(
+  private async completeSpawnAgent(
     collabId: string | undefined,
     output: string | BoundedToolOutputBuffer | undefined,
     isError = false,
     childEvidence?: CodexChildEvidence,
-  ): CodexMappedEvent[] {
+  ): Promise<CodexMappedEvent[]> {
     if (!collabId || this.completedSpawnAgentIds.has(collabId)) return [];
     if (!this.openSpawnAgentIds.has(collabId)) return [];
     this.completedSpawnAgentIds.add(collabId);
     this.openSpawnAgentIds.delete(collabId);
     this.popCollabFromScopeStack(collabId);
+    const rawResult = await this.toolResultEvent({ toolCallId: collabId, output, isError });
+    // Child metadata can arrive while the artifact flushes.
     const toolInput = this.spawnAgentToolInputById.get(collabId);
-    const rawResult = this.toolResultEvent({ toolCallId: collabId, output, isError, toolInput });
+    if (toolInput && Object.keys(toolInput).length > 0) rawResult.toolInput = toolInput;
     const evidence = childEvidence ?? this.childSpawnEvidenceByCollabId.get(collabId);
     const result = evidence
       ? this.withChildEvidence([rawResult], { ...evidence, itemEventKey: "completed" })[0] as ToolResultAgentEvent
@@ -1382,21 +1388,24 @@ export class CodexEventMapper {
   }
 
   /** Maps a `wait` collab's per-child state payload into Agent ToolResults. */
-  private mapWaitStates(item: CompletedItem): CodexMappedEvent[] {
+  private async mapWaitStates(item: CompletedItem): Promise<CodexMappedEvent[]> {
     const raw = item as unknown as Record<string, unknown>;
     const agentsStates = raw.agentsStates;
     if (!agentsStates || typeof agentsStates !== "object") return [];
-    return Object.entries(agentsStates as Record<string, unknown>)
-      .flatMap(([childThreadId, state]) => this.mapWaitState(childThreadId, state));
+    const events: CodexMappedEvent[] = [];
+    for (const [childThreadId, state] of Object.entries(agentsStates as Record<string, unknown>)) {
+      events.push(...await this.mapWaitState(childThreadId, state));
+    }
+    return events;
   }
 
-  private mapWaitState(childThreadId: string, state: unknown): CodexMappedEvent[] {
+  private async mapWaitState(childThreadId: string, state: unknown): Promise<CodexMappedEvent[]> {
     if (!state || typeof state !== "object") return [];
     const record = state as Record<string, unknown>;
     const status = typeof record.status === "string" ? record.status : "";
     if (status !== "completed" && status !== "failed") return [];
     const message = typeof record.message === "string" ? record.message : this.childAssistantTextByThreadId.get(childThreadId) ?? "";
-    return this.completeSpawnAgent(this.collabReceiverThreadToCollabId.get(childThreadId), message, status === "failed");
+    return await this.completeSpawnAgent(this.collabReceiverThreadToCollabId.get(childThreadId), message, status === "failed");
   }
 
   /**
@@ -1662,22 +1671,26 @@ export class CodexEventMapper {
    * Translates a single `CodexNotification` into zero or more `AgentEvent` objects.
    * Returns an empty array for silently consumed notification types.
    */
-  mapNotification(notification: unknown): ProviderRuntimeEvent[] {
-    return this.mapNotificationWithDisposition(notification).events;
+  async mapNotification(notification: unknown): Promise<ProviderRuntimeEvent[]> {
+    return (await this.mapNotificationWithDisposition(notification)).events;
   }
 
   /** Dispatch once and return the content-free receipt from that actual execution. */
-  mapNotificationWithDisposition(input: unknown): { events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition } {
-    return this.mapValidatedNotification(parseCodexNotification(input));
+  async mapNotificationWithDisposition(input: unknown): Promise<{ events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition }> {
+    return await this.mapValidatedNotification(parseCodexNotification(input));
   }
 
   /** Dispatches the validated value supplied by CodexAppServer without parsing it again. */
-  mapValidatedNotification(notification: CodexNotification | undefined): { events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition } {
+  mapValidatedNotification(notification: CodexNotification | undefined): { events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition } | Promise<{ events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition }> {
     this.disposition = { kind: "state-only", reason: "native-state" };
     this.replayedChildEvents = [];
-    const events = notification
-      ? stampItemToolEvents(notification, this.mapNotificationInternal(notification))
-      : this.malformedNotification();
+    const projection = notification ? this.mapNotificationInternal(notification) : this.malformedNotification();
+    if (projection instanceof Promise) return projection.then((events) => this.completeNotificationMapping(notification, events));
+    return this.completeNotificationMapping(notification, projection);
+  }
+
+  private completeNotificationMapping(notification: CodexNotification | undefined, projectedEvents: CodexMappedEvent[]) {
+    const events = notification ? stampItemToolEvents(notification, projectedEvents) : projectedEvents;
     const mapped = this.dedupeChildEvents([...events, ...this.replayedChildEvents]).map((event) => this.toRuntimeEvent(event));
     if (mapped.some(({ event }) => event.type === AgentEventType.System && event.systemNotice?.kind === "diagnostic")) {
       this.disposition = this.diagnosticDisposition();
@@ -1772,7 +1785,7 @@ export class CodexEventMapper {
     return { ...eventWithoutToolInput, toolInput } as AgentEvent;
   }
 
-  private mapNotificationInternal(notification: CodexNotification): CodexMappedEvent[] {
+  private mapNotificationInternal(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> {
     if (notification.method === "thread/settings/updated") {
       return this.mapDirectNotification(notification) ?? [];
     }
@@ -1781,16 +1794,16 @@ export class CodexEventMapper {
       ?? this.mapMainNotification(notification);
   }
 
-  private mapDirectNotification(notification: CodexNotification): CodexMappedEvent[] | undefined {
+  private mapDirectNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> | undefined {
     const notice = mapCodexNotice(notification, this.threadId, this.noticeSessionId);
     if (notice) return [notice];
-    const handlers: Record<string, () => CodexMappedEvent[]> = {
+    const handlers: Record<string, () => CodexMappedEvent[] | Promise<CodexMappedEvent[]>> = {
       "thread/settings/updated": () => this.mapThreadSettingsUpdated(notification.params),
       "item/autoApprovalReview/started": () => this.mapApprovalReviewStarted(notification),
       "item/autoApprovalReview/completed": () => this.mapApprovalReviewCompleted(notification),
       "autoApprovalReview/strictReviewRequired": () => this.mapStrictReviewRequired(notification),
     };
-    return dispatchNativeHandler<CodexMappedEvent[]>(handlers, notification.method);
+    return dispatchNativeHandler<CodexMappedEvent[] | Promise<CodexMappedEvent[]>>(handlers, notification.method);
   }
 
   private mapApprovalReviewStarted(notification: CodexNotification): CodexMappedEvent[] {
@@ -1804,7 +1817,7 @@ export class CodexEventMapper {
     } }];
   }
 
-  private mapApprovalReviewCompleted(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapApprovalReviewCompleted(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const params = notification.params as { reviewId: string; turnId: string; review: { status: string } };
     if (!this.showApprovalReview || params.turnId !== this.activeMainTurnId) return [];
     if (!this.startedApprovalReviewIds.has(params.reviewId) || this.completedApprovalReviewIds.has(params.reviewId)) return [];
@@ -1813,7 +1826,7 @@ export class CodexEventMapper {
     this.completedApprovalReviewIds.add(params.reviewId);
     this.startedApprovalReviewIds.delete(params.reviewId);
     const outcome = status === "approved" ? "Approved" : status === "denied" ? "Denied" : status === "timedOut" ? "Review timed out" : "Review aborted";
-    return [this.toolResultEvent({ toolCallId: `approval-review:${params.reviewId}`, output: outcome, isError: status !== "approved", toolInput: {
+    return [await this.toolResultEvent({ toolCallId: `approval-review:${params.reviewId}`, output: outcome, isError: status !== "approved", toolInput: {
       reviewId: params.reviewId, status,
     } })];
   }
@@ -1856,15 +1869,15 @@ export class CodexEventMapper {
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   }
 
-  private mapRoutedNotification(notification: CodexNotification): CodexMappedEvent[] | undefined {
+  private mapRoutedNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> | undefined {
     const route = this.classifyNotificationThread(notification);
     if (route === "main") return undefined;
     if (route === "unknown") return this.mapUnknownThreadNotification(notification);
     return this.mapKnownChildNotification(notification);
   }
 
-  private mapUnknownThreadNotification(notification: CodexNotification): CodexMappedEvent[] {
-    const notice = this.mapDirectNotification(notification);
+  private async mapUnknownThreadNotification(notification: CodexNotification): Promise<CodexMappedEvent[]> {
+    const notice = await this.mapDirectNotification(notification);
     if (notice) return notice.map((event) => event.type === AgentEventType.System && event.systemNotice
       ? { ...event, systemNotice: { ...event.systemNotice, scope: "session", origin: "unattributed-thread" } }
       : event);
@@ -1876,7 +1889,7 @@ export class CodexEventMapper {
     return [];
   }
 
-  private mapKnownChildNotification(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapKnownChildNotification(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const childThreadId = this.notificationThreadId(notification);
     if (this.markChildNativeNotification(notification)) {
       this.disposition = { kind: "ignored-with-reason", reason: "duplicate-child-notification" };
@@ -1886,7 +1899,7 @@ export class CodexEventMapper {
       this.disposition = { kind: "state-only", reason: "buffered-child" };
       return [];
     }
-    return this.mapChildThreadNotification(notification);
+    return await this.mapChildThreadNotification(notification);
   }
 
   private shouldBufferChildNotificationBeforeTurn(notification: CodexNotification, childThreadId: string | undefined): boolean {
@@ -1897,7 +1910,7 @@ export class CodexEventMapper {
     return true;
   }
 
-  private mapMainNotification(notification: CodexNotification): CodexMappedEvent[] {
+  private mapMainNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> {
     if (notification.method === "turn/completed") {
       const turnId = (notification.params as { turn?: { id?: string } }).turn?.id;
       if (this.activeMainTurnId && turnId && turnId !== this.activeMainTurnId) return [];
@@ -1909,7 +1922,7 @@ export class CodexEventMapper {
   }
 
   private mapMainLifecycleNotification(notification: CodexNotification): CodexMappedEvent[] | undefined {
-    const handlers: Record<string, () => CodexMappedEvent[]> = {
+    const handlers: Record<string, () => CodexMappedEvent[] | Promise<CodexMappedEvent[]>> = {
       "thread/goal/updated": () => this.mapGoalUpdated(notification),
       "thread/goal/cleared": () => this.mapGoalCleared(notification),
       "mcpServer/startupStatus/updated": () => this.mapMcpStartupStatus(notification),
@@ -1956,10 +1969,10 @@ export class CodexEventMapper {
     return [];
   }
 
-  private mapActiveMainNotification(notification: CodexNotification): CodexMappedEvent[] {
+  private mapActiveMainNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> {
     if (notification.method === "account/rateLimits/updated") return this.recordAccountRateLimits(notification.params);
     if (notification.method === "thread/started" || notification.method === "account/updated") return [];
-    const handlers: Record<string, () => CodexMappedEvent[]> = {
+    const handlers: Record<string, () => CodexMappedEvent[] | Promise<CodexMappedEvent[]>> = {
       "item/started": () => this.mapMainItemStarted(notification),
       "item/reasoning/textDelta": () => this.mapReasoningDelta(notification),
       "item/reasoning/summaryTextDelta": () => this.mapReasoningDelta(notification),
@@ -1972,7 +1985,7 @@ export class CodexEventMapper {
       "thread/tokenUsage/updated": () => this.recordMainTokenUsage(notification),
       error: () => this.mapMainError(notification),
     };
-    const events = dispatchNativeHandler<CodexMappedEvent[]>(handlers, notification.method);
+    const events = dispatchNativeHandler<CodexMappedEvent[] | Promise<CodexMappedEvent[]>>(handlers, notification.method);
     if (events !== undefined) return events;
     const ignoredReason = codexIgnoredNotificationReason(notification.method);
     if (ignoredReason) {
@@ -1989,12 +2002,12 @@ export class CodexEventMapper {
     return [];
   }
 
-  private mapMainItemStarted(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapMainItemStarted(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const item = (notification.params as { item?: CompletedItem }).item;
     if (item?.type === "agentMessage" || item?.type === "message") return this.mapAssistantItemStarted(notification, item);
     const itemId = typeof item?.id === "string" ? item.id : undefined;
     if (item?.type === "collabAgentToolCall" && this.isWaitCollab(item)) return [];
-    return this.mapStartedMainItem(item, itemId, notification, this.drainAssistantBoundaryBeforeItem(itemId));
+    return await this.mapStartedMainItem(item, itemId, notification, this.drainAssistantBoundaryBeforeItem(itemId));
   }
 
   private mapAssistantItemStarted(notification: CodexNotification, item: CompletedItem): CodexMappedEvent[] {
@@ -2007,10 +2020,10 @@ export class CodexEventMapper {
     return boundaries;
   }
 
-  private mapStartedMainItem(item: CompletedItem | undefined, itemId: string | undefined, notification: CodexNotification, boundaryEvents: CodexMappedEvent[]): CodexMappedEvent[] {
-    if (item?.type === "subAgentActivity" && itemId) return [...boundaryEvents, ...this.mapSubAgentActivityStart(item, itemId, true, notification)];
+  private async mapStartedMainItem(item: CompletedItem | undefined, itemId: string | undefined, notification: CodexNotification, boundaryEvents: CodexMappedEvent[]): Promise<CodexMappedEvent[]> {
+    if (item?.type === "subAgentActivity" && itemId) return [...boundaryEvents, ...await this.mapSubAgentActivityStart(item, itemId, true, notification)];
     this.clearLegacyCollabScope(item?.type);
-    if (item?.type === "collabAgentToolCall" && itemId) return this.mapMainCollabStarted(item, itemId, notification, boundaryEvents);
+    if (item?.type === "collabAgentToolCall" && itemId) return await this.mapMainCollabStarted(item, itemId, notification, boundaryEvents);
     return this.mapMainToolStarted(item, itemId, notification, boundaryEvents);
   }
 
@@ -2020,10 +2033,10 @@ export class CodexEventMapper {
     this.pendingLegacyCollabPops.clear();
   }
 
-  private mapMainCollabStarted(item: CompletedItem, itemId: string, notification: CodexNotification, boundaryEvents: CodexMappedEvent[]): CodexMappedEvent[] {
+  private async mapMainCollabStarted(item: CompletedItem, itemId: string, notification: CodexNotification, boundaryEvents: CodexMappedEvent[]): Promise<CodexMappedEvent[]> {
     const isSpawn = this.isSpawnAgentCollab(item);
     this.rememberPendingChildPrompt(item);
-    const receiverCount = isSpawn ? this.registerCollabReceiverThreads(itemId, item, true) : 0;
+    const receiverCount = isSpawn ? await this.registerCollabReceiverThreads(itemId, item, true) : 0;
     if (this.collabToolUseFromStartIds.has(itemId)) return this.refreshStartedSpawn(item, itemId, isSpawn, receiverCount, boundaryEvents);
     const alreadyEmitted = this.emittedAgentToolUseIds.has(itemId);
     const toolUse = this.buildCollabToolUseEvent(item, itemId, notification);
@@ -2079,7 +2092,7 @@ export class CodexEventMapper {
   }
 
   /** Starts command timing after approval or settles a denied command. */
-  commandApprovalResolved(toolCallId: string, allowed: boolean, nativeThreadId: string): ProviderRuntimeEvent[] {
+  async commandApprovalResolved(toolCallId: string, allowed: boolean, nativeThreadId: string): Promise<ProviderRuntimeEvent[]> {
     const key = this.commandKey(toolCallId, nativeThreadId);
     const call = this.commandCalls.get(key);
     if (!call || call === "denied" || call.use.phase !== "waiting") return [];
@@ -2091,7 +2104,7 @@ export class CodexEventMapper {
     this.commandCalls.set(key, "denied");
     this.runningCommands.delete(toolCallId);
     this.commandOutputBuffers.delete(toolCallId);
-    const result = this.toolResultEvent({ toolCallId, output: "Command denied before execution.", isError: false, denied: true });
+    const result = await this.toolResultEvent({ toolCallId, output: "Command denied before execution.", isError: false, denied: true });
     return this.commandApprovalEvents(result, call.child, "approval-denied");
   }
 
@@ -2204,20 +2217,20 @@ export class CodexEventMapper {
       textItemId: this.assistantTextItemId(itemId), delta, isFinalResponse: item.phase === "final_answer" }];
   }
 
-  private mapCommandOutputDelta(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapCommandOutputDelta(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const { itemId, delta } = notification.params as { itemId?: string; delta?: string };
     if (itemId && this.commandCalls.get(this.commandKey(itemId, this.notificationThreadId(notification))) === "denied") return [];
-    if (itemId && delta) this.commandOutputBuffer(itemId).append(delta);
+    if (itemId && delta) await this.commandOutputBuffer(itemId).append(delta);
     return this.drainPendingAssistantBoundary(false);
   }
 
-  private mapMainItemCompleted(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapMainItemCompleted(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const item = (notification.params as { item?: CompletedItem }).item;
     const itemId = typeof item?.id === "string" ? item.id : undefined;
     if (itemId && item?.type === "commandExecution") this.runningCommands.delete(itemId);
     const boundaryEvents = this.shouldDrainAssistantBeforeCompletion(item, itemId) ? this.drainAssistantBoundaryBeforeItem(itemId) : [];
     logger.debug("Codex item/completed", { type: item?.type });
-    return [...boundaryEvents, ...(item ? this.mapItemCompleted(item, notification) : this.malformedNotification())];
+    return [...boundaryEvents, ...(item ? await this.mapItemCompleted(item, notification) : this.malformedNotification())];
   }
 
   private shouldDrainAssistantBeforeCompletion(item: CompletedItem | undefined, itemId: string | undefined): boolean {
@@ -2228,13 +2241,13 @@ export class CodexEventMapper {
     return !this.isSpawnAgentCollab(item) || !itemId || !this.collabToolUseFromStartIds.has(itemId);
   }
 
-  private mapMainTurnCompleted(notification: CodexNotification): CodexMappedEvent[] {
+  private async mapMainTurnCompleted(notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const turn = (notification.params as { turn?: { status?: string; error?: { message?: string; codexErrorInfo?: unknown }; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } } }).turn;
     logger.debug("Codex turn/completed", { status: turn?.status });
     const prelude = [...this.closeOpenCompactions(), ...this.backgroundRunningCommands(this.nativeTurnId(notification))];
-    if (turn?.status === "failed") return [...prelude, ...this.mapFailedMainTurn(turn)];
-    if (turn?.status === "interrupted") return [...prelude, ...this.finishInterruptedMainTurn()];
-    return [...prelude, ...this.finishCompletedMainTurn(turn?.usage)];
+    if (turn?.status === "failed") return [...prelude, ...await this.mapFailedMainTurn(turn)];
+    if (turn?.status === "interrupted") return [...prelude, ...await this.finishInterruptedMainTurn()];
+    return [...prelude, ...await this.finishCompletedMainTurn(turn?.usage)];
   }
 
   private backgroundRunningCommands(nativeTurnId: string | undefined): CodexMappedEvent[] {
@@ -2255,7 +2268,7 @@ export class CodexEventMapper {
     return [];
   }
 
-  private mapFailedMainTurn(turn: { error?: { message?: string; codexErrorInfo?: unknown } }): CodexMappedEvent[] {
+  private async mapFailedMainTurn(turn: { error?: { message?: string; codexErrorInfo?: unknown } }): Promise<CodexMappedEvent[]> {
     const error = turn.error?.message ?? "Codex turn failed";
     logger.error("Codex turn failed", { error, codexErrorInfo: turn.error?.codexErrorInfo });
     const failure = classifyCodexFailure({
@@ -2264,13 +2277,13 @@ export class CodexEventMapper {
       retriesMade: this.turnRetriesMade,
     }, Date.now());
     const errorEvent: CodexMappedEvent = { type: AgentEventType.Error, threadId: this.threadId, error, failure };
-    const events = [...this.drainPendingAssistantBoundary(false), ...this.finishActiveApprovalReviews("Review failed"), errorEvent];
+    const events = [...this.drainPendingAssistantBoundary(false), ...await this.finishActiveApprovalReviews("Review failed"), errorEvent];
     this.completeMainTurnState();
     return events;
   }
 
-  private finishInterruptedMainTurn(): CodexMappedEvent[] {
-    const events = [...this.drainPendingAssistantBoundary(false), ...this.finishActiveApprovalReviews("Review aborted")];
+  private async finishInterruptedMainTurn(): Promise<CodexMappedEvent[]> {
+    const events = [...this.drainPendingAssistantBoundary(false), ...await this.finishActiveApprovalReviews("Review aborted")];
     this.completeMainTurnState();
     return events;
   }
@@ -2304,8 +2317,8 @@ export class CodexEventMapper {
     return { tokensIn, tokensOut, totalProcessedTokens: tokensIn + tokensOut, cacheReadTokens: usage.cached_input_tokens || undefined, contextWindow: undefined };
   }
 
-  private finishCompletedMainTurn(usage: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | undefined): CodexMappedEvent[] {
-    const events = [...this.drainPendingAssistantBoundary(true), ...this.finishActiveApprovalReviews("Review aborted")];
+  private async finishCompletedMainTurn(usage: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | undefined): Promise<CodexMappedEvent[]> {
+    const events = [...this.drainPendingAssistantBoundary(true), ...await this.finishActiveApprovalReviews("Review aborted")];
     if (this.finalAssistantText !== undefined) events.push({ type: AgentEventType.Message, threadId: this.threadId, content: this.finalAssistantText, tokens: null });
     events.push({ type: AgentEventType.TurnComplete, threadId: this.threadId, reason: "end_turn", costUsd: null, ...this.currentTokenUsage(usage), providerId: "codex" });
     this.completeMainTurnState();
@@ -2319,16 +2332,17 @@ export class CodexEventMapper {
     this.turnEnded = true;
   }
 
-  private finishActiveApprovalReviews(output: "Review aborted" | "Review failed"): CodexMappedEvent[] {
-    const events = [...this.startedApprovalReviewIds].map((reviewId) => {
+  private async finishActiveApprovalReviews(output: "Review aborted" | "Review failed"): Promise<CodexMappedEvent[]> {
+    const events: CodexMappedEvent[] = [];
+    for (const reviewId of this.startedApprovalReviewIds) {
       this.completedApprovalReviewIds.add(reviewId);
-      return this.toolResultEvent({
+      events.push(await this.toolResultEvent({
         toolCallId: `approval-review:${reviewId}`,
         output,
         isError: true,
         toolInput: { reviewId, status: "aborted" },
-      });
-    });
+      }));
+    }
     this.startedApprovalReviewIds.clear();
     return events;
   }
@@ -2416,13 +2430,13 @@ export class CodexEventMapper {
   /**
    * Maps a completed `ThreadItem` to zero or more `AgentEvent` objects.
    */
-  private mapItemCompleted(
+  private async mapItemCompleted(
     item: CompletedItem | undefined,
     notification: CodexNotification,
     route: "main" | "child" = "main",
-  ): CodexMappedEvent[] {
+  ): Promise<CodexMappedEvent[]> {
     if (!item) return [];
-    const handlers: Partial<Record<CompletedItem["type"], () => CodexMappedEvent[]>> = {
+    const handlers: Partial<Record<CompletedItem["type"], () => CodexMappedEvent[] | Promise<CodexMappedEvent[]>>> = {
       userMessage: () => [],
       agentMessage: () => this.recordAssistantCompletion(item, notification),
       plan: () => route === "main" ? this.captureCompletedPlan(item) : [],
@@ -2437,7 +2451,7 @@ export class CodexEventMapper {
       dynamicToolCall: () => this.mapCompletedMcpTool(item, notification),
       contextCompaction: () => this.finishCompaction(item),
     };
-    const events = dispatchNativeHandler<CodexMappedEvent[]>(handlers, item.type);
+    const events = await dispatchNativeHandler<CodexMappedEvent[] | Promise<CodexMappedEvent[]>>(handlers, item.type);
     if (events !== undefined) return events;
     return this.consumeCompletedItem(item.type);
   }
@@ -2483,16 +2497,16 @@ export class CodexEventMapper {
     return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value as string[] : [];
   }
 
-  private mapCompletedSubAgentActivity(item: CompletedItem, notification: CodexNotification): CodexMappedEvent[] {
-    return item.id ? this.mapSubAgentActivityStart(item, item.id, false, notification) : [];
+  private async mapCompletedSubAgentActivity(item: CompletedItem, notification: CodexNotification): Promise<CodexMappedEvent[]> {
+    return item.id ? await this.mapSubAgentActivityStart(item, item.id, false, notification) : [];
   }
 
-  private mapCompletedFunctionCall(item: CompletedItem, notification: CodexNotification): CodexMappedEvent[] {
+  private async mapCompletedFunctionCall(item: CompletedItem, notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const toolCallId = item.id ?? `fc-${NodeCrypto.randomUUID()}`;
-    return this.completedToolEvents(item, toolCallId, notification, { isError: false, output: typeof item.output === "string" ? item.output : "" });
+    return await this.completedToolEvents(item, toolCallId, notification, { isError: false, output: typeof item.output === "string" ? item.output : "" });
   }
 
-  private mapCompletedCommand(item: CompletedItem, notification: CodexNotification): CodexMappedEvent[] {
+  private async mapCompletedCommand(item: CompletedItem, notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const toolCallId = item.id ?? `cmd-${NodeCrypto.randomUUID()}`;
     const bufferedOutput = this.takeCommandOutputBuffer(item, toolCallId);
     const fallback = this.commandCompletionOutput(item);
@@ -2500,11 +2514,11 @@ export class CodexEventMapper {
     if (this.commandCalls.get(key) === "denied") return [];
     if (item.status === "declined") {
       this.commandCalls.set(key, "denied");
-      return this.completedToolEvents(item, toolCallId, notification, { isError: false, denied: true, output: bufferedOutput, fallback });
+      return await this.completedToolEvents(item, toolCallId, notification, { isError: false, denied: true, output: bufferedOutput, fallback });
     }
     this.commandCalls.delete(key);
     const exitCode = typeof item.exitCode === "number" && Number.isInteger(item.exitCode) ? item.exitCode : undefined;
-    return this.completedToolEvents(item, toolCallId, notification, { isError: item.status === "failed" || (exitCode !== undefined && exitCode !== 0), ...(exitCode !== undefined ? { exitCode } : {}), output: bufferedOutput, fallback });
+    return await this.completedToolEvents(item, toolCallId, notification, { isError: item.status === "failed" || (exitCode !== undefined && exitCode !== 0), ...(exitCode !== undefined ? { exitCode } : {}), output: bufferedOutput, fallback });
   }
 
   private takeCommandOutputBuffer(item: CompletedItem, toolCallId: string): BoundedToolOutputBuffer | undefined {
@@ -2527,14 +2541,14 @@ export class CodexEventMapper {
     return typeof item.output === "string" ? item.output : "";
   }
 
-  private mapCompletedFileChange(item: CompletedItem, notification: CodexNotification): CodexMappedEvent[] {
+  private async mapCompletedFileChange(item: CompletedItem, notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const toolCallId = item.id ?? `fchg-${NodeCrypto.randomUUID()}`;
-    return this.completedToolEvents(item, toolCallId, notification, { isError: false, output: (item.changes ?? []).map((change) => change.path).join(", ") });
+    return await this.completedToolEvents(item, toolCallId, notification, { isError: false, output: (item.changes ?? []).map((change) => change.path).join(", ") });
   }
 
-  private mapCompletedMcpTool(item: CompletedItem, notification: CodexNotification): CodexMappedEvent[] {
+  private async mapCompletedMcpTool(item: CompletedItem, notification: CodexNotification): Promise<CodexMappedEvent[]> {
     const toolCallId = item.id ?? `mcp-${NodeCrypto.randomUUID()}`;
-    return this.completedToolEvents(item, toolCallId, notification, {
+    return await this.completedToolEvents(item, toolCallId, notification, {
       isError: item.status === "failed" || item.error != null,
       output: this.completedMcpToolOutput(item),
     });
@@ -2552,39 +2566,39 @@ export class CodexEventMapper {
     return "";
   }
 
-  private completedToolEvents(
+  private async completedToolEvents(
     item: CompletedItem,
     toolCallId: string,
     notification: CodexNotification,
     result: { isError: boolean; denied?: true; output: string | BoundedToolOutputBuffer | undefined; fallback?: string; exitCode?: number },
-  ): CodexMappedEvent[] {
+  ): Promise<CodexMappedEvent[]> {
     const toolUse = this.buildToolUseEvent(item, toolCallId, notification);
-    const toolResult = this.toolResultEvent({ toolCallId, ...result });
+    const toolResult = await this.toolResultEvent({ toolCallId, ...result });
     return this.shouldEmitCompletionToolUse(toolCallId, toolUse) ? [toolUse, toolResult] : [toolResult];
   }
 
-  private mapCompletedCollab(item: CompletedItem, notification: CodexNotification, route: "main" | "child"): CodexMappedEvent[] {
+  private async mapCompletedCollab(item: CompletedItem, notification: CodexNotification, route: "main" | "child"): Promise<CodexMappedEvent[]> {
     const toolCallId = item.id ?? `collab-${NodeCrypto.randomUUID()}`;
-    if (this.isWaitCollab(item)) return this.mapWaitStates(item);
+    if (this.isWaitCollab(item)) return await this.mapWaitStates(item);
     const isSpawn = this.isSpawnAgentCollab(item);
     if (route === "main") this.rememberPendingChildPrompt(item);
-    const toolResult = this.completedCollabToolResult(item, toolCallId);
-    const receiverCount = this.prepareCompletedCollab(item, toolCallId, notification, route, isSpawn);
+    const toolResult = await this.completedCollabToolResult(item, toolCallId);
+    const receiverCount = await this.prepareCompletedCollab(item, toolCallId, notification, route, isSpawn);
     if (this.collabToolUseFromStartIds.has(toolCallId)) return this.completeStartedCollab(item, toolCallId, route, isSpawn, toolResult);
     if (route === "child") return this.completeChildCollab(item, toolCallId, notification, isSpawn, toolResult);
     return this.completeLegacyCollab(item, toolCallId, notification, isSpawn, receiverCount, toolResult);
   }
 
-  private completedCollabToolResult(item: CompletedItem, toolCallId: string): ToolResultAgentEvent {
+  private async completedCollabToolResult(item: CompletedItem, toolCallId: string): Promise<ToolResultAgentEvent> {
     const error = typeof item.error === "string" && item.error.length > 0 ? item.error : undefined;
     const output = typeof item.result === "string" && item.result.length > 0 ? item.result : error ?? `Collaboration (${this.collabToolKind(item)})`;
-    return this.toolResultEvent({ toolCallId, isError: Boolean(error), output });
+    return await this.toolResultEvent({ toolCallId, isError: Boolean(error), output });
   }
 
-  private prepareCompletedCollab(item: CompletedItem, toolCallId: string, notification: CodexNotification, route: "main" | "child", isSpawn: boolean): number {
+  private async prepareCompletedCollab(item: CompletedItem, toolCallId: string, notification: CodexNotification, route: "main" | "child", isSpawn: boolean): Promise<number> {
     if (!isSpawn) return 0;
     if (route === "child") { this.rememberChildSpawnEvidence(toolCallId, this.childSpawnEvidenceFromNotification(notification, toolCallId, "completed")); this.openSpawnAgentIds.add(toolCallId); }
-    const receiverCount = this.registerCollabReceiverThreads(toolCallId, item);
+    const receiverCount = await this.registerCollabReceiverThreads(toolCallId, item);
     this.mergeSpawnAgentToolInput(toolCallId, item);
     if (receiverCount === 0) this.openSpawnAgentIds.delete(toolCallId);
     if (receiverCount > 0 && route !== "child") this.openSpawnAgentIds.add(toolCallId);

@@ -4,17 +4,17 @@
  * Extracted from apps/desktop/src/main/github.ts.
  */
 
-import { injectable, inject } from "tsyringe";
-import * as NodeChildProcess from "node:child_process";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import { runPullRequestQuery } from "../queries/pull-request-query-scope.js";
+import { GithubRemote, makeGithubRemote, runGithubRemote } from "./github-direct-runner.js";
 import type { PrInfo, ChecksStatus, CheckRun, PullRequestTargetsListParams, PullRequestTargetsListResult } from "@mcode/contracts/github";
 import { newestGithubCheckRuns } from "./github-check-runs.js";
 import { normalizeGithubCheckConclusion, parseGithubBranchPullRequests, parseGithubThreadPullRequest } from "./github-pull-request-normalizers.js";
-import { GitRepositoryService } from "../../projects/git/git-repository-service.js";
-import { GithubPullRequestClient, GithubPullRequestClientError } from "./github-pull-request-client.js";
+import type { GitRepositoryService } from "../../projects/git/git-repository-service.js";
+import { GithubPullRequestClientError, type GithubPullRequestClient } from "./github-pull-request-client.js";
 import { logger } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
-import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
-import { killProcessTree } from "../../../runtime/process/containment/process-kill.js";
+import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 
 const MAX_PULL_REQUESTS_PER_WATCH_BATCH = 25;
 const MAX_CHECK_CONTEXTS_PER_PULL_REQUEST = 100;
@@ -52,28 +52,35 @@ export interface PullRequestWatchSnapshot {
  * - `resolveRepoSlug` results are cached per path with a 30-minute TTL.
  * - A semaphore (`maxConcurrent = 3`) caps the number of live `gh` subprocesses at any time.
  */
-@injectable()
 export class GithubService {
   /** Slug cache TTL in milliseconds (30 minutes). Evicted on expiry to handle repo renames. */
   private static readonly SLUG_TTL_MS = 30 * 60 * 1000;
   private readonly slugCache = new Map<string, { promise: Promise<string>; expiresAt: number }>();
 
-  /** Live gh subprocesses keyed by the repository path that owns their cwd. */
-  private readonly activeProcesses = new Set<TrackedGithubProcess>();
   /** Active batched watch requests, including repository work waiting for a worker. */
   private readonly pullRequestWatchRequests = new Set<PullRequestWatchRequest>();
 
   /** Maximum number of gh subprocesses that may run concurrently. */
   private readonly maxConcurrent = 3;
-  private activeCount = 0;
-  private readonly waitQueue: Array<() => void> = [];
+  private remote = makeGithubRemote();
+  private effectRunner?: BoundaryRunner<never>;
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(GithubPullRequestClient) private readonly pullRequestClient: GithubPullRequestClient,
+    private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
+    private readonly hostRuntime: HostRuntime,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly pullRequestClient: GithubPullRequestClient,
   ) {}
+
+  /** Bind the existing facade to the server's scoped GitHub owner and runner. */
+  useRemote(remote: typeof GithubRemote.Service, runner: BoundaryRunner<never>): void {
+    this.remote = remote;
+    this.effectRunner = runner;
+  }
+
+  private runCommand(args: readonly string[], cwd: string, timeoutMs: number, maxBuffer = 1024 * 1024) {
+    return runGithubRemote(this.remote.command(args, { cwd, timeoutMs, maxBuffer }), this.effectRunner);
+  }
 
   /**
    * Cancel every tracked gh subprocess running from a repository path.
@@ -86,7 +93,7 @@ export class GithubService {
         request.cancelledRepoPaths.add(normalized);
       }
     }
-    await this.cancelProcesses((process) => process.repoPath === normalized);
+    await runGithubRemote(this.remote.cancel(repoPath, this.hostRuntime.platform), this.effectRunner);
   }
 
   /** Cancel every in-flight gh subprocess owned by this service. */
@@ -94,103 +101,15 @@ export class GithubService {
     for (const request of this.pullRequestWatchRequests) {
       request.cancelled = true;
     }
-    await this.cancelProcesses(() => true);
-  }
-
-  private trackProcess(
-    child: NodeChildProcess.ChildProcess | undefined,
-    meta: { repoPath?: string | null },
-  ): TrackedGithubProcess | null {
-    if (!child || typeof child.once !== "function") return null;
-
-    let tracked!: TrackedGithubProcess;
-    let finish!: () => void;
-    const done = new Promise<void>((resolve) => {
-      let finished = false;
-      finish = () => {
-        if (finished) return;
-        finished = true;
-        this.activeProcesses.delete(tracked);
-        resolve();
-      };
-    });
-
-    tracked = {
-      child,
-      repoPath: normalizeRepoPath(meta.repoPath),
-      done,
-      finish,
-    };
-
-    this.activeProcesses.add(tracked);
-    child.once("exit", finish);
-    child.once("close", finish);
-    child.once("error", finish);
-    return tracked;
-  }
-
-  private async cancelProcesses(
-    predicate: (process: TrackedGithubProcess) => boolean,
-  ): Promise<void> {
-    const matches = [...this.activeProcesses].filter(predicate);
-    await Promise.all(matches.map(async (tracked) => {
-      const pid = tracked.child.pid;
-      if (typeof pid === "number" && pid > 0) {
-        await killProcessTree(pid, { platform: this.hostRuntime.platform });
-      }
-      tracked.finish();
-      await tracked.done;
-    }));
-  }
-
-  /**
-   * Acquire a slot in the concurrency gate.
-   * Resolves immediately when a slot is free, otherwise queues until one is released.
-   */
-  private acquire(): Promise<void> {
-    if (this.activeCount < this.maxConcurrent) {
-      this.activeCount++;
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => this.waitQueue.push(resolve));
-  }
-
-  /**
-   * Release a concurrency slot.
-   * Wakes the next queued waiter if one exists, otherwise decrements the active count.
-   */
-  private release(): void {
-    const next = this.waitQueue.shift();
-    if (next) {
-      next();
-    } else {
-      this.activeCount--;
-    }
+    await runGithubRemote(this.remote.cancel(undefined, this.hostRuntime.platform), this.effectRunner);
   }
 
   /** Look up the PR associated with a branch in the given working directory. */
-  getBranchPr(branch: string, cwd: string): Promise<PrInfo | null> {
-    return new Promise((resolve) => {
-      let tracked: TrackedGithubProcess | null = null;
-      const child = NodeChildProcess.execFile(
-        "gh",
-        ["pr", "view", branch, "--json", "number,title,url,state,isDraft"],
-        { cwd, encoding: "utf-8", timeout: 10_000, windowsHide: true },
-        (error, stdout) => {
-          tracked?.finish();
-          if (error || !stdout) {
-            resolve(null);
-            return;
-          }
-          try {
-            resolve(parseGithubThreadPullRequest(JSON.parse(stdout)));
-          } catch {
-            resolve(null);
-          }
-        },
-      );
-      tracked = this.trackProcess(child, { repoPath: cwd });
-    });
+  async getBranchPr(branch: string, cwd: string): Promise<PrInfo | null> {
+    try {
+      const { stdout } = await this.runCommand(["pr", "view", branch, "--json", "number,title,url,state,isDraft"], cwd, 10_000);
+      return stdout ? parseGithubThreadPullRequest(JSON.parse(stdout)) : null;
+    } catch { return null; }
   }
 
   /**
@@ -203,11 +122,8 @@ export class GithubService {
     if (!owner || !repository) throw new Error(`Unexpected repository slug: ${slug}`);
     const origin = githubOriginIdentity((await this.gitRepository.getRemoteUrl(cwd)).webUrl);
     const headRepository = origin ? `${origin.owner}/${origin.name}` : slug;
-    await this.acquire();
-    try {
-      const stdout = await this.fetchBranchPullRequests(cwd, owner, repository, branch);
-      return parseGithubBranchPullRequests(JSON.parse(stdout), headRepository);
-    } finally { this.release(); }
+    const stdout = await this.fetchBranchPullRequests(cwd, owner, repository, branch);
+    return parseGithubBranchPullRequests(JSON.parse(stdout), headRepository);
   }
 
   private fetchBranchPullRequests(cwd: string, owner: string, repository: string, branch: string): Promise<string> {
@@ -219,17 +135,9 @@ export class GithubService {
         }
       }
     }`;
-    return new Promise((resolve, reject) => {
-      let tracked: TrackedGithubProcess | null = null;
-      const child = NodeChildProcess.execFile("gh", ["api", "graphql", "--paginate", "--slurp",
+    return this.runCommand(["api", "graphql", "--paginate", "--slurp",
         "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `repository=${repository}`, "-f", `branch=${branch}`],
-      { cwd, encoding: "utf-8", timeout: 15_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
-        tracked?.finish();
-        if (error) reject(error);
-        else resolve(stdout);
-      });
-      tracked = this.trackProcess(child, { repoPath: cwd });
-    });
+      cwd, 15_000, 8 * 1024 * 1024).then(({ stdout }) => stdout);
   }
 
   /** Page PR targets in the requested repository, defaulting to origin. */
@@ -243,9 +151,9 @@ export class GithubService {
       return { ok: false, error: { code: "remote_not_github", message: "The origin remote is not a GitHub repository." } };
     }
     try {
-      return await this.pullRequestClient.listRepositoryOpenPullRequests({
-        ...params, ...identity, signal: new AbortController().signal,
-      });
+      return await runPullRequestQuery(undefined, (signal) => this.pullRequestClient.listRepositoryOpenPullRequests({
+        ...params, ...identity, signal,
+      }));
     } catch (error) {
       if (!(error instanceof GithubPullRequestClientError)) throw error;
       return { ok: false, error: {
@@ -260,7 +168,7 @@ export class GithubService {
    * Create a GitHub pull request via the gh CLI.
    * Returns the new PR's number and URL.
    */
-  createPr(input: {
+  async createPr(input: {
     cwd: string;
     title: string;
     body: string;
@@ -281,32 +189,11 @@ export class GithubService {
       args.push("--draft");
     }
 
-    return new Promise((resolve, reject) => {
-      let tracked: TrackedGithubProcess | null = null;
-      const child = NodeChildProcess.execFile(
-        "gh",
-        args,
-        { cwd: input.cwd, encoding: "utf-8", timeout: 30_000, windowsHide: true },
-        (error, stdout) => {
-          tracked?.finish();
-          if (error) {
-            reject(error);
-            return;
-          }
-          // gh pr create outputs the PR URL to stdout, possibly preceded by
-          // warning/info lines. Extract the URL from anywhere in the output.
-          const prUrlMatch = stdout.match(/https:\/\/[^\s]*\/pull\/(\d+)/);
-          if (!prUrlMatch) {
-            reject(new Error(`Unexpected gh pr create output: ${stdout.trim()}`));
-            return;
-          }
-          const number = parseInt(prUrlMatch[1], 10);
-          const url = prUrlMatch[0];
-          resolve({ number, url });
-        },
-      );
-      tracked = this.trackProcess(child, { repoPath: input.cwd });
-    });
+    const { stdout } = await this.runCommand(args, input.cwd, 30_000);
+    // gh may print warning lines before the created PR's URL.
+    const prUrlMatch = stdout.match(/https:\/\/[^\s]*\/pull\/(\d+)/);
+    if (!prUrlMatch) throw new Error(`Unexpected gh pr create output: ${stdout.trim()}`);
+    return { number: parseInt(prUrlMatch[1], 10), url: prUrlMatch[0] };
   }
 
   /**
@@ -349,7 +236,6 @@ export class GithubService {
           if (!group) return;
           if (this.isPullRequestWatchCancelled(request, group.repoPath)) continue;
 
-          await this.acquire();
           try {
             if (this.isPullRequestWatchCancelled(request, group.repoPath)) continue;
             groupResults[groupIndex] = await this.fetchRepositoryWatchSnapshots(group, request);
@@ -360,8 +246,6 @@ export class GithubService {
                 error: String(error),
               });
             }
-          } finally {
-            this.release();
           }
         }
       }));
@@ -449,30 +333,18 @@ export class GithubService {
     }
 
     if (this.isPullRequestWatchCancelled(request, repoPath)) return new Map();
-    return new Promise<Map<number, Omit<PullRequestWatchSnapshot, "threadId">>>((resolve, reject) => {
-      let tracked: TrackedGithubProcess | null = null;
-      const child = NodeChildProcess.execFile(
-        "gh",
-        args,
-        {
-          cwd: repoPath,
-          encoding: "utf-8",
-          timeout: 15_000,
-          maxBuffer: 2 * 1024 * 1024,
-          windowsHide: true,
-        },
-        (error, output) => {
-          tracked?.finish();
-          try {
-            // GraphQL can return usable aliases alongside errors and a non-zero gh exit.
-            resolve(parsePullRequestWatchBatch(output, prNumbers));
-          } catch (parseError) {
-            reject(error ?? parseError);
-          }
-        },
-      );
-      tracked = this.trackProcess(child, { repoPath });
-    });
+    let output: string;
+    let commandError: unknown;
+    try {
+      ({ stdout: output } = await this.runCommand(args, repoPath, 15_000, 2 * 1024 * 1024));
+    } catch (error) {
+      commandError = error;
+      output = error instanceof Error && "stdout" in error && typeof error.stdout === "string" ? error.stdout : "";
+    }
+    try {
+      // GraphQL can return usable aliases alongside errors and a non-zero gh exit.
+      return parsePullRequestWatchBatch(output, prNumbers);
+    } catch (parseError) { throw commandError ?? parseError; }
   }
 
   private isPullRequestWatchCancelled(
@@ -495,43 +367,21 @@ export class GithubService {
     if (cached && Date.now() < cached.expiresAt) return cached.promise;
     if (cached) this.slugCache.delete(repoPath);
 
-    const pending = new Promise<string>((resolve, reject) => {
-      let tracked: TrackedGithubProcess | null = null;
-      const child = NodeChildProcess.execFile(
-        "gh",
-        ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
-        { cwd: repoPath, encoding: "utf-8", timeout: 10_000, windowsHide: true },
-        (error, stdout) => {
-          tracked?.finish();
-          if (error || !stdout.trim()) {
-            this.slugCache.delete(repoPath); // evict so next call can retry
-            reject(error ?? new Error("Failed to resolve repo slug"));
-            return;
-          }
-          const trimmed = stdout.trim();
-          // M2: Validate slug format before using it in API URLs.
-          if (!/^[^/]+\/[^/]+$/.test(trimmed)) {
-            this.slugCache.delete(repoPath);
-            reject(new Error(`Unexpected slug format: ${trimmed}`));
-            return;
-          }
-          resolve(trimmed);
-        },
-      );
-      tracked = this.trackProcess(child, { repoPath });
-    });
+    const pending = this.runCommand(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], repoPath, 10_000)
+      .then(({ stdout }) => {
+        if (!stdout.trim()) throw new Error("Failed to resolve repo slug");
+        const trimmed = stdout.trim();
+        if (!/^[^/]+\/[^/]+$/.test(trimmed)) throw new Error(`Unexpected slug format: ${trimmed}`);
+        return trimmed;
+      }).catch((error: unknown) => {
+        this.slugCache.delete(repoPath);
+        throw error;
+      });
 
     this.slugCache.set(repoPath, { promise: pending, expiresAt: Date.now() + GithubService.SLUG_TTL_MS });
     return pending;
   }
 
-}
-
-interface TrackedGithubProcess {
-  child: NodeChildProcess.ChildProcess;
-  repoPath: string | null;
-  done: Promise<void>;
-  finish(): void;
 }
 
 interface PullRequestWatchRepositoryGroup {
