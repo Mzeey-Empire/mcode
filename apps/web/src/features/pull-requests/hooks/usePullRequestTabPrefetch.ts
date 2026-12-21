@@ -1,4 +1,5 @@
 import type { PullRequestDetail } from "@mcode/contracts/pull-requests";
+import { startTimeout } from "@mcode/shared/effect";
 import { useEffect, useRef } from "react";
 import { usePullRequestCodeStore, type PullRequestFilesLaneState } from "@/features/pull-requests/state/pullRequestCodeStore";
 import { usePullRequestCommitsStore } from "@/features/pull-requests/state/pullRequestCommitsStore";
@@ -36,8 +37,7 @@ function runWhenIdle(task: () => void): () => void {
     const handle = requestIdleCallback(task, { timeout: IDLE_START_TIMEOUT_MS });
     return () => cancelIdleCallback(handle);
   }
-  const handle = setTimeout(task, 0);
-  return () => clearTimeout(handle);
+  return startTimeout(0, task);
 }
 
 /** A files lane nobody reads yet: never read, or showing a saved list whose live read has not started. */

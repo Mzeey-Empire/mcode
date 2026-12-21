@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockPullRequestObservation, createMockThread, createMockThreadAttention, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";

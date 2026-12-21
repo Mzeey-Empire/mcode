@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { diag } from "@mcode/shared/diagnostics";
 import type { AgentStopResult, TurnRuntimeSnapshot } from "@mcode/contracts/models/turn-runtime";
 import type { Thread } from "@mcode/contracts/models/thread";
@@ -6,17 +5,16 @@ import type { TurnStopCause } from "@mcode/contracts/compat/agent-model";
 
 import type { WorkspaceEnvironmentAutomaticSetupDispatch } from "../../projects/environment/workspace-environment-service.js";
 import type { WorkspaceEnvironmentQueuedTurnSubmission } from "../turns/turn-admission-dispatch-coordinator.js";
-import { TurnRuntimeController } from "./turn-runtime-controller.js";
+import type { TurnRuntimeController } from "./turn-runtime-controller.js";
 
 export type { CreateAndSendCommand } from "../turns/thread-creation-coordinator.js";
 export type { SendMessageCommand } from "../turns/turn-admission-dispatch-coordinator.js";
 export type { AgentRuntimeAccess } from "./turn-runtime-controller.js";
 
 /** Stable public facade for agent turn operations. */
-@injectable()
 export class AgentService {
   constructor(
-    @inject(TurnRuntimeController) private readonly runtime: TurnRuntimeController,
+    private readonly runtime: TurnRuntimeController,
   ) {}
 
   /** Send one admitted turn through its selected provider. */

@@ -1,62 +1,50 @@
-import { pushEmitter, suppressedPushChannels } from "./ws-transport";
-
 /**
- * IPC push client that listens for messages relayed by the Electron main
- * process. The main process owns the net.Socket to the server's IPC endpoint
- * and forwards parsed frames via webContents.send / ipcRenderer.on.
- * Populates suppressedPushChannels to prevent WebSocket duplicates.
+ * Listens to the main process's IPC push relay for one transport lifetime.
+ * Seen channels suppress duplicate WebSocket pushes until IPC disconnects.
  */
 export class IpcPushClient {
   private _active = false;
   private channels = new Set<string>();
+  private release: (() => void) | null = null;
+
+  constructor(private readonly deliver: (channel: string, data: unknown) => void) {}
 
   /** Whether the IPC connection is active. */
   get isActive(): boolean {
     return this._active;
   }
 
-  /**
-   * Start listening for IPC push events from the main process.
-   * No-op if desktopBridge is not available (browser mode).
-   */
-  /** Start listening. The ipcPath is unused here - the main process owns the connection. */
+  /** Whether IPC currently owns delivery for this channel. */
+  suppresses(channel: string): boolean {
+    return this.channels.has(channel);
+  }
+
+  /** Listen to the existing main-owned connection without changing its protocol. */
   connect(): void {
-    if (!window.desktopBridge?.ipc) return;
-
+    if (typeof window === "undefined" || !window.desktopBridge?.ipc) return;
     this.disconnect();
-
-    window.desktopBridge.ipc.onPush((data) => {
-      if (!data || typeof data !== "object") return;
-      const msg = data as { channel?: string; data?: unknown };
-      if (!msg.channel) return;
-
-      this.channels.add(msg.channel);
-      suppressedPushChannels.add(msg.channel);
-      pushEmitter.emit(msg.channel, msg.data);
+    const ipc = window.desktopBridge.ipc;
+    this._active = true;
+    this.release = () => ipc.off();
+    ipc.onPush((data) => {
+      if (!this.release || !data || typeof data !== "object") return;
+      if (!("channel" in data) || typeof data.channel !== "string" || !data.channel) return;
+      this._active = true;
+      this.channels.add(data.channel);
+      this.deliver(data.channel, "data" in data ? data.data : undefined);
     });
-
-    window.desktopBridge.ipc.onDisconnect(() => {
-      this.clearSuppressed();
+    ipc.onDisconnect(() => {
+      this.channels.clear();
       this._active = false;
     });
-
-    this._active = true;
   }
 
-  /** Stop listening and clear suppressed channels (WebSocket takes over). */
+  /** Release the bridge listeners and restore WebSocket delivery. */
   disconnect(): void {
-    window.desktopBridge?.ipc?.off();
-    this.clearSuppressed();
     this._active = false;
-  }
-
-  private clearSuppressed(): void {
-    for (const ch of this.channels) {
-      suppressedPushChannels.delete(ch);
-    }
+    const release = this.release;
+    this.release = null;
+    release?.();
     this.channels.clear();
   }
 }
-
-/** Singleton IPC push client. */
-export const ipcPushClient = new IpcPushClient();

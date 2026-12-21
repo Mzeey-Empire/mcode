@@ -31,6 +31,7 @@
     "react/static-components": "off",
     "react/use-memo": "off",
     "mcode/namespace-node-imports": "error",
+    "mcode/no-effect-v3-packages": "error",
     "mcode/no-function-scope-zod-schema": "error",
     "mcode/no-global-host-runtime": "error",
     "mcode/no-native-title-tooltip": "error",

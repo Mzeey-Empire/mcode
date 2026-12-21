@@ -1,6 +1,8 @@
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import { logger } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
+import { Effect } from "effect";
 import type { ProviderProcessOpener } from "../../host-ports.js";
 import type { CodexAppServerProcessLauncher } from "./codex-app-server.js";
 
@@ -23,20 +25,15 @@ export function createWorkerCodexProcessLauncher(open: ProviderProcessOpener): C
       kill: (signal?: NodeJS.Signals) => { session.stop(signal === "SIGTERM"); return true; },
       terminate: async () => {
         session.stop(true);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            session.exited,
-            new Promise<void>((resolve) => {
-              timer = setTimeout(() => {
-                logger.warn("Codex app-server termination timed out", { pid: child.pid });
-                resolve();
-              }, 8_000);
+        await runBoundary(Effect.promise(() => session.exited).pipe(
+          Effect.timeoutOrElse({
+            duration: 8_000,
+            orElse: () => Effect.sync(() => {
+              logger.warn("Codex app-server termination timed out", { pid: child.pid });
             }),
-          ]);
-        } finally {
-          clearTimeout(timer);
-        }
+          }),
+          Effect.asVoid,
+        ));
       },
     });
     session = open({ command, args, ...options, timeout: 0 }, {

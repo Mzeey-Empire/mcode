@@ -9,8 +9,9 @@
  * dismiss broadcast, keeping the send path single-owned.
  */
 
-import { injectable, inject } from "tsyringe";
 import { z } from "zod";
+import { Effect } from "effect";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { MessageRepo } from "../conversation/persistence/message-repo.js";
 import { PlanQuestionAnswersRepo } from "./persistence/plan-question-answers-repo.js";
 import { lazySchema } from "@mcode/contracts/utils/lazySchema";
@@ -52,14 +53,13 @@ export interface PlanAnswerPayload {
 }
 
 /** Plan-question wizard logic with accepted progress read-through and saved history fallback. */
-@injectable()
 export class PlanQuestionService {
   private acceptedProgress: AcceptedPlanQuestionProgress | undefined;
 
   constructor(
-    @inject(MessageRepo) private readonly messageRepo: MessageRepo,
-    @inject(PlanQuestionAnswersRepo)
+    private readonly messageRepo: MessageRepo,
     private readonly planQuestionAnswersRepo: PlanQuestionAnswersRepo,
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Compose accepted read-through without making the wizard own execution progress or saving. */
@@ -74,12 +74,16 @@ export class PlanQuestionService {
 
   /** Save the batch before any client can answer it. */
   createNative(batch: NativePlanQuestionBatch): Promise<void> {
-    return this.planQuestionAnswersRepo.createNative(batch);
+    return this.persistence.run(this.planQuestionAnswersRepo.createNativeEffect(batch).pipe(
+      Effect.catch(failure => Effect.die(failure.cause)),
+    ));
   }
 
   /** Persist the terminal disposition and its timeline receipt together. */
   settleNative(batch: NativePlanQuestionBatch, status: PlanQuestionSettlement): Promise<Message | null> {
-    return this.planQuestionAnswersRepo.settleNative(batch, status);
+    return this.persistence.run(this.planQuestionAnswersRepo.settleNativeEffect(batch, status).pipe(
+      Effect.catch(failure => Effect.die(failure.cause)),
+    ));
   }
 
   /**
@@ -143,12 +147,14 @@ export class PlanQuestionService {
    * the facade's dismissal broadcast. The progress owner and repository each
    * keep repeated dismissal idempotent; acceptance does not confirm saving.
    */
-  async dismiss(threadId: string): Promise<string | null> {
-    const assistantMessageId = this.findLatestPlanQuestionsMessageId(threadId);
-    if (!assistantMessageId) return null;
-    if (this.acceptedProgress?.markPlanAnswered(threadId, assistantMessageId)) return assistantMessageId;
-    await this.planQuestionAnswersRepo.markAnswered(assistantMessageId, threadId);
-    return assistantMessageId;
+  dismiss(threadId: string): Promise<string | null> {
+    return this.persistence.run(Effect.gen({ self: this }, function* () {
+      const assistantMessageId = this.findLatestPlanQuestionsMessageId(threadId);
+      if (!assistantMessageId) return null;
+      if (this.acceptedProgress?.markPlanAnswered(threadId, assistantMessageId)) return assistantMessageId;
+      yield* this.planQuestionAnswersRepo.markAnsweredEffect(assistantMessageId, threadId);
+      return assistantMessageId;
+    }).pipe(Effect.catch(failure => Effect.die(failure.cause))));
   }
 
   /** Instructions appended when the model should emit a structured plan capture block. */

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import * as NodeFS from "fs";
 import { GitComparisonService } from "../git-comparison-service.js";
@@ -15,6 +14,8 @@ vi.mock("fs", () => ({
 }));
 
 vi.mock("fs/promises", () => ({
+  // The checkout guard awaits access(); resolving means the checkout exists.
+  access: vi.fn(async () => undefined),
   rm: vi.fn(),
   rename: vi.fn(),
   rmdir: vi.fn(),

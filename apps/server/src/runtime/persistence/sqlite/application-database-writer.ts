@@ -1,6 +1,8 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import * as NodeV8 from "node:v8";
+import { Effect, Exit, Result, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { publishThreadActivity } from "../../../features/thread-control/persistence/thread-activity.js";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type { DatabaseLaunchObservations } from "./database.js";
@@ -11,6 +13,7 @@ import { AcceptedContentRejected, WRITER_ADMISSION_FULL_CODE } from "../../../fe
 import { serverModuleUrl } from "../../environment/server-module-url.js";
 import type { DatabaseWriteOperation } from "./database-write-operation.js";
 import type { ApplicationDatabaseWriterRequest, ApplicationDatabaseWriterResponse } from "./application-database-writer-protocol.js";
+import { DatabaseWriter, PersistenceAdmissionFull, PersistenceOperationError, PersistenceOutcomeUnknown, PersistenceWorkerLost, type PersistenceFailure } from "./database-writer.js";
 
 /** Maximum retained ordinary and canonical command jobs, including reserved control capacity. */
 export const DATABASE_WRITER_MAX_PENDING = 256;
@@ -57,6 +60,8 @@ export interface DatabaseWriterWorker extends EventTarget {
 
 /** Owns one bounded FIFO and the application's only writable runtime connection. */
 export class ApplicationDatabaseWriter {
+  private readonly workerScope = Scope.makeUnsafe();
+  private readonly createWorker: () => DatabaseWriterWorker;
   private bootstrapObservationsValue: DatabaseLaunchObservations = { migrated: false, marks: [] };
   private worker: DatabaseWriterWorker | undefined;
   private readonly queue: PendingWrite[] = [];
@@ -69,13 +74,25 @@ export class ApplicationDatabaseWriter {
   private closing = false;
   private closeTask: Promise<void> | undefined;
   private readonly idleWaiters: Array<() => void> = [];
+  private readonly workerFailures = new WeakSet<Error>();
+
+  /** Provide this existing owner to Effect callers without building another writer or runtime. */
+  readonly effects: typeof DatabaseWriter.Service = {
+    execute: (operation, input) => this.executeEffect(operation, input),
+    sendCanonical: (request, onPublication) => this.sendCanonicalEffect(request, onPublication),
+    whenReady: () => this.lifecycleEffect("readiness", () => this.whenReady()),
+    barrier: () => this.lifecycleEffect("barrier", () => this.barrier()),
+    close: () => this.lifecycleEffect("close", () => this.close()),
+  };
 
   constructor(
     private readonly dbPath: string,
-    private readonly createWorker: () => DatabaseWriterWorker = createDatabaseWriterWorker,
+    createWorker?: () => DatabaseWriterWorker,
     private readonly initialization: DatabaseWriterInitialization = { bootstrap: false },
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     if (!NodePath.isAbsolute(dbPath)) throw new Error("Database writer path must be absolute");
+    this.createWorker = createWorker ?? (() => createDatabaseWriterWorker(this.workerScope));
     this.ready = this.startWorker();
   }
 
@@ -97,30 +114,107 @@ export class ApplicationDatabaseWriter {
   }
 
   /** Resolve only with a validated result from a committed allowlisted operation. */
-  async execute<Input, Output>(operation: DatabaseWriteOperation<Input, Output>, input: Input): Promise<Output> {
-    const parsed = operation.input.parse(input);
-    const response = await this.admit({ kind: "ordinary-write", requestId: NodeCrypto.randomUUID(),
-      name: operation.name, input: structuredClone(parsed) });
-    if (response.kind !== "ordinary-written" || response.name !== operation.name) {
-      throw new DatabaseWriteOutcomeUnknown("Database writer returned an unexpected operation result");
-    }
-    const output = operation.output.safeParse(response.result);
-    if (!output.success) throw new DatabaseWriteOutcomeUnknown(
-      `Committed response validation failed for ${operation.name}`, { cause: output.error });
-    return output.data;
+  execute<Input, Output>(operation: DatabaseWriteOperation<Input, Output>, input: Input): Promise<Output> {
+    return new Promise((resolve, reject) => {
+      // Settle at acknowledgement, before the runner's Promise adds a turn behind barrier observers.
+      void this.effectRunner.run(Effect.result(this.executeEffect(operation, input)).pipe(
+        Effect.tap((result) => Effect.sync(() => {
+          if (Result.isFailure(result)) reject(result.failure.cause);
+          else resolve(result.success);
+        })),
+      )).catch(reject);
+    });
+  }
+
+  private executeEffect<Input, Output>(operation: DatabaseWriteOperation<Input, Output>, input: Input): Effect.Effect<Output, PersistenceFailure> {
+    return Effect.suspend(() => {
+      const operationId = NodeCrypto.randomUUID();
+      const failure = (cause: unknown, phase: PersistenceFailure["phase"]) =>
+        this.persistenceFailure(cause, operation.name, operationId, phase);
+      // A caller's interruption must wait for acknowledgement and committed-result validation.
+      return Effect.gen({ self: this }, function* () {
+        const parsed = yield* Effect.try({
+          try: () => structuredClone(operation.input.parse(input)),
+          catch: (cause) => failure(cause, "input"),
+        });
+        const response = yield* Effect.tryPromise({
+          try: () => this.admit({ kind: "ordinary-write", requestId: operationId, name: operation.name, input: parsed }),
+          catch: (cause) => failure(cause, cause instanceof DatabaseWriterAdmissionFull ? "admission" : "acknowledgement"),
+        });
+        return yield* Effect.try({
+          try: () => {
+            if (response.kind !== "ordinary-written" || response.name !== operation.name) {
+              throw new DatabaseWriteOutcomeUnknown("Database writer returned an unexpected operation result");
+            }
+            const output = operation.output.safeParse(response.result);
+            if (!output.success) throw new DatabaseWriteOutcomeUnknown(
+              `Committed response validation failed for ${operation.name}`, { cause: output.error });
+            return output.data;
+          },
+          catch: (cause) => failure(cause, "output"),
+        });
+      }).pipe(Effect.uninterruptible);
+    });
+  }
+
+  private lifecycleEffect(phase: "readiness" | "barrier" | "close", run: () => Promise<void>): Effect.Effect<void, PersistenceFailure> {
+    return Effect.tryPromise({
+      try: run,
+      catch: (cause) => this.persistenceFailure(cause, `writer:${phase}`, `writer:${phase}`, phase),
+    });
+  }
+
+  private persistenceFailure(cause: unknown, operation: string, operationId: string, phase: PersistenceFailure["phase"]): PersistenceFailure {
+    const context = { cause, operation, operationId, phase };
+    if (cause instanceof DatabaseWriterAdmissionFull) return new PersistenceAdmissionFull(context);
+    if (cause instanceof DatabaseWriteOutcomeUnknown) return new PersistenceOutcomeUnknown(context);
+    if (cause instanceof Error && this.workerFailures.has(cause)) return new PersistenceWorkerLost(context);
+    return new PersistenceOperationError(context);
   }
 
   /** Receipt-backed canonical commands share admission and preserve their replay/publication identities. */
-  async sendCanonical(
+  sendCanonical(
     request: CanonicalWriterRequest,
     onPublication?: (events: readonly CanonicalAgentEventEnvelope[]) => void,
   ): Promise<CanonicalWriterResponse> {
-    if (request.kind === "open" || request.kind === "close") throw new Error("Database lifecycle belongs to its owner");
-    const response = await this.admit(request, onPublication);
-    if (response.kind === "ordinary-written" || response.kind === "ordinary-failed" || response.kind === "thread-activity") {
-      throw new Error("Database writer returned an unexpected canonical result");
-    }
-    return response;
+    return new Promise((resolve, reject) => {
+      // Settle inside the program, as ordinary writes do, before post-write observers continue.
+      void this.effectRunner.run(Effect.result(this.sendCanonicalEffect(request, onPublication)).pipe(
+        Effect.tap((result) => Effect.sync(() => {
+          if (Result.isFailure(result)) reject(result.failure.cause);
+          else resolve(result.success);
+        })),
+      )).catch(reject);
+    });
+  }
+
+  private sendCanonicalEffect(
+    request: CanonicalWriterRequest,
+    onPublication?: (events: readonly CanonicalAgentEventEnvelope[]) => void,
+  ): Effect.Effect<CanonicalWriterResponse, PersistenceFailure> {
+    const failure = (cause: unknown, phase: PersistenceFailure["phase"]) =>
+      this.persistenceFailure(cause, request.kind, request.operationId, phase);
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.try({
+        try: () => {
+          if (request.kind === "open" || request.kind === "close") throw new Error("Database lifecycle belongs to its owner");
+        },
+        catch: (cause) => failure(cause, "input"),
+      });
+      const response = yield* Effect.tryPromise({
+        try: () => this.admit(request, onPublication),
+        catch: (cause) => failure(cause, cause instanceof DatabaseWriterAdmissionFull ? "admission" : "acknowledgement"),
+      });
+      return yield* Effect.try({
+        try: () => {
+          if (response.kind === "ordinary-written" || response.kind === "ordinary-failed" || response.kind === "thread-activity") {
+            throw new Error("Database writer returned an unexpected canonical result");
+          }
+          return response;
+        },
+        catch: (cause) => failure(cause, "output"),
+      });
+    }).pipe(Effect.uninterruptible);
   }
 
   /** Wait until all previously admitted work has settled. */
@@ -147,6 +241,7 @@ export class ApplicationDatabaseWriter {
       const worker = this.worker;
       this.worker = undefined;
       if (worker) await terminateWorker(worker);
+      await runBoundary(Scope.close(this.workerScope, Exit.void));
     }
   }
 
@@ -265,6 +360,7 @@ export class ApplicationDatabaseWriter {
     if (this.generation !== generation || this.worker !== worker) return;
     this.worker = undefined;
     const failure = new Error(reason ? `Canonical writer worker closed: ${reason}` : "Canonical writer worker closed");
+    this.workerFailures.add(failure);
     this.initialize?.reject(failure);
     this.initialize = undefined;
     const pending = this.dispatched;
@@ -355,12 +451,32 @@ function terminateWorker(worker: DatabaseWriterWorker): Promise<void> {
 }
 
 /** Start the production writer worker thread. */
-export function createDatabaseWriterWorker(): Worker {
+export function createDatabaseWriterWorker(owner?: Scope.Scope): Worker {
   const moduleUrl = serverModuleUrl(import.meta.url);
   const filename = moduleUrl.endsWith(".cjs")
     ? "./canonical-agent-writer.worker.cjs"
     : "../../../features/agents/canonical/canonical-agent-writer.worker.ts";
   const url = new URL(filename, moduleUrl);
   const options = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
-  return new Worker(url, options);
+  const scope = owner ? Scope.forkUnsafe(owner) : Scope.makeUnsafe();
+  let worker: Worker | undefined;
+  let failure: unknown;
+  let closed = false;
+  startBoundary(Effect.acquireRelease(
+    Effect.try({ try: () => new Worker(url, options), catch: (cause) => cause }),
+    (owned) => Effect.sync(() => { if (!closed) owned.terminate(); }),
+  ).pipe(
+    Effect.tap((owned) => Effect.sync(() => { worker = owned; })),
+    Effect.catch((cause) => Effect.sync(() => { failure = cause; })),
+    Effect.provideService(Scope.Scope, scope),
+  ));
+  if (!worker) {
+    startBoundary(Scope.close(scope, Exit.void));
+    throw failure;
+  }
+  worker.addEventListener("close", () => {
+    closed = true;
+    startBoundary(Scope.close(scope, Exit.void));
+  }, { once: true });
+  return worker;
 }

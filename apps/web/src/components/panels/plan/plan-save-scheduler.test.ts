@@ -57,8 +57,10 @@ function setup() {
     save: (payload) => new Promise((resolve, reject) => saves.push({ payload, resolve, reject })),
     onVersion: (saved) => versions.push(saved),
     newId: () => ids.shift() ?? "unexpected-id",
-    setTimeout: (callback, ms) => setTimeout(callback, ms),
-    clearTimeout: (handle) => clearTimeout(handle),
+    startTimeout: (ms, callback) => {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
   });
   const payloads = () => saves.map((save) => save.payload);
   return { scheduler, saves, versions, payloads };

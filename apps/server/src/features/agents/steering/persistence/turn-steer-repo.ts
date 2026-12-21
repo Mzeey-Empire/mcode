@@ -1,18 +1,17 @@
 import type { Database } from "bun:sqlite";
-import { inject, injectable } from "tsyringe";
+import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import type { PendingTurnSteerInput, TurnSteerRecord, TurnSteerSettlement } from "../turn-steer.js";
 import { TurnSteerStore } from "./turn-steer-store.js";
 import { turnSteerWriteOperations as operations } from "./turn-steer-write-operations.js";
 
 /** Reads steers directly and commits every write through the database writer before returning. */
-@injectable()
 export class TurnSteerRepo {
   private readonly reader: TurnSteerStore;
 
   constructor(
-    @inject("Database") db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
+    db: Database,
+    private readonly writer: ApplicationDatabaseWriter,
   ) {
     this.reader = new TurnSteerStore(db);
   }
@@ -37,9 +36,19 @@ export class TurnSteerRepo {
     return this.writer.execute(operations.insertPending, [input]);
   }
 
+  /** Preserve the instance write seam while committing pending delivery in an Effect program. */
+  insertPendingEffect(input: PendingTurnSteerInput) {
+    return repositoryWriteEffect("turn-steer.insertPending", () => this.insertPending(input));
+  }
+
   /** Settle a pending steer. Resolves false when it was no longer pending. */
   settle(messageId: string, settlement: TurnSteerSettlement): Promise<boolean> {
     return this.writer.execute(operations.settle, [messageId, settlement]);
+  }
+
+  /** Preserve fault injection and acknowledged settlement notifications. */
+  settleEffect(messageId: string, settlement: TurnSteerSettlement) {
+    return repositoryWriteEffect("turn-steer.settle", () => this.settle(messageId, settlement));
   }
 
   /** Mark a pending steer delivered without a transcript message. Production delivery uses the canonical writer. */

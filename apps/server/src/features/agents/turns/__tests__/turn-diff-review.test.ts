@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { selectTurnDiffSettlement } from "../turn-diff-service.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

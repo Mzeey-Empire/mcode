@@ -1,19 +1,47 @@
 /** Navigation IPC handlers for BrowserSurfaceHost-owned Preview surfaces. */
 
 import { BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { Cause, Effect, Exit } from "effect";
 import { logger } from "@mcode/shared";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import { ensureThreadTabSet, getActiveTab, getSession, getThreadTabSet, setPreviewLoading, type Bounds, type PreviewSession } from "../state/window-session.js";
 import { bumpPerf } from "../observability/perf-counters.js";
 import { validateResumeUrl, trustMainProcessFileNavigation } from "./local-file.js";
 import { isAllowedHttpUrl, isAllowedPreviewUrl } from "./policy.js";
 import { resolvePreviewNavigationTarget, type PreviewResolveNavigationResult } from "./resolve-target.js";
-import { loadPreviewGuestUrl } from "./guest-navigation.js";
+import { loadPreviewGuestUrlEffect, type PreviewGuestLoadResult } from "./guest-navigation.js";
 import { onPreviewHidden, onPreviewVisible } from "../tabs/discard-scheduler.js";
 import { browserProfiles } from "../security/browser-profiles.js";
 import { findAdoptedWebContentsForWindow } from "../surfaces/registry.js";
 
 const MIN_ZOOM_FACTOR = 0.25;
 const MAX_ZOOM_FACTOR = 5;
+
+const navigationWork = new WeakMap<BrowserWindow, Set<() => void>>();
+
+/** Interrupts navigation before the closing window's Preview resources are released. */
+export function disposeNavigationForWindow(win: BrowserWindow): void {
+  for (const stop of navigationWork.get(win) ?? []) stop();
+}
+
+function runWindowNavigation<A>(win: BrowserWindow, runner: BoundaryRunner<never>, effect: Effect.Effect<A>, closedResult: A): Promise<A> {
+  return new Promise((resolve, reject) => {
+    const pending = navigationWork.get(win) ?? new Set<() => void>();
+    navigationWork.set(win, pending);
+    const work = { interrupt: () => {} };
+    const stop = () => work.interrupt();
+    work.interrupt = runner.start(Effect.scoped(Effect.gen(function* () {
+      yield* Effect.acquireRelease(Effect.sync(() => pending.add(stop)), () => Effect.sync(() => pending.delete(stop)));
+      return yield* effect;
+    })).pipe(
+      Effect.onInterrupt(() => Effect.sync(() => resolve(closedResult))),
+      Effect.onExit((exit) => Effect.sync(() => {
+        if (Exit.isSuccess(exit)) resolve(exit.value);
+        else reject(Cause.squash(exit.cause));
+      })),
+    ));
+  });
+}
 
 interface SyncPayload {
   readonly visible: boolean;
@@ -63,18 +91,20 @@ function permittedResumeHint(value: string | null | undefined): string | null {
   return hint.length > 0 && isAllowedPreviewUrl(hint) ? hint : null;
 }
 
-async function updateVisiblePreview(win: BrowserWindow, session: PreviewSession, payload: SyncPayload): Promise<void> {
+function updateVisiblePreview(win: BrowserWindow, session: PreviewSession, payload: SyncPayload, runner: BoundaryRunner<never>): Promise<void> {
   const threadId = payload.threadId;
-  if (!threadId) return;
-  const safeHint = await validateResumeUrl(permittedResumeHint(payload.resumeUrlHint));
-  const activeTab = getActiveTab(session, threadId);
-  if (!activeTab.resumeUrl && !activeTab.userCreatedBlank && safeHint) activeTab.resumeUrl = safeHint;
-  session.resumePreviewUrl = activeTab.resumeUrl;
-  session.lastFavicons = activeTab.faviconUrl ? [activeTab.faviconUrl] : [];
-  onPreviewVisible(win, session);
+  if (!threadId) return Promise.resolve();
+  return runWindowNavigation(win, runner, Effect.gen(function* () {
+    const safeHint = yield* Effect.promise(() => validateResumeUrl(permittedResumeHint(payload.resumeUrlHint)));
+    const activeTab = getActiveTab(session, threadId);
+    if (!activeTab.resumeUrl && !activeTab.userCreatedBlank && safeHint) activeTab.resumeUrl = safeHint;
+    session.resumePreviewUrl = activeTab.resumeUrl;
+    session.lastFavicons = activeTab.faviconUrl ? [activeTab.faviconUrl] : [];
+    onPreviewVisible(win, session, runner);
+  }), undefined);
 }
 
-async function handleSync(event: IpcMainInvokeEvent, payload: SyncPayload): Promise<void> {
+async function handleSync(event: IpcMainInvokeEvent, payload: SyncPayload, runner: BoundaryRunner<never>): Promise<void> {
   const win = getWindow(event);
   if (!win) return;
   const session = getSession(win);
@@ -82,14 +112,17 @@ async function handleSync(event: IpcMainInvokeEvent, payload: SyncPayload): Prom
   bumpPerf("setPanelBoundsCalls");
   updateSyncScope(session, payload, bounds);
   if (!payload.visible || !bounds) {
-    onPreviewHidden(win, session);
+    onPreviewHidden(win, session, runner);
     return;
   }
-  await updateVisiblePreview(win, session, payload);
+  await updateVisiblePreview(win, session, payload, runner);
 }
 
-async function handleResolveNavigation(event: IpcMainInvokeEvent, url: string, workspacePath?: string | null): Promise<PreviewResolveNavigationResult> {
-  return getWindow(event) ? resolvePreviewNavigationTarget(url, workspacePath) : { ok: false, error: "no-window" };
+async function handleResolveNavigation(event: IpcMainInvokeEvent, url: string, workspacePath: string | null | undefined, runner: BoundaryRunner<never>): Promise<PreviewResolveNavigationResult> {
+  const win = getWindow(event);
+  const closedResult = { ok: false, error: "no-window" } as const;
+  if (!win) return closedResult;
+  return runWindowNavigation(win, runner, Effect.promise(() => resolvePreviewNavigationTarget(url, workspacePath)), closedResult);
 }
 
 function getNavigableGuest(event: IpcMainInvokeEvent): { win: BrowserWindow; session: PreviewSession; guest: WebContents } | null {
@@ -104,22 +137,37 @@ function getNavigableGuestForWindow(win: BrowserWindow): { win: BrowserWindow; s
   return guest ? { win, session, guest } : null;
 }
 
-async function handleNavigate(event: IpcMainInvokeEvent, url: string, workspacePath?: string | null): Promise<{ ok: true } | { ok: false; error: string }> {
+function guestDestroyed(guest: WebContents): Effect.Effect<PreviewGuestLoadResult> {
+  return Effect.callback((resume) => {
+    const destroyed = () => resume(Effect.succeed({ status: "failed", url: "" }));
+    if (guest.isDestroyed()) {
+      destroyed();
+      return;
+    }
+    guest.once("destroyed", destroyed);
+    return Effect.sync(() => guest.removeListener("destroyed", destroyed));
+  });
+}
+
+function handleNavigate(event: IpcMainInvokeEvent, url: string, workspacePath: string | null | undefined, runner: BoundaryRunner<never>): Promise<{ ok: true } | { ok: false; error: string }> {
   const win = getWindow(event);
-  if (!win) return { ok: false, error: "no-window" };
-  const resolved = await resolvePreviewNavigationTarget(url, workspacePath);
-  if (!resolved.ok) return resolved;
-  const context = getNavigableGuestForWindow(win);
-  if (!context) return { ok: false, error: "preview-unavailable" };
-  const activeTab = context.session.lastPreviewThreadId ? getActiveTab(context.session, context.session.lastPreviewThreadId) : null;
-  logger.info("Preview: user navigated", { url: resolved.url });
-  setPreviewLoading(context.win, context.session, true);
-  trustMainProcessFileNavigation(context.session, resolved.url);
-  const result = await loadPreviewGuestUrl(context.guest, resolved.url);
-  if (result.status === "failed") return { ok: false, error: "navigation-failed" };
-  context.session.resumePreviewUrl = resolved.url;
-  if (activeTab) activeTab.resumeUrl = resolved.url;
-  return { ok: true };
+  const closedResult = { ok: false, error: "no-window" } as const;
+  if (!win) return Promise.resolve(closedResult);
+  return runWindowNavigation(win, runner, Effect.gen(function* () {
+    const resolved = yield* Effect.promise(() => resolvePreviewNavigationTarget(url, workspacePath));
+    if (!resolved.ok) return resolved;
+    const context = getNavigableGuestForWindow(win);
+    if (!context) return { ok: false, error: "preview-unavailable" } as const;
+    const activeTab = context.session.lastPreviewThreadId ? getActiveTab(context.session, context.session.lastPreviewThreadId) : null;
+    logger.info("Preview: user navigated", { url: resolved.url });
+    setPreviewLoading(context.win, context.session, true);
+    trustMainProcessFileNavigation(context.session, resolved.url);
+    const result = yield* Effect.raceFirst(guestDestroyed(context.guest), loadPreviewGuestUrlEffect(context.guest, resolved.url));
+    if (result.status === "failed") return { ok: false, error: "navigation-failed" } as const;
+    context.session.resumePreviewUrl = resolved.url;
+    if (activeTab) activeTab.resumeUrl = resolved.url;
+    return { ok: true } as const;
+  }), closedResult);
 }
 
 function handleHistory(event: IpcMainInvokeEvent, direction: "back" | "forward"): boolean {
@@ -141,12 +189,12 @@ function reloadActiveGuest(event: IpcMainInvokeEvent, ignoreCache: boolean): voi
   else context.guest.reload();
 }
 
-async function clearPreviewStorage(event: IpcMainInvokeEvent, operation: "cookies" | "cache"): Promise<void> {
+async function clearPreviewStorage(event: IpcMainInvokeEvent, operation: "cookies" | "cache", runner: BoundaryRunner<never>): Promise<void> {
   const context = getNavigableGuest(event);
   const workspaceId = context?.session.workspaceId;
   if (!context || !workspaceId) return;
   if (context.guest.session !== browserProfiles.sessionForWorkspace(workspaceId)) return;
-  await browserProfiles.clear(workspaceId, operation);
+  await runWindowNavigation(context.win, runner, Effect.promise(() => browserProfiles.clear(workspaceId, operation)), undefined);
 }
 
 function getZoom(event: IpcMainInvokeEvent): number {
@@ -175,16 +223,16 @@ function getNavigationState(event: IpcMainInvokeEvent): { canGoBack: boolean; ca
 }
 
 /** Registers the Preview navigation IPC handlers. */
-export function registerNavigationHandlers(): void {
-  ipcMain.handle("preview:sync", handleSync);
-  ipcMain.handle("preview:resolve-navigation", handleResolveNavigation);
-  ipcMain.handle("preview:navigate", handleNavigate);
+export function registerNavigationHandlers(runner: BoundaryRunner<never>): void {
+  ipcMain.handle("preview:sync", (event, payload: SyncPayload) => handleSync(event, payload, runner));
+  ipcMain.handle("preview:resolve-navigation", (event, url: string, workspacePath?: string | null) => handleResolveNavigation(event, url, workspacePath, runner));
+  ipcMain.handle("preview:navigate", (event, url: string, workspacePath?: string | null) => handleNavigate(event, url, workspacePath, runner));
   ipcMain.handle("preview:go-back", (event) => handleHistory(event, "back"));
   ipcMain.handle("preview:go-forward", (event) => handleHistory(event, "forward"));
   ipcMain.handle("preview:reload", (event) => reloadActiveGuest(event, false));
   ipcMain.handle("preview:force-reload", (event) => reloadActiveGuest(event, true));
-  ipcMain.handle("preview:clear-cookies", (event) => clearPreviewStorage(event, "cookies"));
-  ipcMain.handle("preview:clear-cache", (event) => clearPreviewStorage(event, "cache"));
+  ipcMain.handle("preview:clear-cookies", (event) => clearPreviewStorage(event, "cookies", runner));
+  ipcMain.handle("preview:clear-cache", (event) => clearPreviewStorage(event, "cache", runner));
   ipcMain.handle("preview:get-zoom", getZoom);
   ipcMain.handle("preview:set-zoom", setZoom);
   ipcMain.handle("preview:open-external", openActiveUrlExternally);

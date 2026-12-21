@@ -86,10 +86,11 @@ describe("SettingsNav", () => {
     expect(pill).toHaveTextContent("Settings/Terminal");
   });
 
-  it("shows the installed version on the About row", async () => {
-    useUpdateStore.setState({ version: "0.42.0" });
+  it("keeps the About row to its label, whatever the installed version", async () => {
+    // A long nightly version once crowded the label out; the About page shows the version instead.
+    useUpdateStore.setState({ version: "0.15.0-nightly.20261215.312" });
     await renderHarness();
     const nav = screen.getByRole("navigation", { name: "Settings pages" });
-    expect(within(nav).getByRole("button", { name: /About/ })).toHaveTextContent("v0.42.0");
+    expect(within(nav).getByRole("button", { name: "About" }).textContent).toBe("About");
   });
 });

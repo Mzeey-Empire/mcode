@@ -1,7 +1,6 @@
+import type * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { injectable } from "tsyringe";
 import { parseDocument } from "yaml";
 import { HandoffAuditMetadataSchema, type HandoffAuditMetadata } from "@mcode/contracts/handoff";
 import {
@@ -20,7 +19,6 @@ export type HandoffAudit = Omit<HandoffAuditMetadata, "schemaVersion" | "covered
 };
 
 /** Persists inline handoff audits and removes thread-owned files on deletion. */
-@injectable()
 export class HandoffStorage {
   private mcodeDirFn: () => string = getMcodeDir;
 
@@ -34,16 +32,17 @@ export class HandoffStorage {
   /** Returns the newest v2 audit, ignoring older artifact formats on disk. */
   async readLatest(threadId: string): Promise<{ markdown: string; meta: HandoffAuditMetadata } | null> {
     const handoffsRoot = resolveThreadHandoffsDir(this.mcodeDirFn(), threadId);
-    if (!NodeFS.existsSync(handoffsRoot)) return null;
-    const entries = await NodeFSPromises.readdir(handoffsRoot, { withFileTypes: true });
+    const entries = await readDirectoryIfPresent(handoffsRoot);
+    if (!entries) return null;
     const directories = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort().reverse();
     for (const entry of directories) {
       const dir = NodePath.join(handoffsRoot, entry);
       // Pre-v2 artifacts have separate JSON metadata and must not enter the v2 wire contract.
-      if (NodeFS.existsSync(NodePath.join(dir, "handoff.json"))) continue;
-      // An audit still being written has its directory but not yet its renamed handoff.md.
-      if (!NodeFS.existsSync(NodePath.join(dir, "handoff.md"))) continue;
-      const markdown = await NodeFSPromises.readFile(NodePath.join(dir, "handoff.md"), "utf8");
+      if (await pathExists(NodePath.join(dir, "handoff.json"))) continue;
+      // An audit still being written has its directory but not yet its renamed handoff.md, and a deleted one
+      // loses it after listing. Reading directly leaves no gap between a presence check and the read.
+      const markdown = await readFileIfPresent(NodePath.join(dir, "handoff.md"));
+      if (markdown === null) continue;
       const meta = readAuditMetadata(markdown);
       if (meta) return { markdown, meta };
     }
@@ -80,6 +79,38 @@ export class HandoffStorage {
   async deleteThreadFiles(threadId: string): Promise<void> {
     const threadRoot = NodePath.dirname(resolveThreadHandoffsDir(this.mcodeDirFn(), threadId));
     await NodeFSPromises.rm(threadRoot, { recursive: true, force: true });
+  }
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+async function readDirectoryIfPresent(path: string): Promise<NodeFS.Dirent[] | null> {
+  try {
+    return await NodeFSPromises.readdir(path, { withFileTypes: true });
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
+}
+
+async function readFileIfPresent(path: string): Promise<string | null> {
+  try {
+    return await NodeFSPromises.readFile(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await NodeFSPromises.stat(path);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
   }
 }
 

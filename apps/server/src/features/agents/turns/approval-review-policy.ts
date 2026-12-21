@@ -1,8 +1,10 @@
 import type { ApprovalReviewMode, InteractionMode, PermissionMode } from "@mcode/contracts/models/enums";
-import type { IAgentProvider, IApprovalReviewCapable } from "@mcode/contracts/providers/interfaces";
+import type { ApprovalReviewSupport } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider, NativeApprovalReviewCapable } from "@mcode/providers";
+import { Effect } from "effect";
 
 /** Provider fields needed to resolve a review decision before dispatch. */
-export type ApprovalReviewProvider = Pick<IAgentProvider, "id" | "descriptor"> & Partial<Pick<IApprovalReviewCapable, "getApprovalReviewSupport">>;
+export type ApprovalReviewProvider = Pick<NativeAgentProvider, "id" | "descriptor"> & Partial<Pick<NativeApprovalReviewCapable<{ readonly _tag: string; readonly cause: unknown }>, "getApprovalReviewSupport">>;
 
 /** Frozen review choice for one provider dispatch attempt. */
 export interface ApprovalReviewDecision {
@@ -12,29 +14,31 @@ export interface ApprovalReviewDecision {
 
 /** Resolves a provider-neutral approval-review choice without changing provider state. */
 export class ApprovalReviewPolicy {
-  async resolve(input: {
+  resolve(input: {
     requestedMode: ApprovalReviewMode | undefined;
     permissionMode: PermissionMode;
     interactionMode: InteractionMode;
     model: string;
     provider: ApprovalReviewProvider;
-  }): Promise<ApprovalReviewDecision> {
-    if (!input.provider.getApprovalReviewSupport) {
-      return { mode: "manual", reason: "provider-does-not-support-approval-review" };
-    }
-    const support = await input.provider.getApprovalReviewSupport({
-      permissionMode: input.permissionMode,
-      interactionMode: input.interactionMode,
-      requestedMode: input.requestedMode ?? "manual",
-      model: input.model,
+  }): Effect.Effect<ApprovalReviewDecision, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      if (!input.provider.getApprovalReviewSupport) {
+        return { mode: "manual", reason: "provider-does-not-support-approval-review" };
+      }
+      const support = yield* input.provider.getApprovalReviewSupport({
+        permissionMode: input.permissionMode,
+        interactionMode: input.interactionMode,
+        requestedMode: input.requestedMode ?? "manual",
+        model: input.model,
+      }).pipe(Effect.mapError((failure) => failure.cause));
+      if (support.status === "required") return this.resolveRequired(input, support);
+      return this.resolveOptional(input, support);
     });
-    if (support.status === "required") return this.resolveRequired(input, support);
-    return this.resolveOptional(input, support);
   }
 
   private resolveRequired(
     input: { requestedMode: ApprovalReviewMode | undefined; permissionMode: PermissionMode },
-    support: Awaited<ReturnType<IApprovalReviewCapable["getApprovalReviewSupport"]>>,
+    support: ApprovalReviewSupport,
   ): ApprovalReviewDecision {
     if (input.requestedMode !== "automatic"
       || input.permissionMode === "full"
@@ -46,7 +50,7 @@ export class ApprovalReviewPolicy {
 
   private resolveOptional(
     input: { requestedMode: ApprovalReviewMode | undefined; permissionMode: PermissionMode },
-    support: Awaited<ReturnType<IApprovalReviewCapable["getApprovalReviewSupport"]>>,
+    support: ApprovalReviewSupport,
   ): ApprovalReviewDecision {
     if (input.permissionMode === "full") {
       return { mode: "manual", reason: "full-access-bypasses-approval-review" };

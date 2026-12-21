@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { and, asc, desc, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { inject, injectable } from "tsyringe";
 import type { TurnSnapshot } from "@mcode/contracts/models/turn-snapshot";
 import { canonicalAgentItems, canonicalAgentTurns, messages } from "../../../../runtime/persistence/sqlite/schema.js";
 import { TurnSnapshotRepo } from "../../../agents/turns/persistence/turn-snapshot-repo.js";
@@ -14,9 +13,8 @@ type OrderedMessage = { id: string; role: string; timestamp: string; executionId
 type MessageGroup = { ordinal: number; createdAt: string; messages: OrderedMessage[] };
 
 /** Reads attempt membership independently of the snapshot retention table. */
-@injectable()
 export class TurnSnapshotRangeReader {
-  constructor(@inject("Database") private readonly db: Database, @inject(TurnSnapshotRepo) private readonly snapshots: TurnSnapshotRepo) {}
+  constructor(private readonly db: Database, private readonly snapshots: TurnSnapshotRepo) {}
 
   /** Resolve any attempt's message to its whole turn, optionally spanning whole turns. */
   turnSnapshotRange(threadId: string, messageId: string, fromMessageId?: string): TurnSnapshotRange {

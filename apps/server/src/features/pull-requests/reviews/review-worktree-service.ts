@@ -1,11 +1,13 @@
 import { DatabaseWriteOutcomeUnknown } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { reviewLinkProjection } from "./review-link-projection.js";
-import { inject, injectable } from "tsyringe";
 import { THREAD_STARTUP_TRANSCRIPT_ENTRY_MAX_CHARS } from "@mcode/contracts/thread-startup";
 import type { InteractionMode } from "@mcode/contracts/models/enums";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestError, PullRequestIdentity, PullRequestReviewLink as PullRequestReviewLinkDto, PullRequestReviewLinkResult, PullRequestReviewSource, PullRequestWorkspaceCandidate } from "@mcode/contracts/pull-requests";
 import { logger } from "@mcode/shared";
+import { Effect } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import { runPullRequestWorkflow, workflowStep, workflowWrite, type PullRequestWorkflowFailure, type PullRequestWorkflowScope } from "../pull-request-workflow-scope.js";
 import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import {
@@ -85,80 +87,82 @@ function safeStartupOutput(value: string): string {
 }
 
 /** Creates idempotent pull request Review tasks and their isolated local worktrees. */
-@injectable()
 export class ReviewWorktreeService {
   private readonly identityLocks = new Map<string, Promise<void>>();
   private readonly startupOutputWrites = new Map<string, Promise<void>>();
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(PullRequestReviewLinkRepo)
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly threadRepo: ThreadRepo,
     private readonly reviewLinkRepo: PullRequestReviewLinkRepo,
-    @inject(PullRequestReviewGitService)
     private readonly pullRequestReviews: Pick<PullRequestReviewGitService,
       "findCompatiblePullRequestReviewWorktrees" | "getReviewWorktreeDestination" | "provisionPullRequestReviewWorktreeAndCommit">,
-    @inject(GitRepositoryService) private readonly gitRepository: Pick<GitRepositoryService, "listNormalizedRemotes">,
-    @inject(PullRequestService) private readonly pullRequestService: PullRequestService,
-    @inject(AgentService) private readonly agentService: AgentService,
-    @inject(SettingsService) private readonly settingsService: SettingsService,
-    @inject(ProviderAvailabilityService)
-    private readonly providerAvailability: ProviderAvailabilityService,
-    @inject(ThreadStartupService)
+    private readonly gitRepository: Pick<GitRepositoryService, "listNormalizedRemotes">,
+    private readonly pullRequestService: Pick<PullRequestService, "loadReviewTaskSource">,
+    private readonly agentService: Pick<AgentService, "sendMessage">,
+    private readonly settingsService: Pick<SettingsService, "get">,
+    private readonly providerAvailability: Pick<ProviderAvailabilityService, "assertUsable">,
     private readonly threadStartups: ThreadStartupService,
+    private readonly effectRunner?: BoundaryRunner<PullRequestWorkflowScope>,
   ) {}
 
   /** Prepare or complete the confirmed local Review task flow. */
   async createReviewTask(
     request: PullRequestCreateReviewTaskRequest,
   ): Promise<PullRequestCreateReviewTaskResult> {
-    let startupId: string | undefined;
-    try {
-      startupId = await this.startReviewStartup(request);
-      return await this.withIdentityLock(request.identity, async () => {
-        const canonical = await this.findActiveCanonicalLink(request.identity);
-        if (canonical) {
-          await this.completeExistingReviewStartup(startupId, canonical.threadId);
-          return { ok: true, status: "ready", reused: true, reviewLink: canonical };
-        }
-        return await this.createReviewTaskUnderLock(request, startupId);
-      });
-    } catch (error) {
-      if (error instanceof ReviewStartupCancelledError) await this.markReviewStartupCancelled(startupId);
-      else await this.failReviewStartup(startupId);
-      return { ok: false, error: this.toPullRequestError(error) };
-    } finally {
-      if (startupId) this.startupOutputWrites.delete(startupId);
-    }
+    return runPullRequestWorkflow(Effect.suspend(() => {
+      let startupId: string | undefined;
+      return Effect.gen({ self: this }, function* () {
+        startupId = yield* this.startReviewStartup(request);
+        return yield* this.withIdentityLock(request.identity, Effect.gen({ self: this }, function* () {
+          const canonical = yield* workflowWrite(() => this.findActiveCanonicalLink(request.identity));
+          if (canonical) {
+            yield* this.completeExistingReviewStartup(startupId, canonical.threadId);
+            return { ok: true, status: "ready", reused: true, reviewLink: canonical } satisfies PullRequestCreateReviewTaskResult;
+          }
+          return yield* this.createReviewTaskUnderLock(request, startupId);
+        }));
+      }).pipe(
+        Effect.catchTag("PullRequestWorkflowFailure", (failure) => Effect.gen({ self: this }, function* () {
+          const error = failure.cause;
+          if (error instanceof ReviewStartupCancelledError) yield* this.markReviewStartupCancelled(startupId);
+          else yield* this.failReviewStartup(startupId);
+          return { ok: false, error: this.toPullRequestError(error) } satisfies PullRequestCreateReviewTaskResult;
+        })),
+        Effect.ensuring(Effect.sync(() => { if (startupId) this.startupOutputWrites.delete(startupId); })),
+      );
+    }), this.effectRunner);
   }
 
-  private async createReviewTaskUnderLock(
+  private createReviewTaskUnderLock(
     request: PullRequestCreateReviewTaskRequest,
     startupId: string | undefined,
-  ): Promise<PullRequestCreateReviewTaskResult> {
-    const source = await this.loadAndValidateSource(request.identity);
-    const workspace = await this.resolveWorkspace(source.git.baseRepositoryUrl, request.workspaceId);
-    if ("error" in workspace) {
-      await this.failReviewStartup(startupId);
-      return { ok: false, error: workspace.error };
-    }
-    if (request.action === "prepare") {
-      const compatible = await this.pullRequestReviews.findCompatiblePullRequestReviewWorktrees(
-        workspace.workspace.path,
-        source.git,
-      );
-      return this.prepareReviewTask(source, workspace, compatible);
-    }
-    await this.advanceReviewStartup(startupId, "worktree");
-    await this.cancelReviewStartupIfRequested(startupId);
-    return await this.completeReviewTask(request, source, workspace, startupId);
+  ): Effect.Effect<PullRequestCreateReviewTaskResult, PullRequestWorkflowFailure> {
+    return Effect.gen({ self: this }, function* () {
+      const source = yield* workflowStep(() => this.loadAndValidateSource(request.identity));
+      const workspace = yield* workflowStep(() => this.resolveWorkspace(source.git.baseRepositoryUrl, request.workspaceId));
+      if ("error" in workspace) {
+        yield* this.failReviewStartup(startupId);
+        return { ok: false, error: workspace.error };
+      }
+      if (request.action === "prepare") {
+        const compatible = yield* workflowStep(() => this.pullRequestReviews.findCompatiblePullRequestReviewWorktrees(
+          workspace.workspace.path,
+          source.git,
+        ));
+        return yield* workflowStep(() => this.prepareReviewTask(source, workspace, compatible));
+      }
+      yield* this.advanceReviewStartup(startupId, "worktree");
+      yield* this.cancelReviewStartupIfRequested(startupId);
+      return yield* this.completeReviewTask(request, source, workspace, startupId);
+    });
   }
 
-  private prepareReviewTask(
+  private async prepareReviewTask(
     source: ResolvedReviewSource,
     workspace: Exclude<Awaited<ReturnType<ReviewWorktreeService["resolveWorkspace"]>>, { error: PullRequestError }>,
     compatible: Awaited<ReturnType<PullRequestReviewGitService["findCompatiblePullRequestReviewWorktrees"]>>,
-  ): PullRequestCreateReviewTaskResult {
+  ): Promise<PullRequestCreateReviewTaskResult> {
     if (compatible[0]) {
       return { ok: true, status: "existing_worktree", source: source.contract,
         workspace: workspace.candidate, worktree: compatible[0] };
@@ -170,45 +174,48 @@ export class ReviewWorktreeService {
       source: source.contract,
       workspace: workspace.candidate,
       suggestedWorktreeName,
-      destinationPath: this.pullRequestReviews.getReviewWorktreeDestination(
+      destinationPath: await this.pullRequestReviews.getReviewWorktreeDestination(
         workspace.workspace.path,
         suggestedWorktreeName,
       ),
     };
   }
 
-  private async completeReviewTask(
+  private completeReviewTask(
     request: Exclude<PullRequestCreateReviewTaskRequest, { action: "prepare" }>,
     source: ResolvedReviewSource,
     workspace: Exclude<Awaited<ReturnType<ReviewWorktreeService["resolveWorkspace"]>>, { error: PullRequestError }>,
     startupId: string | undefined,
-  ): Promise<PullRequestCreateReviewTaskResult> {
-    if (source.contract.expectedHeadOid.toLowerCase() !== request.expectedHeadOid.toLowerCase()) {
-      await this.failReviewStartup(startupId);
-      return { ok: false, error: { code: "conflict", message: "The pull request head changed. Refresh before creating the Review task." } };
-    }
-    const mutation = await this.provisionReviewTask(
-      request,
-      source,
-      workspace.workspace.id,
-      workspace.workspace.path,
-      startupId,
-    );
-    if (mutation instanceof CanonicalReviewTaskWonError) {
-      await this.completeExistingReviewStartup(startupId, mutation.winner.threadId);
-      return { ok: true, status: "ready", reused: true, reviewLink: mutation.winner };
-    }
-    if (mutation.kind === "requires_reuse") {
-      return { ok: true, status: "existing_worktree", source: source.contract,
-        workspace: workspace.candidate, worktree: mutation.candidate };
-    }
-    await this.bindReviewStartup(startupId, mutation.value.threadId);
-    await this.cancelReviewStartupIfRequested(startupId);
-    await this.advanceReviewStartup(startupId, "agent");
-    const warnings = await this.seedInitialContext(mutation.value.threadId, request.intent, source.remote);
-    await this.completeReviewStartup(startupId);
-    return { ok: true, status: "ready", reused: false, reviewLink: mutation.value.link,
-      ...(warnings.length > 0 ? { warnings } : {}) };
+  ): Effect.Effect<PullRequestCreateReviewTaskResult, PullRequestWorkflowFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (source.contract.expectedHeadOid.toLowerCase() !== request.expectedHeadOid.toLowerCase()) {
+        yield* this.failReviewStartup(startupId);
+        return { ok: false, error: { code: "conflict", message: "The pull request head changed. Refresh before creating the Review task." } };
+      }
+      // Git owns provisioning and rollback. Keep its commit callback and acknowledgement together.
+      const mutation = yield* workflowWrite(() => this.provisionReviewTask(
+        request,
+        source,
+        workspace.workspace.id,
+        workspace.workspace.path,
+        startupId,
+      ));
+      if (mutation instanceof CanonicalReviewTaskWonError) {
+        yield* this.completeExistingReviewStartup(startupId, mutation.winner.threadId);
+        return { ok: true, status: "ready", reused: true, reviewLink: mutation.winner };
+      }
+      if (mutation.kind === "requires_reuse") {
+        return { ok: true, status: "existing_worktree", source: source.contract,
+          workspace: workspace.candidate, worktree: mutation.candidate };
+      }
+      yield* this.bindReviewStartup(startupId, mutation.value.threadId);
+      yield* this.cancelReviewStartupIfRequested(startupId);
+      yield* this.advanceReviewStartup(startupId, "agent");
+      const warnings = yield* this.seedInitialContext(mutation.value.threadId, request.intent, source.remote);
+      yield* this.completeReviewStartup(startupId);
+      return { ok: true, status: "ready", reused: false, reviewLink: mutation.value.link,
+        ...(warnings.length > 0 ? { warnings } : {}) };
+    });
   }
 
   private async provisionReviewTask(
@@ -322,70 +329,86 @@ export class ReviewWorktreeService {
     return { kind: "standard" };
   }
 
-  private async withIdentityLock<T>(
+  private withIdentityLock<T>(
     identity: PullRequestIdentity,
-    work: () => Promise<T>,
-  ): Promise<T> {
+    work: Effect.Effect<T, PullRequestWorkflowFailure>,
+  ): Effect.Effect<T, PullRequestWorkflowFailure> {
     const key = identityKey(identity);
-    const previous = this.identityLocks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolveLock) => {
-      release = resolveLock;
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      const lock = yield* Effect.acquireRelease(Effect.sync(() => {
+        const previous = this.identityLocks.get(key) ?? Promise.resolve();
+        let release!: () => void;
+        const current = new Promise<void>((resolveLock) => { release = resolveLock; });
+        const tail = previous.then(() => current);
+        this.identityLocks.set(key, tail);
+        return { previous, tail, release };
+      }), (owned) => Effect.sync(() => {
+        owned.release();
+        // A cancelled waiter must leave its predecessor in the queue until that holder releases.
+        void owned.tail.then(() => {
+          if (this.identityLocks.get(key) === owned.tail) this.identityLocks.delete(key);
+        });
+      }));
+      yield* Effect.promise(() => lock.previous);
+      return yield* work;
+    }));
+  }
+
+  private startReviewStartup(request: PullRequestCreateReviewTaskRequest): Effect.Effect<string | undefined, PullRequestWorkflowFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (request.action === "prepare") return undefined;
+      const requestedStartupId = request.startupId;
+      if (!requestedStartupId || !this.threadStartups) return undefined;
+      const startup = yield* workflowWrite(() => this.threadStartups.start({
+        startupId: requestedStartupId,
+        workspaceId: request.workspaceId,
+        kind: "pull-request-review",
+      }));
+      if (startup.state === "pending") yield* workflowWrite(() => this.threadStartups.advance(startup.startupId, "thread"));
+      yield* this.cancelReviewStartupIfRequested(startup.startupId);
+      return startup.startupId;
     });
-    const tail = previous.then(() => current);
-    this.identityLocks.set(key, tail);
-    await previous;
-    try {
-      return await work();
-    } finally {
-      release();
-      if (this.identityLocks.get(key) === tail) this.identityLocks.delete(key);
-    }
   }
 
-  private async startReviewStartup(request: PullRequestCreateReviewTaskRequest): Promise<string | undefined> {
-    if (request.action === "prepare" || !request.startupId || !this.threadStartups) return undefined;
-    const startup = await this.threadStartups.start({
-      startupId: request.startupId,
-      workspaceId: request.workspaceId,
-      kind: "pull-request-review",
+  private completeExistingReviewStartup(startupId: string | undefined, threadId: string): Effect.Effect<void, PullRequestWorkflowFailure> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.bindReviewStartup(startupId, threadId);
+      yield* this.advanceReviewStartup(startupId, "worktree");
+      yield* this.cancelReviewStartupIfRequested(startupId);
+      yield* this.advanceReviewStartup(startupId, "agent");
+      yield* this.cancelReviewStartupIfRequested(startupId);
+      yield* this.completeReviewStartup(startupId);
     });
-    if (startup.state === "pending") await this.threadStartups.advance(startup.startupId, "thread");
-    await this.cancelReviewStartupIfRequested(startup.startupId);
-    return startup.startupId;
   }
 
-  private async completeExistingReviewStartup(startupId: string | undefined, threadId: string): Promise<void> {
-    await this.bindReviewStartup(startupId, threadId);
-    await this.advanceReviewStartup(startupId, "worktree");
-    await this.cancelReviewStartupIfRequested(startupId);
-    await this.advanceReviewStartup(startupId, "agent");
-    await this.cancelReviewStartupIfRequested(startupId);
-    await this.completeReviewStartup(startupId);
+  private advanceReviewStartup(startupId: string | undefined, phase: "worktree" | "agent"): Effect.Effect<void, PullRequestWorkflowFailure> {
+    return workflowWrite(async () => {
+      if (!startupId) return;
+      const startup = this.threadStartups?.get(startupId);
+      if (!startup || startup.state !== "running" || startup.phase === phase) return;
+      await this.threadStartups?.advance(startupId, phase);
+    });
   }
 
-  private async advanceReviewStartup(startupId: string | undefined, phase: "worktree" | "agent"): Promise<void> {
-    if (!startupId) return;
-    const startup = this.threadStartups?.get(startupId);
-    if (!startup || startup.state !== "running" || startup.phase === phase) return;
-    await this.threadStartups?.advance(startupId, phase);
+  private bindReviewStartup(startupId: string | undefined, threadId: string): Effect.Effect<void, PullRequestWorkflowFailure> {
+    return workflowWrite(async () => { if (startupId) await this.threadStartups?.bindThread(startupId, threadId); });
   }
 
-  private async bindReviewStartup(startupId: string | undefined, threadId: string): Promise<void> {
-    if (startupId) await this.threadStartups?.bindThread(startupId, threadId);
+  private completeReviewStartup(startupId: string | undefined): Effect.Effect<void, PullRequestWorkflowFailure> {
+    return workflowWrite(async () => {
+      const startups = this.threadStartups;
+      if (!startupId || startups?.get(startupId)?.state !== "running") return;
+      await startups.complete(startupId);
+    });
   }
 
-  private async completeReviewStartup(startupId: string | undefined): Promise<void> {
-    const startups = this.threadStartups;
-    if (!startupId || startups?.get(startupId)?.state !== "running") return;
-    await startups.complete(startupId);
-  }
-
-  private async cancelReviewStartupIfRequested(startupId: string | undefined): Promise<void> {
-    const startups = this.threadStartups;
-    if (!startupId || !startups?.isCancellationRequested(startupId)) return;
-    await startups.markCancelled(startupId);
-    throw new ReviewStartupCancelledError();
+  private cancelReviewStartupIfRequested(startupId: string | undefined): Effect.Effect<void, PullRequestWorkflowFailure> {
+    return workflowWrite(async () => {
+      const startups = this.threadStartups;
+      if (!startupId || !startups?.isCancellationRequested(startupId)) return;
+      await startups.markCancelled(startupId);
+      throw new ReviewStartupCancelledError();
+    });
   }
 
   private throwIfReviewStartupCancelled(startupId: string | undefined): void {
@@ -394,19 +417,21 @@ export class ReviewWorktreeService {
     }
   }
 
-  private async markReviewStartupCancelled(startupId: string | undefined): Promise<void> {
-    if (startupId) await this.threadStartups?.markCancelled(startupId);
+  private markReviewStartupCancelled(startupId: string | undefined): Effect.Effect<void, PullRequestWorkflowFailure> {
+    return workflowWrite(async () => { if (startupId) await this.threadStartups?.markCancelled(startupId); });
   }
 
-  private async failReviewStartup(startupId: string | undefined): Promise<void> {
-    if (!startupId) return;
-    const startup = this.threadStartups?.get(startupId);
-    if (!startup || TERMINAL_STARTUP_STATES.has(startup.state)) return;
-    if (startup.cancellation === "requested") {
-      await this.threadStartups?.markCancelled(startupId);
-      return;
-    }
-    await this.threadStartups?.fail(startupId, this.reviewStartupFailure(startup.phase));
+  private failReviewStartup(startupId: string | undefined): Effect.Effect<void, PullRequestWorkflowFailure> {
+    return workflowWrite(async () => {
+      if (!startupId) return;
+      const startup = this.threadStartups?.get(startupId);
+      if (!startup || TERMINAL_STARTUP_STATES.has(startup.state)) return;
+      if (startup.cancellation === "requested") {
+        await this.threadStartups?.markCancelled(startupId);
+        return;
+      }
+      await this.threadStartups?.fail(startupId, this.reviewStartupFailure(startup.phase));
+    });
   }
 
   private reviewStartupFailure(phase: string): { code: string; message: string; retryable: boolean } {
@@ -429,11 +454,12 @@ export class ReviewWorktreeService {
   private appendReviewStartupOutput(startupId: string, content: string): void {
     const safeOutput = safeStartupOutput(content.replace(/\0/g, ""));
     const previous = this.startupOutputWrites.get(startupId) ?? Promise.resolve();
-    const pending = previous.then(async () => {
+    const pending = previous.then(() => runPullRequestWorkflow(Effect.gen({ self: this }, function* () {
       for (let offset = 0; offset < safeOutput.length; offset += THREAD_STARTUP_TRANSCRIPT_ENTRY_MAX_CHARS) {
-        await this.threadStartups.appendOutput(startupId, safeOutput.slice(offset, offset + THREAD_STARTUP_TRANSCRIPT_ENTRY_MAX_CHARS));
+        const chunk = safeOutput.slice(offset, offset + THREAD_STARTUP_TRANSCRIPT_ENTRY_MAX_CHARS);
+        yield* workflowWrite(() => this.threadStartups.appendOutput(startupId, chunk));
       }
-    });
+    }), this.effectRunner));
     this.startupOutputWrites.set(startupId, pending);
     // Git output callbacks cannot await; retain the rejection for the commit boundary.
     void pending.catch((error: unknown) => {
@@ -589,69 +615,72 @@ export class ReviewWorktreeService {
     return { threadId: committed.thread.id, link: committed.link };
   }
 
-  private async seedInitialContext(
+  private seedInitialContext(
     threadId: string,
     intent: string,
     source: PullRequestReviewTaskSource,
-  ): Promise<string[]> {
-    const settings = this.settingsService.get();
-    const provider = settings.model.defaults.provider as ProviderId;
-    const interactionMode: InteractionMode = settings.agent.defaults.mode === "plan"
-      ? "plan"
-      : "build";
-    const context = this.buildProviderContext(intent, source);
-    const warnings: string[] = [];
-    try {
-      await this.providerAvailability.assertUsable(provider);
-    } catch (error) {
-      warnings.push("The Review task was created, but its provider is unavailable. Send the intent again after enabling the provider.");
-      logger.warn("Review task provider unavailable after local creation", {
-        threadId,
-        provider,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return warnings;
-    }
-
-    const send = this.agentService.sendMessage({
-      threadId,
-      content: intent,
-      permissionMode: settings.agent.defaults.permission,
-      model: settings.model.defaults.id,
-      attachments: [],
-      reasoningLevel: settings.model.defaults.reasoning,
-      provider,
-      interactionMode,
-      thinking: settings.model.defaults.thinking,
-      providerWireOverride: context,
-      displayContent: intent,
-    });
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    const start = await Promise.race([
-      send.then(() => ({ complete: true as const }), (error: unknown) => ({ error })),
-      new Promise<{ started: true }>((resolveStart) => {
-        graceTimer = setTimeout(
-          () => resolveStart({ started: true }),
-          PROVIDER_STARTUP_GRACE_MS,
-        );
-      }),
-    ]);
-    if (graceTimer) clearTimeout(graceTimer);
-    if ("error" in start) {
-      warnings.push("The Review task was created, but its first provider turn did not start. Send the intent again from the task.");
-      logger.warn("Review task initial provider turn failed to start", {
-        threadId,
-        error: start.error instanceof Error ? start.error.message : String(start.error),
-      });
-    } else if ("started" in start) {
-      void send.catch((error) => {
-        logger.warn("Review task initial provider turn failed", {
+  ): Effect.Effect<string[], PullRequestWorkflowFailure> {
+    return Effect.gen({ self: this }, function* () {
+      const settings = yield* workflowStep(() => this.settingsService.get());
+      const provider = settings.model.defaults.provider as ProviderId;
+      const interactionMode: InteractionMode = settings.agent.defaults.mode === "plan"
+        ? "plan"
+        : "build";
+      const context = this.buildProviderContext(intent, source);
+      const warnings: string[] = [];
+      const availability = yield* Effect.result(workflowStep(() => this.providerAvailability.assertUsable(provider)));
+      if (availability._tag === "Failure") {
+        const error = availability.failure.cause;
+        warnings.push("The Review task was created, but its provider is unavailable. Send the intent again after enabling the provider.");
+        logger.warn("Review task provider unavailable after local creation", {
           threadId,
+          provider,
           error: error instanceof Error ? error.message : String(error),
         });
+        return warnings;
+      }
+
+      const send = yield* workflowStep(() => ({ promise: this.agentService.sendMessage({
+        threadId,
+        content: intent,
+        permissionMode: settings.agent.defaults.permission,
+        model: settings.model.defaults.id,
+        attachments: [],
+        reasoningLevel: settings.model.defaults.reasoning,
+        provider,
+        interactionMode,
+        thinking: settings.model.defaults.thinking,
+        providerWireOverride: context,
+        displayContent: intent,
+      }) }));
+      let waiting = true;
+      // AgentService owns the accepted turn; interrupting our wait must not cancel it.
+      const settled = send.promise.then(() => ({ complete: true as const }), (error: unknown) => {
+        if (!waiting) logger.warn("Review task initial provider turn failed", {
+          threadId, error: error instanceof Error ? error.message : String(error),
+        });
+        return { error };
       });
-    }
-    return warnings;
+      const start = yield* Effect.scoped(Effect.gen(function* () {
+        // Keep the grace wait observable to Node fake-timer tests while scoping its lifetime.
+        const grace = yield* Effect.acquireRelease(Effect.sync(() => {
+          let timer!: ReturnType<typeof setTimeout>;
+          const promise = new Promise<{ started: true }>((resolveStart) => {
+            timer = setTimeout(() => resolveStart({ started: true }), PROVIDER_STARTUP_GRACE_MS);
+          });
+          return { timer, promise };
+        }), (owned) => Effect.sync(() => clearTimeout(owned.timer)));
+        return yield* Effect.raceFirst(Effect.promise(() => settled), Effect.promise(() => grace.promise));
+      })).pipe(Effect.ensuring(Effect.sync(() => { waiting = false; })));
+      if ("error" in start) {
+        warnings.push("The Review task was created, but its first provider turn did not start. Send the intent again from the task.");
+        logger.warn("Review task initial provider turn failed to start", {
+          threadId,
+          error: start.error instanceof Error ? start.error.message : String(start.error),
+        });
+      }
+      return warnings;
+    });
   }
 
   private buildProviderContext(intent: string, source: PullRequestReviewTaskSource): string {

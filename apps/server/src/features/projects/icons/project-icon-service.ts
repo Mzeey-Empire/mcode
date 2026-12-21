@@ -112,7 +112,7 @@ export class ProjectIconService {
     const matches: string[] = [];
     for (const path of index.paths) {
       if (!path.toLowerCase().includes(search)) continue;
-      if (isIconCandidate(workspace.path, path, this.options.platform)) matches.push(path);
+      if (await isIconCandidate(workspace.path, path, this.options.platform)) matches.push(path);
     }
     matches.sort((left, right) => {
       const depth = left.split("/").length - right.split("/").length;
@@ -130,12 +130,12 @@ export class ProjectIconService {
   }
 }
 
-function isIconCandidate(root: string, path: string, platform: NodeJS.Platform): boolean {
+async function isIconCandidate(root: string, path: string, platform: NodeJS.Platform): Promise<boolean> {
   if (path.length > PROJECT_ICON_PATH_MAX_CHARS || iconRuleViolation(path, 0)) return false;
   if (path.split("/").some((segment) => segment === ".git" || segment === "node_modules")) return false;
   try {
-    const { fullPath } = validateIconPath(root, path, platform);
-    return NodeFS.statSync(fullPath).size <= WORKSPACE_IMAGE_MAX_BYTES.icon;
+    const { fullPath } = await validateIconPath(root, path, platform);
+    return (await NodeFS.promises.stat(fullPath)).size <= WORKSPACE_IMAGE_MAX_BYTES.icon;
   } catch (error) {
     if (isUnusablePath(error)) return false;
     throw error;
@@ -170,7 +170,7 @@ async function* automaticCandidates(rootDir: string, platform: NodeJS.Platform, 
 
 async function readHtmlHead(rootDir: string, htmlPath: string, platform: NodeJS.Platform): Promise<string | null> {
   try {
-    const { fullPath } = validateIconPath(rootDir, htmlPath, platform);
+    const { fullPath } = await validateIconPath(rootDir, htmlPath, platform);
     const bytes = await readWorkspaceFileBytes(fullPath, HTML_READ_MAX_BYTES);
     return bytes.subarray(0, HTML_READ_MAX_BYTES).toString("utf8");
   } catch (error) {
@@ -230,7 +230,7 @@ async function probeIconFile(
 }
 
 async function readIconFile(rootDir: string, requestedPath: string, platform: NodeJS.Platform): Promise<IconFile> {
-  const validated = validateIconPath(rootDir, requestedPath, platform);
+  const validated = await validateIconPath(rootDir, requestedPath, platform);
   const { size, mtimeMs } = await NodeFS.promises.stat(validated.fullPath);
   const violation = iconRuleViolation(requestedPath, size);
   if (violation) throw new ProjectIconError("invalid_icon_path", violation);
@@ -238,9 +238,9 @@ async function readIconFile(rootDir: string, requestedPath: string, platform: No
   return { path: validated.path, version };
 }
 
-function validateIconPath(rootDir: string, requestedPath: string, platform: NodeJS.Platform): { path: string; fullPath: string } {
+async function validateIconPath(rootDir: string, requestedPath: string, platform: NodeJS.Platform): Promise<{ path: string; fullPath: string }> {
   try {
-    return validateWorkspaceFilePath(rootDir, requestedPath, platform);
+    return await validateWorkspaceFilePath(rootDir, requestedPath, platform);
   } catch (error) {
     if (error instanceof WorkspaceFileNotFoundError) throw error;
     // The shared validator rejects with plain Errors; anything it refuses is outside the project for icon purposes.

@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -177,7 +178,7 @@ describe("ThreadsSection cleanup", () => {
 
     fireEvent.click(trigger);
     expect(await screen.findByRole("option", { name: "45 days" })).toHaveAttribute("aria-selected", "true");
-    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await act(async () => {});
 
     expect(trigger).toHaveTextContent("45 days");
@@ -187,10 +188,25 @@ describe("ThreadsSection cleanup", () => {
   it("saves Never as no automatic deletion", async () => {
     seedSettings();
     await renderSection();
-    fireEvent.click(screen.getByTestId("settings-retention-trigger"));
-    fireEvent.click(await screen.findByRole("option", { name: "Never" }));
+    await userEvent.click(screen.getByTestId("settings-retention-trigger"));
+    await userEvent.click(await screen.findByRole("option", { name: "Never" }));
     await act(async () => {});
     expect(saved().thread.completion.retentionDays).toBeNull();
+  });
+
+  it("lists Never after the durations in both cleanup menus", async () => {
+    seedSettings();
+    await renderSection();
+    const row = document.querySelector('[data-setting-id="threads.olderAfter"]') as HTMLElement;
+    await userEvent.click(within(row).getByRole("combobox"));
+    const older = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    expect(older).toEqual(["7 days", "14 days", "30 days", "Never"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+    await userEvent.click(screen.getByTestId("settings-retention-trigger"));
+    const retention = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    expect(retention.at(-1)).toBe("Never");
   });
 
   it("shows a failed merge setting write beside the switch", async () => {

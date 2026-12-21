@@ -1,21 +1,7 @@
-import type { NativePlanFileOutcome } from "../models/plan.js";
-import type { PlanAnswer, PlanQuestionHandler } from "../models/plan-questions.js";
-import type { ProviderRuntimeEvent } from "../events/provider-runtime-event.js";
 import type { ApprovalReviewMode, DevinMode, InteractionMode, OrchestrationMode, PermissionMode } from "../models/enums.js";
 import type { AttachmentMeta } from "../models/attachment.js";
 import type { MessageMention } from "../models/mention.js";
-import type { GoalLookupResult, GoalState } from "../models/goal.js";
-import type {
-  ApprovalResponse,
-  ApprovalRespondResult,
-  ApprovalRequestEnvelope,
-  ApprovalOutcome,
-} from "../models/approval.js";
 import type { ReasoningLevel } from "../models/settings.js";
-import type { ProviderModelInfo } from "./models.js";
-import type { ProviderUsageInfo } from "./usage.js";
-import type { ProviderStatusFacts } from "./provider-status.js";
-import type { Provider } from "../compat/agent-model.js";
 
 /**
  * Identifier for a supported AI provider.
@@ -61,11 +47,6 @@ export type ProviderTurnDiffUpdate = {
   revision: number;
 } & ({ state: "snapshot"; patch: string; nativeFidelity: "agent" } | { state: "indeterminate-empty" } | { state: "invalidated" } | { state: "rejected" });
 
-/** Optional provider capability that pushes complete native turn-diff updates. */
-export interface ITurnDiffSource {
-  onTurnDiff(handler: (event: ProviderTurnDiffUpdate) => void): () => void;
-}
-
 /**
  * Per-Provider knobs that ride on a {@link TurnRequest}, keyed by {@link ProviderId}.
  * Generic call sites cannot reach into the wrong Provider's knobs because the
@@ -86,7 +67,7 @@ export interface ProviderOptionsByProvider {
 }
 
 /**
- * The per-Turn value object passed to {@link IAgentProvider.sendTurn}.
+ * The per-Turn value object supplied when dispatching provider work.
  * `P` selects the Provider-specific `providerOptions` shape.
  *
  * Top-level fields are generic per-Turn inputs and knobs the user may change
@@ -180,114 +161,6 @@ export interface PlanCapture {
   nativePlanFile?: NativePlanFileRef;
 }
 
-/** A pluggable agent backend that can run sessions and emit events. */
-export interface IAgentProvider {
-  /** Bind durable question handling before enabling a provider's native planning mode. */
-  bindPlanQuestions?(handler: PlanQuestionHandler): void;
-  /** Inspect the installed transport and handler without starting a turn. */
-  supportsNativePlanQuestions?(): Promise<boolean>;
-  /** False means no responder remains; an in-flight settlement rejects without expiring the batch. */
-  respondToPlanQuestions?(threadId: string, requestId: string, answers: PlanAnswer[] | "dismiss"): Promise<boolean>;
-  readonly id: ProviderId;
-  /** Static provider capabilities supplied to clients before dispatch. */
-  readonly descriptor: Provider;
-  /** Persisted child evidence reported by this adapter today. */
-  readonly subagentReporting: { childTranscript: boolean; childSteps: boolean } | null;
-
-  /**
-   * Whether this provider supports one-shot text completion (e.g. PR draft generation).
-   * Use `isCompletionCapable()` to narrow to `ICompletionCapable` before calling `complete()`.
-   */
-  readonly supportsCompletion: boolean;
-
-  /**
-   * Maximum input characters the provider accepts per turn, across all roles
-   * (system + user content + tool results). `string.length` units, not tokens.
-   * Tokens vary per model and are not portable.
-   *
-   * Used to size handoff documents so they fit inside the child provider's
-   * first-turn budget.
-   * Codex and Copilot use a conservative placeholder of 16_000 until verified.
-   */
-  readonly maxInputCharactersPerTurn: number;
-
-  /**
-   * Start or continue a Turn. The {@link TurnRequest} carries all per-Turn
-   * input, knobs, the resume signal (`resumeFrom`), and Provider-specific
-   * options (`providerOptions`). Replaces the former 15-parameter
-   * `sendMessage` call.
-   */
-  sendTurn(req: TurnRequest): Promise<void>;
-
-  /**
-   * Add a user message to the running turn without stopping it. Present only on
-   * adapters that can declare the `turn-steer` capability; the caller still checks
-   * the declaration, because support can depend on the installed CLI version.
-   */
-  steerTurn?(input: TurnSteerInput): Promise<TurnSteerOutcome>;
-
-  /** Reconcile a proven provider plan file before Implement; absence means skipped with no-file. */
-  prepareImplement?(input: {
-    threadId: string; markdown: string; nativePlanFile: NativePlanFileRef | null;
-  }): Promise<NativePlanFileOutcome>;
-
-  /** Abort a running session. Returned promise resolves after provider-owned teardown where supported. */
-  stopSession(sessionId: string): void | Promise<void>;
-
-  /** Stop one task owned by an existing provider session. */
-  stopBackgroundTask?(sessionId: string, taskId: string): Promise<"stopped" | "not-running" | "settling">;
-
-  /** Tear down all sessions and release resources. */
-  shutdown(): void | Promise<void>;
-
-  /** List models available from this provider. */
-  listModels(): Promise<ProviderModelInfo[]>;
-
-  /**
-   * List the provider-native modes this account advertises (for example
-   * Devin's access-mode select). Returns `null` when the provider cannot
-   * report modes, so callers keep their static defaults.
-   */
-  listModes?(): Promise<string[] | null>;
-
-  /** Return current usage/quota state for this provider. */
-  getUsage?(): Promise<ProviderUsageInfo>;
-
-  /**
-   * Report sign-in state. Return `signed_out` only when the provider positively
-   * says so; a timeout, crash, or unrecognised answer is `unknown`, which the
-   * bell never shows. Adapters without it are reported as `unknown` too.
-   */
-  describeStatus?(): Promise<ProviderStatusFacts>;
-  /** Invalidates discovery caches after the server successfully updates this provider's CLI. */
-  clearCliVersionCache?(): void;
-
-  /** Resolve only after the native answer is acknowledged. */
-  resolveApproval?(
-    requestId: string,
-    response: ApprovalResponse,
-  ): Promise<ApprovalRespondResult>;
-
-  /** Return unvalidated approval envelopes, optionally filtered by owning thread. */
-  listPendingApprovals?(threadId?: string): ApprovalRequestEnvelope[];
-
-  /** Subscribe to provider runtime events before ingress projects them for renderer consumers. */
-  on(event: "event", handler: (event: ProviderRuntimeEvent) => void): void;
-  /** Subscribe to private file-tool starts that must be observed before public attribution is known. */
-  on(event: "file_mutation_start", handler: (event: ProviderFileMutationStart) => void): void;
-  /** Subscribe to provider-level errors. */
-  on(event: "error", handler: (error: Error) => void): void;
-  /** Subscribe to approval envelopes emitted when the provider needs a decision. */
-  on(event: "approval_request", handler: (request: ApprovalRequestEnvelope) => void): void;
-  /** Subscribe to acknowledged approval outcomes and session-stop cancellations. */
-  on(
-    event: "approval_resolved",
-    handler: (payload: { requestId: string; threadId: string; outcome: ApprovalOutcome }) => void,
-  ): void;
-  /** Subscribe to complete native or fenced plan captures. */
-  on(event: "plan_captured", handler: (payload: PlanCapture) => void): void;
-}
-
 /** Provider-neutral result of inspecting automatic approval review support. */
 export interface ApprovalReviewSupport {
   status: "available" | "required" | "unavailable";
@@ -296,155 +169,4 @@ export interface ApprovalReviewSupport {
   reason: string;
   /** The initial implementation changes only the turn being dispatched. */
   liveChangeScope: "turn" | "none";
-}
-
-/** Optional side-effect-free approval-review support inspection. */
-export interface IApprovalReviewCapable extends IAgentProvider {
-  getApprovalReviewSupport(input: {
-    permissionMode: PermissionMode;
-    interactionMode: InteractionMode;
-    requestedMode: ApprovalReviewMode;
-    model: string;
-  }): Promise<ApprovalReviewSupport>;
-}
-
-/** Narrows a provider that can inspect approval-review support without dispatching work. */
-export function isApprovalReviewCapable(provider: IAgentProvider): provider is IApprovalReviewCapable {
-  return typeof (provider as Partial<IApprovalReviewCapable>).getApprovalReviewSupport === "function";
-}
-
-/** Narrowed view of a provider that can interrupt one exact child turn. */
-export interface IChildTurnCancellable extends IAgentProvider {
-  /** Interrupt one native child turn while keeping the provider session alive. */
-  interruptChildTurn(sessionId: string, nativeThreadId: string, nativeTurnId: string): Promise<void>;
-}
-
-/** Type guard for providers that expose exact child-turn interruption. */
-export function isChildTurnCancellable(provider: IAgentProvider): provider is IChildTurnCancellable {
-  const candidate = provider as Partial<IChildTurnCancellable>;
-  return typeof candidate.interruptChildTurn === "function"
-    && candidate.descriptor?.capabilities.some((capability) => (
-      capability.name === "child-cancellation" && capability.support === "supported"
-    )) === true;
-}
-
-/** A provider that declares `turn-steer` supported right now and implements it. */
-export type ITurnSteerCapable = IAgentProvider & { steerTurn: NonNullable<IAgentProvider["steerTurn"]> };
-
-/** Type guard for providers that can steer the running turn. Codex support depends on the installed CLI. */
-export function isTurnSteerCapable(provider: IAgentProvider): provider is ITurnSteerCapable {
-  return typeof provider.steerTurn === "function"
-    && provider.descriptor.capabilities.some((capability) => (
-      capability.name === "turn-steer" && capability.support === "supported"
-    ));
-}
-
-/** Narrow a provider that exposes native turn-diff updates. */
-export function isTurnDiffSource(provider: IAgentProvider): provider is IAgentProvider & ITurnDiffSource {
-  return typeof (provider as Partial<ITurnDiffSource>).onTurnDiff === "function";
-}
-
-/**
- * Narrowed view of an agent provider that supports one-shot text completion.
- * Use `isCompletionCapable()` to narrow an `IAgentProvider` to this type.
- */
-export interface ICompletionCapable extends IAgentProvider {
-  readonly supportsCompletion: true;
-  /** Run a one-shot prompt and return the raw text response. */
-  complete(prompt: string, model: string, cwd: string, options?: CompletionOptions): Promise<string>;
-}
-
-/**
- * Type guard: returns true when the provider implements one-shot text completion.
- * Narrows `IAgentProvider` to `ICompletionCapable` so `complete()` is callable without casting.
- */
-export function isCompletionCapable(provider: IAgentProvider): provider is ICompletionCapable {
-  return provider.supportsCompletion === true && typeof (provider as ICompletionCapable).complete === "function";
-}
-
-/**
- * Narrowed view of an agent provider that supports session goals. Providers
- * may implement this through native thread metadata or a local wrapper, but
- * callers receive the same normalized goal state.
- */
-export interface IGoalCapable extends IAgentProvider {
-  /** Install a goal condition on a session and return the active goal state. */
-  setGoal(sessionId: string, condition: string): GoalState | Promise<GoalState>;
-  /** Remove the active goal and report whether anything was cleared. */
-  clearGoal(sessionId: string): boolean | Promise<boolean>;
-  /** Return the active goal state for a session, or undefined. */
-  getGoal(sessionId: string): GoalState | undefined | Promise<GoalState | undefined>;
-  /** Return active goal lookup metadata without spawning or resuming provider work. */
-  getGoalLookup?(sessionId: string): GoalLookupResult | Promise<GoalLookupResult>;
-}
-
-/** A provider that can name its native session using the Mcode session id. */
-export interface IThreadTitleCapable extends IAgentProvider {
-  /**
-   * Set the native session's display title.
-   *
-   * `target` carries what the thread row persists, so a provider can rename a native session whose runtime is
-   * not loaded: `sessionId` is the Mcode session id, `nativeSessionId` the provider's own id when one is known,
-   * and `cwd` the directory the native session was started in.
-   */
-  setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void>;
-}
-
-/** Narrow a provider to one supporting native session titles. */
-export function isThreadTitleCapable(provider: IAgentProvider): provider is IThreadTitleCapable {
-  const candidate = provider as Partial<IThreadTitleCapable>;
-  return typeof candidate.setSessionTitle === "function";
-}
-
-/**
- * Type guard: returns true when the provider implements session goals.
- * Narrows `IAgentProvider` to `IGoalCapable` so the goal methods are callable
- * without casting. Replaces the former runtime cast + triple `typeof` guard.
- */
-export function isGoalCapable(provider: IAgentProvider): provider is IGoalCapable {
-  const candidate = provider as Partial<IGoalCapable>;
-  return (
-    typeof candidate.setGoal === "function" &&
-    typeof candidate.clearGoal === "function" &&
-    typeof candidate.getGoal === "function"
-  );
-}
-
-/**
- * Narrowed view of an agent provider that can force-discard a pooled session.
- * Providers pool a warm CLI session keyed by `sessionId`; `stopSession` is a
- * graceful cancel that may intentionally keep that session warm. `discardSession`
- * is the harder guarantee: it evicts the pooled session and may return a
- * promise that resolves after provider-owned teardown. Use
- * `isSessionEvictable()` to narrow an `IAgentProvider` before calling it.
- */
-export interface ISessionEvictable extends IAgentProvider {
-  /**
-   * Force-discard the pooled session for `sessionId` so the next `sendTurn`
-   * spawns fresh. Unlike {@link IAgentProvider.stopSession}, this does not
-   * cancel pending permissions, drop goals, or emit an `ended` event — the turn
-   * is expected to continue on a new session (e.g. a transient-failure retry).
-   */
-  discardSession(sessionId: string): void | Promise<void>;
-}
-
-/**
- * Type guard: returns true when the provider can force-discard a pooled session.
- * Narrows `IAgentProvider` to `ISessionEvictable` so `discardSession` is
- * callable without casting.
- */
-export function isSessionEvictable(provider: IAgentProvider): provider is ISessionEvictable {
-  return typeof (provider as Partial<ISessionEvictable>).discardSession === "function";
-}
-
-/** Registry that resolves provider instances by ID. */
-export interface IProviderRegistry {
-  /** Get a single provider by ID. Throws if not registered. */
-  resolve(id: ProviderId): IAgentProvider;
-
-  /** Get all registered providers. */
-  resolveAll(): IAgentProvider[];
-
-  /** Shut down all providers. */
-  shutdown(): Promise<void>;
 }

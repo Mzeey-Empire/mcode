@@ -1,18 +1,9 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
-import { container } from "tsyringe";
-import type { Database } from "bun:sqlite";
-import { setupContainer } from "../../../../application/composition/container.js";
+import { createAgentTestComposition, closeAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
-import { GitWorktreeService } from "../../../projects/git/git-worktree-service.js";
-import { AgentService } from "../../orchestration/agent-service.js";
-import { ThreadStartupService } from "../../../thread-startup/thread-startup-service.js";
 import { describe, expect, it, vi } from "vitest";
 import { routeMessage, type RouterDeps } from "../../../../application/transport/ws-router.js";
 import { routeAgentRpc, type AgentRouterDeps } from "../agent-rpc.js";
@@ -65,32 +56,27 @@ describe("routeMessage Agent RPCs", () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rpc-setup-"));
     const oldDatabase = process.env.MCODE_DB_PATH;
     process.env.MCODE_DB_PATH = NodePath.join(root, "app.sqlite");
-    container.reset();
-    await setupContainer(root, {
-      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-      hostname: "127.0.0.1", port: 0,
-    });
-    const writer = container.resolve(ApplicationDatabaseWriter);
-    const workers = container.resolve(WorkerOwnedTurnRuntime);
-    const environment = container.resolve(WorkspaceEnvironmentService);
-    const worktrees = container.resolve(GitWorktreeService);
+    const composition = await createAgentTestComposition(root);
+    const workers = composition.agents.workers;
+    const environment = composition.projectEnvironment.environment;
+    const worktrees = composition.projects.git.worktrees;
     const listed = vi.spyOn(worktrees, "listWorktrees").mockResolvedValue([
       { path: root, name: "fixture", branch: "main", managed: false },
     ]);
     try {
       await workers.whenReady();
-      const workspace = await container.resolve(WorkspaceRepo).create("RPC fixture", root, false);
+      const workspace = await composition.repositories.projects.workspaces.create("RPC fixture", root, false);
       await environment.save({ workspaceId: workspace.id, sourceRevision: null,
         document: { version: "0.1.0", actions: [{ id: "setup", name: "Setup", command: { windows: "echo setup", linux: "echo setup" }, runOnStartup: true }] } });
       const fixture = admissionFixture(async () => {});
-      fixture.deps.agentService = container.resolve(AgentService);
+      fixture.deps.agentService = composition.agentFacade;
       const startupId = NodeCrypto.randomUUID();
       const params = { workspaceId: workspace.id, startupId, content: "Implement", mode: "worktree" as const,
         existingWorktreePath: root, provider: "codex" as const,
         setupSkip: { reason: "plan-implement", sourceThreadId: "forged-source" },
         worktreeStart: { commit: "f".repeat(40) } };
       await routeAgentRpc("agent.createAndSend", params, fixture.deps);
-      const startup = container.resolve(ThreadStartupService).get(startupId);
+      const startup = composition.startups.service.get(startupId);
       if (!startup?.threadId) throw new Error("Expected attached startup");
       expect(startup.kind).toBe("attached-worktree");
       const snapshot = environment.getAutomaticSetup({ threadId: startup.threadId });
@@ -98,11 +84,7 @@ describe("routeMessage Agent RPCs", () => {
       expect(snapshot.queuedTurns.map(turn => turn.state)).toEqual(["queued"]);
       expect(startup.steps.find(step => step.phase === "setup")).toMatchObject({ state: "running" });
     } finally {
-      await environment.dispose();
-      await workers.close();
-      await writer.close();
-      container.resolve<Database>("Database").close(true);
-      container.reset();
+      await closeAgentTestComposition(composition);
       listed.mockRestore();
       if (oldDatabase === undefined) delete process.env.MCODE_DB_PATH;
       else process.env.MCODE_DB_PATH = oldDatabase;

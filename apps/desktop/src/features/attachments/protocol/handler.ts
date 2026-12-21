@@ -31,6 +31,10 @@ export interface AttachmentProtocolHandlerDependencies {
   readonly protocol: AttachmentProtocolRegistry;
   /** Root directory that contains one durable directory per thread. */
   readonly attachmentsDirectory: string;
+  /** Transfer each response stream to its enclosing feature scope. */
+  readonly ownStream?: (stream: NodeFS.ReadStream) => void;
+  /** Native stream boundary, injectable for resource lifetime tests. */
+  readonly createReadStream?: typeof NodeFS.createReadStream;
 }
 
 interface ParsedAttachmentUrl {
@@ -122,7 +126,8 @@ export function createAttachmentProtocolHandler(
     const filePath = await resolveAttachmentFile(dependencies.attachmentsDirectory, parsed);
     if (!filePath) return new Response("Not found", { status: 404 });
 
-    const nodeStream = NodeFS.createReadStream(filePath);
+    const nodeStream = (dependencies.createReadStream ?? NodeFS.createReadStream)(filePath);
+    dependencies.ownStream?.(nodeStream);
     const webStream = NodeStream.Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
     return new Response(webStream, {
       headers: {

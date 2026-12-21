@@ -5,6 +5,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import { SERVER_SHUTDOWN_DEADLINE_MS } from "../../packages/shared/src/node/shutdown-deadlines.ts";
 
 import {
   assertRuntimeDirectorySafe,
@@ -219,7 +220,8 @@ async function stopRecordedServerPidFile(pidFile, repoRoot, options) {
 }
 
 function waitForServerGrace(pid, options) {
-  const graceMs = options.serverGraceMs ?? options.shutdownGraceMs ?? 10_000;
+  // Let the server's watchdog finish and flush its exit record before force-stopping it.
+  const graceMs = options.serverGraceMs ?? options.shutdownGraceMs ?? (SERVER_SHUTDOWN_DEADLINE_MS + 5_000);
   return waitForProcessExit(pid, graceMs, {
     isProcessAlive: options.isProcessAlive ?? isPidAlive,
     sleep: options.sleep,

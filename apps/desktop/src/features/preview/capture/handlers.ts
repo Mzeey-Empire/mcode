@@ -7,6 +7,8 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import { BrowserWindow, app, ipcMain, type WebContents } from "electron";
+import { Data, Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { clampMcodeBrowserCaptureV2, MCODE_BROWSER_CAPTURE_V2_STRING_MAX, type McodeBrowserCaptureV2 } from "@mcode/contracts/models/browser-preview";
 import { type AttachmentMeta } from "@mcode/contracts/models/attachment";
 import { redactMcodeBrowserCaptureV2 } from "@mcode/shared";
@@ -23,6 +25,10 @@ export type PreviewPictureReferenceResult = CaptureFinishResult;
 
 /** Hard cap per guest-derived string before redaction so hostile pages cannot exhaust memory. */
 const GUEST_TEXT_SAFETY_MAX = 500_000;
+
+class CaptureFailed extends Data.TaggedError("CaptureFailed")<{ readonly cause: unknown }> {}
+
+let captureRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary };
 
 /** Maximum number of console lines buffered per session. */
 export const PREVIEW_CONSOLE_BUFFER_MAX = 48;
@@ -118,19 +124,19 @@ type GuestPageContextPayload = {
  * Executes CAPTURE_PAGE_CONTEXT_JS in the guest and returns the parsed result,
  * or null if the webContents is gone or the script throws.
  */
-async function captureGuestPageContextForCapture(
+function captureGuestPageContextForCapture(
   webContents: WebContents,
-): Promise<GuestPageContextPayload | null> {
-  if (webContents.isDestroyed()) return null;
-  try {
-    const raw: unknown = await webContents.executeJavaScript(CAPTURE_PAGE_CONTEXT_JS, true);
-    const text = typeof raw === "string" ? raw : JSON.stringify(raw);
-    const parsed: unknown = JSON.parse(text);
-    if (!parsed || typeof parsed !== "object") return null;
-    return parsed as GuestPageContextPayload;
-  } catch {
-    return null;
-  }
+): Effect.Effect<GuestPageContextPayload | null> {
+  return Effect.gen(function* () {
+    if (webContents.isDestroyed()) return null;
+    const raw: unknown = yield* Effect.tryPromise(() => webContents.executeJavaScript(CAPTURE_PAGE_CONTEXT_JS, true));
+    return yield* Effect.try(() => {
+      const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+      const parsed: unknown = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object") return null;
+      return parsed as GuestPageContextPayload;
+    });
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
 /** Strips control chars from visible text shipped to the model (guest innerText). */
@@ -343,18 +349,23 @@ function appendLayoutViewport(out: McodeBrowserCaptureV2, context: GuestPageCont
   out.layoutViewport = { width: Math.max(0, context.layoutWidth), height: Math.max(0, context.layoutHeight) };
 }
 
-async function persistCaptureSpillIfNeeded(
+function persistCaptureSpillIfNeeded(
   capture: McodeBrowserCaptureV2,
   workspaceId: string | null,
-): Promise<McodeBrowserCaptureV2> {
-  const clamped = clampMcodeBrowserCaptureV2(capture);
-  const id = workspaceId?.trim() ?? "";
-  if (!id || !captureNeedsSpillPostRedact(capture)) return clamped;
-  const spill = await persistBrowserCaptureSpill(id, capture);
-  if (!spill) return clamped;
-  clamped.spillAppDataPath = spill.appDataPath;
-  clamped.spillAbsolutePath = spill.absolutePath;
-  return clamped;
+): Effect.Effect<McodeBrowserCaptureV2, CaptureFailed> {
+  return Effect.gen(function* () {
+    const clamped = clampMcodeBrowserCaptureV2(capture);
+    const id = workspaceId?.trim() ?? "";
+    if (!id || !captureNeedsSpillPostRedact(capture)) return clamped;
+    const spill = yield* Effect.tryPromise({
+      try: () => persistBrowserCaptureSpill(id, capture),
+      catch: (cause) => new CaptureFailed({ cause }),
+    });
+    if (!spill) return clamped;
+    clamped.spillAppDataPath = spill.appDataPath;
+    clamped.spillAbsolutePath = spill.absolutePath;
+    return clamped;
+  });
 }
 
 /** Builds a bounded, redacted Browser Capture v2 payload from an adopted guest. */
@@ -366,16 +377,36 @@ export async function buildBrowserCapturePayload(
   workspaceId: string | null,
   extras?: CaptureExtras,
 ): Promise<McodeBrowserCaptureV2> {
-  const context = await captureGuestPageContextForCapture(webContents);
-  const tail = formatConsoleTail(consoleBuffer);
-  const out = createCapturePayload(webContents, boundsCss, extras);
-  applyCaptureExtras(out, extras, tail);
-  appendGuestContext(out, context);
-  if (failedRequests && failedRequests.length > 0) {
-    out.failedRequests = failedRequests;
-  }
-  const redacted = redactMcodeBrowserCaptureV2(out);
-  return persistCaptureSpillIfNeeded(redacted, workspaceId);
+  const result = await captureRunner.run(Effect.result(buildBrowserCapturePayloadEffect(webContents, boundsCss, consoleBuffer, failedRequests, workspaceId, extras)));
+  // Preserve the Promise API's original rejection for overlay callers.
+  return Result.getOrThrowWith(result, (error) => error.cause);
+}
+
+function buildBrowserCapturePayloadEffect(
+  webContents: WebContents,
+  boundsCss: Bounds,
+  consoleBuffer: readonly string[],
+  failedRequests: McodeBrowserCaptureV2["failedRequests"],
+  workspaceId: string | null,
+  extras?: CaptureExtras,
+): Effect.Effect<McodeBrowserCaptureV2, CaptureFailed> {
+  return Effect.gen(function* () {
+    const context = yield* captureGuestPageContextForCapture(webContents);
+    const redacted = yield* Effect.try({
+      try: () => {
+        const tail = formatConsoleTail(consoleBuffer);
+        const out = createCapturePayload(webContents, boundsCss, extras);
+        applyCaptureExtras(out, extras, tail);
+        appendGuestContext(out, context);
+        if (failedRequests && failedRequests.length > 0) {
+          out.failedRequests = failedRequests;
+        }
+        return redactMcodeBrowserCaptureV2(out);
+      },
+      catch: (cause) => new CaptureFailed({ cause }),
+    });
+    return yield* persistCaptureSpillIfNeeded(redacted, workspaceId);
+  });
 }
 
 /**
@@ -427,28 +458,46 @@ function isCaptureError(value: ActiveCapture | PreviewPictureReferenceResult): v
   return "ok" in value;
 }
 
-async function persistCapturedPng(webContents: WebContents, prefix: string): Promise<{ meta: AttachmentMeta; bytes: Uint8Array } | PreviewPictureReferenceResult> {
-  const image = await webContents.capturePage();
-  const buffer = image.toPNG();
-  if (buffer.length === 0) return { ok: false, error: "empty-capture" };
-  const id = NodeCrypto.randomUUID();
-  const stem = previewCaptureFileStem(webContents.getURL());
-  const tempDir = NodePath.join(app.getPath("temp"), "mcode-attachments");
-  const tempPath = NodePath.join(tempDir, `${id}.png`);
-  await NodeFSPromises.mkdir(tempDir, { recursive: true });
-  await NodeFSPromises.writeFile(tempPath, buffer);
-  return {
-    meta: { id, name: `${prefix}-${stem}-${Date.now()}.png`, mimeType: "image/png", sizeBytes: buffer.length, sourcePath: tempPath },
-    bytes: Uint8Array.from(buffer),
-  };
+function persistCapturedPng(webContents: WebContents, prefix: string): Effect.Effect<{ meta: AttachmentMeta; bytes: Uint8Array } | PreviewPictureReferenceResult, CaptureFailed> {
+  return Effect.gen(function* () {
+    const image = yield* Effect.tryPromise({
+      try: () => webContents.capturePage(),
+      catch: (cause) => new CaptureFailed({ cause }),
+    });
+    const buffer = yield* Effect.try({ try: () => image.toPNG(), catch: (cause) => new CaptureFailed({ cause }) });
+    if (buffer.length === 0) return { ok: false, error: "empty-capture" };
+    const { id, stem, tempDir, tempPath } = yield* Effect.try({
+      try: () => {
+        const id = NodeCrypto.randomUUID();
+        const stem = previewCaptureFileStem(webContents.getURL());
+        const tempDir = NodePath.join(app.getPath("temp"), "mcode-attachments");
+        return { id, stem, tempDir, tempPath: NodePath.join(tempDir, `${id}.png`) };
+      },
+      catch: (cause) => new CaptureFailed({ cause }),
+    });
+    yield* Effect.tryPromise({
+      try: () => NodeFSPromises.mkdir(tempDir, { recursive: true }),
+      catch: (cause) => new CaptureFailed({ cause }),
+    });
+    yield* Effect.tryPromise({
+      try: (signal) => NodeFSPromises.writeFile(tempPath, buffer, { signal }),
+      catch: (cause) => new CaptureFailed({ cause }),
+    });
+    return {
+      meta: { id, name: `${prefix}-${stem}-${Date.now()}.png`, mimeType: "image/png", sizeBytes: buffer.length, sourcePath: tempPath },
+      bytes: Uint8Array.from(buffer),
+    };
+  });
 }
 
-async function buildPictureResult(capture: ActiveCapture, prefix: string, bounds: Bounds): Promise<PreviewPictureReferenceResult> {
-  const capturePayload = await buildBrowserCapturePayload(capture.webContents, bounds, capture.session.consoleBuffer, snapshotFailedRequestsForCapture(capture.session), capture.session.workspaceId, { captureKind: "viewport" });
-  if (!capturePayload.viewportScroll) return { ok: false, error: "capture-failed" };
-  const persisted = await persistCapturedPng(capture.webContents, prefix);
-  if ("ok" in persisted) return persisted;
-  return { ok: true, meta: persisted.meta, previewBytes: persisted.bytes, capture: capturePayload };
+function buildPictureResult(capture: ActiveCapture, prefix: string, bounds: Bounds): Effect.Effect<PreviewPictureReferenceResult, CaptureFailed> {
+  return Effect.gen(function* () {
+    const capturePayload = yield* buildBrowserCapturePayloadEffect(capture.webContents, bounds, capture.session.consoleBuffer, snapshotFailedRequestsForCapture(capture.session), capture.session.workspaceId, { captureKind: "viewport" });
+    if (!capturePayload.viewportScroll) return { ok: false, error: "capture-failed" };
+    const persisted = yield* persistCapturedPng(capture.webContents, prefix);
+    if ("ok" in persisted) return persisted;
+    return { ok: true, meta: persisted.meta, previewBytes: persisted.bytes, capture: capturePayload };
+  });
 }
 
 async function handleAnnotationCapture(event: Electron.IpcMainInvokeEvent): Promise<PreviewPictureReferenceResult> {
@@ -457,14 +506,13 @@ async function handleAnnotationCapture(event: Electron.IpcMainInvokeEvent): Prom
   const lastBounds = capture.session.lastBounds;
   if (!lastBounds) return { ok: false, error: "no-bounds" };
   const bounds = viewportBoundsFallback(lastBounds.width, lastBounds.height);
-  try {
-    return await buildPictureResult(capture, "preview-annotation", bounds);
-  } catch {
-    return { ok: false, error: "capture-failed" };
-  }
+  return captureRunner.run(buildPictureResult(capture, "preview-annotation", bounds).pipe(
+    Effect.catchTag("CaptureFailed", () => Effect.succeed<PreviewPictureReferenceResult>({ ok: false, error: "capture-failed" })),
+  ));
 }
 
 /** Registers the Preview capture IPC handlers. */
-export function registerCaptureHandlers(): void {
+export function registerCaptureHandlers(runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): void {
+  captureRunner = runner;
   ipcMain.handle("preview:capture-annotation-snapshot", handleAnnotationCapture);
 }

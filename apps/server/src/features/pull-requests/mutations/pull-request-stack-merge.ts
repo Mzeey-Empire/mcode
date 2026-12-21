@@ -8,6 +8,8 @@ import type {
 } from "@mcode/contracts/models/pull-request-stack";
 import type { StackMergeStatus } from "../github/github-pull-request-stack.js";
 import type { PullRequestRemoteMutationClient } from "../github/pull-request-remote.js";
+import { Data, Effect, Exit, Fiber, Result, type Scope } from "effect";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 
 /** How the merge-async status is polled and how long to wait for GitHub to finish. */
 export interface StackMergePolling {
@@ -15,6 +17,23 @@ export interface StackMergePolling {
   timeoutMs: number;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+}
+
+class StackMergePollingFailure extends Data.TaggedError("StackMergePollingFailure")<{
+  readonly cause: unknown;
+}> {}
+
+/** Node timers remain observable by existing fake clocks; the poll scope owns their release. */
+export function stackMergePollDelay(ms: number): Effect.Effect<void> {
+  return Effect.scoped(Effect.gen(function* () {
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => { resume = resolve; });
+    yield* Effect.acquireRelease(
+      Effect.sync(() => setTimeout(resume, ms)),
+      (timer) => Effect.sync(() => clearTimeout(timer)),
+    );
+    yield* Effect.promise(() => ready);
+  }));
 }
 
 /** What the confirmed stack still looks like on GitHub, or why the merge must not start. */
@@ -90,15 +109,31 @@ export async function awaitStackMerge(
   target: { owner: string; repository: string; number: number },
   signal: AbortSignal,
   polling: StackMergePolling,
+  owner?: { scope: Scope.Scope; runner: Pick<BoundaryRunner<never>, "run">; sleep?: (ms: number) => Promise<void> },
 ): Promise<Exclude<StackMergeStatus, { state: "pending" }> | "unknown"> {
   const deadline = polling.now() + polling.timeoutMs;
   // The id comes with the first answer; a later "pending" answer need not repeat it.
   const uuid = first.state === "pending" ? first.uuid : null;
-  let status = first;
-  while (status.state === "pending") {
-    if (uuid === null || polling.now() >= deadline) return "unknown";
-    await polling.sleep(polling.intervalMs);
-    status = await client.pollStackMerge({ target, uuid, signal });
-  }
-  return status;
+  if (first.state !== "pending") return first;
+  const operation = Effect.gen(function* () {
+    let status: StackMergeStatus = first;
+    while (status.state === "pending") {
+      if (uuid === null || polling.now() >= deadline || signal.aborted) return "unknown" as const;
+      if (owner && !owner.sleep) yield* stackMergePollDelay(polling.intervalMs);
+      else yield* Effect.tryPromise({ try: () => polling.sleep(polling.intervalMs), catch: (cause) => new StackMergePollingFailure({ cause }) });
+      if (signal.aborted) return "unknown" as const;
+      status = yield* Effect.tryPromise({
+        try: (pollSignal) => client.pollStackMerge({ target, uuid, signal: AbortSignal.any([signal, pollSignal]) }),
+        catch: (cause) => new StackMergePollingFailure({ cause }),
+      });
+    }
+    return status;
+  });
+  const runner = owner?.runner ?? { run: runBoundary };
+  const result = owner
+    ? await runner.run(Effect.forkIn(Effect.result(operation), owner.scope, { startImmediately: true }).pipe(Effect.flatMap(Fiber.await)))
+    : Exit.succeed(await runner.run(Effect.result(operation)));
+  if (Exit.isFailure(result)) return "unknown";
+  if (Result.isFailure(result.value)) throw result.value.failure.cause;
+  return result.value.success;
 }

@@ -11,7 +11,7 @@
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
-import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
 import { getCatalogEntry } from "@mcode/contracts/providers/catalog";
 import { SkillInfoSchema, type SkillInfo, type SkillSource } from "@mcode/contracts/skills";
 import { type ProviderCatalogFreshness, type ProviderCatalogSourceDiagnostic } from "@mcode/contracts/providers/capability-catalog";
@@ -19,9 +19,23 @@ import { logger } from "@mcode/shared";
 import { SettingsService } from "../../settings/settings-service.js";
 import { EnvService } from "../../../runtime/environment/env-service.js";
 import type { CliResolver } from "../availability/provider-availability-service.js";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { ProviderResources } from "../composition/provider-resources.js";
 
 const DEVIN_SKILLS_PROBE_TIMEOUT_MS = 15_000;
 const DEVIN_SKILLS_PROBE_MAX_BUFFER = 16 * 1024 * 1024;
+
+/** A probe child exposes exit acknowledgment separately from its output. */
+export interface DevinProbeProcess {
+  readonly result: Promise<string>;
+  readonly exited: Promise<void>;
+  stop(): void;
+}
+
+/** Process boundary used by the skills probe. */
+export interface DevinProbeProcessHost {
+  start(cliPath: string, cwd: string | undefined, env: Record<string, string>): DevinProbeProcess;
+}
 
 /** Result of probing Devin's own skill catalog for one working-directory context. */
 export interface DevinCatalogRefreshResult {
@@ -36,28 +50,52 @@ export interface DevinCatalogRefreshResult {
  * injectable class so tests can stub the process boundary, mirroring
  * {@link CodexCatalogClientFactory}.
  */
-@injectable()
 export class DevinSkillsProbe {
+  constructor(
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly host?: DevinProbeProcessHost,
+  ) {}
+
   /** Executes the skills probe; rejects on non-zero exit or timeout. */
   async run(
     cliPath: string,
     cwd: string | undefined,
     env: Record<string, string>,
   ): Promise<string> {
-    return await new Promise((resolve, reject) => {
-      NodeChildProcess.execFile(
-        cliPath,
-        ["skills", "list", "--json"],
-        {
-          ...(cwd ? { cwd } : {}),
-          env,
-          windowsHide: true,
-          timeout: DEVIN_SKILLS_PROBE_TIMEOUT_MS,
-          maxBuffer: DEVIN_SKILLS_PROBE_MAX_BUFFER,
-        },
-        (error, stdout) => error ? reject(error) : resolve(stdout),
+    return this.resources.run(this.runner, Effect.scoped(Effect.gen({ self: this }, function* () {
+      let exited = false;
+      const child = yield* Effect.acquireRelease(
+        Effect.try({ try: () => {
+          let child: DevinProbeProcess;
+          if (this.host) {
+            child = this.host.start(cliPath, cwd, env);
+          } else {
+            let resolve!: (stdout: string) => void;
+            let reject!: (error: unknown) => void;
+            const result = new Promise<string>((onSuccess, onFailure) => { resolve = onSuccess; reject = onFailure; });
+            const process = NodeChildProcess.execFile(cliPath, ["skills", "list", "--json"], {
+              ...(cwd ? { cwd } : {}), env, windowsHide: true,
+              timeout: DEVIN_SKILLS_PROBE_TIMEOUT_MS, maxBuffer: DEVIN_SKILLS_PROBE_MAX_BUFFER,
+            }, (error, stdout) => error ? reject(error) : resolve(stdout));
+            const exited = new Promise<void>((onExit) => process.once("close", () => onExit()));
+            child = { result, exited, stop: () => { process.kill("SIGKILL"); } };
+          }
+          void child.exited.then(() => { exited = true; });
+          return child;
+        }, catch: (error) => error }),
+        (child) => Effect.promise(async () => {
+          if (!exited) child.stop();
+          await child.exited;
+        }),
       );
-    });
+      return yield* Effect.raceFirst(
+        Effect.tryPromise({ try: () => child.result, catch: (error) => error }),
+        this.resources.sleep(DEVIN_SKILLS_PROBE_TIMEOUT_MS).pipe(
+          Effect.andThen(Effect.fail(new Error("Devin skills probe timed out"))),
+        ),
+      );
+    })));
   }
 }
 
@@ -129,13 +167,12 @@ function sourceDiagnostic(
 }
 
 /** Lists Devin skills by shelling out to the Devin CLI for one context. */
-@injectable()
 export class DevinCatalogService {
   constructor(
-    @inject(SettingsService) private readonly settings: SettingsService,
-    @inject("CliResolver") private readonly resolver: CliResolver,
-    @inject(EnvService) private readonly envService: EnvService,
-    @inject(DevinSkillsProbe) private readonly probe: DevinSkillsProbe,
+    private readonly settings: SettingsService,
+    private readonly resolver: CliResolver,
+    private readonly envService: EnvService,
+    private readonly probe: DevinSkillsProbe,
   ) {}
 
   /** Probes `devin skills list --json` scoped to the given working directory. */
