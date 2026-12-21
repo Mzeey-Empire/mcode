@@ -83,6 +83,109 @@ describe("CodexRpcClient", () => {
     client.dispose();
   });
 
+  it("holds later notifications and responses until projection finishes, including after stdout ends", async () => {
+    const { stdout, client } = makeClient();
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const received: string[] = [];
+    client.setNotificationHandler(async () => { await barrier; });
+    client.on("notification", (notification: { method: string }) => { received.push(notification.method); });
+    const response = client.sendRequest("turn/start", {}).then((value) => { received.push("response"); return value; });
+    stdout.end('{"method":"item/completed"}\n{"method":"turn/completed"}\n{"id":1,"result":{"turnId":"turn-1"}}\n');
+    const drained = client.readRemainingOutput(1_000).then(() => { received.push("drained"); });
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    expect(received).toEqual([]);
+    release();
+    await expect(response).resolves.toEqual({ turnId: "turn-1" });
+    await drained;
+    expect(received).toEqual(["item/completed", "turn/completed", "response", "drained"]);
+    client.dispose();
+  });
+
+  it("delivers a pure projection and the following response in the same pipe dispatch", async () => {
+    const { stdout, client } = makeClient();
+    const received: string[] = [];
+    client.setNotificationHandler(() => { received.push("projected"); });
+    client.on("notification", () => { received.push("notification"); });
+    const response = client.sendRequest("turn/start", {}).then((value) => ({ value }), (error: unknown) => ({ error }));
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    try {
+      stdout.write('{"method":"item/agentMessage/delta"}\n{"id":1,"result":{"turnId":"turn-1"}}\n');
+      expect(received).toEqual(["projected", "notification"]);
+      await expect(response).resolves.toEqual({ value: { turnId: "turn-1" } });
+    } finally {
+      client.dispose();
+      await response;
+    }
+  });
+
+  it.each(["synchronous", "asynchronous"])("rejects pending requests when %s artifact projection fails", async (mode) => {
+    const { stdout, client } = makeClient();
+    const failure = Object.assign(new Error("Artifact write failed"), { code: "ENOSPC" });
+    const errors: unknown[] = [];
+    const notifications: unknown[] = [];
+    client.on("error", (error) => { errors.push(error); });
+    client.on("notification", (notification) => { notifications.push(notification); });
+    client.setNotificationHandler(() => {
+      if (mode === "asynchronous") return Promise.reject(failure);
+      throw failure;
+    });
+    const response = client.sendRequest("turn/start", {});
+    stdout.write('{"method":"item/completed"}\n{"method":"turn/completed"}\n');
+
+    await expect(response).rejects.toMatchObject({ code: "ENOSPC" });
+    expect(errors).toEqual([failure]);
+    expect(notifications).toEqual([]);
+    client.dispose();
+  });
+
+  it("ends the output drain at its deadline while an inherited pipe keeps writing and projection waits", async () => {
+    const { stdout, client } = makeClient();
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const received: string[] = [];
+    client.setNotificationHandler(async () => { await barrier; });
+    client.on("notification", (notification: { method: string }) => { received.push(notification.method); });
+    stdout.write('{"method":"item/completed"}\n');
+    const writer = setInterval(() => { stdout.write('{"method":"item/agentMessage/delta"}\n'); }, 2);
+    try {
+      await client.readRemainingOutput(50);
+      release();
+      await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+      expect(received).toEqual([]);
+    } finally {
+      clearInterval(writer);
+      client.dispose();
+    }
+  });
+
+  it("allows one additional pipe chunk while projection waits and holds later input in the pipe", async () => {
+    const { stdout, client } = makeClient();
+    let release!: () => void;
+    let enter!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const received: string[] = [];
+    client.setNotificationHandler(async () => { enter(); await barrier; });
+    client.on("notification", (notification: { method: string }) => { received.push(notification.method); });
+    stdout.write('{"method":"first"}\n');
+    await entered;
+    stdout.write('{"method":"second"}\n');
+    const third = '{"method":"third"}\n';
+    stdout.write(third);
+
+    try {
+      expect(stdout.readableLength).toBe(Buffer.byteLength(third));
+      expect(received).toEqual([]);
+    } finally {
+      release();
+      await client.waitForNotifications();
+      client.dispose();
+    }
+    expect(received).toEqual(["first", "second", "third"]);
+    expect(stdout.readableLength).toBe(0);
+  });
+
   it("buffers partial lines correctly", async () => {
     const { stdout, client } = makeClient();
 

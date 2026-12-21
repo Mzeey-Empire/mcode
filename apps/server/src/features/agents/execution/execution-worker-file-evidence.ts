@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { TurnFileEffectSummary } from "@mcode/contracts/models/file-effect";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";

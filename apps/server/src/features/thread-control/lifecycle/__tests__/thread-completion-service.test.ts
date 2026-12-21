@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "bun:sqlite";
 import { createThreadPersistenceTestRuntime } from "../../testing/thread-persistence-test-runtime.js";

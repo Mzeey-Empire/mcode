@@ -39,7 +39,7 @@ var page = web.page;
 - Use `pickModel` from [pick-model.mjs](../../../scripts/agent/drive/pick-model.mjs) before a test turn. It allows only Haiku or Sonnet.
 - Mutate only `.dev/fixture-repo`. Create owned threads and remember their ids.
 
-Features: read the [feature index](../verify-mcode/references/features/README.md) and take the rows whose Hosts is `web` or `both`. Each feature file holds its scenarios and gotchas.
+Features: read the [feature index](../verify-mcode/references/features/README.md) and take the rows whose Hosts is `web` or `both` and Layer is `app`. A `both` row also needs [verify-mcode-desktop](../verify-mcode-desktop/SKILL.md). Use this skill for the web steps of `integrated` rows, then run their cross-process assertions through [verify-mcode](../verify-mcode/SKILL.md). Each feature file holds its scenarios and gotchas.
 
 ## Evidence
 

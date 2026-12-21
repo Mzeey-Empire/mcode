@@ -1,5 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
+import { Effect } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import { serverModuleUrl } from "../../../runtime/environment/server-module-url.js";
 import { WindowsProcessScopeFactory } from "../../../runtime/process/containment/windows-process-scope.js";
 import type { PtyHostChild } from "./pty-host-supervisor.js";
@@ -39,16 +41,33 @@ export function spawnPtyHostChild(
   if (!options.executablePath) {
     throw new Error("PTY host executable path is required.");
   }
-  const child = NodeChildProcess.spawn(
-    options.executablePath,
-    [options.entryPath],
-    {
-      env: options.env ?? process.env,
-      stdio: ["ignore", "ignore", options.onStderr ? "pipe" : "ignore", "ipc"],
-      detached: options.platform !== "win32",
-      windowsHide: true,
-    },
-  );
+  let child!: NodeChildProcess.ChildProcess;
+  let failure: { cause: unknown } | undefined;
+  const disposeProcess = startBoundary(Effect.callback<void>((resume) => {
+    try {
+      child = NodeChildProcess.spawn(
+        options.executablePath,
+        [options.entryPath],
+        {
+          env: options.env ?? process.env,
+          stdio: ["ignore", "ignore", options.onStderr ? "pipe" : "ignore", "ipc"],
+          detached: options.platform !== "win32",
+          windowsHide: true,
+        },
+      );
+    } catch (cause) {
+      failure = { cause };
+      resume(Effect.void);
+      return Effect.void;
+    }
+    const closed = () => resume(Effect.void);
+    child.once("close", closed);
+    return Effect.sync(() => {
+      child.off("close", closed);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    });
+  }));
+  if (failure) throw failure.cause;
   const disposeContainment = createHostContainment(
     child.pid,
     { platform: options.platform, architecture: options.architecture },
@@ -59,6 +78,7 @@ export function spawnPtyHostChild(
     child.stderr?.on("data", options.onStderr);
   }
   return Object.assign(child, {
+    disposeProcess,
     disposeContainment,
   }) as unknown as PtyHostChild;
 }

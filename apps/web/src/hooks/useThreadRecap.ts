@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTimeout } from "@mcode/shared/effect";
 import { getTransport } from "@/transport";
 import type { Message } from "@/transport";
 import { useThreadStore, type ThreadRecapCacheEntry } from "@/stores/threadStore";
@@ -479,11 +480,11 @@ export function useThreadRecap({
 
     if (!shouldGenerateRecapOnOverviewOpen(threadId, filteredMessages, cached, signature)) return;
 
-    const timer = setTimeout(() => {
+    const cancelTimer = startTimeout(RECAP_SETTLE_DELAY_MS, () => {
       overviewOpenAutoAttemptedRef.current = true;
       void generate("automatic");
-    }, RECAP_SETTLE_DELAY_MS);
-    return () => clearTimeout(timer);
+    });
+    return cancelTimer;
   }, [cached, filteredMessages, generate, overviewOpen, signature, threadId]);
 
   // The switch and focus timers outlive an Overview close, so each one checks whether the
@@ -498,23 +499,23 @@ export function useThreadRecap({
 
   const startRecapOnceSettled = useCallback((settledThreadId: string) => {
     const closesWhenScheduled = overviewCloseCountRef.current;
-    return setTimeout(() => {
+    return startTimeout(RECAP_SETTLE_DELAY_MS, () => {
       if (overviewCloseCountRef.current !== closesWhenScheduled) return;
       const latestMessages = getThreadStoreState()?.records.get(settledThreadId)?.messages ?? [];
       void generate("automatic", latestMessages);
-    }, RECAP_SETTLE_DELAY_MS);
+    });
   }, [generate]);
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelTimer: (() => void) | undefined;
     const onFocus = () => {
-      clearTimeout(timer);
-      timer = startRecapOnceSettled(threadId);
+      cancelTimer?.();
+      cancelTimer = startRecapOnceSettled(threadId);
     };
     window.addEventListener("focus", onFocus);
     return () => {
       window.removeEventListener("focus", onFocus);
-      clearTimeout(timer);
+      cancelTimer?.();
     };
   }, [startRecapOnceSettled, threadId]);
 
@@ -522,8 +523,8 @@ export function useThreadRecap({
   useEffect(() => {
     if (previousThreadIdRef.current === threadId) return;
     previousThreadIdRef.current = threadId;
-    const timer = startRecapOnceSettled(threadId);
-    return () => clearTimeout(timer);
+    const cancelTimer = startRecapOnceSettled(threadId);
+    return cancelTimer;
   }, [startRecapOnceSettled, threadId]);
 
   return {

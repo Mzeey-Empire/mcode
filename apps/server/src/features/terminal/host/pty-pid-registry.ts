@@ -1,4 +1,4 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 
 /**
@@ -19,12 +19,14 @@ export interface PtyPidEntry {
  * survives and can be read on next startup via `loadStale()`, which returns all
  * entries and then removes the file so the next clean run starts fresh.
  *
- * All file operations are synchronous to guarantee consistency from the
- * caller's perspective (no async flush window).
+ * Every disk operation runs through one queue in call order. Each write
+ * snapshots the entries when it runs, so a write queued before `clear()` writes
+ * the cleared state and the clear's removal still runs after it.
  */
 export class PtyPidRegistry {
   private readonly entries: Map<string, PtyPidEntry>;
   private readonly filePath: string;
+  private queue: Promise<void> = Promise.resolve();
 
   /**
    * Creates a new registry backed by a JSON file in `dataDir`.
@@ -37,47 +39,58 @@ export class PtyPidRegistry {
   }
 
   /**
-   * Registers a PTY process entry and flushes the updated state to disk.
+   * Registers a PTY process entry and resolves once the updated state is on disk.
    * If a pty with the same `ptyId` already exists, the entry is replaced.
    *
    * @param ptyId - Unique identifier for the PTY session.
    * @param pid - OS process ID of the shell.
    * @param imageName - Name of the spawned process image (e.g. "bash", "powershell.exe").
    */
-  register(ptyId: string, pid: number, imageName: string): void {
-    const entry: PtyPidEntry = {
+  register(ptyId: string, pid: number, imageName: string): Promise<void> {
+    this.entries.set(ptyId, {
       ptyId,
       pid,
       imageName,
       spawnedAt: new Date().toISOString(),
-    };
-    this.entries.set(ptyId, entry);
-    this._flush();
+    });
+    return this.enqueue(() => this.writeSnapshot());
   }
 
   /**
-   * Removes a PTY entry from the registry and flushes the updated state to disk.
-   * A no-op if the `ptyId` is not currently registered.
+   * Removes a PTY entry and resolves once the updated state is on disk.
+   * Still writes the snapshot when the `ptyId` is not registered.
    *
    * @param ptyId - Unique identifier for the PTY session to remove.
    */
-  deregister(ptyId: string): void {
+  deregister(ptyId: string): Promise<void> {
     this.entries.delete(ptyId);
-    this._flush();
+    return this.enqueue(() => this.writeSnapshot());
   }
 
   /**
    * Reads all stale entries left over from a previous (crashed) server run,
    * removes the backing file, and returns the entries.
    *
-   * Returns an empty array if the file does not exist, cannot be read, or
-   * contains invalid JSON.
+   * Returns an empty array if the file does not exist or contains invalid JSON.
+   * Other read or removal failures reject.
    */
-  loadStale(): PtyPidEntry[] {
-    try {
-      const raw = NodeFS.readFileSync(this.filePath, "utf-8");
-      const parsed: unknown = JSON.parse(raw);
-      NodeFS.unlinkSync(this.filePath);
+  loadStale(): Promise<PtyPidEntry[]> {
+    return this.enqueue(async () => {
+      let raw: string;
+      try {
+        raw = await NodeFSPromises.readFile(this.filePath, "utf-8");
+      } catch (error) {
+        if (isMissingFile(error)) return [];
+        throw error;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (error) {
+        if (error instanceof SyntaxError) return [];
+        throw error;
+      }
+      await NodeFSPromises.unlink(this.filePath);
       if (!Array.isArray(parsed)) return [];
       // Runtime shape guard: drop malformed entries rather than crashing the
       // reaper or passing garbage PIDs to process.kill.
@@ -92,33 +105,42 @@ export class PtyPidRegistry {
           typeof e.imageName === "string" &&
           typeof e.spawnedAt === "string",
       );
-    } catch {
-      return [];
-    }
+    });
   }
 
   /**
-   * Clears all in-memory entries and removes the backing file from disk.
-   * Intended to be called on clean shutdown. Safe to call when the file
-   * does not exist.
+   * Clears all in-memory entries and removes the backing file once every
+   * earlier queued write has settled. Intended for clean shutdown. Safe to
+   * call when the file does not exist.
    */
-  clear(): void {
+  clear(): Promise<void> {
     this.entries.clear();
-    try {
-      NodeFS.unlinkSync(this.filePath);
-    } catch {
-      /* file may not exist - that is fine */
-    }
+    return this.enqueue(() => NodeFSPromises.rm(this.filePath, { force: true }));
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation);
+    // The caller receives the failure through `result`; the queue only needs
+    // to know the operation finished so later operations still run in order.
+    this.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
   }
 
   /**
-   * Writes the current entries map to disk atomically via a tmp-then-rename
-   * pattern, so a crash mid-write never leaves a partially written file.
+   * Writes the current entries through a temporary file and a rename, so a
+   * crash or failed write never leaves a partially written document.
    */
-  private _flush(): void {
+  private async writeSnapshot(): Promise<void> {
     const tmpPath = `${this.filePath}.tmp`;
     const data = JSON.stringify(Array.from(this.entries.values()), null, 2);
-    NodeFS.writeFileSync(tmpPath, data, { encoding: "utf-8" });
-    NodeFS.renameSync(tmpPath, this.filePath);
+    await NodeFSPromises.writeFile(tmpPath, data, { encoding: "utf-8" });
+    await NodeFSPromises.rename(tmpPath, this.filePath);
   }
+}
+
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }

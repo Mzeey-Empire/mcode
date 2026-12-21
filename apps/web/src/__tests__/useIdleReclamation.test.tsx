@@ -78,4 +78,17 @@ describe("useIdleReclamation (regression #305)", () => {
 
     expect(applyConversationMemoryPressure).toHaveBeenCalledWith("warning");
   });
+
+  it.each(["focus", "unmount"] as const)("cancels pending background idle on %s", async (action) => {
+    const { unmount } = renderHook(() => useIdleReclamation());
+
+    window.dispatchEvent(new Event("blur"));
+    await vi.advanceTimersByTimeAsync(59_999);
+    if (action === "focus") window.dispatchEvent(new Event("focus"));
+    else unmount();
+    await vi.advanceTimersByTimeAsync(1_001);
+
+    expect(setBackground.mock.calls).toEqual([]);
+    expect(applyConversationMemoryPressure.mock.calls).toEqual([]);
+  });
 });

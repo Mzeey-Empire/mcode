@@ -1,19 +1,20 @@
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { THREAD_GET_TRANSCRIPT_MAX_BYTES } from "@mcode/contracts/thread-control";
 import { type ParentNarrativeRecoveryItem } from "@mcode/contracts/models/narrative-recovery";
 import { recoveredNarrativeWriteOperation } from "../narrative/persistence/recovered-narrative-write-operation.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { MessageStore } from "./message-store.js";
 import { messageWriteOperations } from "./message-write-operations.js";
 export type { ThreadControlMessageRecord } from "./message-store.js";
 
 /** Read-only queries and committed mutations for MessageRepo. */
-@injectable()
 export class MessageRepo {
   private readonly reader: MessageStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new MessageStore(db);
   }
 
@@ -129,5 +130,50 @@ export class MessageRepo {
 
   listIncludingInternal(threadId: Parameters<MessageStore["listIncludingInternal"]>[0]): ReturnType<MessageStore["listIncludingInternal"]> {
     return this.reader.listIncludingInternal(threadId);
+  }
+
+  /** Commits persistRecoveredNarrative through the Promise facade with typed persistence failures. */
+  persistRecoveredNarrativeEffect(...args: Parameters<MessageRepo["persistRecoveredNarrative"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["persistRecoveredNarrative"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(recoveredNarrativeWriteOperation.name, () => this.persistRecoveredNarrative(...args));
+  }
+
+  /** Commits create through the Promise facade with typed persistence failures. */
+  createEffect(...args: Parameters<MessageRepo["create"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["create"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.create.name, () => this.create(...args));
+  }
+
+  /** Commits createSystemNotice through the Promise facade with typed persistence failures. */
+  createSystemNoticeEffect(...args: Parameters<MessageRepo["createSystemNotice"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["createSystemNotice"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.createSystemNotice.name, () => this.createSystemNotice(...args));
+  }
+
+  /** Commits replaceKeyedSystemNotice through the Promise facade with typed persistence failures. */
+  replaceKeyedSystemNoticeEffect(...args: Parameters<MessageRepo["replaceKeyedSystemNotice"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["replaceKeyedSystemNotice"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.replaceKeyedSystemNotice.name, () => this.replaceKeyedSystemNotice(...args));
+  }
+
+  /** Commits beginNoticeSession through the Promise facade with typed persistence failures. */
+  beginNoticeSessionEffect(...args: Parameters<MessageRepo["beginNoticeSession"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["beginNoticeSession"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.beginNoticeSession.name, () => this.beginNoticeSession(...args));
+  }
+
+  /** Commits createAssistantIdempotent through the Promise facade with typed persistence failures. */
+  createAssistantIdempotentEffect(...args: Parameters<MessageRepo["createAssistantIdempotent"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["createAssistantIdempotent"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.createAssistantIdempotent.name, () => this.createAssistantIdempotent(...args));
+  }
+
+  /** Commits setAssistantOutcome through the Promise facade with typed persistence failures. */
+  setAssistantOutcomeEffect(...args: Parameters<MessageRepo["setAssistantOutcome"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["setAssistantOutcome"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.setAssistantOutcome.name, () => this.setAssistantOutcome(...args));
+  }
+
+  /** Commits publishAssistant through the Promise facade with typed persistence failures. */
+  publishAssistantEffect(...args: Parameters<MessageRepo["publishAssistant"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["publishAssistant"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.publishAssistant.name, () => this.publishAssistant(...args));
+  }
+
+  /** Commits appendAttachments through the Promise facade with typed persistence failures. */
+  appendAttachmentsEffect(...args: Parameters<MessageRepo["appendAttachments"]>): Effect.Effect<Awaited<ReturnType<MessageRepo["appendAttachments"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(messageWriteOperations.appendAttachments.name, () => this.appendAttachments(...args));
   }
 }

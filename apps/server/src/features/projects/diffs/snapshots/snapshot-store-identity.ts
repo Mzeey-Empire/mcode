@@ -1,9 +1,9 @@
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import type { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
-import { normalizePathForComparison } from "../../../../shared/filesystem/path-identity.js";
+import { normalizePathForComparisonAsync } from "../../../../shared/filesystem/path-identity.js";
 import { storeIdentity } from "../../../../runtime/persistence/sqlite/schema.js";
 import {
   databaseWriteHandler,
@@ -54,18 +54,18 @@ export function storeIdentityWriteHandlers(db: Database): ReadonlyMap<string, (i
 }
 
 /** Resolve links and case so one physical database file has one recorded path. */
-export function databaseFileIdentityPath(dbPath: string, platform: NodeJS.Platform): string {
-  return normalizePathForComparison(NodeFS.realpathSync.native(dbPath), platform);
+export async function databaseFileIdentityPath(dbPath: string, platform: NodeJS.Platform): Promise<string> {
+  return normalizePathForComparisonAsync(await NodeFSPromises.realpath(dbPath), platform);
 }
 
 /** Read or mint the store id for the database file at `dbPath`. */
-export function ensureSnapshotStoreId(
+export async function ensureSnapshotStoreId(
   writer: Pick<ApplicationDatabaseWriter, "execute">,
   dbPath: string,
   platform: NodeJS.Platform,
 ): Promise<StoreId> {
   return writer.execute(ensureStoreIdentity, {
-    databasePath: databaseFileIdentityPath(dbPath, platform),
+    databasePath: await databaseFileIdentityPath(dbPath, platform),
     candidateStoreId: StoreIdSchema.parse(NodeCrypto.randomUUID()),
     createdAt: new Date().toISOString(),
   });

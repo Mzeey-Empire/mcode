@@ -35,8 +35,10 @@ Fixture limits:
   The fixture answers initialize, session/new, and session/prompt, then emits
   two reasoning chunks, three tool_call lifecycle markers, one mid-stream input
   merge, and out-of-order completions. It proves narrative ordering and
-  non-final thought rendering through the production ACP boundary. It does not
-  simulate permission prompts, plans, subagents, or real model output.`;
+  non-final thought rendering through the production ACP boundary. A prompt
+  containing "subagent" adds a nested agent with two child tools that resolve
+  when the child agent completes. It does not simulate permission prompts,
+  plans, or real model output.`;
 
 /** Parses the public fixture-control command without starting a process. */
 export function parseAcpNarrativeArguments(argv) {

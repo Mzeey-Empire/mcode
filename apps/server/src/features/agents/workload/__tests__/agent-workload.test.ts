@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMockMessage } from "@mcode/contracts/testing";
 import { getMcodeDir } from "@mcode/shared";

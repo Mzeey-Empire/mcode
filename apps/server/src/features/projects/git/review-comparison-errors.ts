@@ -1,4 +1,4 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import type { ReviewComparisonResult } from "@mcode/contracts/models/review-comparison";
 
 /** A bounded comparison whose complete file count exceeds the Review limit. */
@@ -15,8 +15,14 @@ export class UnsafeReviewRefError extends Error {}
 export class ReviewWorktreeMissingError extends Error {}
 
 /** Require the selected checkout before executing any comparison commands. */
-export function assertReviewWorktree(cwd: string): void {
-  if (!NodeFS.existsSync(cwd)) throw new ReviewWorktreeMissingError(`Worktree folder is missing: ${cwd}`);
+export async function assertReviewWorktree(cwd: string): Promise<void> {
+  try {
+    await NodeFSPromises.access(cwd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EACCES" && code !== "EPERM") throw error;
+    throw new ReviewWorktreeMissingError(`Worktree folder is missing: ${cwd}`);
+  }
 }
 
 /** Preserve executor stderr while classifying expected comparison failures. */

@@ -1,15 +1,22 @@
-import { useCallback, useSyncExternalStore, type ReactNode } from "react";
-import { useWorkerPool, WorkerPoolContextProvider } from "@pierre/diffs/react";
+import { useCallback, useEffect, useInsertionEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useWorkerPool, WorkerPoolContext } from "@pierre/diffs/react";
+import { getPierreWorkerPool, releasePierreWorkerPool } from "@/transport/pierreWorkerPool";
 
-const PIERRE_WORKER_POOL_SIZE = 3;
+let instanceCount = 0;
 
-const pierrePoolOptions = {
-  poolSize: PIERRE_WORKER_POOL_SIZE,
-  workerFactory: () =>
-    new Worker(new URL("@pierre/diffs/worker/worker.js", import.meta.url), {
-      type: "module",
-    }),
-};
+function ScopedWorkerPool({ children }: { readonly children: ReactNode }) {
+  const [pool] = useState(getPierreWorkerPool);
+  // Match Pierre's insertion/passive cleanup split so overlapping views retain the singleton.
+  useInsertionEffect(() => {
+    if (!pool) return;
+    instanceCount += 1;
+    return () => { instanceCount -= 1; };
+  }, [pool]);
+  useEffect(() => () => {
+    if (instanceCount === 0) releasePierreWorkerPool();
+  }, []);
+  return <WorkerPoolContext.Provider value={pool}>{children}</WorkerPoolContext.Provider>;
+}
 
 /**
  * Highlights every pierre diff below it on one pool of workers. The pool is a singleton, so every provider
@@ -22,9 +29,9 @@ const pierrePoolOptions = {
 export function PierreWorkerPool({ children }: { readonly children: ReactNode }) {
   if (typeof Worker === "undefined") return <>{children}</>;
   return (
-    <WorkerPoolContextProvider poolOptions={pierrePoolOptions} highlighterOptions={{}}>
+    <ScopedWorkerPool>
       {children}
-    </WorkerPoolContextProvider>
+    </ScopedWorkerPool>
   );
 }
 

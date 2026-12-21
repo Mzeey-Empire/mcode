@@ -4,7 +4,6 @@
  * Extracted from apps/desktop/src/main/app-state.ts.
  */
 
-import { delay, injectable, inject } from "tsyringe";
 import { validateBranchName, logger } from "@mcode/shared";
 import type { Thread, RecentThread } from "@mcode/contracts/models/thread";
 import type { ThreadMode } from "@mcode/contracts/models/enums";
@@ -24,7 +23,6 @@ export interface ThreadCreateLifecycle {
 }
 
 /** Handles thread creation, deletion, worktree provisioning, and lifecycle. */
-@injectable()
 export class ThreadService {
   private beginStartupFixDeletion: ((threadId: string) => Promise<() => void>) | undefined;
 
@@ -50,14 +48,12 @@ export class ThreadService {
     this.acceptedProgress = progress;
   }
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(ProjectWorktreeService) private readonly projectWorktreeService: ProjectWorktreeService,
-    @inject(AttachmentService) private readonly attachmentService: AttachmentService,
-    @inject(HandoffStorage) private readonly handoffStorage: HandoffStorage,
-    // CI watcher registration follows ThreadService construction during bootstrap.
-    @inject(delay(() => ThreadDeletionTeardownService))
+    private readonly threadRepo: ThreadRepo,
+    private readonly projectWorktreeService: ProjectWorktreeService,
+    private readonly attachmentService: AttachmentService,
+    private readonly handoffStorage: HandoffStorage,
     private readonly threadDeletionTeardownService: Pick<ThreadDeletionTeardownService, "teardownThread" | "deletePersistentData" | "notifyThreadsHidden">,
-    @inject(TurnResumeScheduler, { isOptional: true }) private readonly resumeScheduler?: Pick<TurnResumeScheduler, "unschedule">,
+    private readonly resumeScheduler?: Pick<TurnResumeScheduler, "unschedule">,
   ) {}
 
   /**

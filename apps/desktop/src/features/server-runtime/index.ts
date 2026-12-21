@@ -1,4 +1,6 @@
 import { logger as fileLogger } from "@mcode/shared";
+import { runBoundary, startTimeout, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Fiber, Result, Scope } from "effect";
 import type { StartupWork } from "@mcode/contracts/launch";
 import type { LaunchEvent } from "../launch-window/launch-state.js";
 import * as NodeHTTP from "node:http";
@@ -10,6 +12,7 @@ import { ServerManager, type ServerLaunchHooks } from "./process/manager.js";
 import { ServerCrashRecovery } from "./recovery/crash-recovery.js";
 import { ServerHealthRecovery } from "./recovery/health-recovery.js";
 import { ServerNotifications } from "./recovery/notifications.js";
+import { DesktopServerSupervision } from "./supervision.js";
 import {
   ReliabilityHarnessControlPlane,
   readReliabilityHarnessCapability,
@@ -85,6 +88,7 @@ interface ServerRuntimeDependencies {
   platform: NodeJS.Platform;
   manager?: ServerRuntimeManager;
   relayStarter?: ServerRuntimeRelayStarter;
+  runner?: BoundaryRunner<DesktopServerSupervision>;
   ipcMain: {
     handle(
       channel: string,
@@ -100,6 +104,7 @@ interface ServerRuntimeDependencies {
   };
   powerMonitor: {
     on(event: "resume", listener: () => void): void;
+    removeListener?(event: "resume", listener: () => void): void;
   };
   powerSaveBlocker: {
     start(reason: "prevent-app-suspension"): number;
@@ -143,6 +148,10 @@ export class ServerRuntime {
   private serverStart: Promise<number> | null = null;
   private readonly relayWindows = new WeakSet<ServerRuntimeWindow>();
   private lifecycleRegistered = false;
+  private disposed = false;
+  private readonly resume = () => {
+    if (!this.disposed) this.recover(this.serverHealthRecovery.ensureServerRunning());
+  };
   private exitBeforeLifecycle: { code: number | null } | null = null;
   private resolveConnectionReady!: () => void;
   private readonly connectionReady = new Promise<void>((resolve) => {
@@ -151,20 +160,20 @@ export class ServerRuntime {
 
   constructor(dependencies: ServerRuntimeDependencies) {
     this.dependencies = dependencies;
-    this.serverManager = dependencies.manager ?? new ServerManager(dependencies.platform, dependencies.launch);
+    this.serverManager = dependencies.manager ?? new ServerManager(dependencies.platform, dependencies.launch, dependencies.runner);
     this.serverManager.onStartupEvent = (event) => {
       if (event.type === "spawned") this.latestStartup = { startupId: event.startupId, work: null };
       else if (event.type === "work" && event.startupId === this.latestStartup?.startupId) this.latestStartup = { ...this.latestStartup, work: event.work };
       for (const observer of this.startupObservers) observer(event);
     };
-    this.relayStarter = dependencies.relayStarter ?? startIpcRelay;
+    this.relayStarter = dependencies.relayStarter ?? ((path, window) => startIpcRelay(path, window, dependencies.runner));
     const capabilityPath = dependencies.reliabilityHarnessCapabilityPath;
     const capability = capabilityPath ? readReliabilityHarnessCapability(capabilityPath) : null;
     this.reliabilityHarnessControlPlane = capability && capabilityPath
       ? new ReliabilityHarnessControlPlane(capabilityPath, {
         plannedRestart: () => this.restartPlanned(),
         serverFault: (command, token) => this.forwardServerFault(command, token),
-      })
+      }, dependencies.runner)
       : null;
     this.serverNotifications = new ServerNotifications({
       getMainWindow: dependencies.getMainWindow,
@@ -174,6 +183,7 @@ export class ServerRuntime {
       notification: dependencies.notification,
     });
     this.serverCrashRecovery = new ServerCrashRecovery({
+      run: dependencies.runner ? (operation) => this.runRecovery(operation) : undefined,
       restart: () => this.serverManager.restart(),
       notifyRecovered: (code) =>
         this.serverNotifications.showRecoveredNotification(code),
@@ -184,6 +194,7 @@ export class ServerRuntime {
       },
     });
     this.serverHealthRecovery = new ServerHealthRecovery({
+      run: dependencies.runner ? (operation) => this.runRecovery(operation) : undefined,
       isHealthy: () => this.serverManager.isHealthy(),
       restart: () => this.restartPlanned(),
       showError: () => this.serverNotifications.showCrashDialog(null),
@@ -197,6 +208,34 @@ export class ServerRuntime {
       log: (...args) => console.log(...args),
     });
     this.serverManager.onUnexpectedExit = (code) => this.handleUnexpectedExit(code);
+    if (dependencies.runner) {
+      this.recover(dependencies.runner.run(Effect.gen({ self: this }, function* () {
+        const { scope } = yield* DesktopServerSupervision;
+        yield* this.serverBusyBlocker.acquire().pipe(Scope.provide(scope));
+        yield* Scope.addFinalizer(scope, Effect.sync(() => {
+          this.disposed = true;
+          this.serverManager.onUnexpectedExit = null;
+          this.dependencies.powerMonitor.removeListener?.("resume", this.resume);
+        }));
+      })));
+    }
+  }
+
+  private async runRecovery(operation: Effect.Effect<void, unknown>): Promise<void> {
+    const runner = this.dependencies.runner;
+    if (!runner || this.disposed) return;
+    const result = await runner.run(Effect.gen(function* () {
+      const { scope } = yield* DesktopServerSupervision;
+      const fiber = yield* Effect.forkIn(operation, scope, { startImmediately: true });
+      return yield* Effect.result(Fiber.join(fiber));
+    }));
+    if (Result.isFailure(result)) throw result.failure;
+  }
+
+  private recover(pending: Promise<void>): void {
+    void pending.catch((error: unknown) => {
+      if (!this.disposed) fileLogger.error("Server recovery failed", { error: String(error) });
+    });
   }
 
   /**
@@ -205,17 +244,29 @@ export class ServerRuntime {
    * 300-second headers timeout would drop the observations of a server stall that crosses the window's end. The read
    * ends when the server answers or its connection closes.
    */
-  fetchLaunchTelemetry(usableAt?: number): Promise<Response> {
+  fetchLaunchTelemetry(usableAt?: number, signal?: AbortSignal): Promise<Response> {
     const query = usableAt === undefined ? "" : `?usableAt=${usableAt}`;
     const url = `http://127.0.0.1:${this.serverManager.port}/__mcode/launch-telemetry${query}`;
-    return new Promise((resolve, reject) => {
-      NodeHTTP.get(url, { headers: { Authorization: `Bearer ${this.serverManager.authToken}` } }, (response) => {
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk: string) => { body += chunk; });
-        response.on("end", () => resolve(new Response(body, { status: response.statusCode })));
-        response.on("error", reject);
-      }).on("error", reject);
+    const read = Effect.scoped(Effect.gen({ self: this }, function* () {
+      let resolve!: (response: Response) => void;
+      let reject!: (reason: unknown) => void;
+      const response = new Promise<Response>((done, fail) => { resolve = done; reject = fail; });
+      yield* Effect.acquireRelease(
+        Effect.sync(() => NodeHTTP.get(url, { signal, headers: { Authorization: `Bearer ${this.serverManager.authToken}` } }, (response) => {
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => { body += chunk; });
+          response.on("end", () => resolve(new Response(body, { status: response.statusCode })));
+          response.on("error", reject);
+        }).on("error", reject)),
+        (request) => Effect.sync(() => { request.destroy(); }),
+      );
+      return yield* Effect.tryPromise({ try: () => response, catch: (error) => error });
+    }));
+    const runner = this.dependencies.runner ?? { run: runBoundary };
+    return runner.run(Effect.result(read)).then((result) => {
+      if (Result.isFailure(result)) throw result.failure;
+      return result.success;
     });
   }
 
@@ -258,23 +309,23 @@ export class ServerRuntime {
 
   /** Register server crash recovery and sleep-resume health recovery. */
   registerLifecycle(): void {
+    if (this.disposed || this.lifecycleRegistered) return;
     this.lifecycleRegistered = true;
-    this.dependencies.powerMonitor.on("resume", () => {
-      void this.serverHealthRecovery.ensureServerRunning();
-    });
+    this.dependencies.powerMonitor.on("resume", this.resume);
     if (this.exitBeforeLifecycle) {
       const { code } = this.exitBeforeLifecycle;
       this.exitBeforeLifecycle = null;
-      void this.serverCrashRecovery.handleUnexpectedExit(code);
+      this.recover(this.serverCrashRecovery.handleUnexpectedExit(code));
     }
   }
 
   private handleUnexpectedExit(code: number | null): void {
+    if (this.disposed) return;
     if (!this.lifecycleRegistered) {
       this.exitBeforeLifecycle = { code };
       return;
     }
-    void this.serverCrashRecovery.handleUnexpectedExit(code);
+    this.recover(this.serverCrashRecovery.handleUnexpectedExit(code));
   }
 
   /** Register authenticated server connection IPC handlers. */
@@ -332,13 +383,13 @@ export class ServerRuntime {
   async stopServerForDevQuit(): Promise<void> {
     try {
       if (this.serverStart) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let cancelTimer: (() => void) | undefined;
         const settled = await Promise.race([
           this.serverStart.then(() => true, () => true),
           new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(false), DEV_QUIT_START_WAIT_MS);
+            cancelTimer = startTimeout(DEV_QUIT_START_WAIT_MS, () => resolve(false));
           }),
-        ]).finally(() => clearTimeout(timer));
+        ]).finally(() => cancelTimer?.());
         if (!settled) this.serverManager.stopStartingServer();
       }
     } finally {

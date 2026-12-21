@@ -1,4 +1,4 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { QuotaCategory } from "@mcode/contracts/providers/usage";
@@ -20,9 +20,9 @@ export function composeCopilotSystemMessage(
  * Reads user-level Copilot instructions from `~/.copilot/copilot-instructions.md`.
  * Returns `undefined` if the file does not exist or cannot be read.
  */
-export function readUserInstructions(): string | undefined {
+export async function readUserInstructions(): Promise<string | undefined> {
   try {
-    return NodeFS.readFileSync(NodePath.join(NodeOS.homedir(), ".copilot", "copilot-instructions.md"), "utf8");
+    return await NodeFSPromises.readFile(NodePath.join(NodeOS.homedir(), ".copilot", "copilot-instructions.md"), "utf8");
   } catch {
     return undefined;
   }
@@ -32,9 +32,14 @@ export function readUserInstructions(): string | undefined {
  * Returns user-level Copilot skill directories to pass to the SDK session.
  * Currently resolves `~/.copilot/skills` if it exists.
  */
-export function userSkillDirectories(): string[] {
+export async function userSkillDirectories(): Promise<string[]> {
   const dir = NodePath.join(NodeOS.homedir(), ".copilot", "skills");
-  return NodeFS.existsSync(dir) ? [dir] : [];
+  try {
+    await NodeFSPromises.access(dir);
+    return [dir];
+  } catch {
+    return [];
+  }
 }
 
 /** Maps raw Copilot quota snapshot keys to human-readable labels. */

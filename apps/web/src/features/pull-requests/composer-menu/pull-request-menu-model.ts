@@ -1,22 +1,31 @@
 import type { PullRequestTarget } from "@mcode/contracts/github";
+import { compileQuery, fuzzyScore, NO_MATCH, rankGroups, type Scored } from "@/lib/fuzzy-match";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { orderSuggestions, suggestionLinkUrl } from "../panel/pull-request-link-query";
 import { sameRepository, type PullRequestTokenState } from "../tokens/pull-request-token-model";
 
-/** Where a `#` was typed: the editor text node, the `#`'s offset in it, and the word typed after it. */
+/** Where a `#` was typed: the editor text node, the `#`'s offset in it, and the text typed after it. */
 export interface PullRequestMenuTrigger {
   readonly nodeKey: string;
   readonly start: number;
   readonly query: string;
 }
 
-const PULL_REQUEST_TRIGGER_RE = /(^|\s)#([\w-]*)$/u;
+const PULL_REQUEST_TRIGGER_RE = /(^|\s)#/gu;
 
-/** Reads a `#` trigger from the text before the caret in the editor text node `nodeKey`; a space after the word ends it. */
+/**
+ * Reads a `#` trigger from the text before the caret in the editor text node `nodeKey`. The query runs on across
+ * spaces to the start of the line, since a pull request is often found by two words of its title, but not from a
+ * space ("a # b" is no search). Of several `#` the nearest decides.
+ */
 export function readPullRequestMenuTrigger(nodeKey: string, textBeforeCaret: string): PullRequestMenuTrigger | null {
-  const match = PULL_REQUEST_TRIGGER_RE.exec(textBeforeCaret);
-  if (!match) return null;
-  return { nodeKey, start: match.index + match[1]!.length, query: match[2]! };
+  let nearest: RegExpExecArray | null = null;
+  for (const match of textBeforeCaret.matchAll(PULL_REQUEST_TRIGGER_RE)) nearest = match;
+  if (!nearest) return null;
+  const start = nearest.index + nearest[1]!.length;
+  const query = textBeforeCaret.slice(start + 1);
+  if (/^\s/u.test(query) || query.includes("\n")) return null;
+  return { nodeKey, start, query };
 }
 
 /** One pull request the menu offers, with what its chip needs to draw itself once it is picked. */
@@ -37,26 +46,32 @@ function githubUrl(repository: string, number: number): string {
   return `https://github.com/${repository}/pull/${number}`;
 }
 
-function linkedMatches(link: ThreadPullRequest, query: string): boolean {
-  if (query === "") return true;
-  if (DIGITS.test(query)) return String(link.number).startsWith(query);
-  return (link.title ?? "").toLowerCase().includes(query.toLowerCase());
+function menuItem(link: ThreadPullRequest): PullRequestMenuItem {
+  const state = link.state === "unresolved" ? null : link.state;
+  return { number: link.number, state, title: link.title, url: githubUrl(link.repository, link.number) };
 }
 
 /**
- * The thread's links in the workspace repository that match the query, in the thread's order. Digits match
- * the start of a number, since this list is short and local; a word matches inside a title.
+ * The thread's links in the workspace repository that match the query. Digits match the start of a number, since
+ * this list is short and local, and keep the thread's order. A word fuzzy-matches the title, best match first.
  */
 export function linkedMenuItems(
   links: readonly ThreadPullRequest[],
   repository: string,
   query: string,
 ): PullRequestMenuItem[] {
-  return links.flatMap((link) => {
-    if (!sameRepository(link.repository, repository) || !linkedMatches(link, query)) return [];
-    const state = link.state === "unresolved" ? null : link.state;
-    return [{ number: link.number, state, title: link.title, url: githubUrl(link.repository, link.number) }];
-  });
+  const inRepository = links.filter((link) => sameRepository(link.repository, repository));
+  if (DIGITS.test(query)) {
+    return inRepository.filter((link) => String(link.number).startsWith(query)).map(menuItem);
+  }
+  const compiled = compileQuery(query);
+  if (compiled === null) return inRepository.map(menuItem);
+  const rows: Scored<ThreadPullRequest>[] = [];
+  for (const link of inRepository) {
+    const score = link.title === null ? NO_MATCH : fuzzyScore(compiled, link.title);
+    if (score !== NO_MATCH) rows.push({ item: link, score });
+  }
+  return rankGroups([rows]).map(menuItem);
 }
 
 /**
@@ -112,6 +127,11 @@ export function pullRequestMenuView(input: {
   const found = repositoryMenuItems(search.targets, linked, query, PULL_REQUEST_MENU_MAX_ROWS - linked.length);
   const empty = linked.length === 0 && found.length === 0;
   return { kind: "list", linked, repository: found, tail: empty ? "no-match" : "none" };
+}
+
+/** Whether the menu is settled with nothing to offer: no GitHub repository, or the links and the search both came up empty. */
+export function pullRequestMenuListsNothing(view: PullRequestMenuView): boolean {
+  return view.kind === "no-repository" || view.tail === "no-match";
 }
 
 /** The rows the keyboard walks, in the order they show. */

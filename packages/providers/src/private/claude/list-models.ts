@@ -4,7 +4,11 @@ import { CLAUDE_STATIC_MODELS, withClaudeLifecycle } from "@mcode/contracts/prov
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import * as NodeOS from "node:os";
-import type { ClaudeOwnedProcess } from "./claude-process.js";
+import { ClaudeQueryFailed, acquireClaudeProcess, acquireClaudeQuery } from "./claude-process.js";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Result } from "effect";
+
+class ClaudeProbeTimedOut extends Data.TaggedError("ClaudeProbeTimedOut")<{ readonly cause: unknown }> {}
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 10_000;
@@ -54,22 +58,20 @@ function mapModels(reported: ModelInfo[]): ProviderModelInfo[] {
   return [...models.values()];
 }
 
-async function probeModels(options: ProbeOptions, createProcess: () => ClaudeOwnedProcess): Promise<ProviderModelInfo[]> {
-  const ownedProcess = createProcess();
-  const abort = new AbortController();
-  // Keep stdin open without yielding a user message: initialization spends no tokens.
-  const prompt: AsyncIterable<SDKUserMessage> = {
-    [Symbol.asyncIterator]: () => ({
-      next: () => new Promise((resolve) => {
-        if (abort.signal.aborted) resolve({ done: true, value: undefined });
-        else abort.signal.addEventListener("abort", () => resolve({ done: true, value: undefined }), { once: true });
+function probeModels(options: ProbeOptions, createProcess: Parameters<typeof acquireClaudeProcess>[0]) {
+  return Effect.scoped(Effect.gen(function* () {
+    const ownedProcess = yield* acquireClaudeProcess(createProcess);
+    const abort = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()), (controller) => Effect.sync(() => controller.abort()));
+    // Keep stdin open without yielding a user message: initialization spends no tokens.
+    const prompt: AsyncIterable<SDKUserMessage> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise((resolve) => {
+          if (abort.signal.aborted) resolve({ done: true, value: undefined });
+          else abort.signal.addEventListener("abort", () => resolve({ done: true, value: undefined }), { once: true });
+        }),
       }),
-    }),
-  };
-  let q: ReturnType<typeof query> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    q = query({ prompt, options: {
+    };
+    const { query: q } = yield* acquireClaudeQuery(() => query({ prompt, options: {
       ...options,
       ...(options.pathToClaudeCodeExecutable?.endsWith(".js") ? { executable: "node" } : {}),
       abortController: abort,
@@ -82,23 +84,16 @@ async function probeModels(options: ProbeOptions, createProcess: () => ClaudeOwn
       settingSources: ["user"],
       // Discovery must honor user model settings without running their session hooks.
       settings: { disableAllHooks: true },
-    } });
-    const init = await Promise.race([
-      q.initializationResult(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Claude model probe timed out")), PROBE_TIMEOUT_MS);
-      }),
-    ]);
+    } }), () => abort.abort());
+    const init = yield* Effect.tryPromise({
+      try: () => q.initializationResult(),
+      catch: (cause) => new ClaudeQueryFailed({ cause }),
+    }).pipe(Effect.timeoutOrElse({
+      duration: PROBE_TIMEOUT_MS,
+      orElse: () => Effect.fail(new ClaudeProbeTimedOut({ cause: new Error("Claude model probe timed out") })),
+    }));
     return mapModels(init.models);
-  } finally {
-    clearTimeout(timer);
-    abort.abort();
-    try {
-      q?.close();
-    } finally {
-      await ownedProcess.retire();
-    }
-  }
+  }));
 }
 
 function logFailure(error: unknown): void {
@@ -108,15 +103,17 @@ function logFailure(error: unknown): void {
   logger.warn("Claude model discovery failed; using last good list or static catalog", { reason });
 }
 
-async function fetchModels(options: ProbeOptions, createProcess: () => ClaudeOwnedProcess): Promise<ProviderModelInfo[]> {
-  try {
-    const models = await probeModels(options, createProcess);
+function fetchModels(options: ProbeOptions, createProcess: Parameters<typeof acquireClaudeProcess>[0]) {
+  return Effect.gen(function* () {
+    const result = yield* probeModels(options, createProcess).pipe(Effect.result);
+    if (Result.isFailure(result)) {
+      logFailure(result.failure.cause);
+      return lastGood.get(options.pathToClaudeCodeExecutable) ?? [...CLAUDE_STATIC_MODELS];
+    }
+    const models = result.success;
     lastGood.set(options.pathToClaudeCodeExecutable, models);
     return models;
-  } catch (error) {
-    logFailure(error);
-    return lastGood.get(options.pathToClaudeCodeExecutable) ?? [...CLAUDE_STATIC_MODELS];
-  }
+  });
 }
 
 /**
@@ -138,10 +135,10 @@ export function resetModelCache(): void {
 }
 
 /** Discover Claude Code's models, caching success or fallback and sharing one in-flight probe. */
-export async function listClaudeModels(resolveOptions: () => ProbeOptions, createProcess: () => ClaudeOwnedProcess): Promise<ProviderModelInfo[]> {
+export async function listClaudeModels(resolveOptions: () => ProbeOptions | Promise<ProbeOptions>, createProcess: Parameters<typeof acquireClaudeProcess>[0], runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): Promise<ProviderModelInfo[]> {
   let options: ProbeOptions;
   try {
-    options = resolveOptions();
+    options = await resolveOptions();
   } catch (error) {
     logFailure(error);
     return [...CLAUDE_STATIC_MODELS];
@@ -149,8 +146,18 @@ export async function listClaudeModels(resolveOptions: () => ProbeOptions, creat
   const key = options.pathToClaudeCodeExecutable;
   const cached = cache.get(key);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) return cached.models;
-  const entry = { models: fetchModels(options, createProcess), timestamp: Infinity };
+  let timestamp = Infinity;
+  const models: Promise<ProviderModelInfo[]> = runner.run(fetchModels(options, createProcess).pipe(Effect.tap(() => Effect.sync(() => {
+    timestamp = Date.now();
+  })))).catch((error: unknown) => {
+    if (cache.get(key)?.models === models) cache.delete(key);
+    logFailure(error);
+    return lastGood.get(key) ?? [...CLAUDE_STATIC_MODELS];
+  });
+  const entry = {
+    models,
+    get timestamp() { return timestamp; },
+  };
   cache.set(key, entry);
-  void entry.models.then(() => { entry.timestamp = Date.now(); });
   return entry.models;
 }

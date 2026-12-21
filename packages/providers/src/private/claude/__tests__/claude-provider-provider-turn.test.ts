@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -149,11 +150,11 @@ function stoppedTaskNoticeBeforeReplyQuery() {
 }
 
 function sendUserTurn(provider: InstanceType<typeof ClaudeProvider>) {
-  return provider.sendTurn({
+  return runClaudeCommand(provider.sendTurn({
     turnId: "turn-user", turnExecutionId: USER_EXECUTION_ID,
     sessionId: "mcode-thread-provider", threadId: "thread-provider", workspaceId: "workspace-provider", message: "hi", cwd: "/tmp",
     model: "claude-sonnet-4-6", permissionMode: "supervised", approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
-  });
+  }));
 }
 
 function providerWith(events: ProviderRuntimeEvent[], turns: Parameters<typeof mockShutdownHost>[1]) {
@@ -174,7 +175,7 @@ async function runBackgroundTask(opening: ProviderTurnOpening, notifyBeforeEnd =
     await new Promise((resolve) => setTimeout(resolve, 50));
     return { events: [...events], open };
   } finally {
-    await provider.shutdown();
+    await runClaudeCommand(provider.shutdown());
   }
 }
 
@@ -219,7 +220,7 @@ describe("ClaudeProvider provider-started turns", () => {
       await vi.waitFor(() => expect(events.some(({ event }) =>
         event.type === AgentEventType.Ended && event.turnExecutionId === PROVIDER_EXECUTION_ID)).toBe(true));
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
 
     expect(openedAtReply).toEqual([true]);
@@ -238,7 +239,7 @@ describe("ClaudeProvider provider-started turns", () => {
       await vi.waitFor(() => expect(userEvents().some(({ event }) => event.type === AgentEventType.Ended)).toBe(true));
       await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
 
     expect(open).not.toHaveBeenCalled();
@@ -324,7 +325,7 @@ describe("ClaudeProvider native background tasks", () => {
       expect(provider.backgroundTasks(state)).toEqual([]);
       expect(settle).toHaveBeenCalledExactlyOnceWith({ providerId: "claude", threadId: "thread-provider", executionId: USER_EXECUTION_ID, toolCallId: "BASH_BG", status: "completed", output: "Done" });
       expect(changed).toHaveBeenCalledTimes(2);
-    } finally { await provider.shutdown(); }
+    } finally { await runClaudeCommand(provider.shutdown()); }
   });
 
   it("keeps a launched task's start time when level reports repeat it after the launch settles", async () => {
@@ -340,7 +341,7 @@ describe("ClaudeProvider native background tasks", () => {
       await emit(levelReport(bench));
       expect(provider.backgroundTasks(state)).toEqual([{ taskId: "bench", startedAt: 1000, label: "Benchmark" }]);
       expect(changed).toHaveBeenCalledTimes(1);
-    } finally { await provider.shutdown(); }
+    } finally { await runClaudeCommand(provider.shutdown()); }
   });
 
   it("trusts an empty level report over a launch whose notification has not arrived", async () => {
@@ -351,7 +352,7 @@ describe("ClaudeProvider native background tasks", () => {
       await emit(levelReport());
       expect(provider.backgroundTasks(state)).toEqual([]);
       expect(changed).toHaveBeenCalledTimes(2);
-    } finally { await provider.shutdown(); }
+    } finally { await runClaudeCommand(provider.shutdown()); }
   });
 
   it("replaces the task set from each level report between turns and leaves out ambient tasks", async () => {
@@ -367,7 +368,7 @@ describe("ClaudeProvider native background tasks", () => {
       await emit(levelReport());
       expect(provider.backgroundTasks(state)).toEqual([]);
       expect(changed).toHaveBeenCalledTimes(2);
-    } finally { await provider.shutdown(); }
+    } finally { await runClaudeCommand(provider.shutdown()); }
   });
 
   it("keeps a task's first sighting when it turns ambient and back, so the native cap does not restart", async () => {
@@ -383,7 +384,7 @@ describe("ClaudeProvider native background tasks", () => {
       vi.setSystemTime(3000);
       await emit(levelReport(task));
       expect(provider.backgroundTasks(state)).toEqual([{ taskId: "watch", startedAt: 1000, label: "Watcher" }]);
-    } finally { await provider.shutdown(); }
+    } finally { await runClaudeCommand(provider.shutdown()); }
   });
 });
 
@@ -415,15 +416,15 @@ describe("ClaudeProvider background agents", () => {
     try {
       await sendUserTurn(provider);
       await vi.waitFor(() => expect(events.some(({ event }) => event.type === AgentEventType.Ended)).toBe(true));
-      await expect(provider.stopBackgroundTask("mcode-thread-provider", "bash-task")).resolves.toBe("stopped");
+      await expect(runClaudeCommand(provider.stopBackgroundTask("mcode-thread-provider", "bash-task"))).resolves.toBe("stopped");
       await vi.waitFor(() => expect(settleBackgroundTool).toHaveBeenCalledExactlyOnceWith({
         providerId: "claude", threadId: "thread-provider", executionId: USER_EXECUTION_ID,
         toolCallId: "bash-call", status: "cancelled", output: "Stopped build",
       }));
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
-    await expect(provider.stopBackgroundTask("mcode-thread-provider", "bash-task")).resolves.toBe("not-running");
+    await expect(runClaudeCommand(provider.stopBackgroundTask("mcode-thread-provider", "bash-task"))).resolves.toBe("not-running");
     expect(stopTask.mock.calls).toEqual([["bash-task"]]);
   });
 
@@ -446,7 +447,7 @@ describe("ClaudeProvider background agents", () => {
         .toMatchObject({ toolCallId: "AGENT_1", turnExecutionId: USER_EXECUTION_ID });
       expect(agentResults(events)).toEqual([]);
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
     expect(settleBackgroundTool).toHaveBeenCalledTimes(1);
   });
@@ -469,7 +470,7 @@ describe("ClaudeProvider background agents", () => {
       await vi.waitFor(() => expect(events.some(({ event }) =>
         event.type === AgentEventType.Ended && event.turnExecutionId === PROVIDER_EXECUTION_ID)).toBe(true));
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
 
     expect(openedAtRootReply).toEqual([true]);
@@ -517,7 +518,7 @@ describe("ClaudeProvider background agents", () => {
       await stepped;
     } finally {
       // Shutdown drains every accepted event to the sink, so a leaked effort report would be recorded by now.
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
 
     expect(userEnded(events)).toBe(true);
@@ -551,7 +552,7 @@ describe("ClaudeProvider background agents", () => {
       await compactedAfterEnd;
     } finally {
       // Shutdown drains every accepted event to the sink, so a leaked summary would be recorded by now.
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
 
     expect(userEnded(events)).toBe(true);
@@ -570,7 +571,7 @@ describe("ClaudeProvider background agents", () => {
     if (spawned?.type !== "return") throw new Error("Expected the turn to spawn a session");
     expect(provider.isBusy((await spawned.value).state)).toBe(false);
     expect(provider.backgroundTasks((await spawned.value).state).map((task) => task.taskId)).toEqual(["agent-1"]);
-    await provider.shutdown();
+    await runClaudeCommand(provider.shutdown());
     await vi.waitFor(() => expect(settleBackgroundTool).toHaveBeenCalled());
     expect(settleBackgroundTool).toHaveBeenCalledExactlyOnceWith({ providerId: "claude", threadId: "thread-provider", executionId: USER_EXECUTION_ID,
       toolCallId: "AGENT_1", status: "cancelled", output: "Stopped when the Claude session ended." });

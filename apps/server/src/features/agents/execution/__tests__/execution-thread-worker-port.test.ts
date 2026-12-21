@@ -1,15 +1,16 @@
-import "reflect-metadata";
 import type { ProviderEventDraft } from "@mcode/providers";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Context, Exit, Layer, Scope } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { describe, expect, it, vi } from "vitest";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
 import { openMigratedTestDatabase } from "../../../../runtime/persistence/sqlite/testing/migrated-test-database.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
 import { ProviderEventIngress } from "../../../providers/composition/provider-event-ingress.js";
+import { ProviderResources } from "../../../providers/composition/provider-resources.js";
 import { CanonicalAgentWriterClient } from "../../canonical/canonical-agent-writer-client.js";
 import { CanonicalExecutionWriterPort } from "../../canonical/canonical-execution-writer-port.js";
 import { ExecutionLivePublicationRelease } from "../../canonical/execution-live-publication-release.js";
@@ -149,9 +150,20 @@ describe("ExecutionThreadWorkerPort", () => {
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     const provider = new NodeEvents.EventEmitter();
-    const ingress = new ProviderEventIngress();
+    const providerScope = Scope.makeUnsafe();
+    const providerContext = await runBoundary(Layer.build(ProviderResources.layer()).pipe(Scope.provide(providerScope)));
+    const resources = Context.get(providerContext, ProviderResources);
+    const nativeProvider = {
+      id: "codex",
+      on(event: string, handler: (...args: unknown[]) => void) {
+        provider.on(event, handler);
+        return () => { provider.off(event, handler); };
+      },
+    } as unknown as ReturnType<typeof resources.nativeRegistry.resolve>;
+    resources.registerNative(nativeProvider);
+    const ingress = new ProviderEventIngress(() => undefined, resources);
     const delivered: AgentEvent[] = [];
-    ingress.start({ resolveAll: () => [provider as unknown as IAgentProvider] }, {
+    ingress.start(resources.nativeRegistry, {
       handleProjectedCommitted: ({ event }) => { delivered.push(event); now += 5; },
       handleProviderFileMutation: () => { now += 5; },
       handleProviderTurnDiff: () => {},
@@ -227,6 +239,7 @@ describe("ExecutionThreadWorkerPort", () => {
       if (db.inTransaction) db.run("ROLLBACK");
       scheduler.shutdown();
       ingress.shutdown();
+      await runBoundary(Scope.close(providerScope, Exit.void));
       await writer.close();
       await owner.close();
       db.close(true);

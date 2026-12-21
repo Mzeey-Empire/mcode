@@ -32,7 +32,8 @@ export interface SpellcheckContextMenuData {
  * Safe to call multiple times (e.g. on macOS activate) - the listener is
  * scoped to the window's webContents and cleaned up on window close.
  */
-export function setupSpellcheck(win: BrowserWindow): void {
+export function setupSpellcheck(win: BrowserWindow): () => void {
+  const contents = win.webContents;
   // Enable the built-in Hunspell spellchecker for British English.
   // Calling this multiple times is a no-op if the languages haven't changed.
   session.defaultSession.setSpellCheckerLanguages(["en-GB"]);
@@ -75,15 +76,12 @@ export function setupSpellcheck(win: BrowserWindow): void {
 
   win.webContents.on("context-menu", handleContextMenu);
 
-  // Clean up the listener while webContents is still alive. We listen on
-  // `close` (fires before destruction) rather than `closed` (fires after) —
-  // touching `win.webContents` from a `closed` handler throws
-  // "Object has been destroyed" and crashes the main process on app exit.
-  // We also guard with isDestroyed() because some shutdown paths (e.g. the
-  // OS killing the renderer process) destroy webContents before `close` fires.
-  win.once("close", () => {
-    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
-      win.webContents.removeListener("context-menu", handleContextMenu);
-    }
-  });
+  // Capture webContents before close: reading it from a destroyed window throws.
+  // EventEmitter listener removal also works when scope disposal follows destruction.
+  const cleanup = () => {
+    win.removeListener("close", cleanup);
+    contents.removeListener("context-menu", handleContextMenu);
+  };
+  win.once("close", cleanup);
+  return cleanup;
 }

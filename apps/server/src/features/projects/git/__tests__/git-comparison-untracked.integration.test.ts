@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockGitReviewState } from "@mcode/contracts/testing";
 import * as NodeCrypto from "node:crypto";
@@ -60,6 +59,19 @@ describe("Review comparisons with the real Git index", { timeout: 30_000 }, () =
     service = new GitComparisonService(repo, executor);
   });
   afterEach(() => { NodeFS.rmSync(cwd, { recursive: true, force: true }); });
+
+  it("reports a deleted checkout as missing instead of a Git failure", async () => {
+    await NodeFSPromises.rm(cwd, { recursive: true });
+    expect(await service.readReviewComparison("fixture", "staged", {}, cwd))
+      .toMatchObject({ status: "failed", failure: { kind: "worktree-missing" } });
+  });
+
+  it("preserves a Git failure when the checkout exists", async () => {
+    write("tracked.txt", "original\n");
+    commit();
+    expect(await service.readReviewComparison("fixture", "branch", { base: "missing-branch", compare: "HEAD" }, cwd))
+      .toMatchObject({ status: "failed", failure: { kind: "git-error" } });
+  });
 
   it("lists literal untracked paths with counts in an unborn repository without creating the real index", async () => {
     write("[notes].md", "one\ntwo\n");

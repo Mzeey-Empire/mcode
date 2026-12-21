@@ -1,4 +1,5 @@
 import { LAUNCH_USABLE_LIMIT_MS, type RendererLaunchMark } from "@mcode/contracts/launch-telemetry";
+import { startTimeout } from "@mcode/shared/effect";
 
 const reported = new Set<RendererLaunchMark>();
 
@@ -24,15 +25,16 @@ export function observeUsableLaunch(store: StartupStore, connected: Promise<unkn
   let scheduled = false;
   let disposed = false;
   let frame = 0;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let cancelDeadline = () => {};
   const observer = new MutationObserver(check);
   const unsubscribe = store.subscribe(check);
   void connected.then(() => {
-    if (!disposed) timeout = setTimeout(dispose, LAUNCH_USABLE_LIMIT_MS);
+    if (!disposed) cancelDeadline = startTimeout(LAUNCH_USABLE_LIMIT_MS, dispose);
   }, dispose);
   function dispose() {
+    if (disposed) return;
     disposed = true;
-    clearTimeout(timeout);
+    cancelDeadline();
     observer.disconnect();
     unsubscribe();
     cancelAnimationFrame(frame);

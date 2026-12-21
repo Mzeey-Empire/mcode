@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeCrypto from "node:crypto";
 import { createMockMessage } from "@mcode/contracts/testing";
 import type { Database, SQLQueryBindings } from "bun:sqlite";

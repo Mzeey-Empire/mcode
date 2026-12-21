@@ -4,7 +4,8 @@
  * model lists.
  */
 
-import "reflect-metadata";
+import { Effect } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 const { broadcastMock } = vi.hoisted(() => ({ broadcastMock: vi.fn() }));
@@ -17,7 +18,7 @@ import { ModelCacheRepo } from "../persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../../status/model-sightings-repo.js";
 import { ModelCacheService, startupModelProviderIds } from "../model-cache-service.js";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
-import type { ProviderId, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 
 function availableProvider(id: ProviderId, enabled: boolean): ProviderAvailability {
@@ -39,15 +40,17 @@ function makeProvider(models: ProviderModelInfo[], id = "claude") {
 
 function makeRegistry(
   providers: Map<string, ReturnType<typeof makeProvider> | { id: string }>,
-): IProviderRegistry {
+): ConstructorParameters<typeof ModelCacheService>[1] {
   return {
     resolve: (id: string) => {
       const p = providers.get(id);
       if (!p) throw new Error(`No provider: ${id}`);
-      return p as never;
+      if (!("listModels" in p)) return p as never;
+      return { ...p, listModels: () => Effect.tryPromise({
+        try: () => p.listModels(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: id, operation: "listModels" }),
+      }) } as never;
     },
-    resolveAll: () => [...providers.values()] as never[],
-    shutdown: vi.fn(),
   };
 }
 
@@ -56,7 +59,7 @@ describe("ModelCacheService", () => {
   let repo: ModelCacheRepo;
   let owned: OwnedTestDatabase;
   const services: ModelCacheService[] = [];
-  function createService(registry: IProviderRegistry): ModelCacheService {
+  function createService(registry: ConstructorParameters<typeof ModelCacheService>[1]): ModelCacheService {
     const service = new ModelCacheService(repo, registry, new ModelSightingsRepo(db, owned.writer));
     services.push(service);
     return service;
@@ -304,6 +307,37 @@ describe("ModelCacheService", () => {
     expect(await service.listModels("test-provider")).toEqual(models);
     expect(service.getCached("test-provider")).toEqual(models);
     expect(provider.listModels).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes closing when an admitted provider lookup fails, while reporting the failure to its caller", async () => {
+    const lookup = Promise.withResolvers<ProviderModelInfo[]>();
+    const provider = makeProvider([]);
+    provider.listModels.mockReturnValue(lookup.promise);
+    const service = createService(makeRegistry(new Map([["test-provider", provider]])));
+    const refresh = service.refreshProvider("test-provider");
+    const failure = new Error("provider denied model discovery");
+    const rejected = expect(refresh).rejects.toBe(failure);
+    const closed = service.close();
+    lookup.reject(failure);
+    await rejected;
+    await expect(closed).resolves.toBeUndefined();
+    expect(repo.get("test-provider")).toBeNull();
+  });
+
+  it("fails closing when an admitted refresh cannot persist its models", async () => {
+    const lookup = Promise.withResolvers<ProviderModelInfo[]>();
+    const provider = makeProvider([]);
+    provider.listModels.mockReturnValue(lookup.promise);
+    const service = new ModelCacheService(repo, makeRegistry(new Map([["test-provider", provider]])), new ModelSightingsRepo(db, owned.writer));
+    const refresh = service.refreshProvider("test-provider");
+    const rejected = expect(refresh).rejects.toBeInstanceOf(Error);
+    const closed = service.close();
+    const closeRejected = expect(closed).rejects.toBeInstanceOf(AggregateError);
+    await owned.writer.close();
+    lookup.resolve([{ id: "fresh", name: "Fresh" }]);
+    await rejected;
+    await closeRejected;
+    expect(repo.get("test-provider")).toBeNull();
   });
 
   it("still drains a fetch removed from the coalescing map by invalidation", async () => {

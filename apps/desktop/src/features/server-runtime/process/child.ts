@@ -2,9 +2,11 @@ import { app } from "electron";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Effect } from "effect";
 import { getMcodeDir } from "@mcode/shared";
 import { isDesktopDev } from "../../../main/is-desktop-dev.js";
 import { resolveServerBinary } from "./binary-resolver.js";
+import { ServerBinaryUnavailable } from "./supervision-errors.js";
 
 export interface ServerPortBand {
   min: number;
@@ -28,8 +30,7 @@ export function getServerPortBand(): ServerPortBand {
  * name this spawn in `startup-failure.json`. `launchId` is passed as `MCODE_LAUNCH_ID` so the server
  * records the launch window that this app launch's record reads back; empty leaves it disabled.
  */
-export function spawnServerProcess(port: number, platform: NodeJS.Platform, startupId: string, launchId = ""): SpawnedServerProcess {
-  const paths = getServerPaths(platform);
+export function spawnServerProcess(port: number, platform: NodeJS.Platform, startupId: string, launchId = "", paths = getServerPaths(platform)): SpawnedServerProcess {
   const stderrStream = createServerStderrStream();
   try {
     const child = NodeChildProcess.spawn(paths.bunBinary, [paths.entry], {
@@ -55,6 +56,14 @@ interface ServerPaths {
   cwd: string;
   bunBinary: string;
   ptyHostExecutable: string;
+}
+
+/** Resolve runtime and PTY binaries without changing their path or fallback rules. */
+export function resolveServerPathsEffect(platform: NodeJS.Platform) {
+  return Effect.try({
+    try: () => getServerPaths(platform),
+    catch: (cause) => new ServerBinaryUnavailable({ cause }),
+  });
 }
 
 function getServerPaths(platform: NodeJS.Platform): ServerPaths {

@@ -1,5 +1,4 @@
 import { createMockPullRequestObservation } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import { PullRequestLinkFunnel } from "../../../pull-requests/links/pull-request-link-funnel.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";

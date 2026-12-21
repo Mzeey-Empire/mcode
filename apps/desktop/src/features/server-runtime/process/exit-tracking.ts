@@ -15,8 +15,8 @@ export interface ServerExitHandlerOptions {
 /** Attach cleanup and unexpected-exit handling to a spawned server child. */
 export function attachServerExitHandler(
   options: ServerExitHandlerOptions,
-): void {
-  options.child.on("exit", (code) => {
+): () => void {
+  const onExit = (code: number | null) => {
     console.error(`Server process exited with code ${code}`);
     options.stderrStream?.end();
     options.onChildExit(code);
@@ -24,7 +24,9 @@ export function attachServerExitHandler(
     if (!options.isCurrentProcess()) return;
     options.clearCurrentProcess();
     if (!wasPlannedExit) options.onUnexpectedExit(code);
-  });
+  };
+  options.child.on("exit", onExit);
+  return () => { options.child.removeListener?.("exit", onExit); };
 }
 
 /** Coalesce planned restarts and mark only their replaced child as intentional. */
