@@ -1,4 +1,4 @@
-import "reflect-metadata";
+import { Effect } from "effect";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -20,7 +20,7 @@ import { RepositoryGitMutationLock } from "../../../projects/git/repository-git-
 import { RealGitExecutor } from "../../../projects/git/execution/real-git-executor.js";
 import { getMcodeDir } from "@mcode/shared";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
-import type { ClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
+import type { NativeClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
 import type { AttachmentService } from "../../../attachments/storage/attachment-service.js";
 import type { HandoffStorage } from "../../../handoff/index.js";
 import type { ThreadDeletionTeardownService } from "../../lifecycle/thread-deletion-teardown-service.js";
@@ -78,7 +78,7 @@ describe("completed thread cleanup Git safety", () => {
     return new CleanupWorker(
       cleanupJobRepo,
       threadRepo,
-      { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider,
+      { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider,
       gitWorktrees,
       new SandboxWorktreeCleanupPolicy(worktreeSafety, gitRepository, hostRuntime),
       new RepositoryGitMutationLock(hostRuntime),

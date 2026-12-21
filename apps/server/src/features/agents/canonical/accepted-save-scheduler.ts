@@ -1,5 +1,7 @@
 import type { AcceptedProgressBatch, ProgressSaveFailure, SavedProgressReceipt } from "../execution/thread-progress-types.js";
 import type { SaveFailureClass } from "./accepted-save-failure.js";
+import { Effect } from "effect";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 
 /** Storage replies certify commits and cannot release a renderer effect. */
 export interface AcceptedProgressWriter<WriteIntent> {
@@ -23,7 +25,7 @@ export class AcceptedSaveScheduler<WriteIntent> {
   private inFlight: Promise<void> | undefined;
   private inFlightThreadId: string | undefined;
   private readonly pausedThreads = new Set<string>();
-  private wake: ReturnType<typeof setTimeout> | undefined;
+  private wake: (() => void) | undefined;
   private stopped = false;
   /** Admission is closed while `close` writes the remaining queue. */
   private closing = false;
@@ -40,7 +42,7 @@ export class AcceptedSaveScheduler<WriteIntent> {
     readonly onSaved: (batch: AcceptedProgressBatch<WriteIntent>, receipt: SavedProgressReceipt) => Promise<void>;
     readonly onFailure: (batch: AcceptedProgressBatch<WriteIntent>, failure: ProgressSaveFailure) => Promise<void>;
     readonly onObserverError?: (batch: AcceptedProgressBatch<WriteIntent>, error: Error) => void;
-  }) {
+  }, private readonly persistence: PersistenceScope = new PersistenceScope()) {
     if (!Number.isSafeInteger(options.maxAttempts) || options.maxAttempts < 1
       || !Number.isSafeInteger(options.retryDelayMs) || options.retryDelayMs < 0) {
       throw new Error("Invalid accepted save retry policy");
@@ -49,7 +51,7 @@ export class AcceptedSaveScheduler<WriteIntent> {
 
   /** The owner has already reserved retention; enqueue never duplicates its bytes. */
   enqueue(batch: AcceptedProgressBatch<WriteIntent>): void {
-    if (this.closing) throw new Error("Accepted save scheduler is closed");
+    if (this.closing || this.persistence.isClosed) throw new Error("Accepted save scheduler is closed");
     const threadId = batch.execution.threadId;
     const queue = this.queues.get(threadId);
     if (queue?.some((entry) => entry.batch.operationId === batch.operationId)) {
@@ -64,7 +66,7 @@ export class AcceptedSaveScheduler<WriteIntent> {
   /** Try a failed head now, with the same operation identity and immutable contents. */
   retry(threadId: string): boolean {
     const head = this.queues.get(threadId)?.[0];
-    if (!head?.failed || this.closing) return false;
+    if (!head?.failed || this.closing || this.persistence.isClosed) return false;
     head.failed = false;
     head.attempts = 0;
     head.retryAt = 0;
@@ -110,7 +112,7 @@ export class AcceptedSaveScheduler<WriteIntent> {
       await (this.inFlight ?? this.untilNextRetry());
     }
     this.stopped = true;
-    if (this.wake) clearTimeout(this.wake);
+    this.wake?.();
     const failure = this.observerFailures.values().next().value;
     if (failure) throw failure;
   }
@@ -129,11 +131,16 @@ export class AcceptedSaveScheduler<WriteIntent> {
   }
 
   private schedule(): void {
-    if (this.stopped || this.inFlight || Date.now() >= this.attemptsUntil) return;
+    if (this.stopped || this.persistence.isClosed || this.inFlight || Date.now() >= this.attemptsUntil) return;
     const pending = this.nextReady();
     if (!pending) { this.scheduleRetry(); return; }
     // Start on the next microtask so enqueue cannot run storage before live admission returns.
-    const task = Promise.resolve().then(() => this.save(pending));
+    const task = Promise.resolve().then(() => {
+      if (this.persistence.isClosed) return;
+      // Once dispatched, keep the actual append and receipt observer together until its outcome is known.
+      return this.persistence.run(Effect.uninterruptible(Effect.promise(() =>
+        this.save(pending).catch((cause: unknown) => this.recordObserverFailure(pending, cause)))));
+    });
     this.inFlightThreadId = pending.batch.execution.threadId;
     this.inFlight = task.catch((cause) => this.recordObserverFailure(pending, cause)).then(() => {
       const threadId = pending.batch.execution.threadId;
@@ -156,7 +163,7 @@ export class AcceptedSaveScheduler<WriteIntent> {
   }
 
   private closeCanAttempt(): boolean {
-    return this.retryableHeads().length > 0 && Date.now() < this.attemptsUntil;
+    return !this.persistence.isClosed && this.retryableHeads().length > 0 && Date.now() < this.attemptsUntil;
   }
 
   private retryableHeads(): PendingSave<WriteIntent>[] {
@@ -168,11 +175,11 @@ export class AcceptedSaveScheduler<WriteIntent> {
 
   private untilNextRetry(): Promise<void> {
     const retryAt = Math.min(this.attemptsUntil, ...this.retryableHeads().map((head) => head.retryAt));
-    return new Promise((resolve) => setTimeout(resolve, Math.max(0, retryAt - Date.now())));
+    return this.persistence.wait(Math.max(0, retryAt - Date.now()));
   }
 
   private runnable(): boolean {
-    return [...this.queues].some(([id, queue]) => !this.pausedThreads.has(id) && queue[0] && !queue[0].failed
+    return !this.persistence.isClosed && [...this.queues].some(([id, queue]) => !this.pausedThreads.has(id) && queue[0] && !queue[0].failed
       && queue[0].retryAt <= Date.now());
   }
 
@@ -227,12 +234,12 @@ export class AcceptedSaveScheduler<WriteIntent> {
   }
 
   private scheduleRetry(): void {
-    if (this.wake) clearTimeout(this.wake);
+    this.wake?.();
     const times = [...this.queues].flatMap(([id, queue]) => {
       const head = queue[0];
       return head && !this.pausedThreads.has(id) && !head.failed ? [head.retryAt] : [];
     });
     if (times.length === 0) return;
-    this.wake = setTimeout(() => { this.wake = undefined; this.schedule(); }, Math.max(0, Math.min(...times) - Date.now()));
+    this.wake = this.persistence.schedule(() => { this.wake = undefined; this.schedule(); }, Math.max(0, Math.min(...times) - Date.now()));
   }
 }

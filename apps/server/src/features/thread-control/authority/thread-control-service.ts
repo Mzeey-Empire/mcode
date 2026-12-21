@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
+import { startTimeout } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
-import { type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ApprovalResponse, type ApprovalRespondResult, type ApprovalRequest } from "@mcode/contracts/models/approval";
 import { ProviderIdSchema, type ReasoningLevel } from "@mcode/contracts/models/settings";
 import { type ResolvedExecution, type ResolvedPlacement, type ThreadCreateBatchInput, type ThreadCreateBatchResult, type ThreadCreateInput, type ThreadCreateItemResult, type ThreadControlError, type ThreadGetInput, type ThreadGetResult, type ThreadSendInput, type ThreadSendResult, type ThreadStopInput, type ThreadStopResult, type ThreadObservedState, type ThreadReadMessage, type ThreadSearchInput, type ThreadSearchResult, type ThreadWaitInput, type ThreadWaitResult, type ThreadWaitItem, type WorkspaceSearchInput, type WorkspaceSearchResult, type WorktreeListInput, type WorktreeListResult, type ThreadTargetListResult, ThreadCreateBatchInputSchema, ThreadGetInputSchema, ThreadSendInputSchema, ThreadStopInputSchema, ThreadSearchInputSchema, ThreadWaitInputSchema, ThreadTargetListResultSchema, THREAD_GET_TRANSCRIPT_MAX_BYTES, THREAD_CREATE_TITLE_MAX_LENGTH, WORKSPACE_SEARCH_QUERY_MAX_LENGTH } from "@mcode/contracts/thread-control";
@@ -13,7 +14,6 @@ export type {
   InternalThreadControlAuthority,
   ThreadControlAuthority,
 } from "@mcode/thread-orchestration";
-import { delay, inject, injectable } from "tsyringe";
 import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import { WorktreeRepo, type InternalRegisteredWorktree } from "../../projects/persistence/worktree-repo.js";
 import { ThreadRepo } from "../persistence/thread-repo.js";
@@ -28,7 +28,7 @@ import {
   type PendingDelegatedTaskApproval,
 } from "./persistence/thread-control-approval-repo.js";
 import { ThreadControlAuditRepo } from "./persistence/thread-control-audit-repo.js";
-import { ProviderRegistry } from "../../providers/composition/provider-registry.js";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { AgentService, DelegationTargetResolver } from "../../agents/index.js";
 import { ApprovalService } from "../../agents/approvals/approval-service.js";
 import { modelSupportsReasoningLevel } from "../../agents/turns/provider-switch-options.js";
@@ -77,7 +77,6 @@ type ThreadPersistenceDetails = {
 };
 
 /** Sole server authority boundary for internal thread-control operations. */
-@injectable()
 export class ThreadControlService {
   private capacityTail: Promise<void> = Promise.resolve();
   private readonly externalReservations = new Map<string, number>();
@@ -85,26 +84,25 @@ export class ThreadControlService {
   private approvalTargetChanged?: (threadId: string) => void;
 
   constructor(
-    // Delayed because ApprovalService needs the provider registry, whose host ports resolve thread control.
-    @inject(delay(() => ApprovalService)) private readonly approvalService: ApprovalService,
-    @inject(WorkspaceRepo) private readonly workspaces: WorkspaceRepo,
-    @inject(WorktreeRepo) private readonly worktrees: WorktreeRepo,
-    @inject(delay(() => GitWorktreeService)) private readonly gitWorktrees: GitWorktreeService,
-    @inject(delay(() => GitRepositoryService)) private readonly gitRepository: GitRepositoryService,
-    @inject(ThreadRepo) private readonly threads: ThreadRepo,
-    @inject(delay(() => ProjectWorktreeService)) private readonly projectWorktreeService: ProjectWorktreeService,
-    @inject(delay(() => AgentService)) private readonly agentService: AgentService,
-    @inject(SettingsService) private readonly settings: SettingsService,
-    @inject(delay(() => ProviderRegistry)) private readonly providers: IProviderRegistry,
-    @inject(delay(() => ModelCacheService)) private readonly models: ModelCacheService,
-    @inject(ThreadControlApprovalRepo) private readonly approvals: ThreadControlApprovalRepo,
-    @inject(ThreadControlAuditRepo) private readonly audit: ThreadControlAuditRepo,
-    @inject("MessageRepo", { isOptional: true }) private readonly messages?: MessageRepo,
-    @inject(ThreadControlMutationReservationService) mutationReservations?: ThreadControlMutationReservationService,
-    @inject(delay(() => DelegationTargetResolver), { isOptional: true }) private readonly targetResolver?: DelegationTargetResolver,
-    @inject(delay(() => DelegatedTaskService), { isOptional: true }) private readonly delegatedTasks?: DelegatedTaskService,
-    @inject(delay(() => ThreadStartupService), { isOptional: true }) private readonly startups?: ThreadStartupService,
-    @inject("CancelThreadStartupDeps", { isOptional: true }) private readonly startupCancellation?: CancelThreadStartupDeps,
+    private readonly approvalService: Pick<ApprovalService, "publish" | "resolved">,
+    private readonly workspaces: WorkspaceRepo,
+    private readonly worktrees: WorktreeRepo,
+    private readonly gitWorktrees: GitWorktreeService,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly threads: ThreadRepo,
+    private readonly projectWorktreeService: ProjectWorktreeService,
+    private readonly agentService: Pick<AgentService, "sendMessage" | "stopSession" | "runtimeAccess">,
+    private readonly settings: SettingsService,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
+    private readonly models: Pick<ModelCacheService, "getCached" | "listModels">,
+    private readonly approvals: ThreadControlApprovalRepo,
+    private readonly audit: ThreadControlAuditRepo,
+    private readonly messages?: MessageRepo,
+    mutationReservations?: ThreadControlMutationReservationService,
+    private readonly targetResolver?: DelegationTargetResolver,
+    private readonly delegatedTasks?: DelegatedTaskService,
+    private readonly startups?: ThreadStartupService,
+    private readonly startupCancellation?: CancelThreadStartupDeps,
   ) {
     this.mutationReservations = mutationReservations ?? new ThreadControlMutationReservationService();
   }
@@ -238,12 +236,12 @@ export class ThreadControlService {
     const timeoutAt = Date.now() + validated.timeoutSeconds * 1000;
     let observed: ObservedNotice[] = [];
     const result = await new Promise<ThreadWaitResult>((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let cancelTimeout: (() => void) | undefined;
       let settled = false;
       const finish = (timedOut: boolean): void => {
         if (settled) return;
         settled = true;
-        if (timer) clearTimeout(timer);
+        cancelTimeout?.();
         signal?.removeEventListener("abort", onAbort);
         const results = readCurrent();
         if (authority.type === "internal") {
@@ -263,7 +261,7 @@ export class ThreadControlService {
           finish(true);
           return;
         }
-        timer = setTimeout(check, Math.min(THREAD_WAIT_POLL_INTERVAL_MS, remaining));
+        cancelTimeout = startTimeout(Math.min(THREAD_WAIT_POLL_INTERVAL_MS, remaining), check);
       };
       if (signal?.aborted) {
         finish(true);

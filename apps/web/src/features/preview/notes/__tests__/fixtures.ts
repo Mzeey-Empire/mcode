@@ -1,5 +1,8 @@
 import { normalizePreviewPageIdentity } from "@mcode/shared/browser-page-identity";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { Effect, Layer } from "effect";
+import { makePreviewNoteSnapshotsLayer } from "../previewNoteSnapshotsService";
 import { saveBrowserNote } from "@/features/conversation/composer/draft/draft-submission";
 import { setDraftBrowserPageSnapshot } from "@/features/conversation/composer/draft/draft-browser-notes";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
@@ -19,7 +22,21 @@ export const capture = {
 export const PRODUCT_PAGE = normalizePreviewPageIdentity(capture.pageUrl);
 export const BILLING_PAGE = "http://localhost:5173/billing";
 
+let snapshotsStarted = false;
+
+// Standalone note tests acquire the service that renderer bootstrap normally owns.
+function startSnapshots() {
+  if (snapshotsStarted) return;
+  snapshotsStarted = true;
+  const stop = startBoundary(Effect.scoped(Effect.gen(function* () {
+    yield* Layer.build(makePreviewNoteSnapshotsLayer({ run: runBoundary, start: startBoundary }));
+    yield* Effect.never;
+  })));
+  onTestFinished(() => { stop(); snapshotsStarted = false; });
+}
+
 export function draft(threadId: string, overrides: Partial<PreviewDraftAnnotation> = {}): PreviewDraftAnnotation {
+  startSnapshots();
   return {
     threadId,
     pageIdentity: PRODUCT_PAGE,

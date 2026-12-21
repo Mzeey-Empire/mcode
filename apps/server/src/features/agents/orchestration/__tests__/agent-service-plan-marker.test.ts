@@ -1,18 +1,14 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import * as NodeFSPromises from "node:fs/promises";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { container } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import type { Thread } from "@mcode/contracts/models/thread";
-import type { IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProviderRegistry } from "./scripted-provider.js";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../__tests__/agent-storage-fixture.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { MessageRepo } from "../../conversation/persistence/message-repo.js";
-import { PlanQuestionAnswersRepo } from "../../planning/persistence/plan-question-answers-repo.js";
-import { TurnSnapshotRepo } from "../../turns/persistence/turn-snapshot-repo.js";
+import { createAgentRepositories, createAgentPlanningRepositories } from "../../composition/register-agent-repositories.js";
 import { createAgentServiceForTest, runtimeControllerForAgentServiceTest, waitForAgentServiceWorkersForTest } from "./agent-service-test-harness.js";
 import { AgentRuntimeCommandPort, AgentTurnCommandPort } from "../agent-turn-command-port.js";
 import { createCanonicalAgentBoundaryStub } from "../../canonical/__tests__/canonical-agent-boundary-stub.js";
@@ -47,15 +43,14 @@ import { broadcast } from "../../../../application/transport/push.js";
  * transaction can be exercised end-to-end (FK enforcement + rollback).
  */
 async function buildService(db: Database) {
-  container.reset();
-  container.registerInstance("Database", db);
-  container.registerInstance(ApplicationDatabaseWriter, agentStorageTestWriter(db));
+  const repositories = createAgentRepositories({ db, writer: agentStorageTestWriter(db) });
+  const planning = createAgentPlanningRepositories({ db, writer: agentStorageTestWriter(db) });
 
-  const threadRepo = container.resolve(ThreadRepo);
-  const workspaceRepo = container.resolve(WorkspaceRepo);
-  const messageRepo = container.resolve(MessageRepo);
-  const planQuestionAnswersRepo = container.resolve(PlanQuestionAnswersRepo);
-  const turnSnapshotRepo = container.resolve(TurnSnapshotRepo);
+  const threadRepo = new ThreadRepo(db, agentStorageTestWriter(db));
+  const workspaceRepo = new WorkspaceRepo(db, agentStorageTestWriter(db));
+  const messageRepo = repositories.messages;
+  const planQuestionAnswersRepo = planning.answers;
+  const turnSnapshotRepo = repositories.snapshots;
 
   const gitService = {
     resolveWorkingDir: vi.fn(() => createTurnWorkingDirForTest(roots)),
@@ -79,7 +74,7 @@ async function buildService(db: Database) {
     resolve: vi.fn(() => providerStub),
     resolveAll: vi.fn(() => []),
     shutdown: vi.fn(),
-  } as unknown as IProviderRegistry;
+  } as unknown as ScriptedProviderRegistry;
 
   const threadService = { create: vi.fn() } as unknown as ThreadService;
 
@@ -123,7 +118,7 @@ async function buildService(db: Database) {
     settingsService,
     availability,
       { issue: vi.fn(), tryConsume: vi.fn(() => false), clear: vi.fn(), hasActiveGrant: vi.fn(() => false) } as any,
-      container.resolve(NarrativeStore),
+      new NarrativeStore(messageRepo, repositories.toolCalls, repositories.thoughts, repositories.hooks, db),
       new ParentAssistantTextCheckpointService(db, agentStorageTestWriter(db)),
       undefined,
       undefined,
@@ -140,8 +135,8 @@ async function buildService(db: Database) {
   });
   const plans = new PlanTurnService(
     threadRepo,
-    providerRegistry,
-    container.resolve(PlanQuestionService),
+    nativeProviderFixture(providerRegistry),
+    new PlanQuestionService(messageRepo, planQuestionAnswersRepo),
     new PlanRepo(db, agentStorageTestWriter(db)),
     new AgentTurnCommandPort(runtimeCommands),
   );

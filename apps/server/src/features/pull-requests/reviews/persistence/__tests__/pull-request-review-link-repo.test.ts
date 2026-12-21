@@ -1,6 +1,4 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { container } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { openMemoryDatabase } from "../../../../../runtime/persistence/sqlite/database.js";
 import {
@@ -20,8 +18,6 @@ describe("PullRequestReviewLinkStore", () => {
 
   beforeEach(() => {
     db = openMemoryDatabase();
-    container.reset();
-    container.registerInstance("Database", db);
     repo = new PullRequestReviewLinkStore(db);
     threadRepo = new ThreadStore(db);
     workspaceRepo = new WorkspaceStore(db);
@@ -41,7 +37,6 @@ describe("PullRequestReviewLinkStore", () => {
   });
 
   afterEach(() => {
-    container.reset();
     db.close();
   });
 

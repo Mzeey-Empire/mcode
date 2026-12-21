@@ -2,10 +2,51 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeTimersPromises from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
+import { runBoundary } from "@mcode/shared/effect";
+import { Context, Effect, Layer } from "effect";
 import { JobObject } from "../job-object.js";
-import { WindowsProcessScopeFactory } from "../windows-process-scope.js";
+import { WindowsProcessScopeFactory, WindowsProcessScopes, type WindowsProcessScope } from "../windows-process-scope.js";
 
 describe.runIf(process.platform === "win32")("WindowsProcessScope integration", () => {
+  it("closes independent jobs and their live children when the owning layer closes", async () => {
+    const child = NodeChildProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 1_000)"], {
+      stdio: "ignore", windowsHide: true,
+    });
+    try {
+      const { factory, scope } = await runBoundary(Effect.scoped(Effect.gen(function* () {
+        const context = yield* Layer.build(WindowsProcessScopeFactory.layer(hostRuntime));
+        const factory = Context.get(context, WindowsProcessScopes);
+        const scope = factory.create();
+        expect(scope.ready).toBe(true);
+        expect(scope.assign(child.pid!).ok).toBe(true);
+        return { factory, scope };
+      })));
+
+      expect(scope.ready).toBe(false);
+      expect(await hasExited(child, 1_900)).toBe(true);
+      expect(processIsAlive(child.pid!)).toBe(false);
+      expect(factory.create().ready).toBe(false);
+    } finally {
+      child.kill();
+    }
+  }, 10_000);
+
+  it("closes acquired independent jobs when a later acquisition fails", async () => {
+    const acquired: WindowsProcessScope[] = [];
+    const readiness: boolean[] = [];
+    const failingLayer = Layer.effectDiscard(Effect.gen(function* () {
+      const factory = yield* WindowsProcessScopes;
+      const scope = factory.create();
+      acquired.push(scope);
+      readiness.push(scope.ready);
+      return yield* Effect.die(new Error("later acquisition failed"));
+    })).pipe(Layer.provide(WindowsProcessScopeFactory.layer(hostRuntime)));
+    await expect(runBoundary(Effect.scoped(Layer.build(failingLayer)))).rejects.toThrow();
+    expect(readiness).toEqual([true]);
+    expect(acquired).toHaveLength(1);
+    expect(acquired[0]!.ready).toBe(false);
+  });
+
   it("terminates one nested process tree without affecting another", async () => {
     const globalJob = new JobObject(hostRuntime);
     const factory = new WindowsProcessScopeFactory(hostRuntime);

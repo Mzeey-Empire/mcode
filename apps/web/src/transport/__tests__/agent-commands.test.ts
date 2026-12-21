@@ -19,6 +19,8 @@ class MockWebSocket {
 
   send(data: string): void {
     this.sent.push(data);
+    const request = parseRequest(data);
+    if (request.method === "app.version") this.respond(request.id, "test");
   }
 
   simulateOpen(): void {

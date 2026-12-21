@@ -1,20 +1,29 @@
-/** Collects the three text forms Claude can emit for a one-shot completion. */
-export async function collectCompletionText(
+import { Effect } from "effect";
+import { ClaudeQueryFailed } from "./claude-process.js";
+
+/** Collects the three text forms within the caller's query scope. */
+export function collectCompletionText(
   query: AsyncIterable<unknown>,
-): Promise<string> {
-  let resultText = "";
-  let assistantText = "";
-  let deltaText = "";
-  for await (const message of query) {
-    const output = message as Record<string, unknown>;
-    if (output.type === "result")
-      resultText = readResultText(output, resultText);
-    if (output.type === "assistant") assistantText += readAssistantText(output);
-    if (output.type === "stream_event") deltaText += readDeltaText(output);
-  }
-  const text = resultText || assistantText || deltaText;
-  if (!text) throw new Error("Claude SDK returned no text content");
-  return text.trim();
+): Effect.Effect<string, ClaudeQueryFailed> {
+  return Effect.gen(function* () {
+    let resultText = "";
+    let assistantText = "";
+    let deltaText = "";
+    const iterator = query[Symbol.asyncIterator]();
+    while (true) {
+      const next = yield* Effect.tryPromise({ try: () => iterator.next(), catch: (cause) => new ClaudeQueryFailed({ cause }) });
+      if (next.done) break;
+      const output = next.value as Record<string, unknown>;
+      yield* Effect.try({ try: () => {
+        if (output.type === "result") resultText = readResultText(output, resultText);
+        if (output.type === "assistant") assistantText += readAssistantText(output);
+        if (output.type === "stream_event") deltaText += readDeltaText(output);
+      }, catch: (cause) => new ClaudeQueryFailed({ cause }) });
+    }
+    const text = resultText || assistantText || deltaText;
+    if (!text) return yield* Effect.fail(new ClaudeQueryFailed({ cause: new Error("Claude SDK returned no text content") }));
+    return text.trim();
+  });
 }
 
 function readResultText(

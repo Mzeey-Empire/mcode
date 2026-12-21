@@ -1,4 +1,6 @@
 import { BrowserWindow, ipcMain, type IpcMainEvent } from "electron";
+import { Effect } from "effect";
+import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { BrowserAutomationKernel } from "./kernel.js";
 import {
   BROWSER_AUTOMATION_HEARTBEAT_SUBSCRIBE_CHANNEL,
@@ -6,12 +8,25 @@ import {
 } from "./heartbeat-pulse.js";
 
 let kernel: BrowserAutomationKernel | null = null;
-const subscribedRenderers = new WeakSet<object>();
-const heartbeatPulse = new BrowserAutomationHeartbeatPulse();
+const rendererSubscriptions = new Map<object, { windowId: number; dispose: () => void }>();
 
 /** Registers the bounded high-level IPC surface for visible browser automation. */
-export function registerBrowserAutomationHandlers(platform: NodeJS.Platform): void {
-  const automationKernel = new BrowserAutomationKernel(platform);
+export function registerBrowserAutomationHandlers(
+  platform: NodeJS.Platform,
+  runner: Pick<BoundaryRunner<never>, "start"> = { start: startBoundary },
+): void {
+  const automationKernel = new BrowserAutomationKernel(platform, runner);
+  const heartbeatPulse = new BrowserAutomationHeartbeatPulse(runner);
+  runner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => {
+      heartbeatPulse.dispose();
+      automationKernel.dispose();
+      for (const subscription of rendererSubscriptions.values()) subscription.dispose();
+      ipcMain.removeListener("preview:automation.subscribe", onSubscribe);
+      ipcMain.removeListener(BROWSER_AUTOMATION_HEARTBEAT_SUBSCRIBE_CHANNEL, onHeartbeatSubscribe);
+    }));
+    yield* Effect.never;
+  })));
   kernel = automationKernel;
   ipcMain.handle("preview:automation.execute", (event, payload: unknown) => automationKernel.execute(event, payload));
   ipcMain.handle("preview:automation.begin-renderer-operation", (event, payload: unknown) => automationKernel.beginRendererOperation(event, payload));
@@ -24,29 +39,37 @@ export function registerBrowserAutomationHandlers(platform: NodeJS.Platform): vo
   ipcMain.handle("preview:automation.media-source", (event, target: unknown) => automationKernel.getMediaSourceId(event, target));
   ipcMain.handle("preview:automation.recording-cursor", (event, target: unknown) => automationKernel.setRecordingCursor(event, target));
   ipcMain.handle("preview:open-guest-devtools", (event, target: unknown) => automationKernel.openDevTools(event, target));
-  ipcMain.on("preview:automation.subscribe", (event: IpcMainEvent) => {
+  const onSubscribe = (event: IpcMainEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
-    if (subscribedRenderers.has(event.sender)) return;
-    subscribedRenderers.add(event.sender);
+    if (rendererSubscriptions.has(event.sender)) return;
     const unsubscribeController = automationKernel.subscribe(win.id, (state) => {
       if (!event.sender.isDestroyed()) event.sender.send("preview:automation.controller", state);
     });
     const unsubscribePointer = automationKernel.subscribePointer(win.id, (pointer) => {
       if (!event.sender.isDestroyed()) event.sender.send("preview:automation.pointer", pointer);
     });
-    event.sender.once("destroyed", () => {
+    const dispose = () => {
+      event.sender.removeListener("destroyed", dispose);
       unsubscribeController();
       unsubscribePointer();
-    });
-  });
-  ipcMain.on(BROWSER_AUTOMATION_HEARTBEAT_SUBSCRIBE_CHANNEL, (event: IpcMainEvent) => {
+      rendererSubscriptions.delete(event.sender);
+    };
+    rendererSubscriptions.set(event.sender, { windowId: win.id, dispose });
+    event.sender.once("destroyed", dispose);
+  };
+  const onHeartbeatSubscribe = (event: IpcMainEvent) => {
     heartbeatPulse.subscribe(event.sender);
-  });
+  };
+  ipcMain.on("preview:automation.subscribe", onSubscribe);
+  ipcMain.on(BROWSER_AUTOMATION_HEARTBEAT_SUBSCRIBE_CHANNEL, onHeartbeatSubscribe);
 }
 
 /** Disposes browser automation resources owned by one closing BrowserWindow. */
 export function disposeBrowserAutomationForWindow(windowId: number): void {
+  for (const subscription of rendererSubscriptions.values()) {
+    if (subscription.windowId === windowId) subscription.dispose();
+  }
   getBrowserAutomationKernel().disposeWindow(windowId);
 }
 

@@ -4,7 +4,7 @@
  * attachments, and user-scope instructions (same sources as {@link buildCursorPrompt}).
  */
 
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import type { AttachmentMeta } from "@mcode/contracts/models/attachment";
 import { isVirtualBrowserContextAttachment } from "@mcode/contracts/models/attachment";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
@@ -22,12 +22,12 @@ import {
  * @param userInstructions - Precomposed instructions string (layered AGENTS files, skill index).
  * When omitted, falls back to {@link readCursorUserInstructions} (~/.cursor/AGENTS.md only).
  */
-export function buildCursorAcpPromptBlocks(
+export async function buildCursorAcpPromptBlocks(
   message: string,
   attachments?: AttachmentMeta[],
   userInstructions?: string,
-): ContentBlock[] {
-  const instructions = userInstructions ?? readCursorUserInstructions();
+): Promise<ContentBlock[]> {
+  const instructions = userInstructions ?? await readCursorUserInstructions();
   const blocks: ContentBlock[] = [];
   const unreadableNotes: string[] = [];
 
@@ -37,17 +37,19 @@ export function buildCursorAcpPromptBlocks(
         !att.mimeType.startsWith("image/") && !isVirtualBrowserContextAttachment(att.mimeType),
     ) ?? [];
 
-  for (const att of attachments ?? []) {
-    if (isVirtualBrowserContextAttachment(att.mimeType)) continue;
-    if (!att.mimeType.startsWith("image/")) continue;
+  const imageAttachments = (attachments ?? []).filter(
+    (att) => att.mimeType.startsWith("image/") && !isVirtualBrowserContextAttachment(att.mimeType),
+  );
+  for (const att of imageAttachments) {
     try {
-      const buf = NodeFS.readFileSync(att.sourcePath);
+      const buf = await NodeFSPromises.readFile(att.sourcePath);
       blocks.push({
         type: "image",
         mimeType: att.mimeType,
         data: buf.toString("base64"),
       });
-    } catch {
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error)) throw error;
       unreadableNotes.push(
         `[Attached image unreadable: ${att.name.replace(/[\x00-\x1f\x7f]/g, "")}]`,
       );

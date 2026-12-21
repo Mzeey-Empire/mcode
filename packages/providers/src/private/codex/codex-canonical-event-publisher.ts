@@ -1,6 +1,8 @@
 import { AgentEventType, agentEventDelivery } from "@mcode/contracts/events/agent-event";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Exit, Fiber, Scope } from "effect";
 import { type ProviderEventDraft, type ProviderEventSinkPort } from "../../host-ports.js";
 
 /**
@@ -20,6 +22,7 @@ export interface CodexCanonicalEventRouting {
 }
 
 interface ExecutionQueue {
+  scope: Scope.Closeable;
   nextSourceSequence: number;
   pendingEventCount: number;
   tail: Promise<void>;
@@ -45,7 +48,10 @@ export class CodexCanonicalEventPublisher {
     | ((routing: CodexCanonicalEventRouting, error: Error) => void | Promise<void>)
     | undefined;
 
-  constructor(private readonly sink: ProviderEventSinkPort) {}
+  constructor(
+    private readonly sink: ProviderEventSinkPort,
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {}
 
   /** Reports the first failed delivery for an exact execution without waiting for its next turn. */
   setFailureHandler(
@@ -83,8 +89,8 @@ export class CodexCanonicalEventPublisher {
     queue.pendingEventCount++;
     this.trackAdmitted(routing.threadId);
     const draft = this.createDraft(routing, runtimeEvent, sourceSequence);
-    queue.tail = queue.tail
-      .then(async () => {
+    const delivery = Effect.tryPromise({
+      try: async () => {
         if (queue.failure || queue.discardQueued) return;
         const receipt = await this.sink.submit({
           threadId: routing.threadId,
@@ -102,11 +108,18 @@ export class CodexCanonicalEventPublisher {
           if (terminal) throw new Error("Codex terminal observation was dropped");
           this.logDropped(routing, runtimeEvent.event.type, receipt.commit.reason);
         }
-      })
-      .catch((error: unknown) => {
-        if (terminal) this.reportFailure(routing, queue, toError(error));
-        else this.logDropped(routing, runtimeEvent.event.type, "delivery-failed");
-      })
+      },
+      catch: toError,
+    }).pipe(Effect.catch((error) => Effect.sync(() => {
+      if (terminal) this.reportFailure(routing, queue, error);
+      else this.logDropped(routing, runtimeEvent.event.type, "delivery-failed");
+    })));
+    // Admission stays synchronous; the previous receipt gates the next scoped delivery.
+    queue.tail = queue.tail
+      .then(() => this.runner.run(delivery.pipe(
+        Effect.forkIn(queue.scope, { startImmediately: true }),
+        Effect.flatMap(Fiber.join),
+      )))
       .finally(() => {
         queue.pendingEventCount--;
         this.trackSettled(routing.threadId);
@@ -131,8 +144,15 @@ export class CodexCanonicalEventPublisher {
 
   /** Releases a completed route after its final acknowledged event. */
   async retireExecution(routing: CodexCanonicalEventRouting): Promise<void> {
-    await this.waitForExecution(routing);
-    this.queues.delete(this.queueKey(routing));
+    const key = this.queueKey(routing);
+    const queue = this.queues.get(key);
+    if (!queue) return;
+    try {
+      await this.waitForExecution(routing);
+    } finally {
+      await this.runner.run(Scope.close(queue.scope, Exit.void));
+      this.queues.delete(key);
+    }
   }
 
   /** Fences late callbacks and drains every event admitted before provider shutdown. */
@@ -143,10 +163,12 @@ export class CodexCanonicalEventPublisher {
   }
 
   private async drainAcceptedQueues(queues: readonly ExecutionQueue[]): Promise<void> {
-    await Promise.all(queues.map((queue) => queue.tail));
+    const deliveries = await Promise.allSettled(queues.map((queue) => queue.tail));
     await Promise.all(this.failureTasks);
+    await Promise.all(queues.map((queue) => this.runner.run(Scope.close(queue.scope, Exit.void))));
     this.queues.clear();
     const failures = queues.flatMap((queue) => queue.failure ? [queue.failure] : []);
+    for (const result of deliveries) if (result.status === "rejected") failures.push(toError(result.reason));
     if (failures.length > 0) throw new AggregateError(failures, "Codex canonical event shutdown failed");
   }
 
@@ -155,6 +177,7 @@ export class CodexCanonicalEventPublisher {
     const existing = this.queues.get(key);
     if (existing) return existing;
     const queue: ExecutionQueue = {
+      scope: Scope.makeUnsafe(),
       nextSourceSequence: 1,
       pendingEventCount: 0,
       tail: Promise.resolve(),

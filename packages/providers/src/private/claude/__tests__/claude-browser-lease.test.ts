@@ -1,9 +1,10 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import {
   BrowserAutomationSessionLease,
   type BrowserAutomationSessionLeaseScope,
 } from "./helpers/provider-fixture.js";
-import { fixtureHost, ClaudeProvider } from "./helpers/provider-fixture.js";
+import { fixtureHost, ClaudeProvider, stubEnvService, stubJobObject } from "./helpers/provider-fixture.js";
 import { buildMcodeInstructionSections } from "@mcode/thread-orchestration";
 
 const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }));
@@ -40,7 +41,7 @@ const mcodeServers = {
 };
 
 function makeProvider(lease: BrowserAutomationSessionLease) {
-  const provider = Object.create(ClaudeProvider.prototype) as ClaudeProvider;
+  const provider = new ClaudeProvider(stubEnvService(), stubJobObject(), undefined, lease);
   const existingState = {
     sessionId: "mcode-thread-1",
     cwd: process.cwd(),
@@ -123,7 +124,7 @@ describe("ClaudeProvider browser session lease lifecycle", () => {
     const harness = makeProvider(lease);
     (harness.provider as any).runtime.get = vi.fn(() => undefined);
 
-    await (harness.provider as any).sendTurn(request());
+    await runClaudeCommand((harness.provider as any).sendTurn(request()));
 
     const append = mockQuery.mock.calls[0][0].options.systemPrompt.append;
     for (const section of buildMcodeInstructionSections({ toolkits: attachment.toolkits })) {
@@ -144,7 +145,7 @@ describe("ClaudeProvider browser session lease lifecycle", () => {
       stage: lease.stage(scope),
     });
 
-    await (provider as any).sendTurn(request());
+    await runClaudeCommand((provider as any).sendTurn(request()));
 
     expect(runtime.stop).toHaveBeenCalledOnce();
     const options = mockQuery.mock.calls[0][0].options;
@@ -166,7 +167,7 @@ describe("ClaudeProvider browser session lease lifecycle", () => {
     const spawnError = new Error("spawn failed");
     mockQuery.mockImplementationOnce(() => { throw spawnError; });
 
-    await expect((provider as any).sendTurn(request())).rejects.toBe(spawnError);
+    await expect(runClaudeCommand((provider as any).sendTurn(request()))).rejects.toBe(spawnError);
     expect(lease.status()).toEqual({ active: 0, pending: 0 });
   });
 
@@ -197,7 +198,7 @@ describe("ClaudeProvider browser session lease lifecycle", () => {
     );
     const shutdown = vi.spyOn((provider as any).runtime, "shutdown").mockResolvedValue(undefined);
 
-    provider.shutdown();
+    runClaudeCommand(provider.shutdown());
 
     expect(shutdown).toHaveBeenCalledOnce();
     expect(lease.credentials.touch(nonClaudeGrant.credentialId)).not.toBeNull();

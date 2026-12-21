@@ -1,4 +1,6 @@
 import { BrowserAutomationHostDispatchSchema, BrowserAutomationRequestSchema, type BrowserAutomationHostDispatch, type BrowserAutomationHostDispatchTarget, type BrowserAutomationRequest } from "@mcode/contracts/models/browser-automation";
+import { startBoundary } from "@mcode/shared/effect";
+import { Effect, Exit, Scope } from "effect";
 import { getTransport } from "@/transport";
 import { useDiffStore } from "@/stores/diffStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -9,12 +11,10 @@ import type { PreviewAutomationBridge } from "@/transport/desktop-bridge";
 import { browserAutomationRequestKey, browserAutomationTargetKey, useBrowserAutomationStore } from "./browserAutomationStore";
 import { failureResponse, projectAgentControl } from "./browserAutomationHostExecution";
 import { normalizeWebPreviewUrl, } from "./browserAutomationRuntime";
-import { waitForWebPreviewIframe } from "./browserAutomationHostNavigation";
+import { webPreviewIframe } from "./browserAutomationHostNavigation";
 import type { BrowserSessionDriver } from "./services/browserSessionDriver";
-import type { BrowserAutomationHostLease } from "./services/browserAutomationHostSupervisor";
+import { TargetUnavailable, type BrowserAutomationHostLease, type BrowserAutomationHostSupervisor } from "./services/browserAutomationHostSupervisor";
 import { waitForViewportLayout } from "./services/viewportCoordinatorFactory";
-
-const TARGET_DISCOVERY_RETRY_MS = 50;
 
 interface BackgroundBrowserScope {
   readonly threadId: string;
@@ -52,6 +52,7 @@ export interface BrowserAutomationBootstrapLifecycleDependencies {
   readonly sessionDriver: BrowserSessionDriver;
   readonly state: BrowserAutomationBootstrapLifecycleState;
   readonly getLease: () => BrowserAutomationHostLease | null;
+  readonly getSupervisor: () => BrowserAutomationHostSupervisor | null;
   readonly getBackgroundScopes: () => readonly BackgroundBrowserScope[];
   readonly setCurrentBackgroundScopes: (scopes: readonly BackgroundBrowserScope[]) => void;
   readonly setRenderedBackgroundScopes: (scopes: readonly BackgroundBrowserScope[]) => void;
@@ -79,66 +80,7 @@ interface BootstrapRunState {
   createdWebTabId: string | undefined;
   bootstrapSucceeded: boolean;
   visibleContextModified: boolean;
-}
-
-function waitForLiveTarget(
-  workspaceId: string,
-  threadId: string,
-  tabId: string,
-  deadline: number,
-  signal: AbortSignal,
-): Promise<void> {
-  const key = browserAutomationTargetKey(workspaceId, threadId, tabId);
-  if (signal.aborted) return Promise.reject(signal.reason);
-  if (useBrowserAutomationStore.getState().liveTargets.has(key)) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      window.clearTimeout(timeout);
-      unsubscribe();
-      reject(signal.reason);
-    };
-    const timeout = window.setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      unsubscribe();
-      reject(new Error("Browser target did not attach before the request deadline"));
-    }, Math.max(1, Math.min(60_000, deadline - Date.now())));
-    const unsubscribe = useBrowserAutomationStore.subscribe((store) => {
-      if (!store.liveTargets.has(key)) return;
-      window.clearTimeout(timeout);
-      signal.removeEventListener("abort", onAbort);
-      unsubscribe();
-      resolve();
-    });
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-async function waitForDesktopTarget(
-  bridge: PreviewAutomationBridge,
-  threadId: string,
-  tabId: string,
-  deadline: number,
-  signal: AbortSignal,
-): Promise<Extract<Awaited<ReturnType<PreviewAutomationBridge["describeTarget"]>>, { ok: true }>["target"]> {
-  while (true) {
-    if (signal.aborted) throw signal.reason;
-    const described = await bridge.describeTarget({ threadId, tabId });
-    if (described.ok) return described.target;
-    if (described.error !== "TAB_UNAVAILABLE") throw new Error("Browser target could not be described");
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error("Browser target could not be described before the request deadline");
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => {
-        window.clearTimeout(timer);
-        reject(signal.reason);
-      };
-      const timer = window.setTimeout(() => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      }, Math.min(TARGET_DISCOVERY_RETRY_MS, remaining));
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-  }
+  targetKey: string | null;
 }
 
 function assertActive(run: BootstrapRun): void {
@@ -262,8 +204,10 @@ function restorePreviousPanel(run: BootstrapRun): void {
   else diff.hideRightPanel(run.request.workspaceId, run.request.threadId);
 }
 
-async function refreshDesktopTabSet(request: BrowserAutomationRequest): Promise<void> {
+async function refreshDesktopTabSet(run: BootstrapRun): Promise<void> {
+  const request = run.request;
   const listed = await window.desktopBridge?.preview?.tabs.list?.(request.threadId, request.workspaceId);
+  assertActive(run);
   if (listed?.ok && listed.data.threadId === request.threadId) {
     usePreviewTabsStore.getState().setTabSet(request.workspaceId, request.threadId, listed.data);
   }
@@ -332,6 +276,12 @@ function reusableEmptyTabId(
     : undefined;
 }
 
+async function ensureOpenedTabActive(run: BootstrapRun, tabId: string | null): Promise<void> {
+  if (!run.controller.signal.aborted) return;
+  if (tabId) await usePreviewTabsStore.getState().closePage(run.request.workspaceId, run.request.threadId, tabId);
+  assertActive(run);
+}
+
 async function openBrowserTab(run: BootstrapRun, visibleContext: boolean, tabSet: ReturnType<typeof currentTabSet>): Promise<string | null> {
   const reusableTabId = reusableEmptyTabId(run, tabSet);
   const tabs = usePreviewTabsStore.getState();
@@ -340,11 +290,13 @@ async function openBrowserTab(run: BootstrapRun, visibleContext: boolean, tabSet
     focusOmnibox: visibleContext && run.request.args.activate && !run.agentOwnedOpen,
     ...(reusableTabId ? { tabId: reusableTabId } : {}),
   });
+  await ensureOpenedTabActive(run, tabId);
   if (!tabId && reusableTabId) {
     tabId = await tabs.openPage(run.request.workspaceId, run.request.threadId, {
       activate: false,
       focusOmnibox: false,
     });
+    await ensureOpenedTabActive(run, tabId);
   }
   if (!tabId) return null;
   run.state.createdTabId = tabId;
@@ -422,36 +374,39 @@ function shouldUpdateTabChrome(
   return !existingUrl || Boolean(url) || Boolean(run.request.args.url);
 }
 
-async function waitForBootstrapTarget(run: BootstrapRun, tabId: string, url: string | undefined): Promise<void> {
-  const dependencies = runDependencies(run);
-  if (!dependencies.bridge && url) {
-    await waitForWebPreviewIframe(run.request.workspaceId, run.request.threadId, tabId, url, run.request.deadline, run.controller.signal);
-    assertActive(run);
-  }
-  await waitForLiveTarget(run.request.workspaceId, run.request.threadId, tabId, run.request.deadline, run.controller.signal);
-  assertActive(run);
+function bootstrapWebTargetReady(run: BootstrapRun, tabId: string, url: string | undefined): boolean {
+  if (runDependencies(run).bridge || !url) return true;
+  return webPreviewIframe(run.request.workspaceId, run.request.threadId, tabId, url)?.contentDocument?.readyState === "complete";
 }
 
-async function describeBootstrapTarget(run: BootstrapRun, tabId: string): Promise<BrowserAutomationHostDispatchTarget> {
+function waitForBootstrapTarget(run: BootstrapRun, tabId: string, url: string | undefined): Effect.Effect<BrowserAutomationHostDispatchTarget, TargetUnavailable> {
   const dependencies = runDependencies(run);
-  const target = dependencies.bridge
-    ? await waitForDesktopTarget(dependencies.bridge, run.request.threadId, tabId, run.request.deadline, run.controller.signal)
-    : {
-        windowId: 1,
-        threadId: run.request.threadId,
-        tabId,
-        targetGeneration: useBrowserAutomationStore.getState().liveTargets.get(
-          browserAutomationTargetKey(run.request.workspaceId, run.request.threadId, tabId),
-        )?.revision ?? 1,
-        active: !run.agentOwnedOpen,
-        focused: !run.agentOwnedOpen,
-        lastUsedAt: Date.now(),
-      };
-  return {
-    ...target,
-    desktopInstanceId: run.lease.desktopInstanceId,
-    connectionGeneration: run.lease.generation,
-  };
+  const supervisor = dependencies.getSupervisor()!;
+  return supervisor.discoverTarget(async () => {
+    assertActive(run);
+    const live = useBrowserAutomationStore.getState().liveTargets.get(browserAutomationTargetKey(run.request.workspaceId, run.request.threadId, tabId));
+    if (!live) return null;
+    if (!bootstrapWebTargetReady(run, tabId, url)) return null;
+    const described = await dependencies.bridge?.describeTarget({ threadId: run.request.threadId, tabId });
+    if (described && !described.ok) {
+      if (described.error === "TAB_UNAVAILABLE") return null;
+      throw new TargetUnavailable({ cause: described.error });
+    }
+    const target = described?.target ?? {
+      windowId: 1,
+      threadId: run.request.threadId,
+      tabId,
+      targetGeneration: live.revision,
+      active: !run.agentOwnedOpen,
+      focused: !run.agentOwnedOpen,
+      lastUsedAt: Date.now(),
+    };
+    return {
+      ...target,
+      desktopInstanceId: run.lease.desktopInstanceId,
+      connectionGeneration: run.lease.generation,
+    };
+  });
 }
 
 function bootstrapDispatch(run: BootstrapRun, target: BrowserAutomationHostDispatchTarget): BrowserAutomationHostDispatch {
@@ -487,72 +442,100 @@ function bootstrapExecutionDispatch(run: BootstrapRun, dispatch: BrowserAutomati
   };
 }
 
-async function executeBootstrap(run: BootstrapRun): Promise<void> {
+async function prepareBootstrap(run: BootstrapRun): Promise<{ readonly tabId: string; readonly url: string | undefined }> {
   assertActive(run);
   assertWorkspaceAvailable(run.request);
   const visibleContext = ownsVisibleContext(run.request);
   const dependencies = runDependencies(run);
   ensureBackgroundScope(run.request, dependencies);
   showVisibleContext(run, visibleContext);
-  await waitForViewportLayout(2);
-  await refreshDesktopTabSet(run.request);
+  await waitForViewportLayout(2, 250, { signal: run.controller.signal });
+  assertActive(run);
+  await refreshDesktopTabSet(run);
+  assertActive(run);
   const url = requestedWebUrl(run.request, dependencies.bridge);
   const tabId = await resolveBootstrapTab(run, visibleContext, url);
+  assertActive(run);
+  const targetKey = browserAutomationTargetKey(run.request.workspaceId, run.request.threadId, tabId);
+  if (!dependencies.getSupervisor()?.bindRequestTarget(run.lease, run.key, {
+    key: targetKey,
+    releaseSession: () => dependencies.sessionDriver.clearIdempotencyForTarget(run.request.workspaceId, run.request.threadId, tabId),
+  })) throw new TargetUnavailable({ cause: "Browser target scope closed" });
+  run.state.targetKey = targetKey;
   setPendingAgentOpen(run, tabId);
   updateTabChrome(run, tabId, url);
   assertActive(run);
-  await waitForBootstrapTarget(run, tabId, url);
-  const target = await describeBootstrapTarget(run, tabId);
+  return { tabId, url };
+}
+
+async function executeBootstrap(run: BootstrapRun, target: BrowserAutomationHostDispatchTarget, url: string | undefined): Promise<void> {
+  const dependencies = runDependencies(run);
   assertActive(run);
   const dispatch = bootstrapDispatch(run, target);
   dependencies.state.inFlight.set(run.key, dispatch);
   dependencies.state.requestAbort.set(run.key, run.controller);
   const executionDispatch = bootstrapExecutionDispatch(run, dispatch, url);
+  const currentEpoch = useBrowserAutomationStore.getState().controllers.get(run.state.targetKey!)?.controlEpoch ??
+    target.controller?.controlEpoch ?? run.request.expectedControlEpoch;
+  if (currentEpoch !== run.request.expectedControlEpoch) {
+    await getTransport().respondToBrowserAutomationRequest(run.lease.hostId, run.lease.generation,
+      failureResponse(run.request, "STALE_CONTROL_EPOCH", "Browser operation is stale"), target);
+    return;
+  }
   projectAgentControl(executionDispatch);
   const response = await dependencies.sessionDriver.execute(executionDispatch, run.controller.signal);
+  if (run.controller.signal.aborted) {
+    dependencies.sessionDriver.clearIdempotencyForTarget(run.request.workspaceId, target.threadId, target.tabId);
+    return;
+  }
   await createBackgroundContextRestorer(run)();
   if (dependencies.getLease() !== run.lease || dependencies.state.cancelled.has(run.key)) return;
   await getTransport().respondToBrowserAutomationRequest(run.lease.hostId, run.lease.generation, response, target);
-  run.state.bootstrapSucceeded = true;
+  run.state.bootstrapSucceeded = response.ok;
 }
 
-async function finalizeBootstrap(
-  run: BootstrapRun,
-  restoreBackgroundContext: () => Promise<void>,
-): Promise<void> {
+function clearBootstrapCorrelation(run: BootstrapRun): void {
+  const { state } = runDependencies(run);
+  if (state.bootstrapAbort.get(run.key) === run.controller) state.bootstrapAbort.delete(run.key);
+  state.bootstrapPending.delete(run.key);
+  state.bootstrapRequest.delete(run.key);
+  state.inFlight.delete(run.key);
+  state.requestAbort.delete(run.key);
+  state.cancelled.delete(run.key);
+  useBrowserAutomationStore.getState().clearPendingAgentOpen(run.request.requestId, run.request.sequence);
+}
+
+async function finalizeBootstrap(run: BootstrapRun, restoreBackgroundContext: () => Promise<void>): Promise<void> {
   const dependencies = runDependencies(run);
+  // Closing a failed target must not cancel a correlation that has already settled.
+  clearBootstrapCorrelation(run);
   try {
     await restoreBackgroundContext();
   } catch {
     // Restoration failure must not skip closing a tab created for this bootstrap.
   }
-  if (run.state.createdTabId && !run.state.bootstrapSucceeded) {
+  if (run.state.bootstrapSucceeded) return;
+  if (run.state.targetKey && dependencies.getLease() === run.lease) dependencies.getSupervisor()?.closeTarget(run.state.targetKey);
+  if (run.state.createdTabId) {
     try {
       await usePreviewTabsStore.getState().closePage(run.request.workspaceId, run.request.threadId, run.state.createdTabId);
     } catch {
       // Keep finalizer cleanup settled; closePage preserves logical records on physical failure.
     }
   }
-  if (run.state.createdWebTabId && !run.state.bootstrapSucceeded) {
+  if (run.state.createdWebTabId) {
     dependencies.removePersistentWebTab(run.request.workspaceId, run.request.threadId, run.state.createdWebTabId);
   }
-  if (!run.state.bootstrapSucceeded && run.agentOpenKey) dependencies.state.agentOpenTabs.delete(run.agentOpenKey);
-  if (dependencies.state.bootstrapAbort.get(run.key) === run.controller) dependencies.state.bootstrapAbort.delete(run.key);
-  dependencies.state.bootstrapPending.delete(run.key);
-  dependencies.state.bootstrapRequest.delete(run.key);
-  dependencies.state.inFlight.delete(run.key);
-  dependencies.state.requestAbort.delete(run.key);
-  dependencies.state.cancelled.delete(run.key);
-  useBrowserAutomationStore.getState().clearPendingAgentOpen(run.request.requestId, run.request.sequence);
+  if (run.agentOpenKey) dependencies.state.agentOpenTabs.delete(run.agentOpenKey);
 }
 
-function respondToBootstrapFailure(run: BootstrapRun, cause: unknown): void {
+function respondToBootstrapFailure(run: BootstrapRun, cause: unknown, code: "TAB_UNAVAILABLE" | "DEADLINE_EXCEEDED"): Promise<void> {
   const dependencies = runDependencies(run);
-  if (dependencies.getLease() !== run.lease || run.controller.signal.aborted) return;
-  void getTransport().respondToBrowserAutomationRequest(
+  if (dependencies.getLease() !== run.lease || run.controller.signal.aborted) return Promise.resolve();
+  return getTransport().respondToBrowserAutomationRequest(
     run.lease.hostId,
     run.lease.generation,
-    failureResponse(run.request, "TAB_UNAVAILABLE", cause instanceof Error ? cause.message : "Browser open failed"),
+    failureResponse(run.request, code, cause instanceof Error ? cause.message : "Browser open failed"),
   );
 }
 
@@ -562,7 +545,27 @@ function startBootstrap(
   lease: BrowserAutomationHostLease,
   dependencies: BrowserAutomationBootstrapLifecycleDependencies,
 ): void {
-  const controller = new AbortController();
+  const scope = Scope.makeUnsafe();
+  startBoundary(Effect.acquireRelease(
+    Effect.sync(() => new AbortController()),
+    (controller) => Effect.sync(() => controller.abort(new Error("Browser bootstrap scope closed"))),
+  ).pipe(
+    Effect.tap((controller) => Effect.sync(() => startBootstrapWithController(
+      request, key, lease, dependencies, controller,
+      () => { startBoundary(Scope.close(scope, Exit.void)); },
+    ))),
+    Effect.provideService(Scope.Scope, scope),
+  ));
+}
+
+function startBootstrapWithController(
+  request: Extract<BrowserAutomationRequest, { readonly operation: "open" }>,
+  key: string,
+  lease: BrowserAutomationHostLease,
+  dependencies: BrowserAutomationBootstrapLifecycleDependencies,
+  controller: AbortController,
+  releaseController: () => void,
+): void {
   const run: BootstrapRun = {
     request,
     key,
@@ -580,31 +583,57 @@ function startBootstrap(
       createdWebTabId: undefined,
       bootstrapSucceeded: false,
       visibleContextModified: false,
+      targetKey: null,
     },
   };
   bootstrapDependencies.set(run, dependencies);
   dependencies.state.bootstrapPending.add(key);
   dependencies.state.bootstrapRequest.set(key, request);
   dependencies.state.bootstrapAbort.set(key, controller);
-  const deadlineTimer = window.setTimeout(
-    () => controller.abort(new Error("Browser bootstrap deadline elapsed")),
-    Math.max(1, request.deadline - Date.now()),
-  );
   const restoreBackgroundContext = createBackgroundContextRestorer(run);
-  void executeBootstrap(run).catch((cause: unknown) => {
-    respondToBootstrapFailure(run, cause);
-  }).finally(async () => {
-    await finalizeBootstrap(run, restoreBackgroundContext);
-    window.clearTimeout(deadlineTimer);
-    bootstrapDependencies.delete(run);
+  const supervisor = dependencies.getSupervisor();
+  const operation = Effect.gen(function* () {
+    const { tabId, url } = yield* Effect.tryPromise({ try: () => prepareBootstrap(run), catch: (cause) => new TargetUnavailable({ cause }) });
+    const target = yield* waitForBootstrapTarget(run, tabId, url);
+    yield* Effect.tryPromise({ try: () => executeBootstrap(run, target, url), catch: (cause) => new TargetUnavailable({ cause }) });
   });
+  const cancelled = Effect.callback<never>((resume) => {
+    const onAbort = () => resume(Effect.interrupt);
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    if (controller.signal.aborted) onAbort();
+    return Effect.sync(() => controller.signal.removeEventListener("abort", onAbort));
+  });
+  const work = supervisor?.withDeadline(request.deadline, operation).pipe(
+    Effect.catchTags({
+      TargetUnavailable: (cause) => Effect.promise(() => respondToBootstrapFailure(run, cause.cause, "TAB_UNAVAILABLE")),
+      DeadlineExceeded: (cause) => Effect.promise(() => respondToBootstrapFailure(run, cause, "DEADLINE_EXCEEDED")),
+    }),
+    (effect) => Effect.raceFirst(effect, cancelled),
+    Effect.ensuring(Effect.promise(async () => {
+      releaseController();
+      // Cancellation adapters synchronously read the correlation after aborting it.
+      await Promise.resolve();
+      await finalizeBootstrap(run, restoreBackgroundContext);
+      bootstrapDependencies.delete(run);
+    })),
+  );
+  if (!work || !supervisor?.startRequest(lease, key, controller, () => work, () => {})) {
+    releaseController();
+    void finalizeBootstrap(run, restoreBackgroundContext).finally(() => bootstrapDependencies.delete(run));
+  }
+}
+
+function bootstrapEnvelope(input: unknown): { readonly hostId: unknown; readonly generation: unknown; readonly request: unknown } | null {
+  if (typeof input !== "object" || input === null || !("request" in input) || !("hostId" in input) || !("generation" in input)) return null;
+  return input;
 }
 
 function parseBootstrapRequest(
   input: unknown,
   getLease: () => BrowserAutomationHostLease | null,
 ): { readonly request: Extract<BrowserAutomationRequest, { readonly operation: "open" }>; readonly lease: BrowserAutomationHostLease } | null {
-  const payload = input as { hostId?: unknown; generation?: unknown; request?: unknown };
+  const payload = bootstrapEnvelope(input);
+  if (!payload) return null;
   const lease = getLease();
   const parsed = BrowserAutomationRequestSchema().safeParse(payload.request);
   if (!lease || payload.hostId !== lease.hostId || payload.generation !== lease.generation || !parsed.success || parsed.data.operation !== "open") return null;

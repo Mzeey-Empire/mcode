@@ -1,7 +1,9 @@
 import { app, type Certificate, type Event, type Session, type WebContents } from "electron";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { BrowserCertificateFailureSchema, type BrowserCertificateFailure, type BrowserCertificateState } from "@mcode/contracts/models/browser-certificate";
 
-type CertificateGuest = Pick<WebContents, "session" | "getURL" | "on">;
+type CertificateGuest = Pick<WebContents, "session" | "getURL" | "on" | "removeListener">;
 
 function activeHttpsHost(guest: CertificateGuest): string | null {
   const url = URL.parse(guest.getURL());
@@ -12,19 +14,32 @@ function activeHttpsHost(guest: CertificateGuest): string | null {
 export class BrowserCertificateExceptions {
   private readonly exceptions = new Map<string, Set<string>>();
   private readonly failures = new WeakMap<CertificateGuest, BrowserCertificateFailure>();
-  private readonly observed = new WeakSet<CertificateGuest>();
-  private registered = false;
+  private readonly observed = new Map<CertificateGuest, () => void>();
+  private runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary };
+  private stop: (() => void) | undefined;
 
   /** Resolves only exact sessions owned by live project profiles. */
   public constructor(private readonly workspaceForSession: (profile: Session) => string | null) {}
 
   /** Installs one app listener; unrelated Electron sessions retain default rejection. */
-  public register(): void {
-    if (this.registered) return;
-    this.registered = true;
-    app.on("certificate-error", (event, guest, url, error, certificate, callback, isMainFrame) => {
-      this.handle(event, guest, url, error, certificate, callback, isMainFrame);
-    });
+  public register(runner: BoundaryRunner<never> = this.runner): () => void {
+    if (this.stop) return this.stop;
+    this.runner = runner;
+    const onCertificateError = (...args: Parameters<BrowserCertificateExceptions["handle"]>) => {
+      this.handle(...args);
+    };
+    this.stop = runner.start(Effect.scoped(Effect.gen({ self: this }, function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => app.on("certificate-error", onCertificateError)),
+        () => Effect.sync(() => {
+          app.removeListener("certificate-error", onCertificateError);
+          for (const stop of this.observed.values()) stop();
+          this.stop = undefined;
+        }),
+      );
+      yield* Effect.never;
+    })));
+    return this.stop;
   }
 
   /** Answers Electron from the current exception set and records only main-frame rejections. */
@@ -103,11 +118,26 @@ export class BrowserCertificateExceptions {
 
   private observe(guest: CertificateGuest): void {
     if (this.observed.has(guest)) return;
-    this.observed.add(guest);
     // A delayed Proceed click must not authorize a warning from an earlier navigation.
-    guest.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+    const onNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
       if (isMainFrame && !isInPlace) this.failures.delete(guest);
-    });
-    guest.on("did-navigate", () => this.failures.delete(guest));
+    };
+    const onNavigated = () => this.failures.delete(guest);
+    const onDestroyed = () => this.observed.get(guest)?.();
+    const stop = this.runner.start(Effect.scoped(Effect.gen({ self: this }, function* () {
+      yield* Effect.acquireRelease(Effect.sync(() => {
+        guest.on("did-start-navigation", onNavigation);
+        guest.on("did-navigate", onNavigated);
+        guest.on("destroyed", onDestroyed);
+      }), () => Effect.sync(() => {
+        guest.removeListener("did-start-navigation", onNavigation);
+        guest.removeListener("did-navigate", onNavigated);
+        guest.removeListener("destroyed", onDestroyed);
+        this.failures.delete(guest);
+        this.observed.delete(guest);
+      }));
+      yield* Effect.never;
+    })));
+    this.observed.set(guest, stop);
   }
 }

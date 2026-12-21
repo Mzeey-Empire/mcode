@@ -46,6 +46,10 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 - [Terminal lifecycle](internals/runtime/terminal-lifecycle.md)
 - [Browser v2 operations](internals/runtime/browser-v2-rollout.md)
 
+### Effect
+
+- [Effect patterns](internals/effect/effect-patterns.md)
+
 ### Performance
 
 - [Performance audit checklist](internals/performance/performance-audit.md)

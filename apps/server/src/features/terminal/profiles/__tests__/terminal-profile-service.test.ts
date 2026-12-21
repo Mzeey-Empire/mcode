@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -27,6 +26,81 @@ it("resolves built-in Windows PowerShell without searching PATH", async () => {
   } finally {
     vi.unstubAllEnvs();
     NodeFS.rmSync(systemRoot, { recursive: true, force: true });
+  }
+});
+
+it("waits for the executable file check before resolving a profile", async () => {
+  const root = await NodeFS.promises.mkdtemp(NodePath.resolve("../../.dev/terminal-profile-"));
+  const executable = NodePath.join(root, "shell.exe");
+  await NodeFS.promises.writeFile(executable, "");
+  const stat = NodeFS.promises.stat;
+  const release = Promise.withResolvers<void>();
+  const probe = vi.spyOn(NodeFS.promises, "stat").mockImplementation(async (...args) => {
+    await release.promise;
+    return stat(...args);
+  });
+  try {
+    let settled = false;
+    const resolution = createTerminalProfileServiceOptions(process.platform).resolveExecutable(executable);
+    const result = resolution.then((value) => {
+      settled = true;
+      return value;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    release.resolve();
+    await expect(result).resolves.toBe(executable);
+  } finally {
+    release.resolve();
+    probe.mockRestore();
+    await NodeFS.promises.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps certified order, system PowerShell precedence, and missing results with real files", async () => {
+  const root = await NodeFS.promises.mkdtemp(NodePath.resolve("../../.dev/terminal-profile-"));
+  const systemShell = NodePath.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const pathDirectory = NodePath.join(root, "path");
+  const pathShell = NodePath.join(pathDirectory, "powershell.exe");
+  const pwsh = NodePath.join(pathDirectory, "pwsh.exe");
+  await NodeFS.promises.mkdir(NodePath.dirname(systemShell), { recursive: true });
+  await NodeFS.promises.mkdir(pathDirectory);
+  await NodeFS.promises.mkdir(NodePath.join(pathDirectory, "cmd.exe"));
+  for (const executable of [systemShell, pathShell, pwsh]) {
+    await NodeFS.promises.writeFile(executable, "", { mode: 0o755 });
+  }
+  vi.stubEnv("SystemRoot", root);
+  vi.stubEnv("PATH", pathDirectory);
+  vi.stubEnv("PATHEXT", ".EXE");
+  const options = createTerminalProfileServiceOptions("win32");
+  const service = new TerminalProfileService(
+    settingsStub() as unknown as SettingsService,
+    workspacePreferencesStub() as unknown as WorkspaceTerminalPreferencesService,
+    options,
+  );
+  try {
+    expect((await service.list()).certified.map(({ id, executable }) => ({ id, executable }))).toEqual([
+      { id: "certified:windows-powershell-5.1", executable: systemShell },
+      { id: "certified:windows-powershell-7", executable: pwsh },
+    ]);
+    await expect(service.resolve({})).resolves.toMatchObject({
+      id: "certified:windows-powershell-5.1", executable: systemShell,
+    });
+    await NodeFS.promises.unlink(systemShell);
+    await expect(options.resolveExecutable("powershell.exe")).resolves.toBe(pathShell);
+    await expect(options.resolveExecutable(root)).resolves.toBeNull();
+    await expect(options.resolveExecutable(NodePath.join(root, "missing.exe"))).resolves.toBeNull();
+    await expect(options.resolveExecutable(NodePath.join(pwsh, "child"))).resolves.toBeNull();
+    await NodeFS.promises.unlink(pwsh);
+    await expect(service.resolve({ requestedProfileId: "certified:windows-powershell-7" }))
+      .rejects.toMatchObject({ code: "PROFILE_UNAVAILABLE" });
+    await NodeFS.promises.unlink(pathShell);
+    expect((await service.list()).certified).toEqual([]);
+    await expect(service.resolve({})).rejects.toMatchObject({ code: "PROFILE_UNAVAILABLE" });
+  } finally {
+    vi.unstubAllEnvs();
+    await NodeFS.promises.rm(root, { recursive: true, force: true });
   }
 });
 
@@ -300,9 +374,9 @@ function settingsStub() {
   return {
     value,
     get: vi.fn(() => value),
-    replaceTerminalSettings: vi.fn((terminal) => {
-      value.terminal = terminal;
-      return terminal;
+    updateTerminalSettings: vi.fn(async (change: (current: typeof value.terminal) => typeof value.terminal) => {
+      value.terminal = change(value.terminal);
+      return value.terminal;
     }),
     getTerminalRecoveryState: vi.fn<() => TerminalProfileRecovery | null>(() => null),
   };

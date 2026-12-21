@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createOwnedTestDatabase, type OwnedTestDatabase } from "../owned-test-database.js";
 import { WorkspaceRepo } from "../../persistence/workspace-repo.js";

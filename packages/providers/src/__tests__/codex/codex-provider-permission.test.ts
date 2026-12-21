@@ -109,7 +109,7 @@ describe("CodexProvider permission flow", () => {
     { name: "blank identity retains activity name", nativeThreadId: "native-child", identity: "   ", origin: { kind: "subagent", label: "worker", parentToolCallId: "spawn-child" } },
   ])("emits and lists $name with its origin and command scope", async ({ nativeThreadId, identity, command = "ls -la", origin }) => {
     const mapper = new CodexEventMapper(threadId, "native-parent");
-    mapper.mapNotification({ method: "item/started", params: { threadId: "native-parent", turnId: "parent-turn", item: {
+    await mapper.mapNotification({ method: "item/started", params: { threadId: "native-parent", turnId: "parent-turn", item: {
       type: "subAgentActivity", id: "spawn-child", kind: "started", agentThreadId: "native-child", agentPath: "/root/worker",
     } } });
     if (identity !== undefined) mapper.applyChildThreadMetadata(nativeThreadId ?? "native-child", { identity });

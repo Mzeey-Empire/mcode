@@ -1,6 +1,5 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { validateBranchName } from "@mcode/shared";
 import type { WorkspaceRepo } from "../../persistence/workspace-repo.js";
@@ -20,7 +19,15 @@ vi.mock("fs", () => ({
 vi.mock("fs/promises", () => ({
   rm: vi.fn(),
   rename: vi.fn(),
+  mkdir: vi.fn(),
+  access: vi.fn(),
 }));
+
+function presentPaths(isPresent: (path: string) => boolean): void {
+  vi.mocked(NodeFSPromises.access).mockImplementation(async (path) => {
+    if (!isPresent(String(path))) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  });
+}
 
 vi.mock("@mcode/shared", () => ({
   getMcodeDir: () => "/mock/mcode",
@@ -265,7 +272,7 @@ describe("GitRepositoryService and GitWorktreeService branch creation", () => {
 
   it("creates a detached worktree from the selected base branch without creating a branch", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    vi.mocked(NodeFS.existsSync).mockImplementation((path) => path === "/repo");
+    presentPaths((path) => path === "/repo");
 
     await expect(
       gitWorktrees.createWorktree("/repo", "main-branchless", "main", { branchless: true }),
@@ -290,7 +297,7 @@ describe("GitRepositoryService and GitWorktreeService branch creation", () => {
       if (args[2] === "rev-parse") throw new Error("missing branch");
       return { stdout: "", stderr: "" };
     });
-    vi.mocked(NodeFS.existsSync).mockImplementation((path) => path === "/repo");
+    presentPaths((path) => path === "/repo");
 
     await expect(
       gitWorktrees.createWorktree(
@@ -323,9 +330,7 @@ describe("GitRepositoryService and GitWorktreeService branch creation", () => {
       return { stdout: "", stderr: "" };
     });
     const worktreePath = NodePath.join("/mock/mcode", "worktrees", "repo", "incomplete-checkout");
-    vi.mocked(NodeFS.existsSync).mockImplementation((path) =>
-      path === "/repo" || path === NodePath.join(worktreePath, ".git"),
-    );
+    presentPaths((path) => path === "/repo" || path === NodePath.join(worktreePath, ".git"));
 
     await expect(
       gitWorktrees.createWorktree("/repo", "incomplete-checkout", "main", { branchless: true }),

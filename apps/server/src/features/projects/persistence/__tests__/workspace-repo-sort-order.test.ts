@@ -2,7 +2,6 @@
  * Tests for workspaces.sort_order: listing, creation prepend, and reorder transactions.
  */
 
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { Database } from "bun:sqlite";
 import { openMemoryDatabase } from "../../../../runtime/persistence/sqlite/database.js";

@@ -103,7 +103,16 @@ const workspaceThreadHandlers = {
   "workspace.touchLastOpened": async (deps, params) => {
     await deps.workspaceRepo.touchLastOpened(params.id);
     const workspace = deps.workspaceService.findById(params.id);
-    if (workspace?.kind === "project" && !workspace.is_git_repo) deps.gitWatcherService.retryWatch(workspace.id, workspace.path);
+    if (workspace?.kind === "project" && !workspace.is_git_repo) {
+      try {
+        await deps.gitWatcherService.retryWatch(workspace.id, workspace.path);
+      } catch (error) {
+        logger.warn("Failed to start branch watcher for workspace", {
+          workspaceId: workspace.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return { ok: true as const };
   },
   "workspace.reorder": async (deps, params) => {
@@ -169,7 +178,7 @@ export async function moveThreadToProject(
   params: WorkspaceThreadRpcParamsByMethod["thread.moveToProject"],
 ) {
   const result = await deps.threadMoveService.moveToProject(params);
-  if (result.status === "moved") watchReturnedThreadWorktree(deps, result.thread);
+  if (result.status === "moved") await watchReturnedThreadWorktree(deps, result.thread);
   return result;
 }
 
@@ -182,7 +191,7 @@ async function createWorkspace(
   const { workspace } = result;
   await deps.workspaceEnvironmentService.read(workspace.id);
   try {
-    deps.gitWatcherService.watchWorkspace(workspace.id, workspace.path);
+    await deps.gitWatcherService.watchWorkspace(workspace.id, workspace.path);
   } catch (error) {
     logger.warn("Failed to start branch watcher for workspace", {
       workspaceId: workspace.id,
@@ -282,20 +291,20 @@ async function createThread(
       { branchless: params.mode === "worktree" },
     );
     threadId = thread.id;
-    watchReturnedThreadWorktree(deps, thread);
+    await watchReturnedThreadWorktree(deps, thread);
     return thread;
   } finally {
     if (serverWorkTrace) serverWorkTrace.record("thread-create", threadId, undefined, NodePerfHooks.performance.now() - started);
   }
 }
 
-function watchReturnedThreadWorktree(
+async function watchReturnedThreadWorktree(
   deps: { gitWatcherService: Pick<GitWatcherService, "watchThreadWorktree"> },
   thread: unknown,
-): void {
+): Promise<void> {
   const maybeThread = thread as { id?: string; mode?: string; worktree_path?: string | null } | null;
   if (maybeThread?.mode !== "worktree" || !maybeThread.worktree_path || !maybeThread.id) return;
-  void Promise.resolve(
+  await Promise.resolve(
     deps.gitWatcherService?.watchThreadWorktree?.(maybeThread.id, maybeThread.worktree_path),
   ).catch((error) => {
     logger.warn("Failed to start thread worktree watcher", {

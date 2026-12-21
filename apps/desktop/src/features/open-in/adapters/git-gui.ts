@@ -29,8 +29,10 @@ export interface GitGuiAdapterConfig {
 export function createGitGuiAdapter(
   config: GitGuiAdapterConfig,
   platform: NodeJS.Platform,
+  resolveExecutable = createExecutableResolver,
+  launch = spawnDetached,
 ): OpenInAdapter {
-  const resolveCommand = createExecutableResolver(config.command, platform, config.windowsPaths);
+  const resolveCommand = resolveExecutable(config.command, platform, config.windowsPaths);
 
   return {
     id: config.id,
@@ -47,7 +49,7 @@ export function createGitGuiAdapter(
       if (!cmd) {
         return Promise.reject(new Error(`Git GUI not detected: ${config.id}`));
       }
-      return spawnDetached(cmd, [target.path], platform);
+      return launch(cmd, [target.path], platform);
     },
   };
 }

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { Effect, Exit, Scope } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import {
   LAUNCH_MIN_WINDOW_MS,
   LAUNCH_RETENTION_MS,
@@ -25,6 +27,7 @@ type LaunchTelemetryRuntime = {
 
 /** Creates the process-local, bounded launch observation window. */
 export function createLaunchTelemetry(launchId: string | undefined, runtime: LaunchTelemetryRuntime) {
+  const scope = Scope.makeUnsafe();
   let phase: "disabled" | "startup" | "window" | "closing" | "delivered" | "expired" =
     z.string().uuid().safeParse(launchId).success ? "startup" : "disabled";
   let migrated = false;
@@ -38,16 +41,12 @@ export function createLaunchTelemetry(launchId: string | undefined, runtime: Lau
   let listenAt = 0;
   let lastTick = 0;
   let closeAt = 0;
-  let tick: ReturnType<typeof setInterval> | undefined;
-  let sample: ReturnType<typeof setInterval> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let delivery: ((snapshot: ServerLaunchTelemetry) => void) | undefined;
   const recording = () => phase === "startup" || phase === "window" || phase === "closing";
   const observing = () => phase === "window" || phase === "closing";
   function stop() {
-    runtime.clearInterval(tick);
-    runtime.clearInterval(sample);
-    runtime.clearTimeout(expiry);
+    startBoundary(Scope.close(scope, Exit.void));
   }
   function drop() {
     marks = [];
@@ -97,12 +96,23 @@ export function createLaunchTelemetry(launchId: string | undefined, runtime: Lau
       if (phase !== "startup") return;
       phase = "window";
       listenAt = lastTick = runtime.now();
-      tick = runtime.setInterval(onTick, TICK_MS);
-      tick.unref();
-      sample = runtime.setInterval(() => memory.push({ at: runtime.now(), rssBytes: runtime.rss() }), 1_000);
-      sample.unref();
-      expiry = runtime.setTimeout(expire, LAUNCH_RETENTION_MS);
-      expiry.unref();
+      startBoundary(Effect.gen(function* () {
+        const tick = yield* Effect.acquireRelease(
+          Effect.sync(() => runtime.setInterval(onTick, TICK_MS)),
+          (timer) => Effect.sync(() => runtime.clearInterval(timer)),
+        );
+        tick.unref();
+        const sample = yield* Effect.acquireRelease(
+          Effect.sync(() => runtime.setInterval(() => memory.push({ at: runtime.now(), rssBytes: runtime.rss() }), 1_000)),
+          (timer) => Effect.sync(() => runtime.clearInterval(timer)),
+        );
+        sample.unref();
+        expiry = yield* Effect.acquireRelease(
+          Effect.sync(() => runtime.setTimeout(expire, LAUNCH_RETENTION_MS)),
+          (timer) => Effect.sync(() => runtime.clearTimeout(timer)),
+        );
+        expiry.unref();
+      }).pipe(Scope.provide(scope)));
     },
     /**
      * Opens a request received between listen and delivery. Returns undefined outside the window or once the window
@@ -148,6 +158,16 @@ export function createLaunchTelemetry(launchId: string | undefined, runtime: Lau
     /** Ends a held window on the next tick, so closing the HTTP server never waits for the window to close. */
     endNow() {
       if (phase === "closing") closeAt = 0;
+    },
+    /** Releases observation timers, completing any response already waiting for its snapshot. */
+    dispose() {
+      if (delivery && launchId && phase === "closing") {
+        closeAt = 0;
+        onTick();
+      } else if (recording()) {
+        expire();
+      }
+      stop();
     },
   };
 }

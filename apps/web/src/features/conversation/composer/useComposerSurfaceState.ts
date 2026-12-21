@@ -8,7 +8,7 @@ import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import { pickerProviderScopeOf } from "./picker-provider-scope";
 import { useNumberedDiffComments } from "./draft/draft-diff-comments";
 import { useNumberedFileComments } from "./draft/draft-file-comments";
-import { reconcileOrphanedDraftSubmissions } from "./draft/draft-submission-lifecycle";
+import { watchOrphanedDraftSubmissions } from "./draft/draft-submission-lifecycle";
 import { planCommentThreadFor } from "./draft/sendable-plan-comments";
 import { usePlanCommentChip } from "./usePlanCommentChip";
 
@@ -93,7 +93,7 @@ export function useComposerSurfaceState(input: ComposerSurfaceStateInput) {
   const connected = useConnectionStore((state) => state.status === "connected");
   // Reruns on reconnect, so a submission a dropped connection left pending settles.
   useEffect(() => {
-    if (input.threadId && connected) void reconcileOrphanedDraftSubmissions(input.threadId);
+    if (input.threadId && connected) return watchOrphanedDraftSubmissions(input.threadId);
   }, [connected, input.threadId]);
   const ridingPlanComments = usePlanCommentChip(planCommentThreadFor(input));
   const annotationCount = previewAnnotationCount + codeComments.length + ridingPlanComments.length;

@@ -1,5 +1,4 @@
 import { createMockWorkspace } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

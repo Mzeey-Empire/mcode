@@ -1,5 +1,7 @@
 import { DelegateTaskInputSchema, DelegateTaskResultSchema, ThreadLaunchInputSchema, ThreadLaunchResultSchema, TaskStatusInputSchema, TaskStatusResultSchema, TaskCancelInputSchema, TaskCancelResultSchema, ThreadGetInputSchema, ThreadGetResultSchema, ThreadSearchInputSchema, ThreadSearchResultSchema, ThreadSendInputSchema, ThreadSendResultSchema, ThreadStopInputSchema, ThreadStopResultSchema, ThreadTargetListInputSchema, ThreadTargetListResultSchema, ThreadWaitInputSchema, ThreadWaitResultSchema, WorkspaceSearchInputSchema, WorkspaceSearchResultSchema, WorktreeListInputSchema, WorktreeListResultSchema } from "@mcode/contracts/thread-control";
 import type { InternalThreadControlAuthority } from "@mcode/thread-orchestration";
+import { Effect, Result } from "effect";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import {
   getParseErrorMessage,
   normalizeObjectSchema,
@@ -13,6 +15,7 @@ import type { ThreadControlService } from "../../thread-control/index.js";
 import type { DelegatedTaskService } from "../../thread-control/delegation/delegated-task-service.js";
 import type { ThreadLaunchService } from "../../thread-control/launch/thread-launch-service.js";
 import type { McodeSession, McodeSessionAuthority } from "../mcode-session-authority.js";
+import { toolkitAttempt, toolkitExternal } from "./toolkit-effect.js";
 import {
   defineToolkit,
   type JsonSchemaObject,
@@ -37,6 +40,7 @@ export type ThreadControlToolService = Pick<
 export interface ThreadControlToolkitOptions {
   authority: Pick<McodeSessionAuthority, "authorizeThreadControl" | "signal">;
   service: ThreadControlToolService;
+  effectRunner?: Pick<BoundaryRunner<never>, "run">;
 }
 
 type ToolContext = ThreadControlToolkitOptions;
@@ -125,12 +129,21 @@ function serviceTool<Input extends AnySchema, Result extends AnySchema>(
       const authority = context.authority.authorizeThreadControl(session, call.toolCallId);
       // Taken before the first await: a revoke during validation must still abort this call.
       const revoked = context.authority.signal(session.sessionId);
-      const input = await parseInput(spec.name, spec.input, args);
-      const signal = combineAbortSignals([revoked, call.signal]);
-      const result = await spec.run(context.service, authority, input, signal);
-      const validated = await safeParseAsync(spec.result, result);
-      if (!validated.success) throw new Error(getParseErrorMessage(validated.error));
-      return structuredResult(validated.data);
+      const signal = combineAbortSignals([revoked, call.signal]) ?? call.signal;
+      const program = Effect.gen(function* () {
+        const input = yield* toolkitExternal(() => parseInput(spec.name, spec.input, args));
+        const result = yield* toolkitExternal(() => Promise.resolve(spec.run(context.service, authority, input, signal)));
+        const validated = yield* toolkitExternal(() => safeParseAsync(spec.result, result));
+        return yield* toolkitAttempt(() => {
+          if (!validated.success) throw new Error(getParseErrorMessage(validated.error));
+          return structuredResult(validated.data);
+        });
+      });
+      // Cancellation is cooperative: the service's result remains valid after abort.
+      const run = context.effectRunner?.run ?? runBoundary;
+      const result = await run(Effect.result(program));
+      if (Result.isFailure(result)) throw result.failure.cause;
+      return result.success;
     }),
   };
 }

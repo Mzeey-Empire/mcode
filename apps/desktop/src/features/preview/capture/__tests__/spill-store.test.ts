@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Layer, ManagedRuntime } from "effect";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
 
 const spillTest = vi.hoisted(() => ({
   ipcHandlers: {} as Record<string, (...args: unknown[]) => unknown>,
@@ -130,5 +132,83 @@ describe("Preview capture spill store", () => {
     expect(spillTest.stat).toHaveBeenCalledTimes(2);
     expect(spillTest.unlink).toHaveBeenCalledOnce();
     expect(spillTest.unlink).toHaveBeenCalledWith(expect.stringMatching(/[\\/]stale\.json$/));
+  });
+
+  it("preserves the original spill write rejection", async () => {
+    registerSpillHandlers();
+    const failure = Object.assign(new Error("storage unavailable"), { code: "ENOSPC" });
+    spillTest.writeFile.mockRejectedValueOnce(failure);
+
+    await expect(persistBrowserCaptureSpill("workspace-A", {
+      schemaVersion: 2,
+      capturedAt: "2026-08-14T11:59:00.000Z",
+      pageUrl: "https://example.test/page",
+      pageTitle: "Example",
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      selectorHint: null,
+    })).rejects.toBe(failure);
+  });
+
+  it("does not write a spill after its runtime closes during directory creation", async () => {
+    let finishMkdir: () => void = () => { throw new Error("directory creation not started"); };
+    let acknowledgeMkdir: () => void = () => {};
+    const mkdirStarted = new Promise<void>((resolve) => { acknowledgeMkdir = resolve; });
+    spillTest.mkdir.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishMkdir = resolve;
+      acknowledgeMkdir();
+    }));
+    const runtime = ManagedRuntime.make(Layer.empty);
+    registerSpillHandlers(makeBoundaryRunner(runtime));
+    const writing = persistBrowserCaptureSpill("workspace-A", {
+      schemaVersion: 2,
+      capturedAt: "2026-08-14T11:59:00.000Z",
+      pageUrl: "https://example.test/page",
+      pageTitle: "Example",
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      selectorHint: null,
+    });
+    const rejected = expect(writing).rejects.toThrow();
+    await mkdirStarted;
+
+    await runtime.dispose();
+    finishMkdir();
+    await rejected;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(spillTest.writeFile).not.toHaveBeenCalled();
+  });
+
+  it("stops startup and post-write pruning when its runtime closes", async () => {
+    const runtime = ManagedRuntime.make(Layer.empty);
+    registerSpillHandlers(makeBoundaryRunner(runtime));
+    await persistBrowserCaptureSpill("workspace-A", {
+      schemaVersion: 2,
+      capturedAt: "2026-08-14T11:59:00.000Z",
+      pageUrl: "https://example.test/page",
+      pageTitle: "Example",
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      selectorHint: null,
+    });
+    await runtime.dispose();
+
+    await vi.advanceTimersByTimeAsync(150_000);
+
+    expect(spillTest.readdir).not.toHaveBeenCalled();
+    expect(spillTest.unlink).not.toHaveBeenCalled();
+  });
+
+  it("interrupts a prune before it scans a workspace after closure", async () => {
+    let finishRead: (entries: unknown[]) => void = () => { throw new Error("prune not started"); };
+    spillTest.readdir.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    const stop = registerSpillHandlers();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(spillTest.readdir).toHaveBeenCalledTimes(1);
+
+    stop();
+    finishRead([{ name: "workspace-a", isDirectory: () => true }]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(spillTest.readdir).toHaveBeenCalledTimes(1);
+    expect(spillTest.stat).not.toHaveBeenCalled();
   });
 });
