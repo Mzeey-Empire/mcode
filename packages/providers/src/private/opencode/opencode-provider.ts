@@ -4,9 +4,11 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { z } from "zod";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Result, Scope } from "effect";
 import type { ProviderStatusFacts } from "@mcode/contracts/providers/provider-status";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { ApprovalReviewSupport, IAgentProvider, IApprovalReviewCapable, ISessionEvictable, ProviderTurnDiffUpdate, TurnRequest, NativePlanFileRef } from "@mcode/contracts/providers/interfaces";
+import type { ApprovalReviewSupport, ProviderTurnDiffUpdate, TurnRequest, NativePlanFileRef } from "@mcode/contracts/providers/interfaces";
 import type { ApprovalResponse, ApprovalRespondResult, ApprovalOutcome, ApprovalOrigin, ApprovalRequestBody, ApprovalQuestion, ApprovalRequestEnvelope, ApprovalAnswers } from "@mcode/contracts/models/approval";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import type { ProviderIdentity } from "@mcode/contracts/compat/agent-model";
@@ -17,6 +19,8 @@ import { lazySchema } from "@mcode/contracts/utils/lazySchema";
 import { providerRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import type { ProviderHostPorts } from "../../host-ports.js";
 import type { OpenCodeProviderPorts } from "../../factory-types.js";
+import type { NativeApprovalReviewCapable, NativeSessionEvictable, NativeProviderEvents } from "../../native-provider.js";
+import { ProviderOperationFailed } from "../../provider-errors.js";
 import { OpenCodeNativeTurnDiff } from "./opencode-native-turn-diff.js";
 import { SessionResumeUnavailableError } from "../../provider-turn-error.js";
 import { approvalChoice, approvalOutcome } from "../../approval-scope.js";
@@ -34,10 +38,11 @@ import {
 } from "../canonical-live-event-publisher.js";
 import { OpenCodeServerPool, type OpenCodePoolKey } from "./opencode-server-pool.js";
 import {
-  defaultOpenCodeHttpClient,
+  makeNativeOpenCodeHttpClient,
+  OpenCodeHttpFailed,
   OpenCodeReplySessionNotFoundError,
   type OpenCodeEndpoint,
-  type OpenCodeHttpClient,
+  type NativeOpenCodeHttpClient,
   type OpenCodeRequestVersion,
 } from "./opencode-http-client.js";
 import { classifyOpenCodeFailure, mapOpenCodeEnvelope, normalizeOpenCodeEnvelope, trackOpenCodePartType, type OpenCodeMappedOutput } from "./opencode-event-mapper.js";
@@ -47,7 +52,7 @@ import {
   synthesizeOpenCodeQuestionRequest,
 } from "./opencode-permission-mapper.js";
 import { formatOpenCodeResumeCursor, parseOpenCodeResumeCursor } from "./opencode-resume-cursor.js";
-import { probeOpenCodeCli } from "./opencode-cli.js";
+import { makeOpenCodeCliProbe } from "./opencode-cli.js";
 
 /** Capabilities supported by OpenCode without version negotiation. */
 export const OPENCODE_SUPPORTED_CAPABILITIES = ["build", "plan", "permissions", "session-eviction", "turn-diff", "session-resume"] as const;
@@ -103,6 +108,7 @@ interface OpenCodePendingAsk {
   kind: "permission" | "question";
   version: OpenCodeRequestVersion;
   signal: AbortSignal;
+  scope: Scope.Closeable;
   routing: CanonicalLiveEventRouting;
   replying: boolean;
 }
@@ -130,10 +136,11 @@ interface OpenCodeTurnState {
   upstreamSessionId: string;
   /** Last lease this session ran on; stop aborts through it. */
   lease: OpenCodeServeLease | null;
-  abortController: AbortController;
+  abortController: AbortController | null;
   active: boolean;
   aborted: boolean;
   chain: Promise<void>;
+  scope: Scope.Closeable | null;
   /** True while one idle confirmation is polling; prevents poll pileup. */
   idleConfirming: boolean;
   /** A newer idle arrived while confirming; the loop restarts its baseline. */
@@ -346,23 +353,6 @@ function isValidQuestionResponse(
   });
 }
 
-function waitForAbortableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, delayMs);
-    const onAbort = (): void => done();
-    function done(): void {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }
-    if (signal.aborted) {
-      done();
-      return;
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 /** Extract the upstream session id an SSE envelope belongs to, if any. */
 export function openCodeEnvelopeSessionId(envelope: unknown): string | undefined {
   const normalized = normalizeOpenCodeEnvelope(envelope);
@@ -394,7 +384,22 @@ function partRoleOf(
  * worktree gets its own. Turns stream over per-turn SSE into canonical
  * events; stop aborts the upstream session while the server stays warm.
  */
-export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentProvider, ISessionEvictable, IApprovalReviewCapable {
+export type OpenCodeFailure = OpenCodeHttpFailed | ProviderOperationFailed;
+
+/** OpenCode commands execute in their caller's fiber; notifications remain synchronous. */
+export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>, NativeApprovalReviewCapable<OpenCodeFailure> {
+  private readonly notifications = new NodeEvents.EventEmitter();
+
+  /** Register synchronously; a removal handle owns exactly one registration. */
+  on<Event extends keyof NativeProviderEvents>(event: Event, handler: (payload: NativeProviderEvents[Event]) => void): () => void {
+    if (this.closing) return () => {};
+    const callback = (payload: NativeProviderEvents[Event]) => handler(payload);
+    this.notifications.on(event, callback);
+    return () => { this.notifications.off(event, callback); };
+  }
+
+  private emit(event: string, payload: unknown): boolean { return this.notifications.emit(event, payload); }
+
   readonly id = "opencode";
   readonly subagentReporting = SUBAGENT_REPORTING.opencode;
   readonly descriptor = Object.freeze({
@@ -414,30 +419,47 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
   private readonly seenNotices = new Map<string, Set<string>>();
   private readonly turnDiffListeners = new Set<(event: ProviderTurnDiffUpdate) => void>();
   private pool: OpenCodeServerPool;
-  private http: OpenCodeHttpClient;
+  private http: NativeOpenCodeHttpClient;
   private probeCli: (cliPath: string, platform: string) => Promise<{ binaryPath: string; version: string }>;
   private idleConfirm: OpenCodeIdleConfirm = { ...DEFAULT_IDLE_CONFIRM };
+  private readonly effectRunner: BoundaryRunner<never>;
+  private readonly effectScope: Scope.Closeable;
+  private closing = false;
+  private readonly shutdownResult = Deferred.makeUnsafe<void, OpenCodeFailure>();
 
   constructor(
     private readonly host: ProviderHostPorts,
     private readonly ports: OpenCodeProviderPorts,
   ) {
-    super();
-    this.canonicalEventPublisher = new CanonicalLiveEventPublisher("unbounded", this.id, this.host.events);
+    const effect = host.effect as ProviderHostPorts["effect"] | undefined;
+    const lifecycle = effect?.opencodeLifecycle;
+    this.effectRunner = lifecycle?.runner ?? effect?.runner ?? { run: runBoundary, start: startBoundary };
+    this.effectScope = lifecycle ? Scope.forkUnsafe(lifecycle.scope) : Scope.makeUnsafe();
+    this.canonicalEventPublisher = new CanonicalLiveEventPublisher("unbounded", this.id, this.host.events, undefined, "provider", (delivery) => new Promise<void>((resolve, reject) => {
+      // Accepted output outlives a turn's cancellation and must reach its durable receipt.
+      this.effectRunner.start(Effect.tryPromise({ try: delivery, catch: (error) => error }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: reject }), Effect.uninterruptible,
+      ));
+    }));
     this.pool = OpenCodeServerPool.withDefaults({
+      lifecycle,
       platform: this.host.runtime.platform,
       terminateTree: (pid) => this.host.processes.terminateTree(pid),
       env: () => ({ ...this.host.environment.snapshot() }),
       createScope: () => this.ports.processScope.create(),
     });
-    this.http = defaultOpenCodeHttpClient;
-    this.probeCli = probeOpenCodeCli;
+    this.http = makeNativeOpenCodeHttpClient();
+    this.probeCli = makeOpenCodeCliProbe(this.effectRunner);
+    // Hosts built outside the server may omit Effect ports.
+    lifecycle?.own(() => this.effectRunner.run(Effect.result(this.shutdown())).then((result) => {
+      if (Result.isFailure(result)) throw result.failure.cause;
+    }));
   }
 
   /** Test seam: replace the pool, HTTP client, CLI probe, and idle timings without DI tokens. */
   configureTestSeams(seams: {
     pool?: OpenCodeServerPool;
-    http?: OpenCodeHttpClient;
+    http?: NativeOpenCodeHttpClient;
     probeCli?: (cliPath: string, platform: string) => Promise<{ binaryPath: string; version: string }>;
     idleConfirm?: Partial<OpenCodeIdleConfirm>;
   }): void {
@@ -452,145 +474,185 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
    * turn-review verdict exists, so automatic approval review is honestly
    * unavailable for every input. Side-effect-free: no probing, no I/O.
    */
-  async getApprovalReviewSupport(_input: {
+  getApprovalReviewSupport(_input: {
     permissionMode: "full" | "supervised";
     interactionMode: "plan" | "build";
     requestedMode: "manual" | "automatic";
     model: string;
-  }): Promise<ApprovalReviewSupport> {
-    return {
+  }): Effect.Effect<ApprovalReviewSupport> {
+    return Effect.succeed({
       status: "unavailable",
       supportedModes: ["manual"],
       reason: "opencode-lacks-native-approval-review",
       liveChangeScope: "none",
-    };
+    });
   }
 
   /**
    * Reports sign-in from `opencode auth list`. An attached serve URL may hold
    * credentials this machine cannot see, so it reads as unknown.
    */
-  async describeStatus(): Promise<ProviderStatusFacts> {
-    if (this.ports.settings.get().provider.opencode.serveUrl) return { auth: { state: "unknown" } };
-    const run = createCliStatusRunner({ runProcess: this.host.processes.run, platform: this.host.runtime.platform, env: this.host.environment.snapshot() });
-    const cliPath = this.cliPath();
-    return { ...await describeOpenCodeAuth(run, cliPath), cli: {
-      installed: await readCliStatusVersion(run, cliPath),
-      managedBy: "user",
-      resolvedPath: await resolveCliStatusBinary(cliPath, this.host.environment.snapshot()),
-      npmPackage: "opencode-ai",
-    } };
-  }
-
-  async listModels(): Promise<ProviderModelInfo[]> {
-    const lease = await this.acquireServeLease(process.cwd()).catch((error: unknown) => {
-      logger.debug("OpenCode listModels serve acquire failed", { error: error instanceof Error ? error.message : String(error) });
-      return null;
+  describeStatus(): Effect.Effect<ProviderStatusFacts, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.ports.settings.get().provider.opencode.serveUrl) return { auth: { state: "unknown" as const } };
+      const run = createCliStatusRunner({ runProcess: this.host.processes.run, platform: this.host.runtime.platform, env: this.host.environment.snapshot() });
+      const cliPath = this.cliPath();
+      return { ...yield* this.io("describeStatus", () => describeOpenCodeAuth(run, cliPath)), cli: {
+        installed: yield* this.io("describeStatus", () => readCliStatusVersion(run, cliPath)),
+        managedBy: "user",
+        resolvedPath: yield* this.io("describeStatus", () => resolveCliStatusBinary(cliPath, this.host.environment.snapshot())),
+        npmPackage: "opencode-ai",
+      } };
     });
-    if (!lease) return [];
-    try {
-      return await this.http.listModels(lease.endpoint);
-    } catch (error) {
-      logger.warn("OpenCode listModels failed", { error: error instanceof Error ? error.message : String(error) });
-      return [];
-    } finally {
-      this.releaseServeLease(lease);
-    }
   }
 
-  async sendTurn(req: TurnRequest<"opencode">): Promise<void> {
-    const routing: CanonicalLiveEventRouting = {
-      threadId: req.threadId,
-      turnId: req.turnId,
-      executionId: req.turnExecutionId,
-      deliveryAttempt: req.deliveryAttempt ?? 1,
-    };
-    this.canonicalRoutings.set(routing.executionId, routing);
-    const state = this.turnStateFor(req.sessionId, req.threadId);
-    const scheduled = state.chain.then(() => this.runTurn(req, routing, state));
-    state.chain = scheduled.then(() => {}, () => {});
-    await scheduled;
+  listModels(): Effect.Effect<ProviderModelInfo[]> {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      const lease = yield* Effect.acquireRelease(this.acquireServeLease(process.cwd()),
+        (lease) => Effect.sync(() => this.releaseServeLease(lease))).pipe(Effect.catchTag("ProviderOperationFailed", ({ cause }) => {
+          logger.debug("OpenCode listModels serve acquire failed", { error: cause instanceof Error ? cause.message : String(cause) });
+          return Effect.succeed(null);
+        }));
+      if (!lease) return [];
+      return yield* this.http.listModels(lease.endpoint).pipe(Effect.catchTag("OpenCodeHttpFailed", ({ cause }) => {
+        logger.warn("OpenCode listModels failed", { error: cause instanceof Error ? cause.message : String(cause) });
+        return Effect.succeed([]);
+      }));
+    }));
+  }
+
+  sendTurn(req: TurnRequest<"opencode">): Effect.Effect<void, OpenCodeFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.closing) return yield* Effect.fail(new ProviderOperationFailed({ provider: this.id, operation: "sendTurn", cause: new Error("OpenCode Provider is shutting down") }));
+      const routing: CanonicalLiveEventRouting = {
+        threadId: req.threadId,
+        turnId: req.turnId,
+        executionId: req.turnExecutionId,
+        deliveryAttempt: req.deliveryAttempt ?? 1,
+      };
+      this.canonicalRoutings.set(routing.executionId, routing);
+      const state = this.turnStateFor(req.sessionId, req.threadId);
+      const admission = Scope.forkUnsafe(this.effectScope);
+      const previous = state.chain;
+      let complete!: () => void;
+      const completed = new Promise<void>((resolve) => { complete = resolve; });
+      state.chain = previous.then(() => completed);
+      const scheduled = state.chain;
+      yield* Effect.gen({ self: this }, function* () {
+        yield* Scope.addFinalizer(admission, Effect.promise(() => scheduled));
+        yield* Effect.promise(() => previous);
+        yield* this.runTurn(req, routing, state);
+      }).pipe(Effect.ensuring(Effect.sync(complete)), Effect.ensuring(Scope.close(admission, Exit.void)));
+    });
   }
 
   /** Reconcile only a plan file proved by this thread's still-known upstream session. */
-  async prepareImplement(input: {
+  prepareImplement(input: {
     threadId: string; markdown: string; nativePlanFile: NativePlanFileRef | null;
-  }): Promise<NativePlanFileOutcome> {
-    if (!input.nativePlanFile) return { outcome: "skipped", reason: "no-file" };
-    const sessions = [...this.turns.values()].filter((state) => state.threadId === input.threadId);
-    const state = sessions.length === 1 ? sessions[0] : undefined;
-    if (!state?.sessionCwd || state.upstreamSessionId !== input.nativePlanFile.sessionId) {
-      return { outcome: "skipped", reason: "unproven" };
-    }
-    const outcome = await deleteOwnedPlanFile({ nativePlanFile: input.nativePlanFile,
-      sessionId: state.upstreamSessionId, planRoot: NodePath.join(state.sessionCwd, ".opencode", "plans") });
-    // A recreated file under the same name is a different file and must not inherit this session's claim.
-    if (outcome.outcome === "deleted") state.createdPlanPaths.delete(input.nativePlanFile.path);
-    return outcome;
+  }): Effect.Effect<NativePlanFileOutcome, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      if (!input.nativePlanFile) return { outcome: "skipped", reason: "no-file" };
+      const sessions = [...this.turns.values()].filter((state) => state.threadId === input.threadId);
+      const state = sessions.length === 1 ? sessions[0] : undefined;
+      if (!state?.sessionCwd || state.upstreamSessionId !== input.nativePlanFile.sessionId) {
+        return { outcome: "skipped", reason: "unproven" };
+      }
+      const nativePlanFile = input.nativePlanFile;
+      const planRoot = NodePath.join(state.sessionCwd, ".opencode", "plans");
+      const outcome = yield* this.io("prepareImplement", () => deleteOwnedPlanFile({ nativePlanFile,
+        sessionId: state.upstreamSessionId, planRoot }));
+      // A recreated file under the same name is a different file and must not inherit this session's claim.
+      if (outcome.outcome === "deleted") state.createdPlanPaths.delete(input.nativePlanFile.path);
+      return outcome;
+    });
   }
 
-  async stopSession(sessionId: string): Promise<void> {
-    const state = this.turns.get(sessionId);
-    if (!state) return;
-    state.aborted = true;
-    this.drainPendingForSession(sessionId);
-    state.abortController.abort();
-    if (state.upstreamSessionId && state.lease) {
-      await this.http.abortSession(state.lease.endpoint, state.upstreamSessionId).catch((error: unknown) => {
-        logger.debug("OpenCode abort failed", { sessionId, error: error instanceof Error ? error.message : String(error) });
-      });
-    }
-  }
-
-  async discardSession(sessionId: string): Promise<void> {
-    const state = this.turns.get(sessionId);
-    if (!state) return;
-    await this.stopSession(sessionId);
-    // Force the next sendTurn onto a fresh upstream session instead of
-    // re-adopting the discarded one.
-    this.turns.delete(sessionId);
-  }
-
-  async shutdown(): Promise<void> {
-    const pendingTurns = [...this.turns.values()].map((state) => state.chain);
-    for (const [sessionId, state] of this.turns) {
+  stopSession(sessionId: string): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.turns.get(sessionId);
+      if (!state) return;
       state.aborted = true;
       this.drainPendingForSession(sessionId);
-      state.abortController.abort();
-    }
-    this.drainAllPending();
-    const results = await Promise.allSettled([this.pool.shutdown()]);
-    results.push(...await Promise.allSettled(pendingTurns));
-    results.push(...await Promise.allSettled([this.canonicalEventPublisher.stopAdmissionAndDrain()]));
-    this.turns.clear();
-    const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-    if (failures.length > 0) throw new AggregateError(failures, "OpenCode provider shutdown failed");
+      state.abortController?.abort();
+      const scope = state.scope;
+      const abort = state.upstreamSessionId && state.lease
+        ? this.http.abortSession(state.lease.endpoint, state.upstreamSessionId).pipe(Effect.catchTag("OpenCodeHttpFailed", ({ cause: error }) => Effect.sync(() => {
+          logger.debug("OpenCode abort failed", { sessionId, error: error instanceof Error ? error.message : String(error) });
+        }))) : Effect.void;
+      yield* Effect.all([abort, scope ? Scope.close(scope, Exit.void) : Effect.void], { concurrency: "unbounded" });
+    });
+  }
+
+  discardSession(sessionId: string): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.turns.get(sessionId);
+      if (!state) return;
+      yield* this.stopSession(sessionId);
+      // Force the next sendTurn onto a fresh upstream session instead of
+      // re-adopting the discarded one.
+      this.turns.delete(sessionId);
+    });
+  }
+
+  shutdown(): Effect.Effect<void, OpenCodeFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.closing) return yield* Deferred.await(this.shutdownResult);
+      this.closing = true;
+      yield* this.performShutdown().pipe(Effect.ensuring(Scope.close(this.effectScope, Exit.void)),
+        Effect.onExit((exit) => Deferred.done(this.shutdownResult, exit)));
+    }).pipe(Effect.uninterruptible);
+  }
+
+  private performShutdown(): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const pendingTurns = [...this.turns.values()].map((state) => state.chain);
+      for (const [sessionId, state] of this.turns) {
+        state.aborted = true;
+        this.drainPendingForSession(sessionId);
+        state.abortController?.abort();
+      }
+      this.drainAllPending();
+      const results = yield* Effect.promise(() => Promise.allSettled([this.pool.shutdown()]));
+      yield* Effect.all([...this.turns.values()].flatMap((state) => state.scope ? [Scope.close(state.scope, Exit.void)] : []), { concurrency: "unbounded" });
+      results.push(...yield* Effect.promise(() => Promise.allSettled(pendingTurns)));
+      results.push(...yield* Effect.promise(() => Promise.allSettled([this.canonicalEventPublisher.stopAdmissionAndDrain()])));
+      this.turns.clear();
+      this.notifications.removeAllListeners();
+      const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length > 0) return yield* Effect.fail(new ProviderOperationFailed({ provider: this.id, operation: "shutdown", cause: new AggregateError(failures, "OpenCode provider shutdown failed") }));
+    });
   }
 
   /** A failed native relay stays answerable and is reported to the caller. */
-  async resolveApproval(requestId: string, response: ApprovalResponse): Promise<ApprovalRespondResult> {
-    const entry = this.pendingPermissions.get(requestId);
-    if (!entry) return { status: "not_pending" };
-    if ("autoDeny" in response) entry.unanswerable = true;
-    if (entry.replying) return { status: "failed", message: "An answer is already being sent" };
-    const choice = approvalChoice(entry.request.body, response);
-    if (!choice && !("autoDeny" in response)) return { status: "failed", message: "The approval choice is unavailable" };
-    if (!this.validQuestionResponse(entry, response)) {
-      return { status: "failed", message: "The question answers are invalid" };
-    }
-    entry.replying = true;
-    try {
-      await this.relayDecision(entry, response);
-      if (!this.ownsPendingAsk(entry)) return { status: "not_pending" };
-      const outcome: ApprovalOutcome = approvalOutcome(choice, response);
-      this.resolvePendingAsk(entry, outcome);
-      return { status: "resolved" };
-    } catch (error) {
-      entry.replying = false;
-      if (error instanceof OpenCodeReplySessionNotFoundError) this.invalidateReplySession(entry);
-      logger.error("OpenCode approval reply failed", { requestId });
-      return { status: "failed", message: "The answer did not reach OpenCode" };
-    }
+  resolveApproval(requestId: string, response: ApprovalResponse): Effect.Effect<ApprovalRespondResult> {
+    return Effect.gen({ self: this }, function* () {
+      const entry = this.pendingPermissions.get(requestId);
+      if (!entry) return { status: "not_pending" };
+      if ("autoDeny" in response) entry.unanswerable = true;
+      if (entry.replying) return { status: "failed", message: "An answer is already being sent" };
+      const choice = approvalChoice(entry.request.body, response);
+      if (!choice && !("autoDeny" in response)) return { status: "failed", message: "The approval choice is unavailable" };
+      if (!this.validQuestionResponse(entry, response)) {
+        return { status: "failed", message: "The question answers are invalid" };
+      }
+      entry.replying = true;
+      const result = yield* Effect.acquireUseRelease(
+        this.relayDecision(entry, response).pipe(Effect.tapError(({ cause }) => Effect.sync(() => {
+          if (cause instanceof OpenCodeReplySessionNotFoundError) this.invalidateReplySession(entry);
+        })), Effect.forkIn(entry.scope, { startImmediately: true })),
+        Fiber.await, Fiber.interrupt,
+      ).pipe(Effect.onInterrupt(() => Effect.sync(() => { entry.replying = false; })));
+      if (Exit.isSuccess(result)) {
+        if (!this.ownsPendingAsk(entry)) return { status: "not_pending" };
+        const outcome: ApprovalOutcome = approvalOutcome(choice, response);
+        this.resolvePendingAsk(entry, outcome);
+        return { status: "resolved" };
+      } else {
+        entry.replying = false;
+        logger.error("OpenCode approval reply failed", { requestId });
+        return { status: "failed", message: "The answer did not reach OpenCode" };
+      }
+    });
   }
 
   /** List original adapter envelopes, optionally filtered by owning thread. */
@@ -605,15 +667,15 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     return isValidQuestionResponse(entry.request.body.subject.questions, choice?.intent === "deny" ? "deny" : "allow", response.answers);
   }
 
-  private async relayDecision(entry: OpenCodePendingAsk, response: ApprovalResponse): Promise<void> {
+  private relayDecision(entry: OpenCodePendingAsk, response: ApprovalResponse): Effect.Effect<void, OpenCodeHttpFailed> {
     if (entry.kind === "permission") {
-      await this.http.replyPermission(entry.endpoint, entry.upstreamSessionId, entry.request.requestId,
+      return this.http.replyPermission(entry.endpoint, entry.upstreamSessionId, entry.request.requestId,
         "autoDeny" in response ? "reject" : mapApprovalChoiceToReply(response.choiceId), entry.version, { signal: entry.signal });
     } else if (!("autoDeny" in response) && response.choiceId === "answer" && response.answers) {
-      await this.http.replyQuestion(entry.endpoint, entry.upstreamSessionId, entry.request.requestId,
+      return this.http.replyQuestion(entry.endpoint, entry.upstreamSessionId, entry.request.requestId,
         response.answers, entry.version, { signal: entry.signal });
     } else {
-      await this.http.rejectQuestion(entry.endpoint, entry.upstreamSessionId, entry.request.requestId, entry.version, { signal: entry.signal });
+      return this.http.rejectQuestion(entry.endpoint, entry.upstreamSessionId, entry.request.requestId, entry.version, { signal: entry.signal });
     }
   }
 
@@ -632,7 +694,8 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
 
   /** True only while this turn still exclusively owns the upstream ask. */
   private ownsPendingAsk(entry: OpenCodePendingAsk): boolean {
-    return this.pendingPermissions.get(entry.request.requestId) === entry && !entry.signal.aborted;
+    return this.pendingPermissions.get(entry.request.requestId) === entry && !entry.signal.aborted
+      && this.turns.get(entry.sessionId)?.scope === entry.scope;
   }
 
   /** Remove one owned ask and publish its local outcome exactly once. */
@@ -650,8 +713,9 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
 
   /** Surface a typed missing reply-session through the canonical invalidation path. */
   private invalidateReplySession(entry: OpenCodePendingAsk): void {
+    if (!this.ownsPendingAsk(entry)) return;
     const state = this.turns.get(entry.sessionId);
-    if (!state || state.abortController.signal !== entry.signal) return;
+    if (!state?.abortController || state.abortController.signal !== entry.signal) return;
     const goneId = state.upstreamSessionId;
     forgetUpstreamSession(state);
     this.emitSessionInvalidatedNotice(
@@ -702,13 +766,15 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
    * URL attaches without probing the CLI or touching the pool; otherwise the
    * pool spawns or reuses the serve child keyed by this directory.
    */
-  private async acquireServeLease(cwd: string): Promise<OpenCodeServeLease> {
-    const serveUrl = this.ports.settings.get().provider.opencode.serveUrl;
-    if (serveUrl) return { kind: "attached", endpoint: { baseUrl: serveUrl, directory: cwd } };
-    const probe = await this.probeCli(this.cliPath(), this.host.runtime.platform);
-    const key: OpenCodePoolKey = { binaryPath: probe.binaryPath, cwd, hostname: OPENCODE_SERVE_HOSTNAME };
-    const entry = await this.pool.acquire(key);
-    return { kind: "pooled", key, endpoint: { baseUrl: entry.baseUrl, directory: cwd } };
+  private acquireServeLease(cwd: string): Effect.Effect<OpenCodeServeLease, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const serveUrl = this.ports.settings.get().provider.opencode.serveUrl;
+      if (serveUrl) return { kind: "attached" as const, endpoint: { baseUrl: serveUrl, directory: cwd } };
+      const probe = yield* this.io("acquireServeLease", () => this.probeCli(this.cliPath(), this.host.runtime.platform));
+      const key: OpenCodePoolKey = { binaryPath: probe.binaryPath, cwd, hostname: OPENCODE_SERVE_HOSTNAME };
+      const entry = yield* this.io("acquireServeLease", () => this.pool.acquire(key));
+      return { kind: "pooled" as const, key, endpoint: { baseUrl: entry.baseUrl, directory: cwd } };
+    });
   }
 
   /** Return a pooled reference; an attached server has no app-owned lifetime to release. */
@@ -731,10 +797,11 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       receiptRequestIds: new Set(),
       upstreamSessionId: "",
       lease: null,
-      abortController: new AbortController(),
+      abortController: null,
       active: false,
       aborted: false,
       chain: Promise.resolve(),
+      scope: null,
       idleConfirming: false,
       idleRestart: false,
       idleConfirmPromise: null,
@@ -780,73 +847,106 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     }
   }
 
-  private async runTurn(req: TurnRequest<"opencode">, routing: CanonicalLiveEventRouting, state: OpenCodeTurnState): Promise<void> {
-    const threadId = this.threadIdFor(req.sessionId);
-    const emit = (event: AgentEvent): void => {
-      if (event.type === "turnComplete" || event.type === "ended" || event.type === "error") this.drainPendingForSession(req.sessionId, "turn_ended");
-      this.publishTurnEvent(routing, req.sessionId, event);
-    };
-    state.aborted = false;
-    state.nativePlanPath = null;
-    state.abortController = new AbortController();
-    state.messageRoles.clear();
-    state.childSessionCalls.clear();
-    state.forwardedText.clear();
-    state.partTypes.clear();
-    state.nativeDiff = new OpenCodeNativeTurnDiff();
-    state.nativeDiffRevision = 0;
-    emit({ type: AgentEventType.TurnStarted, threadId } satisfies AgentEvent);
-    const lease = await this.acquireTurnLease(req, routing, state, emit);
-    if (!lease) {
-      this.drainPendingForSession(req.sessionId);
-      return;
-    }
-    const settler = new OpenCodeTurnSettler(emit, threadId, req.turnExecutionId, state);
-    state.abortController.signal.addEventListener("abort", settler.onAbort, { once: true });
-    try {
-      await this.streamTurn(req, state, lease.endpoint, settler);
-    } finally {
-      this.drainPendingForSession(req.sessionId);
-      state.abortController.signal.removeEventListener("abort", settler.onAbort);
-      state.active = false;
-      this.releaseServeLease(lease);
-      await this.waitForCanonicalExecution(routing.executionId);
-    }
+  private runTurn(req: TurnRequest<"opencode">, routing: CanonicalLiveEventRouting, state: OpenCodeTurnState): Effect.Effect<void, OpenCodeFailure> {
+    return Effect.gen({ self: this }, function* () {
+      const threadId = this.threadIdFor(req.sessionId);
+      const emit = (event: AgentEvent): void => {
+        if (event.type === "turnComplete" || event.type === "ended" || event.type === "error") this.drainPendingForSession(req.sessionId, "turn_ended");
+        this.publishTurnEvent(routing, req.sessionId, event);
+      };
+      state.aborted = this.closing;
+      state.nativePlanPath = null;
+      const scope = Scope.forkUnsafe(this.effectScope);
+      const run = Effect.gen({ self: this }, function* () {
+        // Install turn cleanup before acquisition can observe cancellation.
+        const controller = yield* Effect.acquireRelease(
+          Effect.sync(() => new AbortController()),
+          (controller) => Effect.sync(() => {
+            controller.abort();
+            if (state.scope === scope) {
+              state.scope = null;
+              state.abortController = null;
+            }
+          }),
+        ).pipe(Scope.provide(scope));
+        state.abortController = controller;
+        state.scope = scope;
+        state.messageRoles.clear();
+        state.childSessionCalls.clear();
+        state.forwardedText.clear();
+        state.partTypes.clear();
+        state.nativeDiff = new OpenCodeNativeTurnDiff();
+        state.nativeDiffRevision = 0;
+        emit({ type: AgentEventType.TurnStarted, threadId } satisfies AgentEvent);
+        if (state.aborted) controller.abort();
+        const lease = yield* Effect.acquireRelease(this.acquireTurnLease(req, routing, state, emit),
+          (lease) => Effect.sync(() => { if (lease) this.releaseServeLease(lease); }));
+        if (!lease) return;
+        const settler = new OpenCodeTurnSettler(emit, threadId, req.turnExecutionId, state);
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            controller.signal.addEventListener("abort", settler.onAbort, { once: true });
+            if (controller.signal.aborted) settler.onAbort();
+          }),
+          () => Effect.sync(() => controller.signal.removeEventListener("abort", settler.onAbort)),
+        ).pipe(Scope.provide(scope));
+        yield* Effect.acquireUseRelease(
+          this.streamTurn(req, state, lease.endpoint, settler).pipe(Effect.forkIn(scope, { startImmediately: true })),
+          // Stop interrupts the owned stream; the admitted send still completes its canonical drain.
+          (fiber) => Fiber.await(fiber).pipe(Effect.flatMap((exit) =>
+            Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause) ? Effect.void : Effect.failCause(exit.cause))),
+          Fiber.interrupt,
+        );
+      });
+      yield* Effect.scoped(run).pipe(Effect.ensuring(Effect.gen({ self: this }, function* () {
+        this.drainPendingForSession(req.sessionId);
+        state.active = false;
+        yield* Scope.close(scope, Exit.void);
+        yield* Effect.promise(() => this.waitForCanonicalExecution(routing.executionId));
+      })));
+    });
   }
 
-  private async acquireTurnLease(
+  private acquireTurnLease(
     req: TurnRequest<"opencode">,
     routing: CanonicalLiveEventRouting,
     state: OpenCodeTurnState,
     emit: (event: AgentEvent) => void,
-  ): Promise<OpenCodeServeLease | null> {
-    const threadId = this.threadIdFor(req.sessionId);
-    try {
-      state.lease = await this.acquireServeLease(req.cwd);
-      return state.lease;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      emit({ type: AgentEventType.Error, threadId, error: message, failure: { kind: "fatal" } } satisfies AgentEvent);
-      emit({ type: AgentEventType.Ended, threadId, turnExecutionId: req.turnExecutionId, outcome: "errored" } satisfies AgentEvent);
-      await this.waitForCanonicalExecution(routing.executionId);
-      return null;
-    }
+  ): Effect.Effect<OpenCodeServeLease | null> {
+    return Effect.gen({ self: this }, function* () {
+      const threadId = this.threadIdFor(req.sessionId);
+      const acquired = yield* Effect.result(this.acquireServeLease(req.cwd));
+      if (Result.isSuccess(acquired)) {
+        state.lease = acquired.success;
+        return state.lease;
+      } else {
+        const error = acquired.failure.cause;
+        const message = error instanceof Error ? error.message : String(error);
+        emit({ type: AgentEventType.Error, threadId, error: message, failure: { kind: "fatal" } } satisfies AgentEvent);
+        emit({ type: AgentEventType.Ended, threadId, turnExecutionId: req.turnExecutionId, outcome: "errored" } satisfies AgentEvent);
+        yield* Effect.promise(() => this.waitForCanonicalExecution(routing.executionId));
+        return null;
+      }
+    });
   }
 
-  private async streamTurn(
+  private streamTurn(
     req: TurnRequest<"opencode">,
     state: OpenCodeTurnState,
     endpoint: OpenCodeEndpoint,
     settler: OpenCodeTurnSettler,
-  ): Promise<void> {
-    state.active = true;
-    try {
-      await this.promptUpstream(req, state, endpoint, settler, false);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.error("OpenCodeProvider turn error", { sessionId: req.sessionId, error: message });
-      settler.settle(state.aborted ? "cancelled" : "errored", state.aborted ? undefined : message, classifyOpenCodeFailure(error));
-    }
+  ): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      state.active = true;
+      if (state.aborted) { settler.settle("cancelled"); return; }
+      const result = yield* Effect.result(this.promptUpstream(req, state, endpoint, settler, false));
+      if (Result.isFailure(result)) {
+        const error = result.failure.cause;
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error("OpenCodeProvider turn error", { sessionId: req.sessionId, error: message });
+        settler.settle(state.aborted ? "cancelled" : "errored", state.aborted ? undefined : message, classifyOpenCodeFailure(error));
+      }
+    });
   }
 
   /**
@@ -855,51 +955,77 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
    * once; any other failure propagates so a live thread never resets to
    * empty.
    */
-  private async promptUpstream(
+  private promptUpstream(
     req: TurnRequest<"opencode">,
     state: OpenCodeTurnState,
     endpoint: OpenCodeEndpoint,
     settler: OpenCodeTurnSettler,
     retried: boolean,
-  ): Promise<void> {
-    const threadId = this.threadIdFor(req.sessionId);
-    const emit = (event: AgentEvent): void => this.publishTurnEvent(
-      { threadId: req.threadId, turnId: req.turnId, executionId: req.turnExecutionId, deliveryAttempt: req.deliveryAttempt ?? 1 },
-      req.sessionId,
-      event,
-    );
-    await this.ensureUpstreamSession(req, state, endpoint, emit, retried);
-    const upstreamId = state.upstreamSessionId;
-    const subscribe = this.http.subscribeEvents(endpoint, state.abortController.signal, (envelope) => {
-      this.handleTurnEnvelope(envelope, req, state, endpoint, upstreamId, settler);
-    }, () => this.canonicalEventPublisher.waitForCapacity(req.threadId, state.abortController.signal)).catch((error: unknown) => {
-      logger.debug("OpenCode event subscription ended", {
-        sessionId: req.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+  ): Effect.Effect<void, OpenCodeFailure> {
+    const signal = state.abortController?.signal;
+    if (!signal) return Effect.void;
+    return Effect.gen({ self: this }, function* () {
+      const threadId = this.threadIdFor(req.sessionId);
+      const scope = state.scope;
+      const emit = (event: AgentEvent): void => {
+        if (state.scope !== scope || signal.aborted) return;
+        this.publishTurnEvent(
+          { threadId: req.threadId, turnId: req.turnId, executionId: req.turnExecutionId, deliveryAttempt: req.deliveryAttempt ?? 1 },
+          req.sessionId,
+          event,
+        );
+      };
+      yield* this.ensureUpstreamSession(req, state, endpoint, emit, retried);
+      const upstreamId = state.upstreamSessionId;
+      const result = yield* Effect.result(this.subscribeAndPrompt(req, state, endpoint, upstreamId, settler));
+      if (Result.isSuccess(result)) {
+        // The stream ended. An in-flight idle confirmation owns settling now;
+        // otherwise settle only if nothing did: an abort cancels, while a dead
+        // stream without terminal proof is an interruption, never a success.
+        // (Settled turns no-op below.)
+        const confirmation = state.idleConfirmPromise;
+        if (confirmation) yield* Effect.promise(() => confirmation.then(() => {}, () => {}));
+        if (!settler.isSettled()) {
+          settler.settle(state.aborted ? "cancelled" : "errored", state.aborted ? undefined : "OpenCode event stream ended before the turn completed");
+        }
+      } else {
+        const error = result.failure.cause;
+        if (!retried && !state.aborted && isMissingSessionError(error)) {
+          if (req.resumeRequired) return yield* Effect.fail(this.failure("sendTurn", new SessionResumeUnavailableError("OpenCode could not resume the saved session", { cause: error })));
+          logger.info("OpenCode upstream session missing; starting fresh", { sessionId: req.sessionId });
+          this.emitSessionInvalidatedNotice(emit, threadId, upstreamId);
+          forgetUpstreamSession(state);
+          yield* this.promptUpstream(req, state, endpoint, settler, true);
+          return;
+        }
+        return yield* Effect.fail(result.failure);
+      }
     });
-    try {
-      await this.http.promptAsync(endpoint, upstreamId, openCodePromptBody(req));
-      await subscribe;
-      // The stream ended. An in-flight idle confirmation owns settling now;
-      // otherwise settle only if nothing did: an abort cancels, while a dead
-      // stream without terminal proof is an interruption, never a success.
-      // (Settled turns no-op below.)
-      if (state.idleConfirmPromise) await state.idleConfirmPromise.catch(() => {});
-      if (!settler.isSettled()) {
-        settler.settle(state.aborted ? "cancelled" : "errored", state.aborted ? undefined : "OpenCode event stream ended before the turn completed");
-      }
-    } catch (error) {
-      if (!retried && !state.aborted && isMissingSessionError(error)) {
-        if (req.resumeRequired) throw new SessionResumeUnavailableError("OpenCode could not resume the saved session", { cause: error });
-        logger.info("OpenCode upstream session missing; starting fresh", { sessionId: req.sessionId });
-        this.emitSessionInvalidatedNotice(emit, threadId, upstreamId);
-        forgetUpstreamSession(state);
-        await this.promptUpstream(req, state, endpoint, settler, true);
-        return;
-      }
-      throw error;
-    }
+  }
+
+  private subscribeAndPrompt(
+    req: TurnRequest<"opencode">,
+    state: OpenCodeTurnState,
+    endpoint: OpenCodeEndpoint,
+    upstreamId: string,
+    settler: OpenCodeTurnSettler,
+  ): Effect.Effect<void, OpenCodeHttpFailed> {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      const scope = state.scope;
+      const signal = state.abortController?.signal;
+      if (!scope || !signal || signal.aborted) return;
+      const subscribe = yield* this.http.subscribeEvents(endpoint, signal, (envelope) => {
+        if (state.scope !== scope || signal.aborted) return;
+        this.handleTurnEnvelope(envelope, req, state, endpoint, upstreamId, settler);
+      }, () => this.canonicalEventPublisher.waitForCapacity(req.threadId, signal)).pipe(Effect.catchTag("OpenCodeHttpFailed", ({ cause: error }) => Effect.sync(() => {
+        logger.debug("OpenCode event subscription ended", {
+          sessionId: req.sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })), Effect.forkScoped({ startImmediately: true }));
+      yield* this.http.promptAsync(endpoint, upstreamId, openCodePromptBody(req));
+      yield* Fiber.join(subscribe);
+    }));
   }
 
   /**
@@ -909,48 +1035,58 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
    * confirmed 404 starts fresh (with a visible notice); any other failure
    * propagates so a live thread never resets to empty.
    */
-  private async ensureUpstreamSession(
+  private ensureUpstreamSession(
     req: TurnRequest<"opencode">,
     state: OpenCodeTurnState,
     endpoint: OpenCodeEndpoint,
     emit: (event: AgentEvent) => void,
     skipResume: boolean,
-  ): Promise<void> {
-    const threadId = this.threadIdFor(req.sessionId);
-    if (state.upstreamSessionId) return;
-    // A retried turn already proved the cursor missing; go straight to fresh
-    // so the recreated notice fires exactly once.
-    const resumed = skipResume ? undefined : parseOpenCodeResumeCursor(req.resumeFrom);
-    if (resumed) {
-      try {
-        await this.http.listSessionMessages(endpoint, resumed, {
+  ): Effect.Effect<void, OpenCodeFailure> {
+    return Effect.gen({ self: this }, function* () {
+      const threadId = this.threadIdFor(req.sessionId);
+      if (state.upstreamSessionId) return;
+      // A retried turn already proved the cursor missing; go straight to fresh
+      // so the recreated notice fires exactly once.
+      const resumed = skipResume ? undefined : parseOpenCodeResumeCursor(req.resumeFrom);
+      if (resumed) {
+        const result = yield* Effect.result(this.http.listSessionMessages(endpoint, resumed, {
           limit: 1,
-          signal: state.abortController.signal,
-        });
-        state.upstreamSessionId = resumed;
-        state.sessionCwd = req.cwd;
-        emit({ type: AgentEventType.System, threadId, subtype: `sdk_session_id:${resumed}` } satisfies AgentEvent);
-        return;
-      } catch (error) {
-        if (!isMissingSessionError(error)) throw error;
-        if (req.resumeRequired) throw new SessionResumeUnavailableError("OpenCode could not resume the saved session", { cause: error });
-        logger.info("OpenCode upstream session missing; starting fresh", { sessionId: req.sessionId });
-        this.emitSessionInvalidatedNotice(emit, threadId, resumed);
+          signal: state.abortController?.signal,
+        }));
+        if (Result.isSuccess(result)) {
+          state.upstreamSessionId = resumed;
+          state.sessionCwd = req.cwd;
+          emit({ type: AgentEventType.System, threadId, subtype: `sdk_session_id:${resumed}` } satisfies AgentEvent);
+          return;
+        } else {
+          const error = result.failure.cause;
+          if (!isMissingSessionError(error)) return yield* Effect.fail(result.failure);
+          if (req.resumeRequired) return yield* Effect.fail(this.failure("sendTurn", new SessionResumeUnavailableError("OpenCode could not resume the saved session", { cause: error })));
+          logger.info("OpenCode upstream session missing; starting fresh", { sessionId: req.sessionId });
+          this.emitSessionInvalidatedNotice(emit, threadId, resumed);
+        }
       }
-    }
-    // A required resume never replaces the saved session; the server recovers from a seeded session instead.
-    if (req.resumeRequired) throw new SessionResumeUnavailableError("OpenCode has no saved session to resume");
-    const created = await this.http.createSession(endpoint, req.threadId);
-    // Validate the upstream id before it becomes the durable resume cursor.
-    state.upstreamSessionId = formatOpenCodeResumeCursor(created.id);
-    state.sessionCwd = req.cwd;
-    emit({ type: AgentEventType.System, threadId, subtype: `sdk_session_id:${created.id}` } satisfies AgentEvent);
+      // A required resume never replaces the saved session; the server recovers from a seeded session instead.
+      if (req.resumeRequired) return yield* Effect.fail(this.failure("sendTurn", new SessionResumeUnavailableError("OpenCode has no saved session to resume")));
+      const created = yield* this.http.createSession(endpoint, req.threadId);
+      // Validate the upstream id before it becomes the durable resume cursor.
+      state.upstreamSessionId = yield* Effect.try({ try: () => formatOpenCodeResumeCursor(created.id), catch: (cause) => this.failure("createSession", cause) });
+      state.sessionCwd = req.cwd;
+      emit({ type: AgentEventType.System, threadId, subtype: `sdk_session_id:${created.id}` } satisfies AgentEvent);
+    });
   }
 
   /** Subscribe to complete native turn diffs without routing their bytes through renderer events. */
   onTurnDiff(handler: (event: ProviderTurnDiffUpdate) => void): () => void {
-    this.turnDiffListeners.add(handler);
-    return () => this.turnDiffListeners.delete(handler);
+    if (this.closing) return () => {};
+    const subscription = Scope.forkUnsafe(this.effectScope);
+    const callback = (event: ProviderTurnDiffUpdate) => handler(event);
+    this.turnDiffListeners.add(callback);
+    this.effectRunner.start(Scope.addFinalizer(subscription, Effect.sync(() => this.turnDiffListeners.delete(callback))));
+    return () => {
+      this.turnDiffListeners.delete(callback);
+      this.effectRunner.start(Scope.close(subscription, Exit.void));
+    };
   }
 
   /**
@@ -1066,7 +1202,8 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       return;
     }
     state.idleConfirming = true;
-    const confirmation = this.pollIdleConfirmation(req, state, endpoint, upstreamId, settler);
+    if (!state.scope) { state.idleConfirming = false; return; }
+    const confirmation = this.runOwned(this.pollIdleConfirmation(req, state, endpoint, upstreamId, settler), state.scope, () => {});
     state.idleConfirmPromise = confirmation;
     try {
       await confirmation;
@@ -1076,45 +1213,51 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     }
   }
 
-  private async pollIdleConfirmation(
+  private pollIdleConfirmation(
     req: TurnRequest<"opencode">,
     state: OpenCodeTurnState,
     endpoint: OpenCodeEndpoint,
     upstreamId: string,
     settler: OpenCodeTurnSettler,
-  ): Promise<void> {
-    const confirm: IdleConfirmProgress = {
-      startedActivity: settler.activityCount,
-      idlePolls: 0,
-      pollErrors: 0,
-      deadline: Date.now() + this.idleConfirm.timeoutMs,
-    };
-    for (;;) {
-      const gate = this.idleConfirmGate(req, state, settler, confirm);
-      if (gate === "stop") return;
-      if (gate === "restart") continue;
-      await waitForAbortableDelay(this.idleConfirm.intervalMs, state.abortController.signal);
-      const poll = await this.pollIdleStep(
-        endpoint,
-        upstreamId,
-        state.abortController.signal,
-        Math.max(1, confirm.deadline - Date.now()),
-      );
-      const after = this.idleConfirmGate(req, state, settler, confirm);
-      if (after === "restart") continue;
-      if (after === "stop") return;
-      const noted = this.noteIdlePoll(confirm, settler, poll);
-      if (noted === "next") continue;
-      if (noted === "stop") return;
-      if (await this.completeIdleTurn(req, state, settler, confirm) === "restart") continue;
-      return;
-    }
+  ): Effect.Effect<void> {
+    const signal = state.abortController?.signal;
+    if (!signal) return Effect.void;
+    return Effect.gen(function* (this: OpenCodeProvider) {
+      const confirm: IdleConfirmProgress = {
+        startedActivity: settler.activityCount,
+        idlePolls: 0,
+        pollErrors: 0,
+        deadline: (yield* Clock.currentTimeMillis) + this.idleConfirm.timeoutMs,
+      };
+      for (;;) {
+        const gate = this.idleConfirmGate(req, state, settler, confirm, yield* Clock.currentTimeMillis);
+        if (gate === "stop") return;
+        if (gate === "restart") continue;
+        yield* Effect.sleep(this.idleConfirm.intervalMs);
+        const remaining = Math.max(1, confirm.deadline - (yield* Clock.currentTimeMillis));
+        const poll = yield* this.pollIdleStep(
+          endpoint,
+          upstreamId,
+          signal,
+          remaining,
+        );
+        const now = yield* Clock.currentTimeMillis;
+        const after = this.idleConfirmGate(req, state, settler, confirm, now);
+        if (after === "restart") continue;
+        if (after === "stop") return;
+        const noted = this.noteIdlePoll(confirm, settler, poll, now);
+        if (noted === "next") continue;
+        if (noted === "stop") return;
+        if ((yield* Effect.promise(() => this.completeIdleTurn(req, state, settler, confirm))) === "restart") continue;
+        return;
+      }
+    }.bind(this));
   }
 
   private async completeIdleTurn(req: TurnRequest<"opencode">, state: OpenCodeTurnState,
     settler: OpenCodeTurnSettler, confirm: IdleConfirmProgress): Promise<"restart" | "stop"> {
     const capture = await this.readNativePlan(state);
-    const gate = this.idleConfirmGate(req, state, settler, confirm, false);
+    const gate = this.idleConfirmGate(req, state, settler, confirm, await this.effectRunner.run(Clock.currentTimeMillis), false);
     if (gate !== "go") return gate;
     const routing = this.canonicalRoutings.get(req.turnExecutionId);
     if (routing && capture?.outcome === "captured") {
@@ -1141,10 +1284,11 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     confirm: IdleConfirmProgress,
     settler: OpenCodeTurnSettler,
     poll: { kind: "error" } | { kind: "quiet" } | { kind: "active" },
+    now: number,
   ): "settle" | "stop" | "next" {
     if (poll.kind === "error") {
       confirm.pollErrors += 1;
-      if (confirm.pollErrors >= this.idleConfirm.maxPollErrors || Date.now() >= confirm.deadline) {
+      if (confirm.pollErrors >= this.idleConfirm.maxPollErrors || now >= confirm.deadline) {
         settler.settle("errored", "OpenCode session status unavailable");
         return "settle";
       }
@@ -1154,7 +1298,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     confirm.pollErrors = 0;
     confirm.idlePolls += 1;
     if (confirm.idlePolls >= this.idleConfirm.requiredPolls) return "settle";
-    if (Date.now() >= confirm.deadline) return "settle";
+    if (now >= confirm.deadline) return "settle";
     return "next";
   }
 
@@ -1168,6 +1312,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     state: OpenCodeTurnState,
     settler: OpenCodeTurnSettler,
     confirm: IdleConfirmProgress,
+    now: number,
     checkDeadline = true,
   ): "restart" | "stop" | "go" {
     if (state.aborted || settler.isSettled()) return "stop";
@@ -1180,7 +1325,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     }
     if (settler.activityCount !== confirm.startedActivity) return "stop";
     if (this.hasPendingAskForSession(req.sessionId)) return "stop";
-    if (checkDeadline && Date.now() >= confirm.deadline) {
+    if (checkDeadline && now >= confirm.deadline) {
       settler.settle("errored", "OpenCode session status confirmation timed out");
       return "stop";
     }
@@ -1188,21 +1333,24 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
   }
 
   /** One live status read: quiet (idle or drained), active (busy work), or error. */
-  private async pollIdleStep(
+  private pollIdleStep(
     endpoint: OpenCodeEndpoint,
     upstreamId: string,
     signal: AbortSignal,
     timeoutMs: number,
-  ): Promise<{ kind: "error" } | { kind: "quiet" } | { kind: "active" }> {
-    try {
-      const type = (await this.http.getSessionStatus(endpoint, { signal, timeoutMs }))[upstreamId]?.type;
-      // Drained sessions leave the status map: after an idle event, a missing
-      // entry means the session stayed quiet, not that polling broke.
-      if (type === undefined) return { kind: "quiet" };
-      return type === "idle" ? { kind: "quiet" } : { kind: "active" };
-    } catch {
-      return { kind: "error" };
-    }
+  ): Effect.Effect<{ kind: "error" } | { kind: "quiet" } | { kind: "active" }> {
+    return Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.result(this.http.getSessionStatus(endpoint, { signal, timeoutMs }));
+      if (Result.isSuccess(result)) {
+        const type = result.success[upstreamId]?.type;
+        // Drained sessions leave the status map: after an idle event, a missing
+        // entry means the session stayed quiet, not that polling broke.
+        if (type === undefined) return { kind: "quiet" as const };
+        return type === "idle" ? { kind: "quiet" as const } : { kind: "active" as const };
+      } else {
+        return { kind: "error" as const };
+      }
+    });
   }
 
   /** True when a permission or question card still awaits the user for one session. */
@@ -1229,7 +1377,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     if (!normalized) return;
     const threadId = this.threadIdFor(req.sessionId);
     const state = this.turns.get(req.sessionId);
-    if (!state || state.abortController.signal.aborted) return;
+    if (!state?.scope || !state.abortController || state.abortController.signal.aborted) return;
     const routing: CanonicalLiveEventRouting = {
       threadId: req.threadId,
       turnId: req.turnId,
@@ -1247,7 +1395,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     this.pendingPermissions.set(synthesized.requestId, {
       request: synthesized, sessionId: req.sessionId, upstreamSessionId: source.upstreamSessionId, endpoint,
       kind: "question", version: askVersion(normalized.type),
-      signal: state.abortController.signal, routing, replying: false,
+      signal: state.abortController.signal, scope: state.scope, routing, replying: false,
     });
     this.emit("approval_request", synthesized);
   }
@@ -1267,6 +1415,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     state: OpenCodeTurnState,
     routing: CanonicalLiveEventRouting,
   ): void {
+    if (!state.scope || !state.abortController) return;
     const threadId = this.threadIdFor(req.sessionId);
     const request = synthesizeOpenCodeApprovalRequest({ threadId, properties: normalized.properties, origin: source.origin });
     if (!request) {
@@ -1277,9 +1426,9 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
           choices: [{ id: "deny", intent: "deny", label: "Deny" }], origin: source.origin,
         } },
         sessionId: req.sessionId, upstreamSessionId: source.upstreamSessionId, endpoint, kind: "permission",
-        version: askVersion(normalized.type), signal: state.abortController.signal, routing, replying: false, unanswerable: true,
+        version: askVersion(normalized.type), signal: state.abortController.signal, scope: state.scope, routing, replying: false, unanswerable: true,
       });
-      void this.stopSession(req.sessionId).catch(() => {
+      void this.runOwned(this.stopSession(req.sessionId), this.effectScope).catch(() => {
         logger.error("Failed to stop OpenCode session for an unroutable approval", { providerId: this.id, sessionId: req.sessionId, threadId });
       }).finally(() => this.drainPendingForSession(req.sessionId));
       return;
@@ -1288,14 +1437,19 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     const entry: OpenCodePendingAsk = {
       request, sessionId: req.sessionId, upstreamSessionId: source.upstreamSessionId, endpoint,
       kind: "permission", version: askVersion(normalized.type),
-      signal: state.abortController.signal, routing, replying: false,
+      signal: state.abortController.signal, scope: state.scope, routing, replying: false,
     };
     this.pendingPermissions.set(request.requestId, entry);
     if (req.permissionMode === "full") {
       entry.replying = true;
-      void this.relayDecision(entry, { choiceId: "always" }).then(() => {
+      void this.runOwned(this.relayDecision(entry, { choiceId: "always" }), entry.scope, () => {}).then(() => {
+        if (!this.ownsPendingAsk(entry)) return;
         this.resolvePendingAsk(entry, { status: "allowed", intent: "allow_scoped", choiceLabel: "Full access" });
-      }, () => { entry.replying = false; this.emit("approval_request", request); });
+      }, () => {
+        if (!this.ownsPendingAsk(entry)) return;
+        entry.replying = false;
+        this.emit("approval_request", request);
+      });
       return;
     }
     this.emit("approval_request", request);
@@ -1355,6 +1509,32 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       this.publishTurnEvent(routing, req.sessionId, { ...event, threadId } as AgentEvent);
     }
   }
+
+  private failure(operation: string, cause: unknown): ProviderOperationFailed {
+    return new ProviderOperationFailed({ provider: this.id, operation, cause });
+  }
+
+  private io<A>(operation: string, run: (signal: AbortSignal) => Promise<A>): Effect.Effect<A, ProviderOperationFailed> {
+    return Effect.tryPromise({ try: run, catch: (cause) => this.failure(operation, cause) });
+  }
+
+  private runOwned<T, E extends { readonly cause: unknown }>(operation: Effect.Effect<T, E>, scope: Scope.Scope, onInterrupt?: () => T): Promise<T> {
+    return new Promise((resolve, reject) => {
+      this.effectRunner.start(Effect.withFiber((fiber) => {
+        Fiber.runIn(fiber, scope);
+        return operation;
+      }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: (error) => reject(error.cause) }),
+        Effect.onExit((exit) => Effect.sync(() => {
+          if (Exit.isSuccess(exit)) return;
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            if (onInterrupt) resolve(onInterrupt());
+            else reject(new Error("OpenCode turn stopped"));
+          } else reject(Cause.squash(exit.cause));
+        })),
+      ));
+    });
+  }
 }
 
 /** Owns one turn's terminal settlement so abort, completion, and error settle once. */
@@ -1407,6 +1587,6 @@ class OpenCodeTurnSettler {
       } satisfies AgentEvent);
     }
     this.emit({ type: AgentEventType.Ended, threadId: this.threadId, turnExecutionId: this.turnExecutionId, outcome } satisfies AgentEvent);
-    this.state.abortController.abort();
+    this.state.abortController?.abort();
   }
 }

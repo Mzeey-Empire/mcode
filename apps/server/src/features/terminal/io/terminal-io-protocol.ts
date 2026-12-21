@@ -16,6 +16,7 @@ const nonnegative = z.number().int().nonnegative();
 
 /** Main thread to terminal I/O worker. */
 export const MainToIoMessageSchema = lazySchema(() => z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("shutdown") }).strict(),
   z.object({
     kind: z.literal("spawnHost"),
     hostId,
@@ -67,6 +68,7 @@ export const MainToIoMessageSchema = lazySchema(() => z.discriminatedUnion("kind
 
 /** Terminal I/O worker to main thread. */
 export const IoToMainMessageSchema = lazySchema(() => z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("shutdownComplete") }).strict(),
   z.object({ kind: z.literal("hostSpawned"), hostId, pid: z.number().int().positive() }).strict(),
   z.object({ kind: z.literal("hostMessage"), hostId, message: z.unknown() }).strict(),
   z.object({ kind: z.literal("hostSendResult"), hostId, id: z.number().int().positive(), error: z.string().optional() }).strict(),

@@ -5,7 +5,7 @@
  * prepended here so each turn receives it alongside workspace-local discovery.
  */
 
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { AttachmentMeta } from "@mcode/contracts/models/attachment";
@@ -17,13 +17,13 @@ import { isVirtualBrowserContextAttachment } from "@mcode/contracts/models/attac
  *
  * @returns File contents or `undefined` when missing or unreadable.
  */
-export function readCursorUserInstructions(): string | undefined {
+export async function readCursorUserInstructions(): Promise<string | undefined> {
   const path = NodePath.join(NodeOS.homedir(), ".cursor", "AGENTS.md");
-  if (!NodeFS.existsSync(path)) return undefined;
   try {
-    const text = NodeFS.readFileSync(path, "utf-8").trim();
+    const text = (await NodeFSPromises.readFile(path, "utf-8")).trim();
     return text.length > 0 ? text : undefined;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)) throw error;
     return undefined;
   }
 }

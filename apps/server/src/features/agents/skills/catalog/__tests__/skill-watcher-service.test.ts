@@ -1,13 +1,25 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { SkillService } from "../skill-service.js";
 import { SkillWatcherService } from "../skill-watcher-service.js";
+import { logger } from "@mcode/shared";
+
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return { ...actual, homedir: vi.fn(actual.homedir) };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, access: vi.fn(actual.access) };
+});
 
 function tmp() {
-  return NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "skill-watch-"));
+  NodeFS.mkdirSync(".dev", { recursive: true });
+  return NodeFS.mkdtempSync(NodePath.resolve(".dev", "skill-watch-"));
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -30,8 +42,13 @@ describe("SkillWatcherService", () => {
     watcher = new SkillWatcherService(svc);
   });
 
-  afterEach(() => {
-    watcher.stopAll();
+  afterEach(async () => {
+    await watcher.stopAll();
+    vi.restoreAllMocks();
+    vi.mocked(NodeOS.homedir).mockReset();
+    vi.mocked(NodeFSPromises.access).mockImplementation((path, mode) =>
+      NodeFS.promises.access(path, mode),
+    );
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -39,7 +56,7 @@ describe("SkillWatcherService", () => {
     NodeFS.mkdirSync(NodePath.join(dir, "skills"), { recursive: true });
     const invalidateSpy = vi.spyOn(svc, "invalidate");
 
-    watcher.watch(dir);
+    await watcher.watch(dir);
     // Trigger a change event
     NodeFS.writeFileSync(NodePath.join(dir, "skills", "marker.txt"), "x");
 
@@ -51,7 +68,7 @@ describe("SkillWatcherService", () => {
     NodeFS.mkdirSync(NodePath.join(dir, "skills"), { recursive: true });
     const invalidateSpy = vi.spyOn(svc, "invalidate");
 
-    watcher.watch(dir);
+    await watcher.watch(dir);
     for (let i = 0; i < 5; i++) {
       NodeFS.writeFileSync(NodePath.join(dir, "skills", `f${i}.txt`), "x");
     }
@@ -61,8 +78,8 @@ describe("SkillWatcherService", () => {
     expect(invalidateSpy.mock.calls.length).toBe(1);
   });
 
-  it("watch() on a missing directory does not throw", () => {
-    expect(() => watcher.watch(NodePath.join(dir, "does-not-exist"))).not.toThrow();
+  it("watch() on a missing directory does not throw", async () => {
+    await expect(Promise.resolve(watcher.watch(NodePath.join(dir, "does-not-exist")))).resolves.toBeUndefined();
   });
 
   it("watch() dedupes by directory path: a second call for the same dir is a no-op", async () => {
@@ -70,8 +87,8 @@ describe("SkillWatcherService", () => {
     const target = NodePath.join(dir, "skills");
     const invalidateSpy = vi.spyOn(svc, "invalidate");
 
-    watcher.watch(target);
-    watcher.watch(target);
+    await watcher.watch(target);
+    await watcher.watch(target);
 
     // Trigger one fs change. With dedup the debounced invalidate fires once;
     // without dedup, two FSWatchers would each schedule the timer (the second
@@ -97,7 +114,7 @@ describe("SkillWatcherService", () => {
     const root = NodePath.join(dir, "skills");
     // dir (parent) exists; root does not.
 
-    watcher.start({ parentDirs: [dir], roots: [root] });
+    await watcher.start({ parentDirs: [dir], roots: [root] });
 
     const invalidateSpy = vi.spyOn(svc, "invalidate");
 
@@ -118,10 +135,10 @@ describe("SkillWatcherService", () => {
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps Codex roots outside the shared filesystem watcher", () => {
+  it("keeps Codex roots outside the shared filesystem watcher", async () => {
     const watchSpy = vi.spyOn(watcher, "watch");
 
-    watcher.start();
+    await watcher.start();
     const watchedPaths = watchSpy.mock.calls.map((call) => call[0] as string);
 
     expect(watchedPaths.some((p) => p.includes(".codex"))).toBe(false);
@@ -139,7 +156,7 @@ describe("SkillWatcherService", () => {
 
     const cursorRoot = NodePath.join(cursorParent, "skills");
 
-    watcher.start({
+    await watcher.start({
       parentDirs: [claudeParent, cursorParent],
       roots: [NodePath.join(claudeParent, "skills"), cursorRoot],
     });
@@ -156,7 +173,7 @@ describe("SkillWatcherService", () => {
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("start() is idempotent: a second call from a clean state does not call watch() again", () => {
+  it("start() is idempotent: a second call from a clean state does not call watch() again", async () => {
     // Spy on watch() so the assertion is independent of which `~/.claude/*`
     // subdirs happen to exist on the host (CI typically has none, in which
     // case watch() short-circuits and never pushes to `watchers`). Counting
@@ -164,11 +181,179 @@ describe("SkillWatcherService", () => {
     // downstream watcher-registration side effect.
     const watchSpy = vi.spyOn(watcher, "watch");
 
-    watcher.start();
+    await watcher.start();
     const firstCallCount = watchSpy.mock.calls.length;
     expect(firstCallCount).toBeGreaterThan(0);
 
-    watcher.start();
+    await watcher.start();
     expect(watchSpy.mock.calls.length).toBe(firstCallCount);
+  });
+
+  it("yields during directory probes and finishes registration before resolving", async () => {
+    let settled = false;
+    const pending = Promise.resolve(watcher.watch(dir)).then(() => {
+      settled = true;
+    });
+
+    await Promise.resolve();
+    const settledBeforeIO = settled;
+    await pending;
+    expect(settledBeforeIO).toBe(false);
+
+    const invalidateSpy = vi.spyOn(svc, "invalidate");
+    NodeFS.writeFileSync(NodePath.join(dir, "marker.txt"), "x");
+    await waitFor(() => invalidateSpy.mock.calls.length > 0);
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("discovers skills added to a root missing at startup and watches later additions", async () => {
+    vi.mocked(NodeOS.homedir).mockReturnValue(dir);
+    const parent = NodePath.join(dir, ".claude");
+    const root = NodePath.join(parent, "skills");
+    NodeFS.mkdirSync(parent);
+    await watcher.start({ parentDirs: [parent], roots: [root] });
+    expect(await svc.list(undefined, "claude")).toEqual([]);
+
+    const invalidateSpy = vi.spyOn(svc, "invalidate");
+    const firstSkill = NodePath.join(root, "audit");
+    NodeFS.mkdirSync(firstSkill, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(firstSkill, "SKILL.md"), "---\ndescription: Audit checks\n---\n");
+    await waitFor(() => invalidateSpy.mock.calls.length > 0);
+    expect(await svc.list(undefined, "claude")).toEqual([
+      expect.objectContaining({
+        name: "audit",
+        description: "Audit checks",
+        kind: "skill",
+        source: "user",
+        path: NodePath.join(firstSkill, "SKILL.md"),
+      }),
+    ]);
+
+    invalidateSpy.mockClear();
+    const secondSkill = NodePath.join(root, "review");
+    NodeFS.mkdirSync(secondSkill);
+    NodeFS.writeFileSync(NodePath.join(secondSkill, "SKILL.md"), "---\ndescription: Review changes\n---\n");
+    await waitFor(() => invalidateSpy.mock.calls.length > 0);
+    const items = await svc.list(undefined, "claude");
+    const descriptions = items
+      .map(({ name, description }) => ({ name, description }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    expect(descriptions).toEqual([
+      { name: "audit", description: "Audit checks" },
+      { name: "review", description: "Review changes" },
+    ]);
+  });
+
+  it("does not register watchers when stopped during directory probes", async () => {
+    const starting = watcher.start({ parentDirs: [dir], roots: [dir] });
+    const watching = watcher.watch(dir);
+    await watcher.stopAll();
+    await starting;
+    await watching;
+
+    expect((watcher as unknown as { watchers: unknown[] }).watchers).toEqual([]);
+  });
+
+  it("drains parent probes before shutdown resolves without registering late watchers", async () => {
+    const root = NodePath.join(dir, "skills");
+    await watcher.start({ parentDirs: [dir], roots: [root] });
+    let releaseProbe!: () => void;
+    let enterProbe!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      enterProbe = resolve;
+    });
+    vi.mocked(NodeFSPromises.access).mockImplementationOnce(async (path) => {
+      enterProbe();
+      await blocked;
+      await NodeFS.promises.access(path);
+    });
+
+    NodeFS.mkdirSync(root);
+    await entered;
+    let stopped = false;
+    const stopping = watcher.stopAll().then(() => {
+      stopped = true;
+    });
+    await Promise.resolve();
+    const stoppedBeforeProbeFinished = stopped;
+    releaseProbe();
+    await stopping;
+
+    expect(stoppedBeforeProbeFinished).toBe(false);
+    expect((watcher as unknown as { watchers: unknown[] }).watchers).toEqual([]);
+  });
+
+  function denyAccess(denied: string, code: string): void {
+    vi.mocked(NodeFSPromises.access).mockImplementation(async (path, mode) => {
+      if (path === denied) throw Object.assign(new Error(code), { code });
+      await NodeFS.promises.access(path, mode);
+    });
+  }
+
+  it.each(["EACCES", "EPERM"])(
+    "start() skips a root denied with %s and still watches the others",
+    async (code) => {
+      const denied = NodePath.join(dir, "denied");
+      const healthy = NodePath.join(dir, "healthy");
+      NodeFS.mkdirSync(denied);
+      NodeFS.mkdirSync(healthy);
+      denyAccess(denied, code);
+      const invalidateSpy = vi.spyOn(svc, "invalidate");
+
+      await expect(watcher.start({ parentDirs: [], roots: [denied, healthy] })).resolves.toBeUndefined();
+      NodeFS.writeFileSync(NodePath.join(healthy, "marker.txt"), "x");
+
+      await waitFor(() => invalidateSpy.mock.calls.length > 0);
+      expect((watcher as unknown as { watchers: unknown[] }).watchers).toHaveLength(1);
+    },
+  );
+
+  it.each(["EACCES", "EIO"])(
+    "keeps registering a late root after another root fails its parent-change probe with %s",
+    async (code) => {
+      const denied = NodePath.join(dir, "denied");
+      const late = NodePath.join(dir, "late");
+      await watcher.start({ parentDirs: [dir], roots: [denied, late] });
+      // Fail only the parent-change probe, so startup handling cannot mask it.
+      denyAccess(denied, code);
+      const invalidateSpy = vi.spyOn(svc, "invalidate");
+
+      NodeFS.mkdirSync(late);
+      await waitFor(() => invalidateSpy.mock.calls.length > 0);
+      invalidateSpy.mockClear();
+      NodeFS.writeFileSync(NodePath.join(late, "marker.txt"), "x");
+
+      await waitFor(() => invalidateSpy.mock.calls.length > 0);
+    },
+  );
+
+  it.each(["EIO", "ELOOP"])(
+    "start() logs a root whose probe fails with %s and still watches the others",
+    async (code) => {
+      const broken = NodePath.join(dir, "broken");
+      const healthy = NodePath.join(dir, "healthy");
+      NodeFS.mkdirSync(broken);
+      NodeFS.mkdirSync(healthy);
+      denyAccess(broken, code);
+      const warnSpy = vi.spyOn(logger, "warn");
+      const invalidateSpy = vi.spyOn(svc, "invalidate");
+
+      await expect(watcher.start({ parentDirs: [], roots: [broken, healthy] })).resolves.toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ dir: broken, code }));
+      NodeFS.writeFileSync(NodePath.join(healthy, "marker.txt"), "x");
+
+      await waitFor(() => invalidateSpy.mock.calls.length > 0);
+      expect((watcher as unknown as { watchers: unknown[] }).watchers).toHaveLength(1);
+    },
+  );
+
+  it("rejects unexpected probe failures rather than treating them as missing directories", async () => {
+    const failure = Object.assign(new Error("I/O failure"), { code: "EIO" });
+    vi.mocked(NodeFSPromises.access).mockRejectedValueOnce(failure);
+
+    await expect(watcher.watch(dir)).rejects.toMatchObject({ code: "EIO" });
   });
 });

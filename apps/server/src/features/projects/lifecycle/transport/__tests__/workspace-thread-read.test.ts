@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Database } from "bun:sqlite";
 import { expect, it } from "vitest";
 import { openReadOnlyDatabase } from "../../../../../runtime/persistence/sqlite/read-only-database.js";

@@ -344,6 +344,7 @@ function ComposerEditorPopups({
         onSelect={actions.onMentionSelect}
         listRef={model.filePopup.listRef}
         selectedIndex={model.filePopup.selectedIndex}
+        query={model.fileAutocomplete.query}
         anchorRect={model.filePopupAnchorRect}
         presentation="composer"
       />

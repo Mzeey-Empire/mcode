@@ -1,4 +1,4 @@
-import "reflect-metadata";
+import { Effect } from "effect";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -54,7 +54,9 @@ class FakeTurnRuntime implements TurnSteerRuntime {
       workspaceId: "workspace",
       providerId: this.providerId,
       holdsDelegationLease: false,
-      steer: this.running.steerable ? (input) => { this.sent.push(input); return this.respond(input); } : null,
+      steer: this.running.steerable ? (input) => Effect.tryPromise({
+        try: () => { this.sent.push(input); return this.respond(input); }, catch: (cause) => cause,
+      }) : null,
     };
   }
 
@@ -85,7 +87,7 @@ describe("durable Send now", () => {
   let occupancy: SessionOccupancyRegistry;
   let occupancyNow: number;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-turn-steer-"));
     dbPath = NodePath.join(directory, "app.sqlite");
     workspaceDir = NodePath.join(directory, "repo");
@@ -96,6 +98,7 @@ describe("durable Send now", () => {
     db.prepare("INSERT INTO threads (id, workspace_id, title, branch, provider, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(THREAD, "workspace", "Thread", "main", "codex", NOW, NOW);
     writer = new ApplicationDatabaseWriter(dbPath);
+    await writer.whenReady();
     repo = new TurnSteerRepo(db, writer);
     runtime = new FakeTurnRuntime(repo);
     occupancyNow = 100;
@@ -133,6 +136,7 @@ describe("durable Send now", () => {
     await delivery;
     expect(occupancy.read(key, Date.now()).lastUserTurnAt).toBeNull();
   });
+
 
   /** A new process on the same database file: new writer, repo, runtime and service, then startup reconcile. */
   async function restart() {
@@ -305,6 +309,8 @@ Roll out region by region.
 
   it("returns delivery_unknown when the provider gives no answer or the call throws", async () => {
     await steerUncertain();
+    // Held rows sort by time, then ID; give the older row a distinct fixture timestamp.
+    db.prepare("UPDATE turn_steers SET created_at = ? WHERE message_id = ?").run(NOW, STEER_ID);
 
     runtime.respond = async () => { throw new Error("connection reset"); };
     const other = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";

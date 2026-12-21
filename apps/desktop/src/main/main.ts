@@ -21,32 +21,36 @@ import {
 import { autoUpdater } from "electron-updater";
 import type { LaunchFailure } from "@mcode/contracts/launch";
 import { LaunchController } from "../features/launch-window/launch-controller.js";
-import { LaunchConnection } from "../features/launch-window/launch-connection.js";
-import { LaunchFixDriver } from "../features/launch-window/launch-fix.js";
+import { DesktopLaunch, DesktopLaunchLive } from "../features/launch-window/scope.js";
 import { createLaunchWindow, resizeLaunchWindow } from "../features/launch-window/launch-window.js";
 import { registerLaunchIpc } from "../features/launch-window/launch-ipc.js";
-import { classifyLaunch, readLaunchVersion, writeLaunchVersion } from "../features/launch-window/launch-version.js";
+import { classifyLaunch } from "../features/launch-window/launch-version.js";
 import * as NodeOS from "node:os";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { appendLogSync, getLogPath, getMcodeDir, getRecentLogs, logger } from "@mcode/shared";
+import { makeBoundaryRunner, startInterval, startTimeout } from "@mcode/shared/effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { DesktopServerSupervisionLive } from "../features/server-runtime/supervision.js";
+import { createServerQuitHandler } from "../features/server-runtime/quit.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { appDisplayName, resolveBuildStage } from "@mcode/contracts/build-stage";
 
 import {
-  registerOpenInHandlers,
-} from "../features/open-in/index.js";
+  OpenIn,
+  makeOpenInLayer,
+} from "../features/open-in/scope.js";
 import { ServerRuntime } from "../features/server-runtime/index.js";
 import { ServerStartupRefusedError } from "../features/server-runtime/process/startup-failure.js";
 import { createLaunchRecord } from "../features/launch-record/launch-record.js";
-import { classifyLaunchBoot } from "../features/launch-record/boot-history.js";
+import { LaunchRecord, makeLaunchRecordLayer } from "../features/launch-record/scope.js";
 import {
-  createApplicationUpdates,
   type ApplicationLifecycle,
   type UpdateTimer,
   type ApplicationUpdateIpc,
 } from "../features/application-updates/index.js";
+import { ApplicationUpdates, ApplicationUpdatesLive } from "../features/application-updates/scope.js";
 import {
   loadUpdaterSettings,
   readPersistedSettings,
@@ -72,12 +76,12 @@ import {
   resolvePreviewGuestPreloadPath,
 } from "../features/preview/index.js";
 import {
-  createDesktopWindowFeature,
+  DesktopWindow,
+  DesktopWindowLive,
   getWindowIconPath,
   type DesktopWindowFeature,
-  registerExternalUrlHandler,
 } from "../features/desktop-window/index.js";
-import { registerAttachmentsFeature } from "../features/attachments/index.js";
+import { DesktopAttachments, DesktopAttachmentsLive } from "../features/attachments/index.js";
 import { isDesktopDev } from "./is-desktop-dev.js";
 import { shouldPrintVersion } from "./cli-args.js";
 import { crashDumpOptions, crashDumpsTotalBytes, deleteCrashDumps } from "./crash-dumps.js";
@@ -357,9 +361,17 @@ const launchRecord = createLaunchRecord({
   bootAt,
   mainModuleStart: MAIN_MODULE_START,
   now: Date.now,
-  setTimeout,
-  clearTimeout,
-  fetch: (usableAt) => serverRuntime.fetchLaunchTelemetry(usableAt),
+  scheduleDeadline: (finish) => mainRunner.start(Effect.flatMap(LaunchRecord, (record) => record.deadline(finish))),
+  fetch: async (usableAt) => {
+    const result = await mainRunner.run(Effect.flatMap(LaunchRecord, (record) => record.fetchTelemetry(usableAt)).pipe(
+      Effect.match({
+        onFailure: (failure) => ({ ok: false as const, failure }),
+        onSuccess: (response) => ({ ok: true as const, response }),
+      }),
+    ));
+    if (!result.ok) throw result.failure.cause;
+    return result.response;
+  },
   write: (record) => {
     try {
       appendLogSync("Launch record", record);
@@ -368,14 +380,25 @@ const launchRecord = createLaunchRecord({
     }
   },
 });
-classifyLaunchBoot(NodePath.join(app.getPath("userData"), "launch-boot.json"), bootAt)
-  .then((firstSinceBoot) => launchRecord.bootClassified(firstSinceBoot))
-  .catch((error: unknown) => logger.warn("Launch boot classification failed", { error: String(error) }));
 ipcMain.on("launch-mark", (event, name: unknown, at: unknown) => {
   launchRecord.rendererMark(event.sender, getMainWindow()?.webContents, name, at);
 });
 
+const OpenInLive = makeOpenInLayer({ platform: hostRuntime.platform });
+const LaunchRecordLive = makeLaunchRecordLayer({
+  record: launchRecord,
+  userData: app.getPath("userData"),
+  bootAt,
+  fetchTelemetry: (usableAt, signal) => serverRuntime.fetchLaunchTelemetry(usableAt, signal),
+});
+const mainRuntime = ManagedRuntime.make(Layer.mergeAll(DesktopServerSupervisionLive, DesktopAttachmentsLive, OpenInLive, LaunchRecordLive, DesktopLaunchLive, DesktopWindowLive, ApplicationUpdatesLive));
+const mainRunner = makeBoundaryRunner(mainRuntime);
+mainRunner.start(Effect.flatMap(LaunchRecord, (record) => record.classifyBoot).pipe(Effect.match({
+  onSuccess: (firstSinceBoot) => launchRecord.bootClassified(firstSinceBoot),
+  onFailure: (failure) => logger.warn("Launch boot classification failed", { error: String(failure.cause) }),
+})));
 const serverRuntime = new ServerRuntime({
+  runner: mainRunner,
   launch: {
     launchId,
     mark: (name) => launchRecord.mark(name),
@@ -399,7 +422,7 @@ const serverRuntime = new ServerRuntime({
   reliabilityHarnessCapabilityPath: process.env.MCODE_RELIABILITY_CAPABILITY_PATH,
 });
 
-const previousLaunchVersion = readLaunchVersion(app.getPath("userData"));
+const previousLaunchVersion = mainRunner.run(Effect.flatMap(LaunchRecord, (record) => record.readVersion));
 const launchDatabaseExists = NodeFS.existsSync(process.env.MCODE_DB_PATH ?? NodePath.join(getMcodeDir(), "mcode.db"));
 
 // Spawning needs no ready app, so overlap Electron startup; connectWindow reports failures after ready.
@@ -446,10 +469,6 @@ function registerIpcHandlers(): void {
       return result.filePaths[0];
     },
   );
-
-  registerOpenInHandlers(ipcMain, hostRuntime.platform);
-
-  registerExternalUrlHandler(resolveMcodeWorkspacePreviewUrl);
 
   // Log path
   ipcMain.handle("get-log-path", () => {
@@ -561,8 +580,8 @@ function registerIpcHandlers(): void {
     app.quit();
   });
 
-  registerPreviewBrowserHandlers(hostRuntime.platform);
-  registerVisualPreviewHandlers();
+  registerPreviewBrowserHandlers(hostRuntime.platform, mainRunner);
+  registerVisualPreviewHandlers(mainRunner);
 }
 
 // ---------------------------------------------------------------------------
@@ -618,6 +637,7 @@ function startupFailure(error: unknown): LaunchFailure {
 app.whenReady().then(async () => {
   launchRecord.mark("whenReady");
   let recreateWindowOnActivate: (() => void) | undefined;
+  let removeActivation: (() => void) | undefined;
   let launchController: LaunchController | undefined;
   let serverReady = false;
   try {
@@ -628,7 +648,7 @@ app.whenReady().then(async () => {
     if (hostRuntime.platform === "darwin") {
       app.dock?.setIcon(getWindowIconPath(hostRuntime.platform));
     }
-    const windows = createDesktopWindowFeature({
+    const windows = await mainRunner.run(Effect.flatMap(DesktopWindow, (desktop) => desktop.open({
       platform: hostRuntime.platform,
       displayName,
       isDesktopDev,
@@ -651,9 +671,11 @@ app.whenReady().then(async () => {
         quit: () => app.quit(),
       },
       windowThemeHintPath: NodePath.join(app.getPath("userData"), "window-theme.json"),
-    });
+      resolveWorkspacePreviewUrl: resolveMcodeWorkspacePreviewUrl,
+    }, mainRunner)));
 
-    registerAttachmentsFeature();
+    await mainRunner.run(Effect.flatMap(DesktopAttachments, (attachments) => attachments.register(mainRunner)));
+    await mainRunner.run(Effect.flatMap(OpenIn, (openIn) => openIn.register(mainRunner)));
 
     // Register IPC handlers BEFORE creating the window so the renderer can
     // invoke get-server-url as soon as it loads, without racing the handler.
@@ -662,70 +684,68 @@ app.whenReady().then(async () => {
     // Create window
     desktopWindow = windows;
     const userData = app.getPath("userData");
-    const launchClassification = classifyLaunch({ recordedVersion: previousLaunchVersion, currentVersion: app.getVersion(), databaseExists: launchDatabaseExists });
+    const launchClassification = classifyLaunch({ recordedVersion: await previousLaunchVersion, currentVersion: app.getVersion(), databaseExists: launchDatabaseExists });
     let card: BrowserWindow | null = null;
-    const updates = createApplicationUpdates({
+    const updates = await mainRunner.run(Effect.flatMap(ApplicationUpdates, (updates) => updates.open({
       updater: autoUpdater,
       application: app as unknown as ApplicationLifecycle,
       windows: BrowserWindow as unknown as ApplicationWindowProvider,
       timer: {
-        setTimeout: (callback, delay) => setTimeout(callback, delay),
-        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
-        setInterval: (callback, delay) => setInterval(callback, delay),
-        clearInterval: (handle) => clearInterval(handle as NodeJS.Timeout),
-        setImmediate: (callback) => setImmediate(callback),
+        setTimeout: (callback, delay) => startTimeout(delay, callback),
+        clearTimeout: (handle) => { if (typeof handle === "function") handle(); },
+        setInterval: (callback, delay) => startInterval(delay, callback),
+        clearInterval: (handle) => { if (typeof handle === "function") handle(); },
+        setImmediate: (callback) => mainRunner.start(Effect.callback<void>((resume) => {
+          const immediate = setImmediate(() => resume(Effect.sync(callback)));
+          return Effect.sync(() => clearImmediate(immediate));
+        })),
       } satisfies UpdateTimer,
       settings: () => loadUpdaterSettings(app.getVersion()),
       ipc: ipcMain as unknown as ApplicationUpdateIpc,
       forceReplace: () => serverRuntime.forceReplace(),
       getActiveAgentCount: () => serverRuntime.getActiveAgentCount(),
-    });
-    app.once("will-quit", () => updates.cleanup());
+    }, mainRunner)));
     keepReleaseNotesForInstall(updates, userData);
     registerWhatsNewHandlers(ipcMain as unknown as ApplicationUpdateIpc, {
       isFreshInstall: launchClassification === "fresh",
       readNotes: () => readInstalledReleaseNotes(userData, app.getVersion()),
     });
-    let fixDriver: LaunchFixDriver | undefined;
-    const controller = new LaunchController({
+    const session = await mainRunner.run(Effect.flatMap(DesktopLaunch, (launch) => launch.open({
       classification: launchClassification,
       createMain: (show) => { windows.createWindow({ show }); launchRecord.mark("windowCreated"); },
       revealMain: () => windows.getMainWindow()?.show(),
       hideMain: () => windows.getMainWindow()?.hide(),
-      writeVersion: () => writeLaunchVersion(userData, app.getVersion()),
-      showCard: () => {
-        card = createLaunchWindow({ themeHintPath: NodePath.join(userData, "window-theme.json"), quit: () => app.quit(), isReady: () => controller.isReady() });
+      writeVersion: () => {
+        mainRunner.start(Effect.flatMap(LaunchRecord, (record) => record.writeVersion(app.getVersion())).pipe(
+          Effect.match({ onSuccess: () => undefined, onFailure: (failure) => console.warn("Could not record launch version", failure.cause) }),
+        ));
       },
-      closeCard: () => { setTimeout(() => { card?.close(); card = null; }, 120); },
+      showCard: (isReady) => {
+        card = createLaunchWindow({ themeHintPath: NodePath.join(userData, "window-theme.json"), quit: () => app.quit(), isReady });
+      },
+      closeCard: () => { card?.close(); card = null; },
       publish: (state) => {
         if (card && !card.isDestroyed()) card.webContents.send("launch:state", state);
-        fixDriver?.observe(state);
       },
-    });
-    launchController = controller;
-    fixDriver = new LaunchFixDriver(controller, updates);
-    const connection = new LaunchConnection({
+      updates,
       connect: () => serverRuntime.connectWindow(),
-      retryStart: () => {
-        controller.dispatch({ type: "retry" });
-        return serverRuntime.retryStart();
-      },
-      failed: (error) => controller.dispatch({ type: "failed", failure: startupFailure(error) }),
-    });
-    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getCardState(), resize: (height) => { if (card && !card.isDestroyed() && resizeLaunchWindow(card, height, hostRuntime.platform)) controller.cardVisible(); }, quit: () => app.quit(), retry: () => connection.retry(), installUpdate: () => { void fixDriver?.installUpdate(); }, dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
-    const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
+      retryStart: () => serverRuntime.retryStart(),
+      classifyFailure: startupFailure,
+      observeStartup: (listener) => serverRuntime.observeStartup(listener),
+      registerIpc: (session) => registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => session.controller.getCardState(), resize: (height) => { if (card && !card.isDestroyed() && resizeLaunchWindow(card, height, hostRuntime.platform)) session.controller.cardVisible(); }, quit: () => app.quit(), retry: session.retry, installUpdate: () => { mainRunner.start(session.installUpdate); }, dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) }),
+    }, mainRunner)));
+    const controller = session.controller;
+    launchController = controller;
 
     // macOS: re-create window when dock icon is clicked
     recreateWindowOnActivate = () => {
       const state = controller.getState();
       if (state.kind !== "failed" && (launchClassification !== "updated" || state.kind === "ready")) windows.recreateWindowIfNeeded();
     };
-    app.on("activate", recreateWindowOnActivate);
+    removeActivation = windows.registerActivation(recreateWindowOnActivate);
 
-    const port = await connection.connect();
+    const port = await mainRunner.run(session.connect);
     serverReady = true;
-    controller.dispatch({ type: "ready" });
-    stopObservingStartup();
     console.log(`Server started on port ${port}`);
 
     serverRuntime.registerLifecycle();
@@ -736,7 +756,7 @@ app.whenReady().then(async () => {
       launchController.dispatch({ type: "failed", failure: startupFailure(error) });
       return;
     }
-    if (recreateWindowOnActivate) app.off("activate", recreateWindowOnActivate);
+    removeActivation?.();
     const detail =
       error instanceof Error
         ? `${error.message}\n\n${error.stack ?? ""}`
@@ -746,28 +766,15 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on("window-all-closed", () => {
-  if (hostRuntime.platform !== "darwin") {
-    app.quit();
-  }
-});
-
-// In dev mode, gracefully stop the detached server before quitting so it (and
-// its provider subprocesses) does not leak between runs. Packaged builds keep
-// the server alive for fast relaunch. before-quit supports preventDefault();
-// will-quit does not, so the async stop must hook here and re-quit afterwards.
-let devServerStopInitiated = false;
-app.on("before-quit", (event) => {
-  launchRecord.quit();
-  if (!isDesktopDev() || devServerStopInitiated) return;
-  devServerStopInitiated = true;
-  event.preventDefault();
-  void serverRuntime
-    .stopServerForDevQuit()
-    .catch((error) => {
-      console.error("Failed to stop dev server on quit", error);
-    })
-    .finally(() => {
-      app.quit();
-    });
-});
+app.on("before-quit", () => launchRecord.quit());
+// A pending install prevents before-quit until server replacement finishes.
+// Dispose at will-quit, after that preparation and the installer's observation.
+// Ordinary packaged quit retains its server; dev quit stops it before disposal.
+app.on("will-quit", createServerQuitHandler({
+  recordQuit: () => launchRecord.quit(),
+  isDev: isDesktopDev,
+  stopDevServer: () => serverRuntime.stopServerForDevQuit(),
+  disposeRuntime: () => mainRuntime.dispose(),
+  quit: () => app.quit(),
+  logError: (message, error) => console.error(message, error),
+}));

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { vi } from "vitest";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";

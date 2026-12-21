@@ -1,4 +1,5 @@
-import "reflect-metadata";
+import { allowAgentTestGit, createAgentTestComposition, closeAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
@@ -7,56 +8,34 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Database } from "bun:sqlite";
-import { container } from "tsyringe";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { BackgroundCallKind } from "@mcode/contracts/models/tool-call-record";
-import type { IAgentProvider, IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import type { ThreadMoveInput } from "@mcode/contracts/ws/methods";
 import { ProviderTurnError, SESSION_RESUME_UNAVAILABLE_CODE } from "@mcode/providers";
 import { resolveHandoffDir } from "@mcode/shared";
 
-import { setupContainer } from "../../../../application/composition/container.js";
 import { mapRouteError } from "../../../../application/transport/ws-router.js";
 import * as push from "../../../../application/transport/push.js";
 import { ApplicationDatabaseWriter, DatabaseWriteOutcomeUnknown } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { HandoffStorage } from "../../../handoff/persistence/handoff-storage.js";
-import { ProviderAvailabilityService } from "../../../providers/availability/provider-availability-service.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
 import { revertRange } from "../../../projects/diffs/revert/turn-revert-preview.js";
-import { TurnSnapshotRangeReader } from "../../../projects/diffs/snapshots/turn-snapshot-range.js";
 import { FakeGitExecutor } from "../../../projects/git/execution/fake-git-executor.js";
-import { RealGitExecutor } from "../../../projects/git/execution/real-git-executor.js";
 import { GitRepositoryService } from "../../../projects/git/git-repository-service.js";
-import { GitWorktreeService } from "../../../projects/git/git-worktree-service.js";
 import { getManagedWorktreeBaseDir } from "../../../projects/git/managed-worktree-paths.js";
 import { moveThreadToProject } from "../../../projects/lifecycle/transport/workspace-thread-rpc.js";
-import { ProjectActionService } from "../../../projects/environment/project-action-service.js";
-import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
 import { WorkspaceMoveStore, workspaceMoveWrites } from "../../../projects/persistence/workspace-move-store.js";
 import { WorkspaceMoveService } from "../../../projects/lifecycle/workspace-move-service.js";
 import { noProjectFolderName } from "../../../projects/lifecycle/no-project-folder-name.js";
-import { ThreadBranchingService } from "../../../projects/worktrees/thread-branching-service.js";
-import { terminalPlatform } from "../../../terminal/terminal-platform.js";
-import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
-import { type TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
-import { ThreadControlMutationReservationService } from "../../../thread-control/authority/thread-control-mutation-reservation-service.js";
 import { ThreadMoveService } from "../../../thread-control/lifecycle/thread-move-service.js";
 import { ThreadProviderSessionRepo } from "../../../thread-control/persistence/thread-provider-session-repo.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { threadWriteOperations } from "../../../thread-control/persistence/thread-write-operations.js";
-import { ThreadStartupService } from "../../../thread-startup/thread-startup-service.js";
-import { BackgroundCommandStore } from "../../background/background-command-store.js";
-import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary.js";
 import { MessageRepo } from "../../conversation/persistence/message-repo.js";
 import { loadConversationTail } from "../../conversation/read-model/conversation-page.js";
 import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { AgentEventPublicationRegistry } from "../../orchestration/agent-event-publication-registry.js";
-import { AgentService } from "../../orchestration/agent-service.js";
-import { TurnRuntimeController } from "../../orchestration/turn-runtime-controller.js";
-import { TurnRecoveryService } from "../../recovery/turn-recovery-service.js";
-import { TurnSnapshotRepo } from "../../turns/persistence/turn-snapshot-repo.js";
 import { AgentWorkloadService } from "../../workload/agent-workload.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof NodeFSPromises>() }));
@@ -71,7 +50,7 @@ const LOCAL_BRANCH_MOVE = {
 
 type SendTurn = (request: TurnRequest) => Promise<void>;
 
-interface FakeProvider extends IAgentProvider {
+interface FakeProvider extends ScriptedProvider {
   readonly id: "claude" | "codex";
   readonly sendTurn: ReturnType<typeof vi.fn<SendTurn>>;
   models: ProviderModelInfo[];
@@ -83,6 +62,7 @@ interface Deferred {
 }
 
 describe("provider switch on send", () => {
+  let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
   let database: Database | undefined;
   let databaseWriter: ApplicationDatabaseWriter | undefined;
   let runtime: WorkerOwnedTurnRuntime;
@@ -91,51 +71,49 @@ describe("provider switch on send", () => {
   let codex: FakeProvider;
   let threadId: string;
   const previousDatabasePath = process.env.MCODE_DB_PATH;
+  const previousDataDirectory = process.env.MCODE_DATA_DIR;
 
   beforeEach(async () => {
-    container.reset();
     temporaryDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-provider-switch-"));
     process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory, {
-      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-      hostname: "127.0.0.1", port: 0,
-    });
+    process.env.MCODE_DATA_DIR = NodePath.join(temporaryDirectory, "data");
+    allowAgentTestGit(temporaryDirectory);
+    composition = await createAgentTestComposition(temporaryDirectory);
     const auditDirectory = temporaryDirectory;
-    container.registerInstance(HandoffStorage, HandoffStorage.forTesting({ mcodeDirFn: () => auditDirectory }));
-    databaseWriter = container.resolve(ApplicationDatabaseWriter);
-    database = container.resolve<Database>("Database");
-    runtime = container.resolve(WorkerOwnedTurnRuntime);
+    const handoff = HandoffStorage.forTesting({ mcodeDirFn: () => auditDirectory });
+    vi.spyOn(composition.handoff.storage, "writeHandoffAudit").mockImplementation(handoff.writeHandoffAudit.bind(handoff));
+    vi.spyOn(composition.handoff.storage, "readLatestHandoffAudit").mockImplementation(handoff.readLatestHandoffAudit.bind(handoff));
+    databaseWriter = composition.databaseWriter;
+    database = composition.db;
+    runtime = composition.agents.workers;
     await runtime.whenReady();
 
     claude = fakeProvider("claude");
     codex = fakeProvider("codex");
-    container.registerInstance<IProviderRegistry>("IProviderRegistry", {
+    Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture({
       resolve: (id: ProviderId) => (id === "codex" ? codex : claude),
       resolveAll: () => [claude, codex],
       shutdown: async () => undefined,
-    });
-    vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
-    const publication = container.resolve(AgentEventPublicationRegistry);
+    }));
+    vi.spyOn(composition.providerRuntime.availability, "assertUsable").mockReturnValue(undefined);
+    const publication = composition.agents.publication;
     publication.bind(() => undefined);
     publication.start();
-    container.resolve(AgentService);
 
-    const workspace = await container.resolve(WorkspaceRepo).create("switch", temporaryDirectory);
-    const thread = await container.resolve(ThreadRepo).create(workspace.id, "Switch", "direct", "main", true, "claude");
-    await container.resolve(ThreadRepo).updateModel(thread.id, CLAUDE_MODEL);
+    const workspace = await composition.repositories.projects.workspaces.create("switch", temporaryDirectory);
+    const thread = await composition.repositories.threads.threads.create(workspace.id, "Switch", "direct", "main", true, "claude");
+    await composition.repositories.threads.threads.updateModel(thread.id, CLAUDE_MODEL);
     threadId = thread.id;
   });
 
   afterEach(async () => {
-    await container.resolve(SnapshotRefPins).drain();
-    await runtime.close();
-    await databaseWriter?.close();
+    await closeAgentTestComposition(composition);
     databaseWriter = undefined;
-    database?.close(true);
     database = undefined;
-    container.reset();
     if (previousDatabasePath === undefined) delete process.env.MCODE_DB_PATH;
     else process.env.MCODE_DB_PATH = previousDatabasePath;
+    if (previousDataDirectory === undefined) delete process.env.MCODE_DATA_DIR;
+    else process.env.MCODE_DATA_DIR = previousDataDirectory;
     if (temporaryDirectory) NodeFS.rmSync(temporaryDirectory, { recursive: true, force: true });
     temporaryDirectory = undefined;
   });
@@ -153,7 +131,7 @@ describe("provider switch on send", () => {
     await waitFor(() => thread().provider === "codex");
     expect(thread()).toMatchObject({ provider: "codex", model: CODEX_MODEL, sdk_session_id: "codex-s1" });
     expect(sessions().find(threadId, "claude")).toMatchObject({ sessionId: "claude-s1" });
-    const rows = container.resolve(MessageRepo).listIncludingInternal(threadId);
+    const rows = composition.repositories.agents.messages.listIncludingInternal(threadId);
     const markers = rows.filter((row) => row.providerSwitch != null);
     expect(markers).toHaveLength(1);
     const marker = markers[0];
@@ -172,10 +150,10 @@ describe("provider switch on send", () => {
   });
 
   it("forks onto Codex with inline parent context without calling the parent's provider", async () => {
-    const messages = container.resolve(MessageRepo);
+    const messages = composition.repositories.agents.messages;
     await messages.create(threadId, "user", "The project is Heliotrope.", 1);
     await messages.create(threadId, "assistant", "Keep the CLI compatible.", 2);
-    await container.resolve(ThreadRepo).updateSdkSessionId(threadId, "claude", "parent-session");
+    await composition.repositories.threads.threads.updateSdkSessionId(threadId, "claude", "parent-session");
 
     const child = await fork("Continue the project.");
 
@@ -193,7 +171,7 @@ describe("provider switch on send", () => {
   });
 
   it("records covered and omitted fork sequences and respects the target's per-turn cap", async () => {
-    const messages = container.resolve(MessageRepo);
+    const messages = composition.repositories.agents.messages;
     await messages.create(threadId, "user", "Oversized history " + "x".repeat(20_000), 1);
     await messages.create(threadId, "assistant", "Preserve this decision.", 2);
     Object.assign(codex, { maxInputCharactersPerTurn: 2_000 });
@@ -204,7 +182,7 @@ describe("provider switch on send", () => {
     expect(wire.length).toBeLessThanOrEqual(2_000);
     expect(wire).toContain("Preserve this decision.");
     expect(wire).not.toContain("Oversized history");
-    const audit = await container.resolve(HandoffStorage).readLatestHandoffAudit(child.id);
+    const audit = await composition.handoff.storage.readLatestHandoffAudit(child.id);
     expect(audit).toContain("schemaVersion: 2\nkind: fork");
     expect(audit).toContain('fromProvider: "claude"\ntoProvider: "codex"');
     expect(audit).toContain("coveredSequences: [2]");
@@ -213,7 +191,7 @@ describe("provider switch on send", () => {
   });
 
   it("cuts fork history at the selected message even when later messages exist", async () => {
-    const messages = container.resolve(MessageRepo);
+    const messages = composition.repositories.agents.messages;
     await messages.create(threadId, "user", "Use the stable API.", 1);
     const anchor = await messages.create(threadId, "assistant", "Stable API selected.", 2);
     await messages.create(threadId, "user", "Later change: use the experimental API.", 3);
@@ -226,16 +204,16 @@ describe("provider switch on send", () => {
     expect(wire).toContain("Stable API selected.");
     expect(wire).not.toContain("experimental API");
     expect(wire).not.toContain("Experimental API");
-    const audit = await container.resolve(HandoffStorage).readLatestHandoffAudit(child.id);
+    const audit = await composition.handoff.storage.readLatestHandoffAudit(child.id);
     expect(audit).toContain("coveredSequences: [1,2]");
     expect(audit).toContain("omittedSequences: []");
     expect(audit).toContain("Sequences: 1-2");
   });
 
   it.each(["context", "input cap"])("refuses an exhausted fork %s budget before creating or dispatching a child", async (limit) => {
-    const messages = container.resolve(MessageRepo);
+    const messages = composition.repositories.agents.messages;
     await messages.create(threadId, "user", "History must survive.", 1);
-    if (limit === "context") await container.resolve(ThreadRepo).updateContextUsage(threadId, 1, 40);
+    if (limit === "context") await composition.repositories.threads.threads.updateContextUsage(threadId, 1, 40);
     else Object.assign(codex, { maxInputCharactersPerTurn: 100 });
     const content = "Keep this new message whole.";
 
@@ -246,13 +224,13 @@ describe("provider switch on send", () => {
 
     expect(codex.sendTurn).not.toHaveBeenCalled();
     expect(claude.sendTurn).not.toHaveBeenCalled();
-    expect(container.resolve(ThreadRepo).listByWorkspace(thread().workspace_id).map(row => row.id)).toEqual([threadId]);
+    expect(composition.repositories.threads.threads.listByWorkspace(thread().workspace_id).map(row => row.id)).toEqual([threadId]);
     expect(messages.listIncludingInternal(threadId).map(row => row.content)).toEqual(["History must survive."]);
   });
 
   async function fork(content: string, forkedFromMessageId?: string) {
     codex.sendTurn.mockImplementationOnce(answer(codex, "Child reply.", "child-session"));
-    const child = await container.resolve(AgentService).createAndSend({
+    const child = await composition.agentFacade.createAndSend({
       workspaceId: thread().workspace_id, parentThreadId: threadId, forkedFromMessageId,
       content, provider: "codex", model: CODEX_MODEL, permissionMode: "default", mode: "direct",
     });
@@ -279,7 +257,7 @@ describe("provider switch on send", () => {
 
   it("leaves a timeline notice when the target accepted the turn but the switch cannot be saved", async () => {
     await completeTurn(claude, "before the switch", "answer", "claude-s1");
-    vi.spyOn(container.resolve(ThreadRepo), "commitProviderSwitch").mockRejectedValue(new Error("database is locked"));
+    vi.spyOn(composition.repositories.threads.threads, "commitProviderSwitch").mockRejectedValue(new Error("database is locked"));
 
     await completeTurn(codex, "switch anyway", "codex here", "codex-s1");
 
@@ -291,8 +269,8 @@ describe("provider switch on send", () => {
   it("credits the target's session when the turn ends before the switch is committed", async () => {
     await completeTurn(claude, "before the switch", "answer", "claude-s1");
     const commitGate = deferred();
-    const realCommit = container.resolve(ThreadRepo).commitProviderSwitch.bind(container.resolve(ThreadRepo));
-    vi.spyOn(container.resolve(ThreadRepo), "commitProviderSwitch").mockImplementation(async (...args) => {
+    const realCommit = composition.repositories.threads.threads.commitProviderSwitch.bind(composition.repositories.threads.threads);
+    vi.spyOn(composition.repositories.threads.threads, "commitProviderSwitch").mockImplementation(async (...args) => {
       await commitGate.promise;
       return realCommit(...args);
     });
@@ -306,7 +284,7 @@ describe("provider switch on send", () => {
     commitGate.resolve();
     await waitFor(() => thread().provider === "codex");
     await settled(2);
-    const rows = container.resolve(MessageRepo).listIncludingInternal(threadId);
+    const rows = composition.repositories.agents.messages.listIncludingInternal(threadId);
     const marker = rows.find((row) => row.providerSwitch != null);
     const assistant = rows.find((row) => row.role === "assistant" && row.content === "codex here");
     expect(marker?.sequence).toBe(4);
@@ -317,7 +295,7 @@ describe("provider switch on send", () => {
     await completeTurn(claude, "first question", "first answer", "claude-s1");
     await completeTurn(codex, "second question", "second answer", "codex-s1");
 
-    const rows = container.resolve(MessageRepo).listIncludingInternal(threadId)
+    const rows = composition.repositories.agents.messages.listIncludingInternal(threadId)
       .map((message) => ({ role: message.role, content: message.content, provider: message.provider ?? null }));
     expect(rows).toEqual([
       { role: "user", content: "first question", provider: null },
@@ -370,7 +348,7 @@ describe("provider switch on send", () => {
       const common = { threadId: request.threadId, turnExecutionId: request.turnExecutionId };
       await submit("codex", request, 1, { ...common, type: "textDelta", delta: "fresh codex", isFinalResponse: true });
       await reportSession.promise;
-      await container.resolve(ThreadRepo).updateSdkSessionId(request.threadId, "codex", "codex-s2");
+      await composition.repositories.threads.threads.updateSdkSessionId(request.threadId, "codex", "codex-s2");
       await submit("codex", request, 2, {
         ...common, type: "turnComplete", providerId: "codex", reason: "end_turn", costUsd: null,
         tokensIn: 1, tokensOut: 1, totalProcessedTokens: 2, contextWindow: undefined, cacheReadTokens: undefined,
@@ -446,8 +424,22 @@ describe("provider switch on send", () => {
     expect(sessions().find(threadId, "codex")).toBeNull();
     expect(assistantRows()).toEqual(before.assistants);
     expect(thread().providers_used).toBeNull();
-    expect(container.resolve(MessageRepo).listIncludingInternal(threadId).filter((row) => row.providerSwitch != null)).toEqual([]);
-    expect(await container.resolve(HandoffStorage).readLatestHandoffAudit(threadId)).toBeNull();
+    expect(composition.repositories.agents.messages.listIncludingInternal(threadId).filter((row) => row.providerSwitch != null)).toEqual([]);
+    expect(await composition.handoff.storage.readLatestHandoffAudit(threadId)).toBeNull();
+  });
+
+  it("switches and admits another turn when the target model catalog is unavailable", async () => {
+    vi.spyOn(codex, "listModels").mockRejectedValue(new Error("catalog unavailable"));
+
+    await completeTurn(codex, "switch despite the unavailable catalog", "switched", "codex-s1");
+
+    expect(thread()).toMatchObject({ provider: "codex", model: CODEX_MODEL, sdk_session_id: "codex-s1" });
+    expect(terminalFailureCodes()).toEqual([]);
+
+    await completeTurn(codex, "continue on codex", "continued", "codex-s1");
+
+    expect(terminalCount()).toBe(2);
+    expect(terminalFailureCodes()).toEqual([]);
   });
 
   it("drops options the target cannot honour and records them in the audit copy", async () => {
@@ -460,7 +452,7 @@ describe("provider switch on send", () => {
     expect(request.fastMode).toBeUndefined();
     expect(request.reasoningLevel).toBeUndefined();
     const audit = await vi.waitFor(async () => {
-      const written = await container.resolve(HandoffStorage).readLatestHandoffAudit(threadId);
+      const written = await composition.handoff.storage.readLatestHandoffAudit(threadId);
       if (written === null) throw new Error("The switch audit is not written yet");
       return written;
     });
@@ -492,7 +484,7 @@ describe("provider switch on send", () => {
 
   it("ends the turn with handoff_budget_exhausted and keeps the user's message whole when history cannot fit", async () => {
     await completeTurn(claude, "history that needs room", "a reply that needs room too", "claude-s1");
-    await container.resolve(ThreadRepo).updateContextUsage(threadId, 1, 40);
+    await composition.repositories.threads.threads.updateContextUsage(threadId, 1, 40);
     const longMessage = "keep every word ".repeat(40);
 
     await send(codex, longMessage);
@@ -500,7 +492,7 @@ describe("provider switch on send", () => {
 
     expect(codex.sendTurn).not.toHaveBeenCalled();
     expect(thread().provider).toBe("claude");
-    expect(container.resolve(MessageRepo).listIncludingInternal(threadId).some((message) => message.content === longMessage)).toBe(true);
+    expect(composition.repositories.agents.messages.listIncludingInternal(threadId).some((message) => message.content === longMessage)).toBe(true);
     expect(terminalFailureCodes()).toContain("handoff_budget_exhausted");
   });
 
@@ -524,7 +516,7 @@ describe("provider switch on send", () => {
 
     // The first switch marker uses sequence 4, so the next prompt is sequence 6 and is not replayed.
     expect(retry.message).toContain("Sequences: 1-5");
-    const userRows = container.resolve(MessageRepo).listIncludingInternal(threadId)
+    const userRows = composition.repositories.agents.messages.listIncludingInternal(threadId)
       .filter((message) => message.role === "user" && message.content === "back on claude");
     expect(userRows.map((message) => message.sequence)).toEqual([6]);
 
@@ -534,7 +526,7 @@ describe("provider switch on send", () => {
     expect(retry.message.endsWith("back on claude")).toBe(true);
     // The switch writes its audit after it saves the provider, so the audit can trail the turn's settlement.
     await vi.waitFor(async () => {
-      expect(await container.resolve(HandoffStorage).readLatestHandoffAudit(threadId)).toContain("kind: switch");
+      expect(await composition.handoff.storage.readLatestHandoffAudit(threadId)).toContain("kind: switch");
     });
   });
 
@@ -547,16 +539,16 @@ describe("provider switch on send", () => {
 
   it("allows a revert from the first project turn and refuses old-checkout snapshots", async () => {
     const { move } = await relocationFixture({ gitBranch: "topic" });
-    const messages = container.resolve(MessageRepo);
+    const messages = composition.repositories.agents.messages;
     const before = await messages.create(threadId, "assistant", "Edited the original folder", 1);
     expect(await move()).toMatchObject({ status: "moved" });
     const after = await messages.create(threadId, "assistant", "Edited the project", 3);
-    const snapshots = container.resolve(TurnSnapshotRepo);
+    const snapshots = composition.repositories.agents.snapshots;
     await snapshots.create({ threadId, messageId: before.id, refBefore: "old-before", refAfter: "old-after",
       filesChanged: ["report.txt"], worktreePath: null });
     await snapshots.create({ threadId, messageId: after.id, refBefore: "project-before", refAfter: "project-after",
       filesChanged: ["report.txt"], worktreePath: null });
-    const ranges = container.resolve(TurnSnapshotRangeReader);
+    const ranges = composition.projects.snapshots.ranges;
     expect(revertRange(ranges, { threadId, messageId: before.id, scope: { kind: "turn" } }))
       .toEqual({ status: "unavailable", reason: "snapshot-expired" });
     expect(revertRange(ranges, { threadId, messageId: after.id, scope: { kind: "turn" } }))
@@ -577,13 +569,13 @@ describe("provider switch on send", () => {
     ["moving", "running"],
   ] as const)("refuses to move while %s owns the thread", async (holder, reason) => {
     const { move, source } = await relocationFixture();
-    const reservations = container.resolve(ThreadControlMutationReservationService);
+    const reservations = composition.threadControlValues.mutationReservations;
     const token = reservations.reserve(threadId, holder);
     if (!token) throw new Error("Expected an idle thread");
     try {
       expect(await move()).toEqual({ status: "busy", reason });
       expect(thread().workspace_id).toBe(source.id);
-      expect(container.resolve(MessageRepo).listIncludingInternal(threadId)).toEqual([]);
+      expect(composition.repositories.agents.messages.listIncludingInternal(threadId)).toEqual([]);
     } finally {
       reservations.release(threadId, token);
     }
@@ -595,7 +587,7 @@ describe("provider switch on send", () => {
 
     expect(await move()).toEqual({ status: "busy", reason: "background" });
     expect(thread()).toMatchObject({ workspace_id: source.id, sdk_session_id: "background-session" });
-    expect(container.resolve(MessageRepo).listIncludingInternal(threadId).map((message) => message.role))
+    expect(composition.repositories.agents.messages.listIncludingInternal(threadId).map((message) => message.role))
       .toEqual(["user", "assistant"]);
   });
 
@@ -627,7 +619,7 @@ describe("provider switch on send", () => {
 
   it("blocks an admission during the move and rejects the old placement prepared before it", async () => {
     const { project, move } = await relocationFixture({ gitBranch: "topic" });
-    const availability = container.resolve(ProviderAvailabilityService);
+    const availability = composition.providerRuntime.availability;
     const preparing = deferred();
     const allowAdmission = deferred();
     vi.mocked(availability.assertUsable).mockImplementationOnce(() => {
@@ -657,12 +649,12 @@ describe("provider switch on send", () => {
     expect(await moving).toMatchObject({ status: "moved", thread: { workspace_id: project.id } });
     await staleResult;
     expect(claude.sendTurn.mock.calls).toEqual([]);
-    expect(container.resolve(MessageRepo).listIncludingInternal(threadId).map((message) => message.role)).toEqual(["system"]);
+    expect(composition.repositories.agents.messages.listIncludingInternal(threadId).map((message) => message.role)).toEqual(["system"]);
   });
 
   it("rejects an admission prepared for the previous path of the same workspace", async () => {
     const { source, project } = await relocationFixture();
-    await expect(container.resolve(TurnRuntimeController).sendMessage({
+    await expect(composition.runtime.sendMessage({
       threadId, provider: "claude", model: CLAUDE_MODEL, content: "Use the workspace",
     }, () => {
       const newPath = NodePath.join(project.path, "converted");
@@ -671,20 +663,20 @@ describe("provider switch on send", () => {
       return true;
     })).rejects.toMatchObject({ reason: "pending_mutation" });
     expect(claude.sendTurn.mock.calls).toEqual([]);
-    expect(container.resolve(MessageRepo).listIncludingInternal(threadId)).toEqual([]);
+    expect(composition.repositories.agents.messages.listIncludingInternal(threadId)).toEqual([]);
   });
 
   it("moves only the chosen thread and keeps the old folder while a busy fork uses it", async () => {
     const { source, project, move } = await relocationFixture();
-    const threads = container.resolve(ThreadRepo);
+    const threads = composition.repositories.threads.threads;
     const fork = await threads.create(source.id, "Fork", "direct", "", false, "claude", { parentThreadId: threadId });
-    const reservations = container.resolve(ThreadControlMutationReservationService);
+    const reservations = composition.threadControlValues.mutationReservations;
     const token = reservations.reserve(fork.id, "activeTurn");
     if (!token) throw new Error("Expected an idle fork");
     try {
       expect(await move()).toMatchObject({ status: "moved", thread: { workspace_id: project.id } });
       expect(threads.findById(fork.id)?.workspace_id).toBe(source.id);
-      expect(container.resolve(WorkspaceRepo).findRelocationSource(source.id)?.retainUntil).toBeNull();
+      expect(composition.repositories.projects.workspaces.findRelocationSource(source.id)?.retainUntil).toBeNull();
       await completeTurn(claude, "Find the old material", "Located it", "new-claude");
       expect(lastRequest(claude).message).toContain(
         `Files from earlier in this thread are in ${source.path}. Another thread still works in that folder, so copy what you need into this project and leave the originals in place.`,
@@ -699,12 +691,12 @@ describe("provider switch on send", () => {
     await completeTurn(claude, "Remember the early work", "I will.", "old-claude");
     const original = lastRequest(claude);
     expect(await move()).toMatchObject({ status: "moved" });
-    const workspaces = container.resolve(WorkspaceRepo);
+    const workspaces = composition.repositories.projects.workspaces;
     const sweepAt = (now: string) =>
       workspaces.deleteRemovableNoProject(source.id, "2026-11-27T00:00:00.000Z", "2026-11-01T00:00:00.000Z", now);
     expect(await sweepAt("2026-12-02T12:00:00.000Z")).toBe(false);
     expect(await sweepAt("2026-12-04T12:00:00.000Z")).toBe(true);
-    const canonical = container.resolve(CanonicalAgentBoundary);
+    const canonical = composition.agents.projections.canonical;
     expect(canonical.loadTurn(original.turnId)).toMatchObject({ status: "Completed", threadId });
     expect(canonical.loadUserMessage(original.turnId)?.content).toBe("Remember the early work");
   });
@@ -720,7 +712,7 @@ describe("provider switch on send", () => {
       workspace_id: project.id, branch: "main", mode: "direct", sdk_session_id: null,
     } });
     expect(sessions().listForThread(threadId)).toEqual([]);
-    expect(container.resolve(WorkspaceRepo).findRelocationSource(source.id)?.retainUntil).toBe("2026-12-03T12:00:00.000Z");
+    expect(composition.repositories.projects.workspaces.findRelocationSource(source.id)?.retainUntil).toBe("2026-12-03T12:00:00.000Z");
     const marker = loadConversationTail({ messageRepo: new MessageRepo(database, databaseWriter) }, { threadId, limit: 15 })
       .messages.find((message) => message.threadMove);
     expect(marker).toMatchObject({ role: "system", content: "Moved to Destination · Local",
@@ -740,7 +732,7 @@ describe("provider switch on send", () => {
     expect(first.message).toContain(
       `Files from earlier in this thread are in ${source.path}. Mcode deletes that folder on 2026-12-03. Copy what you need into this project.`,
     );
-    expect(container.resolve(MessageRepo).listIncludingInternal(threadId).filter((message) => message.role === "user").at(-1)?.content)
+    expect(composition.repositories.agents.messages.listIncludingInternal(threadId).filter((message) => message.role === "user").at(-1)?.content)
       .toBe("What should I do now?");
     await completeTurn(claude, "Back on Claude", "Fresh context", "new-claude", terminalCount(), { interactionMode: "build" });
     expect(lastRequest(claude).resumeFrom).toBeUndefined();
@@ -766,7 +758,7 @@ describe("provider switch on send", () => {
       checkout_state: checkout === "named" ? "named" : "branchless",
       base_branch: checkout === "named" ? null : "main",
     } });
-    const marker = container.resolve(MessageRepo).listIncludingInternal(threadId).find((message) => message.threadMove);
+    const marker = composition.repositories.agents.messages.listIncludingInternal(threadId).find((message) => message.threadMove);
     expect(marker?.threadMove).toEqual({ projectName: "Destination", target: "existing-worktree", branch });
 
     await completeTurn(claude, "Check the checkout", "Checked", "new-claude");
@@ -858,8 +850,8 @@ describe("provider switch on send", () => {
   it("exposes running Setup and runs the configured script in the destination checkout", async () => {
     const { project, move, environment } = await relocationFixture({ gitBranch: "main" });
     initRepository(project.path);
-    const host = new InMemoryPtyHostAdapter("1", terminalPlatform(process.platform));
-    container.registerInstance("PtyHost", host);
+    const host = composition.terminalHost;
+    if (!host) throw new Error("Expected the fixture terminal host");
     const createTerminal = vi.spyOn(host, "create");
     const file = environment.filePath(project.id);
     NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
@@ -868,8 +860,8 @@ describe("provider switch on send", () => {
     const result = await move(undefined, LOCAL_BRANCH_MOVE);
     if (result.status !== "moved") throw new Error(JSON.stringify(result));
     const slot = { threadId, actionId: "setup" };
-    const actions = container.resolve(ProjectActionService);
-    const startups = container.resolve(ThreadStartupService);
+    const actions = composition.projectActions;
+    const startups = composition.startups.service;
     await vi.waitFor(() => expect(actions.get(slot)).toMatchObject({ status: "running", trigger: "startup" }));
     expect(startups.findByThreadId(threadId)).toMatchObject({ workspaceId: project.id, phase: "setup", state: "running" });
     expect(environment.getAutomaticSetup({ threadId })).toMatchObject({ gate: "blocked", attempt: { state: "running" }, queuedTurns: [] });
@@ -939,6 +931,7 @@ describe("provider switch on send", () => {
       const [plan] = threads.listProvisioningMoveWorktrees();
       if (!plan) throw new Error("Expected a recorded checkout");
       NodeFS.writeFileSync(NodePath.join(plan.worktreePath, ".env"), "Keep my settings");
+      expect(git(plan.worktreePath, "status", "--porcelain=v1", "--untracked-files=all")).toBe("");
       throw new Error("Move write rejected");
     });
 
@@ -1238,8 +1231,8 @@ describe("provider switch on send", () => {
     const failed = lastRequest(claude);
     expect(failed.message).toContain(source.path);
     claude.sendTurn.mockImplementationOnce(answer(claude, "Read it", "new-claude"));
-    await container.resolve(TurnRecoveryService).retryErroredTurn({ threadId, turnId: failed.turnId },
-      (command) => container.resolve(AgentService).sendMessage(command));
+    await composition.agentRecovery.recovery.retryErroredTurn({ threadId, turnId: failed.turnId },
+      (command) => composition.agentFacade.sendMessage(command));
     await settled(2);
     expect(lastRequest(claude)).toMatchObject({ cwd: project.path });
     expect(lastRequest(claude).resumeFrom).toBeUndefined();
@@ -1250,7 +1243,7 @@ describe("provider switch on send", () => {
     const { move, project, source } = await relocationFixture();
     await move();
     claude.sendTurn.mockImplementationOnce(async (request) => {
-      await container.resolve(ThreadRepo).updateSdkSessionId(threadId, "claude", "interrupted-claude");
+      await composition.repositories.threads.threads.updateSdkSessionId(threadId, "claude", "interrupted-claude");
       await submit("claude", request, 1, { type: "ended", threadId,
         turnExecutionId: request.turnExecutionId, outcome: "interrupted" });
     });
@@ -1258,8 +1251,8 @@ describe("provider switch on send", () => {
     await settled(1);
     const interrupted = lastRequest(claude);
     claude.sendTurn.mockImplementationOnce(answer(claude, "Recovered", "recovered-claude"));
-    const recovery = await container.resolve(TurnRecoveryService).resumeTurn({ threadId, turnId: interrupted.turnId },
-      (command) => container.resolve(AgentService).sendMessage(command));
+    const recovery = await composition.agentRecovery.recovery.resumeTurn({ threadId, turnId: interrupted.turnId },
+      (command) => composition.agentFacade.sendMessage(command));
     await settled(2);
     expect(recovery.mode).toBe("seeded-session");
     const request = lastRequest(claude);
@@ -1317,7 +1310,7 @@ describe("provider switch on send", () => {
     }, MOVE_AT]);
     await expect(send(claude, "Continue the work")).rejects.toMatchObject({ reason: "pending_mutation" });
     expect(claude.sendTurn.mock.calls).toEqual([]);
-    expect(container.resolve(MessageRepo).listIncludingInternal(threadId)).toEqual([]);
+    expect(composition.repositories.agents.messages.listIncludingInternal(threadId)).toEqual([]);
   });
 
   it("re-arms a note that was already consumed and starts every sharer fresh in the converted project", async () => {
@@ -1451,7 +1444,7 @@ describe("provider switch on send", () => {
     { failure: new Error("Move rejected"), expected: { status: "failed", cause: "other", error: "Move rejected" } },
   ])("reports a move with a database error as $expected.status", async ({ failure, expected }) => {
     const { move } = await relocationFixture();
-    const write = vi.spyOn(container.resolve(ThreadRepo), "moveToProject").mockRejectedValueOnce(failure);
+    const write = vi.spyOn(composition.repositories.threads.threads, "moveToProject").mockRejectedValueOnce(failure);
     onTestFinished(() => { write.mockRestore(); });
 
     await expect(move()).resolves.toEqual(expected);
@@ -1476,8 +1469,8 @@ describe("provider switch on send", () => {
 
   async function relocationFixture(options: { gitBranch?: string; empty?: boolean } = {}) {
     if (!temporaryDirectory) throw new Error("Expected a test directory");
-    const workspaces = container.resolve(WorkspaceRepo);
-    const threads = container.resolve(ThreadRepo);
+    const workspaces = composition.repositories.projects.workspaces;
+    const threads = composition.repositories.threads.threads;
     const workspaceId = crypto.randomUUID();
     const sourcePath = NodePath.join(temporaryDirectory, "no-project", noProjectFolderName(workspaceId, "Move me", new Date(MOVE_AT)));
     NodeFS.mkdirSync(sourcePath, { recursive: true });
@@ -1490,20 +1483,20 @@ describe("provider switch on send", () => {
     const project = await workspaces.create("Destination", destination, options.gitBranch !== undefined);
     const executor = new FakeGitExecutor();
     executor.setResponse(["rev-parse", "--abbrev-ref", "HEAD"], { stdout: options.gitBranch ?? "", stderr: "" });
-    const backgroundCommands = container.resolve(BackgroundCommandStore);
-    const agentWorkload = new AgentWorkloadService(container.resolve(AgentService).runtimeAccess(),
-      container.resolve(CanonicalAgentBoundary), runtime.progress);
+    const backgroundCommands = composition.agentRecovery.commands;
+    const agentWorkload = new AgentWorkloadService(composition.agentFacade.runtimeAccess(),
+      composition.agents.projections.canonical, runtime.progress);
     onTestFinished(agentWorkload.observeCommittedEvents());
-    const environment = container.resolve(WorkspaceEnvironmentService);
+    const environment = composition.projectEnvironment.environment;
     environment.setAutomaticSetupDispatcher({
-      dispatch: (submission) => container.resolve(AgentService).dispatchQueuedAutomaticTurn(submission),
+      dispatch: (submission) => composition.agentFacade.dispatchQueuedAutomaticTurn(submission),
     });
     const service = (localGit: Pick<GitRepositoryService, "getCurrentBranchAt"> = new GitRepositoryService(workspaces, executor)) => {
-      const git = new GitRepositoryService(workspaces, container.resolve(RealGitExecutor));
+      const git = new GitRepositoryService(workspaces, composition.gitExecutor);
       git.getCurrentBranchAt = localGit.getCurrentBranchAt.bind(localGit);
-      return new ThreadMoveService(threads, workspaces, container.resolve(ThreadControlMutationReservationService),
-        git, container.resolve(ThreadBranchingService), container.resolve(TurnRuntimeController), backgroundCommands, agentWorkload,
-        { checkouts: container.resolve(GitWorktreeService), startups: container.resolve(ThreadStartupService), setup: environment },
+      return new ThreadMoveService(threads, workspaces, composition.threadControlValues.mutationReservations,
+        git, composition.branching, composition.runtime, backgroundCommands, agentWorkload,
+        { checkouts: composition.projects.git.worktrees, startups: composition.startups.service, setup: environment },
         () => new Date(MOVE_AT));
     };
     const move = (git?: Pick<GitRepositoryService, "getCurrentBranchAt">, target: ThreadMoveInput["target"] = { kind: "local" }) =>
@@ -1517,13 +1510,13 @@ describe("provider switch on send", () => {
     const service = new WorkspaceMoveService(temporaryDirectory, {
       store: new WorkspaceMoveStore(database),
       writer: databaseWriter,
-      workspaces: container.resolve(WorkspaceRepo),
-      threads: container.resolve(ThreadRepo),
-      reservations: container.resolve(ThreadControlMutationReservationService),
-      runtime: container.resolve(TurnRuntimeController),
-      terminals: container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN),
-      git: container.resolve(RealGitExecutor),
-      backgroundCommands: container.resolve(BackgroundCommandStore),
+      workspaces: composition.repositories.projects.workspaces,
+      threads: composition.repositories.threads.threads,
+      reservations: composition.threadControlValues.mutationReservations,
+      runtime: composition.runtime,
+      terminals: composition.terminals.backend,
+      git: composition.gitExecutor,
+      backgroundCommands: composition.agentRecovery.commands,
       agentWorkload: { backgroundSubagentThreadIds: () => new Set() },
       platform: process.platform,
       publishProgress: (frame) => { if (frame.result) done.resolve(frame.result.status); },
@@ -1568,7 +1561,7 @@ describe("provider switch on send", () => {
   }
 
   function moveMarker() {
-    return container.resolve(MessageRepo).listIncludingInternal(threadId).find((message) => message.threadMove)?.threadMove;
+    return composition.repositories.agents.messages.listIncludingInternal(threadId).find((message) => message.threadMove)?.threadMove;
   }
 
   function initRepository(path: string, ignoredFile?: string): void {
@@ -1595,27 +1588,27 @@ describe("provider switch on send", () => {
   }
 
   function notices(): string[] {
-    return container.resolve(MessageRepo).listIncludingInternal(threadId)
+    return composition.repositories.agents.messages.listIncludingInternal(threadId)
       .filter((message) => message.role === "system" && message.systemNotice?.kind === "warning")
       .map((message) => message.content);
   }
 
   function thread() {
-    const found = container.resolve(ThreadRepo).findById(threadId);
+    const found = composition.repositories.threads.threads.findById(threadId);
     if (!found) throw new Error("Thread is missing");
     return found;
   }
 
   function sessions(): ThreadProviderSessionRepo {
-    return container.resolve(ThreadProviderSessionRepo);
+    return composition.repositories.threads.providerSessions;
   }
 
   function assistantRows() {
-    return container.resolve(MessageRepo).listIncludingInternal(threadId).filter((message) => message.role === "assistant");
+    return composition.repositories.agents.messages.listIncludingInternal(threadId).filter((message) => message.role === "assistant");
   }
 
   function send(provider: FakeProvider, content: string, extra: Record<string, unknown> = {}): Promise<void> {
-    return container.resolve(AgentService).sendMessage({
+    return composition.agentFacade.sendMessage({
       threadId,
       content,
       provider: provider.id,
@@ -1682,7 +1675,7 @@ describe("provider switch on send", () => {
   /** The provider's reply for one turn: it records its session, streams the reply, completes and ends. */
   function answer(provider: FakeProvider, reply: string, sessionId: string, firstSequence = 1): SendTurn {
     return async (request) => {
-      await container.resolve(ThreadRepo).updateSdkSessionId(request.threadId, provider.id, sessionId);
+      await composition.repositories.threads.threads.updateSdkSessionId(request.threadId, provider.id, sessionId);
       const common = { threadId: request.threadId, turnExecutionId: request.turnExecutionId };
       await submit(provider.id, request, firstSequence, { ...common, type: "textDelta", delta: reply, isFinalResponse: true });
       await submit(provider.id, request, firstSequence + 1, {

@@ -13,6 +13,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodePerfHooks from "node:perf_hooks";
+import { CanonicalAgentProgressFrameSchema } from "../../packages/contracts/src/models/canonical-agent-progress.ts";
+import { AgentEventSchema } from "../../packages/contracts/src/events/agent-event.ts";
 
 import {
   assertInsideDevDir,
@@ -913,7 +915,8 @@ function recordMetric(metrics, name, durationMs) {
   metrics[name] = samples;
 }
 
-function capturePush(push, state, terminalEvents, turnStarts) {
+/** Records public pushes for the harness's owned threads and wakes waiting controls. */
+export function capturePush(push, state, terminalEvents, turnStarts) {
   const thread = threadForPush(push, state);
   if (!thread) return;
   recordThreadPush(push, thread, turnStarts);
@@ -929,8 +932,8 @@ function threadForPush(push, state) {
 
 function recordThreadPush(push, thread, turnStarts) {
   const now = NodePerfHooks.performance.now();
-  if (push.channel === "agent.event") {
-    recordAgentEvent(push.data, thread, now, turnStarts);
+  if (push.channel === "agent.canonical") {
+    recordCanonicalFrame(push.data, thread, now, turnStarts);
   } else if (push.channel === "turn.persisted") {
     thread.persistedAtMs ??= now;
     thread.persistedOutcome ??= push.data.outcome ?? null;
@@ -939,8 +942,32 @@ function recordThreadPush(push, thread, turnStarts) {
   }
 }
 
+function recordCanonicalFrame(rawFrame, thread, now, turnStarts) {
+  const frame = CanonicalAgentProgressFrameSchema().parse(rawFrame);
+  if (frame.ownerThreadId !== undefined || frame.phase === "live") return;
+  const envelopes = frame.phase === "recovery"
+    ? [...(frame.durable.mode === "delta" ? frame.durable.events : []), ...frame.retained]
+    : frame.events;
+  for (const envelope of envelopes) {
+    if (thread.events.some((event) => event.eventId === envelope.eventId)) continue;
+    const event = routedPublication(envelope, thread.id);
+    if (!event) continue;
+    const sequence = Number(envelope.payload.publicationId);
+    if (!Number.isSafeInteger(sequence)) throw new Error("Canonical publication ID exceeds safe integer range");
+    recordAgentEvent({ ...event, eventId: envelope.eventId, sequence }, thread, now, turnStarts);
+  }
+}
+
+function routedPublication(envelope, threadId) {
+  if (envelope.payload.type !== "publication.recorded") return null;
+  const event = AgentEventSchema().parse(envelope.payload.event);
+  if (event.threadId !== threadId || envelope.routing.threadId !== threadId) return null;
+  if (event.turnExecutionId !== undefined && event.turnExecutionId !== envelope.routing.executionId) return null;
+  return event;
+}
+
 function recordAgentEvent(event, thread, now, turnStarts) {
-  thread.events.push({ sequence: event.sequence, type: event.type, atMs: now });
+  thread.events.push({ eventId: event.eventId, sequence: event.sequence, type: event.type, atMs: now });
   if (event.type === "turnStarted") {
       thread.startedAtMs ??= now;
       turnStarts.notify();

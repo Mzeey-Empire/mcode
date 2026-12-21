@@ -1,3 +1,4 @@
+import { startTimeout } from "@mcode/shared/effect";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Terminal, IDisposable } from "@xterm/xterm";
 import type { SerializeAddon } from "@xterm/addon-serialize";
@@ -6,6 +7,7 @@ import type { TerminalExitMetadata, TerminalSessionState } from "@mcode/contract
 import type { TerminalSettings } from "@mcode/contracts/models/terminal-settings";
 import { getTransport } from "@/transport";
 import { onPtyInputRejected } from "@/features/terminal/adapters/pty-data-registry";
+import { finishTerminalCleanup } from "@/transport/terminalClientLayer";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -24,7 +26,7 @@ import {
 import { resolveTerminalScreenReaderMode } from "./terminalAccessibility";
 import { ClientTerminalFlowControl } from "./terminalFlowControl";
 import {
-  TERMINAL_CLEANUP_TIMEOUT_MS,
+  withTerminalTimeout,
   type TerminalDataEvent,
   type TerminalExitEvent,
 } from "@/features/terminal/adapters/terminal-client";
@@ -149,20 +151,7 @@ function applyTerminalSettings(term: Terminal, settings: TerminalSettings): void
 }
 
 function settleWithin<T>(promise: Promise<T>, fallback: T): Promise<T> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: T) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = setTimeout(
-      () => finish(fallback),
-      TERMINAL_CLEANUP_TIMEOUT_MS,
-    );
-    promise.then(finish, () => finish(fallback));
-  });
+  return withTerminalTimeout(promise).catch(() => fallback);
 }
 
 /**
@@ -183,7 +172,7 @@ function awaitTerminalFont(fontSpec: string): Promise<unknown> {
   if (typeof document.fonts?.load !== "function") return Promise.resolve();
   return Promise.race([
     document.fonts.load(fontSpec),
-    new Promise((resolve) => setTimeout(resolve, TERMINAL_FONT_WAIT_MS)),
+    new Promise<void>((resolve) => { startTimeout(TERMINAL_FONT_WAIT_MS, resolve); }),
   ]).catch(() => {});
 }
 
@@ -1221,7 +1210,7 @@ export const TerminalView = memo(function TerminalView({
         } catch {
           detach = Promise.reject(new Error("Terminal detach failed"));
         }
-        void settleWithin(detach, undefined).finally(() => {
+        void finishTerminalCleanup(detach, () => {
           try {
             term.dispose();
           } finally {

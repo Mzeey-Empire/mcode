@@ -1,8 +1,8 @@
-import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { z } from "zod";
 import { newestGithubCheckRuns } from "./github-check-runs.js";
-import { GithubDirectRunner } from "./github-direct-runner.js";
+import { Data } from "effect";
+import { githubRemoteRunner, makeGithubRemote } from "./github-direct-runner.js";
 import { mergeAsyncBody, mergeAsyncPath, parseMergeAsyncResponse, parseStacksData, stacksQuery, stacksVariables, type GithubRepositoryStack, type GithubStackRef, type StackMergeStatus } from "./github-pull-request-stack.js";
 import { readGithubWatchObservation } from "./github-watch-observation.js";
 import type { RemarkMarks } from "../status/pull-request-watch-state.js";
@@ -1091,14 +1091,19 @@ export interface GithubPullRequestQueryPlan {
 }
 
 /** Typed failure raised by the GitHub pull request adapter. */
-export class GithubPullRequestClientError extends Error {
+export class GithubPullRequestClientError extends Data.TaggedError("GithubPullRequestClientError")<{
+  readonly message: string;
+  readonly code: PullRequestErrorCode;
+  readonly retryAfterSeconds?: number;
+  readonly resetAt?: string;
+}> {
   constructor(
-    readonly code: PullRequestErrorCode,
+    code: PullRequestErrorCode,
     message: string,
-    readonly retryAfterSeconds?: number,
-    readonly resetAt?: string,
+    retryAfterSeconds?: number,
+    resetAt?: string,
   ) {
-    super(message);
+    super({ message, code, retryAfterSeconds, resetAt });
     this.name = "GithubPullRequestClientError";
   }
 }
@@ -1180,46 +1185,6 @@ export class GithubPullRequestMutationClientError extends GithubPullRequestClien
   ) {
     super(code, message, retryAfterSeconds, resetAt);
     this.name = "GithubPullRequestMutationClientError";
-  }
-}
-
-class ExecFileGithubCommandRunner implements GithubPullRequestCommandRunner {
-  run(
-    args: readonly string[],
-    options: {
-      signal: AbortSignal;
-      timeoutMs: number;
-      maxBuffer: number;
-      stdin?: string;
-      cwd?: string;
-    },
-  ): Promise<GithubPullRequestCommandResult> {
-    return new Promise((resolve, reject) => {
-      const child = NodeChildProcess.execFile(
-        "gh",
-        [...args],
-        {
-          encoding: "utf8",
-          windowsHide: true,
-          timeout: options.timeoutMs,
-          maxBuffer: options.maxBuffer,
-          signal: options.signal,
-          cwd: options.cwd,
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            reject(Object.assign(error, { stdout, stderr }));
-            return;
-          }
-          resolve({ stdout, stderr });
-        },
-      );
-      if (options.stdin !== undefined) {
-        // The exec callback owns process failure; an early CLI exit can close stdin first.
-        child.stdin?.on("error", () => undefined);
-        child.stdin?.end(options.stdin);
-      }
-    });
   }
 }
 
@@ -2372,7 +2337,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
   private watchViewer: { login: Promise<string>; expiresAt: number } | null = null;
   private attachSupport: Promise<boolean> | null = null;
   constructor(
-    private readonly runner: GithubPullRequestCommandRunner = new GithubDirectRunner(new ExecFileGithubCommandRunner()),
+    private readonly runner: GithubPullRequestCommandRunner = githubRemoteRunner(makeGithubRemote()),
   ) {}
 
   /** List one repository's PR targets with GitHub totals and continuation cursors. */

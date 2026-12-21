@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Database } from "bun:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { AgentEventPublicationService } from "../agent-event-publication-service.js";

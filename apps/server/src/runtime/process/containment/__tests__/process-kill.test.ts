@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { assert, describe, it, expect, vi, beforeEach } from "vitest";
 
 const { mockExecFile } = vi.hoisted(() => ({

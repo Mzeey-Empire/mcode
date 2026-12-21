@@ -7,6 +7,7 @@ import { usePullRequestLinkTargets } from "@/features/conversation/composer/exec
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useWorkspaceGithubRepository } from "../tokens/workspaceGithubRepositoryStore";
 import {
+  pullRequestMenuListsNothing,
   pullRequestMenuRows,
   pullRequestMenuView,
   readPullRequestMenuTrigger,
@@ -25,9 +26,11 @@ interface MenuState {
   readonly dismissedAt: string | null;
   /** The highlighted row; a new word starts at the top. */
   readonly highlight: number;
+  /** Whether an arrow key moved the highlight since the query last changed. */
+  readonly arrowed: boolean;
 }
 
-const CLOSED: MenuState = { trigger: null, dismissedAt: null, highlight: 0 };
+const CLOSED: MenuState = { trigger: null, dismissedAt: null, highlight: 0, arrowed: false };
 
 function anchorId(trigger: PullRequestMenuTrigger): string {
   return `${trigger.nodeKey}:${trigger.start}`;
@@ -35,6 +38,16 @@ function anchorId(trigger: PullRequestMenuTrigger): string {
 
 function sameTrigger(a: PullRequestMenuTrigger | null, b: PullRequestMenuTrigger | null): boolean {
   return a === b || (a !== null && b !== null && a.nodeKey === b.nodeKey && a.start === b.start && a.query === b.query);
+}
+
+/** Whether Enter picks the highlighted row: always for one word, after an arrow key once the query holds a space. */
+function enterPicksFor(query: string, arrowed: boolean): boolean {
+  return arrowed || !/\s/u.test(query);
+}
+
+/** Whether a space ended the search: the query ends in one and the settled menu has nothing to offer. */
+function endsSearch(query: string, view: PullRequestMenuView | null): boolean {
+  return view !== null && /\s$/u.test(query) && pullRequestMenuListsNothing(view);
 }
 
 function searchPhase(
@@ -57,6 +70,11 @@ export interface UsePullRequestMenuReturn {
   /** The text typed after the `#`; empty while closed. */
   readonly query: string;
   readonly selectedIndex: number;
+  /**
+   * Whether Enter picks the highlighted row. A one-word query always does. Once the query holds a space, an arrow key
+   * must have moved the highlight first, so Enter at the end of a typed sentence is not a pick.
+   */
+  readonly enterPicks: boolean;
   /** The workspace's GitHub repository (`owner/name`); null when its origin is not on GitHub; undefined while read. */
   readonly repository: string | null | undefined;
   readonly listboxId: string;
@@ -64,7 +82,7 @@ export interface UsePullRequestMenuReturn {
   readonly menuAria: SlashMenuAria;
   /** The caret sits after `textBeforeCaret` in the text node `nodeKey`. */
   readonly onEditorTrigger: (textBeforeCaret: string, nodeKey: string) => void;
-  /** The caret no longer sits on a `#` word. */
+  /** The caret no longer sits on a `#` search. */
   readonly onTriggerLost: () => void;
   /** Moves the highlight by `step` rows, stopping at the first and last. */
   readonly moveSelection: (step: 1 | -1) => void;
@@ -97,7 +115,8 @@ function useMenuView({
   );
 
   const searchStatus = search.status.kind;
-  const searchSettled = debounced === query;
+  // The debounced query is trimmed, so a query that ends in a space settles on its trimmed text.
+  const searchSettled = debounced === query.trim();
   const view = useMemo<PullRequestMenuView | null>(() => {
     if (!isOpen) return null;
     if (repository === undefined) return WAITING_FOR_REPOSITORY;
@@ -132,6 +151,7 @@ export function usePullRequestMenu({
   const rows = useMemo(() => (view ? pullRequestMenuRows(view) : []), [view]);
   const selectedIndex = rows.length === 0 ? 0 : Math.min(menu.highlight, rows.length - 1);
   const listShown = rows.length > 0;
+  const enterPicks = enterPicksFor(query, menu.arrowed);
 
   const onEditorTrigger = useCallback((textBeforeCaret: string, nodeKey: string) => {
     const next = readPullRequestMenuTrigger(nodeKey, textBeforeCaret);
@@ -139,7 +159,7 @@ export function usePullRequestMenu({
       if (next === null) return current === CLOSED ? current : CLOSED;
       if (sameTrigger(current.trigger, next)) return current;
       const dismissedAt = current.dismissedAt === anchorId(next) ? current.dismissedAt : null;
-      return { trigger: next, dismissedAt, highlight: 0 };
+      return { trigger: next, dismissedAt, highlight: 0, arrowed: false };
     });
   }, []);
 
@@ -151,8 +171,15 @@ export function usePullRequestMenu({
 
   const highlightRow = useCallback((index: number) => setMenu((current) => (current.highlight === index ? current : { ...current, highlight: index })), []);
   const moveSelection = useCallback((step: 1 | -1) => {
-    highlightRow(Math.max(0, Math.min(selectedIndex + step, rows.length - 1)));
-  }, [highlightRow, rows.length, selectedIndex]);
+    const index = Math.max(0, Math.min(selectedIndex + step, rows.length - 1));
+    setMenu((current) => (current.highlight === index && current.arrowed ? current : { ...current, highlight: index, arrowed: true }));
+  }, [rows.length, selectedIndex]);
+
+  // A space after a word that nothing answers ends the search, and more words only narrow it, so the menu would only
+  // sit there empty. It stays closed like after Escape until the `#` goes.
+  if (trigger !== null && endsSearch(query, view) && menu.dismissedAt !== anchorId(trigger)) {
+    setMenu({ ...menu, dismissedAt: anchorId(trigger) });
+  }
 
   return {
     isOpen,
@@ -160,6 +187,7 @@ export function usePullRequestMenu({
     rows,
     query,
     selectedIndex,
+    enterPicks,
     repository,
     listboxId,
     menuAria: {
@@ -177,16 +205,21 @@ export function usePullRequestMenu({
 }
 
 /**
- * Routes a navigation key from the editor to an open `#` menu. Enter and Tab pick the highlighted row, Escape
- * dismisses, and the arrows move. Returns whether the menu took the key; with no row to pick, Enter and Tab are
- * left to the editor.
+ * Routes a navigation key from the editor to an open `#` menu. Tab picks the highlighted row, and Enter does only
+ * while `enterPicks` says so; otherwise it closes the menu and is left for the composer, so a sentence that ran on
+ * past the menu is sent, not swallowed by whichever row sits first. Escape dismisses, and the arrows move. Returns
+ * whether the menu took the key; with no row to pick, Enter and Tab are left to the editor.
  */
 export function handlePullRequestMenuKey(
   key: string,
-  menu: Pick<UsePullRequestMenuReturn, "rows" | "selectedIndex" | "moveSelection">,
+  menu: Pick<UsePullRequestMenuReturn, "rows" | "selectedIndex" | "moveSelection" | "enterPicks" | "onDismiss">,
   onPick: (item: PullRequestMenuItem) => void,
   onEscape: () => void,
 ): boolean {
+  if (key === "Enter" && !menu.enterPicks) {
+    menu.onDismiss();
+    return false;
+  }
   switch (key) {
     case "Enter":
     case "Tab": {

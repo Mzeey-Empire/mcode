@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "bun:sqlite";
 import type { AgentItem, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
@@ -12,7 +11,7 @@ import { ToolCallRecordRepo } from "../../tools/persistence/tool-call-record-rep
 import { ToolCallRecordStore, type CreateToolCallRecordInput } from "../../tools/persistence/tool-call-record-store.js";
 import { ThoughtSegmentRepo } from "../../conversation/narrative/persistence/thought-segment-repo.js";
 import { HookExecutionRepo } from "../../events/persistence/hook-execution-repo.js";
-import { ProviderRegistry } from "../../../providers/composition/provider-registry.js";
+import { ProviderResources } from "../../../providers/composition/provider-resources.js";
 import { SubagentRosterService } from "../../collaboration/subagent-roster-service.js";
 import { subagentStatusFrom } from "../../collaboration/subagent-roster-projection.js";
 import type { SubagentLifecycleDurability } from "../../collaboration/subagent-lifecycle-durability.js";
@@ -47,7 +46,7 @@ function harness(provider: ProviderId = "claude", reporting = SUBAGENT_REPORTING
     interruptSubagentTurns: async () => undefined,
     finishSubagentTurn: async () => ({ status: "Interrupted" }),
   };
-  const service = new SubagentRosterService(durability, new ProviderRegistry([]), narrative, db, reporting);
+  const service = new SubagentRosterService(durability, ProviderResources.make().nativeRegistry, narrative, db, reporting);
   const records = new ToolCallRecordStore(db);
   const call = (id: string, messageId: string, options: Partial<CreateToolCallRecordInput> = {}) => records.create({
     toolCallId: id, messageId, toolName: "Agent", displayName: "Inspect", inputSummary: "Inspect the build",
@@ -83,7 +82,7 @@ describe("SubagentRosterService", () => {
   it("loads live canonical children beyond the roster limit without loading finished children", () => {
     const { db, narrative, writer } = harness();
     const canonical = new CanonicalAgentBoundary(db, writer, new CanonicalAgentWriterClient(writer), () => {});
-    const service = new SubagentRosterService(canonical, new ProviderRegistry([]), narrative, db);
+    const service = new SubagentRosterService(canonical, ProviderResources.make().nativeRegistry, narrative, db);
     db.query(`INSERT INTO canonical_agent_threads
       (id, workspace_id, root_thread_id, provider_id, activity_state, created_at, updated_at)
       VALUES ('parent', 'workspace', 'parent', 'claude', 'Idle', ?, ?)`).run(NOW, NOW);

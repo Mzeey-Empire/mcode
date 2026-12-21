@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { routeMessage, type RouterDeps } from "../../../../application/transport/ws-router.js";

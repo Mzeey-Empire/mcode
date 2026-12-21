@@ -232,7 +232,7 @@ export const PreviewWebview = forwardRef<PreviewWebviewHandle, PreviewWebviewPro
             operation.targetGeneration,
           ),
           readViewport: () => useBrowserAutomationStore.getState().viewportByTarget.get(key) ?? null,
-          waitForLayout: waitForViewportLayout,
+          waitForLayout: (request) => waitForViewportLayout(1, 250, request),
           isCurrent: (operation, coordinator) => {
             const current = useBrowserAutomationStore.getState();
             return current.viewportCoordinators.get(key) === coordinator &&

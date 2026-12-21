@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }));
@@ -61,14 +62,14 @@ describe("ClaudeProvider idle eviction with pending tool_use (#291)", () => {
   });
 
   afterEach(() => {
-    provider.shutdown();
+    runClaudeCommand(provider.shutdown());
     vi.useRealTimers();
   });
 
   it("does NOT evict a session while a tool_use is still pending", async () => {
     mockQuery.mockImplementation(makeToolUseStream());
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-t1",
       threadId: "t1",
@@ -78,7 +79,7 @@ describe("ClaudeProvider idle eviction with pending tool_use (#291)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     await vi.advanceTimersByTimeAsync(100);
     await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
@@ -118,7 +119,7 @@ describe("ClaudeProvider idle eviction with pending tool_use (#291)", () => {
       return Object.assign(gen, { ...queryMethodStubs(), close: vi.fn(() => resolvePause?.()) });
     });
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-t3",
       threadId: "t3",
@@ -128,7 +129,7 @@ describe("ClaudeProvider idle eviction with pending tool_use (#291)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     await vi.advanceTimersByTimeAsync(100);
     await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
@@ -167,7 +168,7 @@ describe("ClaudeProvider idle eviction with pending tool_use (#291)", () => {
       });
     });
 
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-t2",
       threadId: "t2",
@@ -177,7 +178,7 @@ describe("ClaudeProvider idle eviction with pending tool_use (#291)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     await vi.advanceTimersByTimeAsync(100);
 

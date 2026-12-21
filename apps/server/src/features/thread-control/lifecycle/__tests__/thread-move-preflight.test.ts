@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as NodeFS from "node:fs";

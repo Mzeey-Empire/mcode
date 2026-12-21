@@ -1,7 +1,10 @@
 import type { TerminalPlatform } from "@mcode/contracts/models/terminal";
 import * as NodeBuffer from "node:buffer";
 import * as NodeCrypto from "node:crypto";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { killProcessTree } from "../../../runtime/process/containment/process-kill.js";
+import { sharedContainmentPolling } from "../../../runtime/process/containment/containment-polling.js";
 import {
   type PtyHostCleanupLedgerStore,
   type PtyHostCleanupRecord,
@@ -47,6 +50,7 @@ export interface PtyHostChild {
     callback?: (error: Error | null) => void,
   ): boolean;
   kill(signal?: NodeJS.Signals): boolean;
+  disposeProcess?(): void;
   disposeContainment?(): void;
   on(event: "message", listener: (message: unknown) => void): this;
   on(event: "error", listener: (error: Error) => void): this;
@@ -77,6 +81,7 @@ export interface PtyHostCommandChannel extends TerminalDataChannel {
 
 /** Construction options for a supervised PTY host. */
 export interface PtyHostSupervisorOptions {
+  readonly scope?: Scope.Scope;
   readonly platform: TerminalPlatform;
   /** Spawns the host for one generation; the command channel finds hosts by it. */
   readonly spawnHost: (hostGeneration: string) => PtyHostChild;
@@ -97,22 +102,28 @@ type SupervisorState =
 interface PendingCreate {
   readonly resolve: (running: PtyHostRunning) => void;
   readonly reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: Scope.Closeable;
 }
 
 interface PendingClose {
   readonly promise: Promise<void>;
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly timer: Scope.Closeable;
 }
 
 interface PendingInspection {
   readonly promise: Promise<{ hasChildren: boolean }>;
   readonly resolve: (result: { hasChildren: boolean }) => void;
   readonly reject: (error: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly timer: Scope.Closeable;
 }
+
+/** Server-runtime owner of terminal host supervisors. */
+export class PtyHostSupervisors extends Context.Service<PtyHostSupervisors, Scope.Scope>()("@mcode/server/PtyHostSupervisors") {}
+
+/** Closes terminal host resources when the existing server runtime closes. */
+export const PtyHostSupervisorsLive = Layer.effect(PtyHostSupervisors, Effect.scope);
 
 /** Supervises one versioned PTY host and permits one bounded replacement. */
 export class PtyHostSupervisor implements PtyHostAdapter {
@@ -128,8 +139,11 @@ export class PtyHostSupervisor implements PtyHostAdapter {
   private heartbeatEventLoopLagMs = 0;
   private replacementUsed = false;
   private stopping = false;
-  private startupTimer: ReturnType<typeof setTimeout> | null = null;
-  private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  private startupTimer: Scope.Closeable | null = null;
+  private heartbeatTimer: Scope.Closeable | null = null;
+  private replacementTimer: Scope.Closeable | null = null;
+  private readonly scope: Scope.Closeable;
+  private generationScope: Scope.Closeable | null = null;
   private outboundBytes = 0;
   private startPromise: Promise<PtyHostHealth> | null = null;
   private resolveStart: ((health: PtyHostHealth) => void) | null = null;
@@ -150,6 +164,8 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       throw new Error("PTY host heartbeat bounds are invalid");
     }
     this.cleanupLedger = options.cleanupLedger;
+    this.scope = options.scope ? Scope.forkUnsafe(options.scope) : Scope.makeUnsafe();
+    startBoundary(Scope.addFinalizer(this.scope, Effect.promise(() => this.finishShutdown())));
   }
 
   /** Starts the initial PTY host generation. */
@@ -209,11 +225,11 @@ export class PtyHostSupervisor implements PtyHostAdapter {
         this.pendingCreates.delete(input.sessionId);
         reject(new Error(`PTY create exceeded ${timeoutMs}ms`));
       };
-      const timer = setTimeout(() => {
+      const timer = this.schedule(() => {
         if (Date.now() - deadline > 250) {
           // A late server timer must allow the queued running event to arrive.
           const pending = this.pendingCreates.get(input.sessionId);
-          if (pending) pending.timer = setTimeout(rejectCreate, timeoutMs);
+          if (pending) pending.timer = this.schedule(rejectCreate, timeoutMs);
           return;
         }
         rejectCreate();
@@ -240,7 +256,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       });
     } catch (error) {
       const pending = this.pendingCreates.get(input.sessionId);
-      if (pending) clearTimeout(pending.timer);
+      if (pending) this.cancelTimer(pending.timer);
       this.pendingCreates.delete(input.sessionId);
       throw error;
     }
@@ -290,7 +306,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       resolveInspection = resolve;
       rejectInspection = reject;
     });
-    const timer = setTimeout(() => {
+    const timer = this.schedule(() => {
       this.pendingInspections.delete(sessionId);
       rejectInspection(
         new Error(
@@ -312,7 +328,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
         hostGeneration,
       });
     } catch (error) {
-      clearTimeout(timer);
+      this.cancelTimer(timer);
       this.pendingInspections.delete(sessionId);
       throw error;
     }
@@ -330,7 +346,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       resolveClose = resolve;
       rejectClose = reject;
     });
-    const timer = setTimeout(() => {
+    const timer = this.schedule(() => {
       this.pendingCloses.delete(input.sessionId);
       rejectClose(
         new Error(`PTY close exceeded ${this.operationTimeoutMs()}ms`),
@@ -346,7 +362,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     // exit event, not the send, settles the close.
     this.options.commands.close(input).catch((error: unknown) => {
       if (this.pendingCloses.get(input.sessionId)?.promise !== promise) return;
-      clearTimeout(timer);
+      this.cancelTimer(timer);
       this.pendingCloses.delete(input.sessionId);
       rejectClose(error instanceof Error ? error : new Error(String(error)));
     });
@@ -358,11 +374,15 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     this.stopping = true;
     this.clearStartupTimer();
     this.clearHeartbeatTimer();
+    if (this.replacementTimer) this.cancelTimer(this.replacementTimer);
+    this.replacementTimer = null;
     const child = this.child;
     await this.stopActiveHost(child);
-    child?.disposeContainment?.();
-    child?.removeAllListeners();
-    this.child = null;
+    await runBoundary(Scope.close(this.scope, Exit.void));
+  }
+
+  private async finishShutdown(): Promise<void> {
+    this.stopping = true;
     this.lastHeartbeatAtMs = null;
     this.lastHeartbeatReceivedAtMs = null;
     this.heartbeatQueueBytes = 0;
@@ -397,13 +417,14 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     } catch {
       child.kill("SIGKILL");
     }
-    const timeout = setTimeout(
+    const timeout = this.schedule(
       resolveExit,
       this.options.shutdownTimeoutMs ?? PTY_HOST_SHUTDOWN_DEADLINE_MS,
     );
+    // Closing the runtime during graceful shutdown must also release the exit wait.
+    startBoundary(Scope.addFinalizer(timeout, Effect.sync(resolveExit)));
     await exited;
-    clearTimeout(timeout);
-    if (child.connected) child.kill("SIGKILL");
+    this.cancelTimer(timeout);
   }
 
   /** Subscribes to validated events from every supervised generation. */
@@ -427,13 +448,29 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       );
     }
     this.child = child;
-    child.on("message", (message) =>
-      this.handleMessage(child, generation, message),
-    );
-    child.on("error", (error) => this.handleHostFailure(child, error));
-    child.on("exit", () =>
-      this.handleHostFailure(child, new Error("PTY host process exited")),
-    );
+    this.generationScope = Scope.forkUnsafe(this.scope);
+    startBoundary(Effect.acquireRelease(
+      Effect.sync(() => {
+        child.on("message", (message) => this.handleMessage(child, generation, message));
+        child.on("error", (error) => this.handleHostFailure(child, error));
+        child.on("exit", () => this.handleHostFailure(child, new Error("PTY host process exited")));
+        return child;
+      }),
+      (host) => Effect.sync(() => {
+        host.removeAllListeners();
+        // A failed IPC channel can disconnect while its host process is still alive.
+        if (host.disposeProcess) host.disposeProcess();
+        else if (!this.stopping || host.connected) host.kill("SIGKILL");
+        host.disposeContainment?.();
+        if (this.child !== host) return;
+        this.child = null;
+        this.clearStartupTimer();
+        this.clearHeartbeatTimer();
+        const error = new Error("PTY host stopped");
+        this.rejectStart?.(error);
+        this.rejectPending(error);
+      }),
+    ).pipe(Scope.provide(this.generationScope)));
 
     const promise = new Promise<PtyHostHealth>((resolve, reject) => {
       this.resolveStart = resolve;
@@ -445,10 +482,10 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       if (child !== this.child || this.state !== "starting") return;
       this.handleHostFailure(child, new Error(`PTY host startup exceeded ${startupTimeoutMs}ms`));
     };
-    this.startupTimer = setTimeout(() => {
+    this.startupTimer = this.schedule(() => {
       if (Date.now() - startupDeadline > 250) {
         // Give an already ready host one second to deliver its queued event.
-        this.startupTimer = setTimeout(failStartup, 1_000);
+        this.startupTimer = this.schedule(failStartup, 1_000);
         return;
       }
       failStartup();
@@ -604,7 +641,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     if (event.kind === "running") {
       const pending = this.pendingCreates.get(event.sessionId);
       if (!pending) return;
-      clearTimeout(pending.timer);
+      this.cancelTimer(pending.timer);
       this.pendingCreates.delete(event.sessionId);
       pending.resolve({ sessionId: event.sessionId, hostGeneration: event.hostGeneration, state: "running", containment: event.containment });
       return;
@@ -612,7 +649,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     if (event.kind !== "exit") return;
     const pending = this.pendingCloses.get(event.sessionId);
     if (!pending) return;
-    clearTimeout(pending.timer);
+    this.cancelTimer(pending.timer);
     pending.resolve();
     this.pendingCloses.delete(event.sessionId);
   }
@@ -620,7 +657,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
   private rejectPendingInspectionForExit(sessionId: string): void {
     const pending = this.pendingInspections.get(sessionId);
     if (!pending) return;
-    clearTimeout(pending.timer);
+    this.cancelTimer(pending.timer);
     pending.reject(new Error(`PTY session exited during child inspection: ${sessionId}`));
     this.pendingInspections.delete(sessionId);
   }
@@ -628,7 +665,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
   private handleChildrenEvent(event: Extract<PtyHostEvent, { kind: "children" }>): void {
     const pending = this.pendingInspections.get(event.sessionId);
     if (!pending) return;
-    clearTimeout(pending.timer);
+    this.cancelTimer(pending.timer);
     pending.resolve({ hasChildren: event.hasChildren });
     this.pendingInspections.delete(event.sessionId);
   }
@@ -645,10 +682,6 @@ export class PtyHostSupervisor implements PtyHostAdapter {
   private handleHostFailure(child: PtyHostChild, error: Error): void {
     if (child !== this.child || this.stopping) return;
     const canReplace = this.state === "healthy" || this.state === "degraded";
-    child.removeAllListeners();
-    child.kill("SIGKILL");
-    child.disposeContainment?.();
-    this.child = null;
     this.outboundBytes = 0;
     this.lastHeartbeatAtMs = null;
     this.lastHeartbeatReceivedAtMs = null;
@@ -658,6 +691,9 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     this.clearStartupTimer();
     this.clearHeartbeatTimer();
     this.rejectStart?.(error);
+    this.rejectPending(error);
+    if (this.generationScope) startBoundary(Scope.close(this.generationScope, Exit.void));
+    this.generationScope = null;
     this.rejectStart = null;
     this.resolveStart = null;
     this.startPromise = null;
@@ -670,11 +706,11 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       recoverable: canReplace && !this.replacementUsed,
       code: "HOST_UNHEALTHY",
     });
-    this.rejectPending(error);
     if (!canReplace || this.replacementUsed) return;
     this.replacementUsed = true;
     const failedGeneration = this.generation.toString();
-    setTimeout(async () => {
+    this.replacementTimer = this.schedule(async () => {
+      this.replacementTimer = null;
       // A manual start() takes over recovery; only proceed while still unhealthy.
       if (this.stopping || this.child || this.state !== "unhealthy") return;
       await Promise.all(this.hostEventTails.values());
@@ -694,7 +730,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       // The reap awaited: a manual start() may be mid-spawn on the new state.
       if (this.stopping || this.child || this.state !== "unhealthy") return;
       this.trackStart(this.spawnGeneration());
-    }, this.options.replacementDelayMs ?? REPLACEMENT_DELAY_MS);
+    }, this.options.replacementDelayMs ?? REPLACEMENT_DELAY_MS, this.scope);
   }
 
   private trackStart(promise: Promise<PtyHostHealth>): Promise<PtyHostHealth> {
@@ -735,17 +771,17 @@ export class PtyHostSupervisor implements PtyHostAdapter {
 
   private rejectPending(error: Error): void {
     for (const pending of this.pendingCreates.values()) {
-      clearTimeout(pending.timer);
+      this.cancelTimer(pending.timer);
       pending.reject(error);
     }
     this.pendingCreates.clear();
     for (const pending of this.pendingCloses.values()) {
-      clearTimeout(pending.timer);
+      this.cancelTimer(pending.timer);
       pending.reject(error);
     }
     this.pendingCloses.clear();
     for (const pending of this.pendingInspections.values()) {
-      clearTimeout(pending.timer);
+      this.cancelTimer(pending.timer);
       pending.reject(error);
     }
     this.pendingInspections.clear();
@@ -777,7 +813,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     const deadline = Date.now() + CONTAINMENT_SETTLE_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (!this.isProcessAlive(record.rootPid)) return;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await sharedContainmentPolling().sleep(20);
     }
     if (this.isProcessAlive(record.rootPid)) {
       await killProcessTree(record.rootPid, {
@@ -828,7 +864,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
 
   private clearStartupTimer(): void {
     if (!this.startupTimer) return;
-    clearTimeout(this.startupTimer);
+    this.cancelTimer(this.startupTimer);
     this.startupTimer = null;
   }
 
@@ -838,7 +874,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       this.options.heartbeatDegradedMs ?? HEARTBEAT_DEGRADED_MS;
     const unhealthyMs =
       this.options.heartbeatUnhealthyMs ?? HEARTBEAT_UNHEALTHY_MS;
-    this.heartbeatTimer = setTimeout(() => {
+    this.heartbeatTimer = this.schedule(() => {
       if (child !== this.child || this.state !== "healthy") return;
       this.state = "degraded";
       try {
@@ -861,10 +897,10 @@ export class PtyHostSupervisor implements PtyHostAdapter {
         if (child !== this.child || this.state !== "degraded") return;
         this.handleHostFailure(child, new Error(`PTY host heartbeat exceeded ${unhealthyMs}ms`));
       };
-      this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = this.schedule(() => {
         if (Date.now() - probeDeadline > 250) {
           // Give the host's queued reply one second after a stalled server timer.
-          this.heartbeatTimer = setTimeout(failHeartbeat, 1_000);
+          this.heartbeatTimer = this.schedule(failHeartbeat, 1_000);
           return;
         }
         failHeartbeat();
@@ -874,11 +910,28 @@ export class PtyHostSupervisor implements PtyHostAdapter {
 
   private clearHeartbeatTimer(): void {
     if (!this.heartbeatTimer) return;
-    clearTimeout(this.heartbeatTimer);
+    this.cancelTimer(this.heartbeatTimer);
     this.heartbeatTimer = null;
   }
 
   private publish(event: PtyHostEvent): void {
     for (const listener of this.listeners) listener(event);
+  }
+
+  private schedule(callback: () => void, delay: number, owner = this.generationScope ?? this.scope): Scope.Closeable {
+    const scope = Scope.forkUnsafe(owner);
+    // Existing supervisor tests advance Node's fake timers; the scope owns their cancellation.
+    startBoundary(Effect.acquireRelease(
+      Effect.sync(() => setTimeout(() => {
+        this.cancelTimer(scope);
+        callback();
+      }, delay)),
+      (timer) => Effect.sync(() => clearTimeout(timer)),
+    ).pipe(Scope.provide(scope)));
+    return scope;
+  }
+
+  private cancelTimer(scope: Scope.Closeable): void {
+    startBoundary(Scope.close(scope, Exit.void));
   }
 }
