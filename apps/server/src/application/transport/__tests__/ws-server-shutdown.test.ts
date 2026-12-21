@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeHTTP from "node:http";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";

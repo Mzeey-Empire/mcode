@@ -18,6 +18,25 @@ describe("warmCodexAppServer discovery budget", () => {
     vi.useRealTimers();
   });
 
+  it("releases the discovery timer when its owner aborts and ignores a late executable", async () => {
+    vi.useFakeTimers();
+    let resolveDiscovery!: (path: string) => void;
+    mockWhich.mockReturnValue(new Promise<string>((resolve) => { resolveDiscovery = resolve; }));
+    const owner = new AbortController();
+    const warmup = warmCodexAppServer("slow-codex", process.platform, mockOpen, 100, undefined, owner.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+
+    owner.abort();
+    await expect(warmup).resolves.toEqual({ initialized: false });
+    expect(vi.getTimerCount()).toBe(0);
+
+    resolveDiscovery("/test/codex");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mockOpen).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("returns uninitialized without spawning when executable discovery exhausts the budget", async () => {
     vi.useFakeTimers();
     let rejectDiscovery!: (reason?: unknown) => void;

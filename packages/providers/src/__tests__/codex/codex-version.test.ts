@@ -1,127 +1,70 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { ProviderProcessRunner } from "../../host-ports.js";
+import { checkCodexVersion, clearVersionCache, currentCodexVersion } from "../../private/codex/codex-version.js";
 
-vi.mock("node:child_process", () => ({
-  spawnSync: vi.fn(),
-}));
+const run = vi.fn<ProviderProcessRunner>();
 
-import * as NodeChildProcess from "node:child_process";
-import { checkCodexVersion, clearVersionCache } from "../../private/codex/codex-version.js";
-
-const mockSpawnSync = vi.mocked(NodeChildProcess.spawnSync);
-
-
-describe("checkCodexVersion error messages", () => {
+describe("checkCodexVersion", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    run.mockReset();
     clearVersionCache();
   });
 
-  it("default path error contains 'CLI not found'", () => {
-    mockSpawnSync.mockReturnValue({
-      error: new Error("ENOENT"),
-      status: null,
-      stdout: "",
-      stderr: "",
-      pid: 0,
-      output: [],
-      signal: null,
-    });
-
-    const result = checkCodexVersion("codex");
-
-    expect(result.ok).toBe(false);
-    expect((result as { ok: false; error: string }).error).toContain("CLI not found");
+  it.each(["codex", "/custom/path/codex"])("preserves missing-install guidance for %s", async path => {
+    run.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    const expected = path === "codex"
+      ? "Codex CLI not found. Install it with: npm install -g @openai/codex\n\nOr set a custom path in Settings > Providers > Codex CLI path."
+      : 'Codex CLI not found at "/custom/path/codex". Check the path in Settings > Providers > Codex CLI path.';
+    expect(await checkCodexVersion(path, run)).toEqual({ ok: false, error: expected });
   });
 
-  it("custom path error contains 'not found at'", () => {
-    mockSpawnSync.mockReturnValue({
-      error: new Error("ENOENT"),
-      status: null,
-      stdout: "",
-      stderr: "",
-      pid: 0,
-      output: [],
-      signal: null,
+  it.each([
+    { code: "ETIMEDOUT" },
+    { code: null, killed: true, signal: "SIGTERM" },
+  ])("preserves timeout guidance for runner failure %j", async fields => {
+    run.mockRejectedValue(Object.assign(new Error("timeout"), fields));
+    expect(await checkCodexVersion("codex", run)).toEqual({
+      ok: false,
+      error: "Codex CLI timed out (5s). The CLI may be slow to start. Check your network or set a custom path in Settings > Providers > Codex CLI path.",
     });
-
-    const result = checkCodexVersion("/custom/path/codex");
-
-    expect(result.ok).toBe(false);
-    expect((result as { ok: false; error: string }).error).toContain('not found at "/custom/path/codex"');
   });
 
-  it("timeout error contains 'timed out'", () => {
-    const timeoutError = Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" });
-    mockSpawnSync.mockReturnValue({
-      error: timeoutError,
-      status: null,
-      stdout: "",
-      stderr: "",
-      pid: 0,
-      output: [],
-      signal: null,
-    });
-
-    const result = checkCodexVersion("codex");
-
-    expect(result.ok).toBe(false);
-    expect((result as { ok: false; error: string }).error.toLowerCase()).toContain("timed out");
+  it("awaits a pending probe before publishing the installed version", async () => {
+    let release!: (output: { stdout: string; stderr: string }) => void;
+    run.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    const pending = checkCodexVersion("codex", run);
+    expect(currentCodexVersion()).toBeNull();
+    release({ stdout: "", stderr: "codex-cli 0.118.0 (build xyz)" });
+    expect(await pending).toEqual({ ok: true, version: "0.118.0" });
+    expect(currentCodexVersion()).toBe("0.118.0");
+    expect(run.mock.calls).toEqual([[{ command: "codex", args: ["--version"], shell: true, timeout: 5000 }]]);
   });
 
-  it("returns ok:true and version when CLI succeeds", () => {
-    mockSpawnSync.mockReturnValue({
-      error: undefined,
-      status: 0,
-      stdout: "codex 0.118.0 (build xyz)",
-      stderr: "",
-      pid: 0,
-      output: [],
-      signal: null,
-    });
-
-    const result = checkCodexVersion("codex");
-
-    expect(result.ok).toBe(true);
-    expect((result as { ok: true; version: string }).version).toBe("0.118.0");
-  });
-
-  it("rejects cliPath with shell metacharacters without calling spawnSync", () => {
-    mockSpawnSync.mockClear();
-
-    const dangerous = ["codex; rm -rf /", "`$(rm -rf /)`", "codex'--bad", "path with spaces/codex"];
-    for (const cliPath of dangerous) {
-      const result = checkCodexVersion(cliPath);
-      expect(result.ok).toBe(false);
-      expect((result as { ok: false; error: string }).error).toContain("invalid characters");
+  it("rejects shell metacharacters without starting a process", async () => {
+    for (const path of ["codex; bad", "`$(bad)`", "codex'--bad", "path with spaces/codex"]) {
+      expect(await checkCodexVersion(path, run)).toEqual({ ok: false, error: `Codex CLI path contains invalid characters: "${path}"` });
     }
-    expect(mockSpawnSync).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
   });
 
-  it("preserves prerelease versions and invalidates the installed-version cache", () => {
-    mockSpawnSync.mockReturnValue({
-      status: 0, stdout: "codex-cli 1.0.0-beta.2", stderr: "", pid: 0, output: [], signal: null,
-    });
-    expect(checkCodexVersion("codex")).toEqual({ ok: true, version: "1.0.0-beta.2" });
-    mockSpawnSync.mockReturnValue({
-      status: 0, stdout: "codex-cli 1.0.0", stderr: "", pid: 0, output: [], signal: null,
-    });
-    expect(checkCodexVersion("codex")).toEqual({ ok: true, version: "1.0.0-beta.2" });
+  it("caches prereleases until invalidated and keeps paths independent", async () => {
+    run.mockResolvedValueOnce({ stdout: "codex-cli 1.0.0-beta.2", stderr: "" })
+      .mockResolvedValueOnce({ stdout: "codex-cli 1.1.0", stderr: "" })
+      .mockResolvedValueOnce({ stdout: "codex-cli 1.0.0", stderr: "" });
+    expect(await checkCodexVersion("codex", run)).toEqual({ ok: true, version: "1.0.0-beta.2" });
+    expect(await checkCodexVersion("codex", run)).toEqual({ ok: true, version: "1.0.0-beta.2" });
+    expect(await checkCodexVersion("/other/codex", run)).toEqual({ ok: true, version: "1.1.0" });
     clearVersionCache();
-    expect(checkCodexVersion("codex")).toEqual({ ok: true, version: "1.0.0" });
+    expect(await checkCodexVersion("codex", run)).toEqual({ ok: true, version: "1.0.0" });
   });
 
-  it("returns error when CLI exits with non-zero status", () => {
-    vi.mocked(NodeChildProcess.spawnSync).mockReturnValueOnce({
-      pid: 123,
-      status: 1,
-      signal: null,
-      output: [null, "", ""],
-      stdout: "",
-      stderr: "unknown error",
-      error: undefined,
-    });
-    const result = checkCodexVersion("codex");
-    expect(result.ok).toBe(false);
-    expect((result as { ok: false; error: string }).error).toContain("CLI not found");
+  it.each(["nonzero exit", "malformed output", "output limit"])("retries after %s instead of caching failure", async failure => {
+    if (failure === "malformed output") run.mockResolvedValueOnce({ stdout: "not a version", stderr: "" });
+    else run.mockRejectedValueOnce(Object.assign(new Error("failed"), {
+      code: failure === "nonzero exit" ? 1 : "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true,
+    }));
+    run.mockResolvedValueOnce({ stdout: "codex-cli 0.119.0", stderr: "" });
+    expect(await checkCodexVersion("codex", run)).toMatchObject({ ok: false, error: expect.stringContaining("CLI not found") });
+    expect(await checkCodexVersion("codex", run)).toEqual({ ok: true, version: "0.119.0" });
   });
 });

@@ -87,10 +87,10 @@ function OlderAfterControl() {
       <SettingsSelectPicker
         value={String(olderAfterDays)}
         options={[
-          { value: "null", label: "Never" },
           { value: "7", label: "7 days" },
           { value: "14", label: "14 days" },
           { value: "30", label: "30 days" },
+          { value: "null", label: "Never" },
         ]}
         onChange={async (value) => {
           const days = value === "null" ? null : Number(value);

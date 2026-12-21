@@ -1,5 +1,7 @@
 import { ipcMain } from "electron";
 import type { IpcMain, Session, WebContents } from "electron";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { BROWSER_TAB_INFO_STRING_MAX } from "@mcode/contracts/models/browser-tab";
 import { registerPreviewClipboardPermissionHandlers } from "./clipboard-trust.js";
 import type { PreviewPopupRequest, PreviewPopupSurfaceRef } from "../contracts/popup.js";
@@ -36,14 +38,29 @@ function validPopupAddress(value: unknown): value is string {
 }
 
 const policySessions = new WeakSet<Session>();
+let policyRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary };
+
+/** Uses Electron main's runtime for session and guest policy lifetimes. */
+export function configureBrowserSessionPolicy(runner: BoundaryRunner<never>): void {
+  policyRunner = runner;
+}
 
 /** Installs clipboard trust, download denial and failed-request recording once per workspace session. */
-export function installBrowserSessionPolicy(profile: Session, clipboardIpc: Pick<IpcMain, "on"> = ipcMain): void {
+export function installBrowserSessionPolicy(profile: Session, clipboardIpc: Pick<IpcMain, "on" | "removeListener"> = ipcMain): void {
   if (policySessions.has(profile)) return;
-  registerPreviewClipboardPermissionHandlers(profile, clipboardIpc);
-  profile.on("will-download", (event) => event.preventDefault());
+  registerPreviewClipboardPermissionHandlers(profile, clipboardIpc, policyRunner);
+  const denyDownload = (event: { preventDefault(): void }) => event.preventDefault();
   registerWebRequestInterceptor(profile);
-  policySessions.add(profile);
+  policyRunner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.acquireRelease(Effect.sync(() => {
+      profile.on("will-download", denyDownload);
+      policySessions.add(profile);
+    }), () => Effect.sync(() => {
+      profile.removeListener("will-download", denyDownload);
+      policySessions.delete(profile);
+    }));
+    yield* Effect.never;
+  })));
 }
 
 /** Mediates popups from one adopted guest, regardless of its workspace session. */
@@ -52,7 +69,7 @@ export function bindGuestPopup(
   options: PreviewGuestPopupBindingOptions,
 ): () => void {
   let bound = true;
-  const unbind = () => {
+  const release = () => {
     if (!bound) return;
     bound = false;
     try {
@@ -62,14 +79,7 @@ export function bindGuestPopup(
       // Electron can destroy a guest before release cleanup reaches this adapter.
     }
   };
-  const onDestroyed = () => {
-    bound = false;
-    try {
-      guest.removeListener("destroyed", onDestroyed);
-    } catch {
-      // Guest teardown is already complete.
-    }
-  };
+  const onDestroyed = () => unbind();
   guest.setWindowOpenHandler(({ url }: { url: string }) => {
     if (bound && validPopupAddress(url)) {
       try {
@@ -84,6 +94,12 @@ export function bindGuestPopup(
     }
     return denyPopup();
   });
-  guest.once("destroyed", onDestroyed);
+  const unbind = policyRunner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => guest.once("destroyed", onDestroyed)),
+      () => Effect.sync(release),
+    );
+    yield* Effect.never;
+  })));
   return unbind;
 }

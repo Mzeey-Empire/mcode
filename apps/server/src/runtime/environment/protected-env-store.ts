@@ -3,15 +3,12 @@
  * are never replaced by values from the user's shell or Windows registry.
  */
 
-import { injectable } from "tsyringe";
-
 const AUTO_PROTECT_PREFIXES = ["MCODE_", "ELECTRON_"] as const;
 
 /**
  * Holds a snapshot of server-owned env values and merges them over resolved
  * child-process environments so spawns keep a stable runtime contract.
  */
-@injectable()
 export class ProtectedEnvStore {
   private readonly explicitKeys = new Set<string>();
   private readonly snapshot: Record<string, string>;

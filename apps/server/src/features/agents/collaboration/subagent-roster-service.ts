@@ -1,12 +1,16 @@
-import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { SubagentRosterSchema, compareRosterEntries, isDelegateTaskToolName, isLiveSubagentStatus, type SubagentRoster, type SubagentRosterEntry, type SubagentDetail, type SubagentDetailRequest, type SubagentRosterRequest, type SubagentStatus } from "@mcode/contracts/models/subagent-roster";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
-import { SUBAGENT_REPORTING, isChildTurnCancellable, type IAgentProvider, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { SUBAGENT_REPORTING, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { isNativeChildTurnCancellable } from "@mcode/providers";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { type CanonicalSubagentStopRequest, type CanonicalSubagentStopResult } from "@mcode/contracts/models/canonical-subagent-roster";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { logger } from "@mcode/shared";
 import {
-  SUBAGENT_LIFECYCLE_DURABILITY,
   type SubagentLifecycleDurability,
   type SubagentStopTarget,
 } from "./subagent-lifecycle-durability.js";
@@ -31,14 +35,29 @@ type AcceptedSubagentProgress = Pick<import("../canonical/canonical-accepted-pro
   | "loadSubagentStopTarget" | "loadActiveSubagentStopTargets" | "finishSubagentTurn" | "interruptSubagentTurns" | "onSubagentRosterChange">;
 type DelegatedRoster = Pick<DelegatedTaskService, "rosterEntries" | "liveRosterStatuses" | "stopForUser" | "coordinatorsWithUnfinishedTasks">;
 type DelegatedStopTarget = { tasks: Pick<DelegatedTaskService, "stopForUser">; entry: SubagentRosterEntry };
+type RosterProvider = ReturnType<typeof NativeProviderRegistry.Service.resolve>;
+type RosterProviderFailure = Effect.Error<ReturnType<RosterProvider["sendTurn"] | NonNullable<RosterProvider["stopBackgroundTask"]>>>;
+
+class RosterOperationError extends Error {
+  readonly _tag = "RosterOperationError";
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Sub-agent operation failed", { cause });
+  }
+}
+
+function rosterOperation<A>(operation: () => Promise<A>): Effect.Effect<A, RosterOperationError> {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new RosterOperationError(cause) });
+}
 
 /** Owns server-authoritative sub-agent rosters and independent cancellation. */
-@injectable()
 export class SubagentRosterService {
   private readonly epoch = NodeCrypto.randomUUID();
   private readonly revisions = new Map<string, number>();
   private readonly canonicalRevisions = new Map<string, number>();
-  private readonly pendingPushes = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingPushes = new Map<string, () => void>();
+  private readonly lifetime: ReturnType<typeof AgentFeatureResources.Service.persistence>;
+  private readonly stops: ReturnType<typeof AgentFeatureResources.Service.persistence>;
+  private released = false;
   private readonly listeners = new Set<(parentId: string) => void>();
   private readonly stoppedCalls = new Map<string, Set<string>>();
   private readonly activeStops = new Map<string, Promise<CanonicalSubagentStopResult>>();
@@ -48,24 +67,52 @@ export class SubagentRosterService {
   private controlApprovals: Pick<ThreadControlApprovalRepo, "listPendingByThread"> | undefined;
 
   constructor(
-    @inject(SUBAGENT_LIFECYCLE_DURABILITY)
     private readonly durability: SubagentLifecycleDurability,
-    @inject("IProviderRegistry") private readonly providers: IProviderRegistry,
-    @inject(NarrativeStore) private readonly narrative: NarrativeStore,
-    @inject("Database") private readonly db: Database,
-    @inject("SubagentReporting", { isOptional: true }) private readonly reporting = SUBAGENT_REPORTING,
-  ) {}
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly narrative: NarrativeStore,
+    private readonly db: Database,
+    private readonly reporting = SUBAGENT_REPORTING,
+    resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
+    runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
+  ) {
+    this.lifetime = resources.persistence(persistence);
+    // Stop results must outlive observer release and drain with accepted persistence work.
+    this.stops = resources.persistence(persistence);
+    this.lifetime.resources.own(runner, this, (service) => { service.released = true; });
+  }
+
+  /** Release roster observers at bootstrap's late persistence boundary. */
+  async release(): Promise<void> {
+    this.released = true;
+    for (const cancel of this.pendingPushes.values()) cancel();
+    this.pendingPushes.clear();
+    this.listeners.clear();
+    await this.lifetime.close();
+  }
+
+  private observe(acquire: (active: () => boolean) => (() => void) | void): () => void {
+    if (this.released) return () => {};
+    let active = true;
+    const cancel = this.lifetime.resources.hold(this.lifetime.runner, Effect.acquireRelease(Effect.sync(() => {
+      const release = acquire(() => active && !this.released);
+      return () => { active = false; release?.(); };
+    }), (release) => Effect.sync(release)));
+    return () => { active = false; cancel(); };
+  }
 
   /** Compose cross-provider tasks without a dependency cycle through AgentService. */
   bindDelegatedTasks(tasks: DelegatedRoster & Pick<DelegatedTaskService, "onRosterChanged">): () => void {
     this.delegatedTasks = tasks;
-    return tasks.onRosterChanged((threadId) => this.changed(threadId));
+    return this.observe((active) => tasks.onRosterChanged((threadId) => { if (active()) this.changed(threadId); }));
   }
 
   /** Resolve controls through retained family identities before their saved rows exist. */
   bindAcceptedProgress(progress: AcceptedSubagentProgress): void {
     this.acceptedProgress = progress;
-    progress.onSubagentRosterChange((threadId, revision, activityChanged) => this.canonicalChanged(threadId, revision, activityChanged));
+    this.observe((active) => progress.onSubagentRosterChange((threadId, revision, activityChanged) => {
+      if (active()) this.canonicalChanged(threadId, revision, activityChanged);
+    }));
   }
 
   /** Read both provider requests and thread-control waits for canonical children. */
@@ -77,7 +124,7 @@ export class SubagentRosterService {
 
   /** Refresh the same parent roster when the workload's background calls change. */
   observeWorkload(workload: Pick<AgentWorkload, "onSubagentChange">): () => void {
-    return workload.onSubagentChange((parentId) => this.changed(parentId));
+    return this.observe((active) => workload.onSubagentChange((parentId) => { if (active()) this.changed(parentId); }));
   }
 
   /** Observe a debounced change at the same time as the roster broadcast. */
@@ -183,22 +230,26 @@ export class SubagentRosterService {
    * while the release that calls {@link turnFinished} runs once the ending is accepted, before it is saved.
    */
   observeCommittedEvents(subscribe = subscribeCommittedCanonicalEvents): () => void {
-    return subscribe((events) => {
-      for (const threadId of threadsWhere(events, touchesNarrativeRoster)) this.changed(threadId);
-      for (const threadId of threadsWhere(events, observesChildActivity)) this.changed(threadId);
-      for (const event of events) {
-        if (event.payload.type === "child-thread.recorded") {
-          this.changed(event.payload.childThread.owningParentThreadId ?? event.payload.parentThreadId);
-        }
+    return this.observe((active) => subscribe((events) => {
+      if (active()) this.committed(events);
+    }));
+  }
+
+  private committed(events: readonly CanonicalAgentEventEnvelope[]): void {
+    for (const threadId of threadsWhere(events, touchesNarrativeRoster)) this.changed(threadId);
+    for (const threadId of threadsWhere(events, observesChildActivity)) this.changed(threadId);
+    for (const event of events) {
+      if (event.payload.type === "child-thread.recorded") {
+        this.changed(event.payload.childThread.owningParentThreadId ?? event.payload.parentThreadId);
       }
-      for (const threadId of threadsWhere(events, endsTurn)) this.turnFinished(threadId);
-      for (const threadId of threadsWhere(events, (event) => endsTurn(event) || event.payload.type === "turn.started")) {
-        this.inputChanged(threadId);
-        const owner = drizzle(this.db).select({ id: threads.delegationCoordinatorThreadId }).from(threads)
-          .where(eq(threads.id, threadId)).get()?.id;
-        if (owner) this.changed(owner);
-      }
-    });
+    }
+    for (const threadId of threadsWhere(events, endsTurn)) this.turnFinished(threadId);
+    for (const threadId of threadsWhere(events, (event) => endsTurn(event) || event.payload.type === "turn.started")) {
+      this.inputChanged(threadId);
+      const owner = drizzle(this.db).select({ id: threads.delegationCoordinatorThreadId }).from(threads)
+        .where(eq(threads.id, threadId)).get()?.id;
+      if (owner) this.changed(owner);
+    }
   }
 
   /** Refresh terminal outcomes after narrative persistence completes. */
@@ -219,21 +270,23 @@ export class SubagentRosterService {
   }
 
   private canonicalChanged(threadId: string, revision: number, activityChanged: boolean): void {
+    if (this.released) return;
     if (!activityChanged && (this.canonicalRevisions.get(threadId) ?? 0) === revision) return;
     this.canonicalRevisions.set(threadId, revision);
     this.changed(threadId);
   }
 
   private changed(threadId: string): void {
+    if (this.released) return;
     this.revisions.set(threadId, (this.revisions.get(threadId) ?? 0) + 1);
     if (this.pendingPushes.has(threadId)) return;
-    const timer = setTimeout(() => {
+    const cancel = this.lifetime.resources.coalesce(this.lifetime.runner, 250, () => {
+      if (this.released) return;
       this.pendingPushes.delete(threadId);
       broadcast("subagents.changed", { threadId, epoch: this.epoch, revision: this.revisions.get(threadId) ?? 0 });
       for (const listener of this.listeners) listener(threadId);
-    }, 250);
-    timer.unref();
-    this.pendingPushes.set(threadId, timer);
+    });
+    this.pendingPushes.set(threadId, cancel);
   }
 
   private callsFor(threadId: string): RosterToolCall[] {
@@ -288,7 +341,11 @@ export class SubagentRosterService {
     const key = `${request.owningParentThreadId}:${request.childThreadId}`;
     const existing = this.activeStops.get(key);
     if (existing) return existing;
-    const operation = this.stopOne(request);
+    const task = this.stopOne(request).pipe(Effect.mapError((failure) => failure.cause));
+    // Prototype-based facade tests retain the same service-free boundary as direct callers.
+    const operation = this.stops
+      ? this.stops.resources.run(this.stops.runner, task)
+      : runBoundary(task.pipe(Effect.orDie));
     this.activeStops.set(key, operation);
     try {
       return await operation;
@@ -299,23 +356,31 @@ export class SubagentRosterService {
 
   /** Stop every active descendant before its parent terminalizes. */
   async stopDescendants(owningParentThreadId: string): Promise<void> {
-    const stopped = this.stoppedCalls.get(owningParentThreadId) ?? new Set<string>();
-    for (const call of this.callsFor(owningParentThreadId)) {
-      if (call.status === "running") stopped.add(call.toolCallId);
-    }
-    if (stopped.size > 0) this.stoppedCalls.set(owningParentThreadId, stopped);
-    this.turnFinished(owningParentThreadId);
-    const targets = (this.acceptedProgress?.loadActiveSubagentStopTargets(owningParentThreadId)
-      ?? this.durability.loadActiveSubagentStopTargets(owningParentThreadId))
-      .filter((target) => target.latestTurn?.status === "Running");
-    await Promise.allSettled(targets.map((target) => this.stop({
-      owningParentThreadId,
-      childThreadId: target.childThread.id,
-    })));
-    const ids = targets.map((target) => target.childThread.id);
-    if (!this.acceptedProgress?.interruptSubagentTurns(ids, "Interrupted by parent stop")) {
-      await this.durability.interruptSubagentTurns(ids, "Interrupted by parent stop");
-    }
+    return this.stops.resources.run(this.stops.runner, this.stopDescendantsEffect(owningParentThreadId).pipe(
+      Effect.mapError((failure) => failure.cause),
+    ));
+  }
+
+  private stopDescendantsEffect(owningParentThreadId: string): Effect.Effect<void, RosterOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      const stopped = this.stoppedCalls.get(owningParentThreadId) ?? new Set<string>();
+      for (const call of this.callsFor(owningParentThreadId)) {
+        if (call.status === "running") stopped.add(call.toolCallId);
+      }
+      if (stopped.size > 0) this.stoppedCalls.set(owningParentThreadId, stopped);
+      this.turnFinished(owningParentThreadId);
+      const targets = (this.acceptedProgress?.loadActiveSubagentStopTargets(owningParentThreadId)
+        ?? this.durability.loadActiveSubagentStopTargets(owningParentThreadId))
+        .filter((target) => target.latestTurn?.status === "Running");
+      yield* rosterOperation(() => Promise.allSettled(targets.map((target) => this.stop({
+        owningParentThreadId,
+        childThreadId: target.childThread.id,
+      }))));
+      const ids = targets.map((target) => target.childThread.id);
+      if (!this.acceptedProgress?.interruptSubagentTurns(ids, "Interrupted by parent stop")) {
+        yield* rosterOperation(() => this.persistence.run(Effect.promise(() => this.durability.interruptSubagentTurns(ids, "Interrupted by parent stop")).pipe(Effect.uninterruptible)));
+      }
+    });
   }
 
   private withStopAvailability(
@@ -328,7 +393,7 @@ export class SubagentRosterService {
     });
     if (!this.canAddress(target)) return row;
     try {
-      return isChildTurnCancellable(this.providers.resolve(ProviderIdSchema.parse(target.childThread.providerId)))
+      return isNativeChildTurnCancellable<RosterProviderFailure>(this.providers.resolve(ProviderIdSchema.parse(target.childThread.providerId)))
         ? { ...row, canStop: true }
         : row;
     } catch {
@@ -343,61 +408,67 @@ export class SubagentRosterService {
     return tasks && entry ? { tasks, entry } : null;
   }
 
-  private async stopDelegated(
+  private stopDelegated(
     request: CanonicalSubagentStopRequest,
     { tasks, entry }: DelegatedStopTarget,
-  ): Promise<CanonicalSubagentStopResult> {
-    try {
-      if (!await tasks.stopForUser(request.owningParentThreadId, request.childThreadId)) {
+  ): Effect.Effect<CanonicalSubagentStopResult> {
+    return Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.result(rosterOperation(() => tasks.stopForUser(request.owningParentThreadId, request.childThreadId)));
+      if (result._tag === "Failure") {
+        const error = result.failure.cause;
+        return this.failed(request.childThreadId, error instanceof Error ? error.message : "Sub-agent interruption failed.");
+      }
+      if (!result.success) {
         return this.failed(request.childThreadId, "The selected sub-agent does not belong to this thread.");
       }
-    } catch (error) {
-      return this.failed(request.childThreadId, error instanceof Error ? error.message : "Sub-agent interruption failed.");
-    }
-    return { childThreadId: request.childThreadId, status: entry.status === "running" || entry.status === "setting-up" ? "interrupted" : "already-terminal" };
+      return { childThreadId: request.childThreadId, status: entry.status === "running" || entry.status === "setting-up" ? "interrupted" : "already-terminal" };
+    });
   }
 
-  private async stopOne(request: CanonicalSubagentStopRequest): Promise<CanonicalSubagentStopResult> {
-    const delegated = this.findDelegatedStopTarget(request);
-    if (delegated) return this.stopDelegated(request, delegated);
-    const target = this.loadStopTarget(request);
-    if (!target) return this.failed(request.childThreadId, "The selected sub-agent does not belong to this thread.");
-    if (target.latestTurn?.status !== "Running") {
-      return { childThreadId: request.childThreadId, status: "already-terminal" };
-    }
-    if (!this.canAddress(target)) {
-      return { childThreadId: request.childThreadId, status: "unsupported", message: "The active sub-agent has no exact provider identity." };
-    }
-    const provider = this.resolveProvider(target, request.childThreadId);
-    if (!provider || !isChildTurnCancellable(provider)) {
-      return { childThreadId: request.childThreadId, status: "unsupported", message: "The sub-agent provider cannot cancel this turn independently." };
-    }
-    try {
-      await provider.interruptChildTurn(
+  private stopOne(request: CanonicalSubagentStopRequest): Effect.Effect<CanonicalSubagentStopResult, RosterOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      const delegated = this.findDelegatedStopTarget(request);
+      if (delegated) return yield* this.stopDelegated(request, delegated);
+      const target = this.loadStopTarget(request);
+      if (!target) return this.failed(request.childThreadId, "The selected sub-agent does not belong to this thread.");
+      if (target.latestTurn?.status !== "Running") {
+        return { childThreadId: request.childThreadId, status: "already-terminal" };
+      }
+      if (!this.canAddress(target)) {
+        return { childThreadId: request.childThreadId, status: "unsupported", message: "The active sub-agent has no exact provider identity." };
+      }
+      const provider = this.resolveProvider(target, request.childThreadId);
+      if (!provider || !isNativeChildTurnCancellable<RosterProviderFailure>(provider)) {
+        return { childThreadId: request.childThreadId, status: "unsupported", message: "The sub-agent provider cannot cancel this turn independently." };
+      }
+      const interrupted = yield* Effect.result(provider.interruptChildTurn(
         `mcode-${request.owningParentThreadId}`,
         target.nativeThreadId,
         target.nativeTurnId,
-      );
-    } catch {
-      logger.warn("Sub-agent interruption failed", {
-        category: "provider-interrupt-failed",
-        owningParentThreadId: request.owningParentThreadId,
+      ));
+      if (interrupted._tag === "Failure") {
+        logger.warn("Sub-agent interruption failed", {
+          category: "provider-interrupt-failed",
+          owningParentThreadId: request.owningParentThreadId,
+          childThreadId: request.childThreadId,
+          providerId: target.childThread.providerId,
+        });
+        return this.failed(request.childThreadId, "Sub-agent interruption failed.");
+      }
+      const input = {
         childThreadId: request.childThreadId,
-        providerId: target.childThread.providerId,
-      });
-      return this.failed(request.childThreadId, "Sub-agent interruption failed.");
-    }
-    const input = {
-      childThreadId: request.childThreadId,
-      nativeTurnId: target.nativeTurnId,
-      outcome: "interrupted" as const,
-      error: "Interrupted by user",
-    };
-    const finished = await this.finishStop(input);
-    return {
-      childThreadId: request.childThreadId,
-      status: finished.status === "Interrupted" ? "interrupted" : "already-terminal",
-    };
+        nativeTurnId: target.nativeTurnId,
+        outcome: "interrupted" as const,
+        error: "Interrupted by user",
+      };
+      const finished = yield* rosterOperation(() => this.persistence
+        ? this.persistence.run(Effect.promise(() => this.finishStop(input)).pipe(Effect.uninterruptible))
+        : this.finishStop(input)).pipe(Effect.uninterruptible);
+      return {
+        childThreadId: request.childThreadId,
+        status: finished.status === "Interrupted" ? "interrupted" : "already-terminal",
+      };
+    });
   }
 
   private async finishStop(input: Parameters<SubagentLifecycleDurability["finishSubagentTurn"]>[0]): Promise<{ status: string }> {
@@ -416,7 +487,7 @@ export class SubagentRosterService {
     return target !== null && target.nativeThreadId !== null && target.nativeTurnId !== null;
   }
 
-  private resolveProvider(target: SubagentStopTarget, childThreadId: string): IAgentProvider | null {
+  private resolveProvider(target: SubagentStopTarget, childThreadId: string): RosterProvider | null {
     try {
       return this.providers.resolve(ProviderIdSchema.parse(target.childThread.providerId));
     } catch {

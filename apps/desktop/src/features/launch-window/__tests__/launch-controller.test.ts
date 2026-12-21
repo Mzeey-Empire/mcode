@@ -17,10 +17,21 @@ describe("launch controller", () => {
   function setup(classification: "updated" | "same" | "fresh" = "updated") {
     const calls: string[] = [];
     const published: string[] = [];
-    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: (state) => published.push(state.kind) });
+    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: (state) => published.push(state.kind), schedule: (callback, milliseconds) => { const timer = setTimeout(callback, milliseconds); return () => clearTimeout(timer); } });
     controller.dispatch({ type: "spawned", startupId: "a" });
     return { controller, calls, published };
   }
+  it("releases the default unanswered-card timer when disposed before its deadline", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const controller = new LaunchController({ classification: "updated", createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: (state) => calls.push(state.kind) });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(["hidden main"]);
+  });
   it("never flashes a card for a quick update and writes only when ready", () => {
     vi.useFakeTimers();
     const { controller, calls } = setup();

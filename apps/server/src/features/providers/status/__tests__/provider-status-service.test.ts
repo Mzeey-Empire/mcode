@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -7,7 +6,8 @@ import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { SettingsSchema, type Settings } from "@mcode/contracts/models/settings";
 import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ProviderStatusFacts, type ProviderCliFacts } from "@mcode/contracts/providers/provider-status";
-import { describeDevinAuth } from "@mcode/providers";
+import { describeDevinAuth, ProviderOperationFailed } from "@mcode/providers";
+import { Effect } from "effect";
 import { ProviderRateLimitStore } from "../provider-rate-limit-store.js";
 import { ProviderStatusService, recheckAfterAuthFailure, type StatusSourceRegistry } from "../provider-status-service.js";
 import { NpmReleaseFeed } from "../npm-release-feed.js";
@@ -38,8 +38,17 @@ function makeService(
   rateLimits = new ProviderRateLimitStore(),
 ): ProviderStatusService {
   const settings = makeSettings(enabled);
-  const registry: StatusSourceRegistry = { resolveAll: () => sources };
+  const registry: StatusSourceRegistry = { resolveAll: () => nativeSources(sources) };
   return new ProviderStatusService({ get: () => settings, on: () => () => undefined }, registry, rateLimits, sightings, makeCache());
+}
+
+function nativeSources(sources: Array<{ id: ProviderId; describeStatus?: () => Promise<ProviderStatusFacts>; clearCliVersionCache?: () => void }>) {
+  return sources.map((source) => {
+    const describe = source.describeStatus;
+    return { ...source, describeStatus: describe ? () => Effect.tryPromise({
+      try: describe, catch: (cause) => new ProviderOperationFailed({ cause, provider: source.id, operation: "describeStatus" }),
+    }) : undefined };
+  });
 }
 
 function makeCache(): ModelCacheService {
@@ -81,7 +90,7 @@ function cliFixture() {
   const service = new ProviderStatusService({
     get: () => settings,
     on: (_event, cb) => { listener = cb; return () => {}; },
-  }, { resolveAll: () => sources }, new ProviderRateLimitStore(), sightings, makeCache(), new NpmReleaseFeed(request), new CliUpdateRunner({ platform: "linux", run: processRun }));
+  }, { resolveAll: () => nativeSources(sources) }, new ProviderRateLimitStore(), sightings, makeCache(), new NpmReleaseFeed(request), new CliUpdateRunner({ platform: "linux", run: processRun }));
   return { service, settings, cli, request, processRun, clearCliVersionCache, change: () => listener(settings) };
 }
 

@@ -1,4 +1,5 @@
-import "reflect-metadata";
+import * as NodeFSPromises from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { getMcodeDir } from "@mcode/shared";
@@ -11,6 +12,20 @@ const HOST_RUNTIME = { platform: "win32", architecture: "x64", nodeAbi: "127" } 
 describe("SandboxWorktreeCleanupPolicy", () => {
   const workspacePath = "C:\\source\\repo";
   const sandboxPath = "C:\\Users\\user\\.mcode\\worktrees\\repo\\feature";
+
+  it("retains a missing path outside managed storage", async () => {
+    const root = await NodeFSPromises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cleanup-policy-"));
+    try {
+      const policy = createPolicy({ defaultBranch: "main", currentBranch: "feature", sandboxPath: null });
+      await expect(policy.decide({
+        workspacePath,
+        worktreePath: NodePath.join(root, "missing"),
+        branch: "feature",
+      })).resolves.toEqual({ action: "retain", reason: "outside-sandbox" });
+    } finally {
+      await NodeFSPromises.rm(root, { recursive: true, force: true });
+    }
+  });
 
   function createPolicy(options: {
     defaultBranch: string | null;

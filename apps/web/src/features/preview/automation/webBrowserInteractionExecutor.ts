@@ -1,5 +1,6 @@
 import type { BrowserAutomationHostDispatch, BrowserAutomationResult, BrowserAutomationResponse, BrowserAutomationTarget } from "@mcode/contracts/models/browser-automation";
 import { getWebBrowserSemanticRegistry } from "./webBrowserSemanticRegistry";
+import { waitForBrowserRequest } from "./services/browserAutomationRequestWait";
 
 const MAX_TARGET_SCAN = 1_024;
 const MAX_METADATA_CHARS = 2_048;
@@ -134,44 +135,30 @@ function guardMutation(guard: WebInteractionGuard): void {
   if (guard.getControlEpoch() !== guard.expectedControlEpoch) throw new Error("Browser control epoch is stale");
 }
 
-function waitForInteractionFrame(ownerDocument: Document, guard: WebInteractionGuard): Promise<void> {
+async function waitForInteractionFrame(ownerDocument: Document, guard: WebInteractionGuard): Promise<void> {
   guardMutation(guard);
   const view = ownerDocument.defaultView;
   if (!view || typeof view.requestAnimationFrame !== "function") {
     return Promise.resolve().then(() => guardMutation(guard));
   }
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let frameId: number | null = null;
-    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (error?: unknown) => {
-      if (settled) return;
-      settled = true;
-      guard.signal.removeEventListener("abort", onAbort);
-      if (deadlineTimer !== null) clearTimeout(deadlineTimer);
-      if (frameId !== null && typeof view.cancelAnimationFrame === "function") view.cancelAnimationFrame(frameId);
-      if (error === undefined) resolve();
-      else reject(error);
-    };
-    const onAbort = () => finish(new Error("Browser operation was cancelled"));
-    guard.signal.addEventListener("abort", onAbort, { once: true });
-    deadlineTimer = setTimeout(() => finish(new Error("Browser operation deadline exceeded")), Math.max(0, guard.deadline - Date.now()));
-    try {
-      const scheduledFrame = view.requestAnimationFrame(() => {
-        try {
-          guardMutation(guard);
-          finish();
-        } catch (cause) {
-          finish(cause);
-        }
-      });
-      frameId = scheduledFrame;
-      if (settled && typeof view.cancelAnimationFrame === "function") view.cancelAnimationFrame(scheduledFrame);
-    } catch (cause) {
-      finish(cause);
-    }
-    if (guard.signal.aborted) onAbort();
+  const error = await waitForBrowserRequest<unknown>({
+    signal: guard.signal,
+    deadline: guard.deadline,
+    cancelled: new Error("Browser operation was cancelled"),
+    expired: new Error("Browser operation deadline exceeded"),
+    acquire: (finish) => {
+      let frameId: number | null = null;
+      try {
+        frameId = view.requestAnimationFrame(() => {
+          try { guardMutation(guard); finish(undefined); } catch (cause) { finish(cause); }
+        });
+      } catch (cause) { finish(cause); }
+      return () => {
+        if (frameId !== null && typeof view.cancelAnimationFrame === "function") view.cancelAnimationFrame(frameId);
+      };
+    },
   });
+  if (error !== undefined) throw error;
 }
 
 function response(dispatch: BrowserAutomationHostDispatch, result: BrowserAutomationResult): BrowserAutomationResponse {

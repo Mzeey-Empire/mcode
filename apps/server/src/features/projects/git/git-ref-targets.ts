@@ -1,5 +1,5 @@
 import * as NodePath from "node:path";
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import { z } from "zod";
 import { GitRefSchema, DetachedWorktreeTargetSchema, type GitRef, type GitRefPurpose, type GitRefsListParams, type GitRefsListResult, type TargetWorktree } from "@mcode/contracts/git";
 
@@ -32,9 +32,8 @@ function parseLinkedWorktrees(output: string) {
 }
 
 function parseRefs(
-  output: string, contextPath: string, linkedPaths: ReadonlySet<string>, detectedDefault: string | null,
+  output: string, contextKey: string, linkedPaths: ReadonlySet<string>, detectedDefault: string | null,
 ): GitRef[] {
-  const contextKey = pathKey(NodeFS.realpathSync.native(contextPath));
   const rows = output.split("\n").filter(Boolean).map((line) => rawRefSchema.parse(line.replace(/\r$/, "").split("\0")));
   const defaultRef = rows.find(([fullName]) => fullName === "refs/remotes/origin/HEAD")?.[6]
     ?? (detectedDefault ? `refs/remotes/origin/${detectedDefault}` : undefined);
@@ -109,12 +108,12 @@ function readOffset(cursor: string | undefined): number {
  * Parse Git output, apply the purpose and query, and page the single sorted target list. The live `origin/HEAD`
  * symref names the default; `detectedDefault` (a bare branch name) covers repos without one.
  */
-export function buildRefPage(
+export async function buildRefPage(
   refsOutput: string, worktreeOutput: string, contextPath: string, options: RefOptions, detectedDefault: string | null,
-): GitRefsListResult {
+): Promise<GitRefsListResult> {
   const linked = parseLinkedWorktrees(worktreeOutput);
   const paths = new Set(linked.map((worktree) => pathKey(worktree.path)));
-  const refs = parseRefs(refsOutput, contextPath, paths, detectedDefault);
+  const refs = parseRefs(refsOutput, pathKey(await NodeFSPromises.realpath(contextPath)), paths, detectedDefault);
   const linkedBranches = new Set(linked.flatMap((worktree) => worktree.branch ? [worktree.branch] : []));
   const targets: Target[] = purposeFilters[options.purpose](refs, options, linkedBranches);
   if (options.purpose === "existing-worktree") {

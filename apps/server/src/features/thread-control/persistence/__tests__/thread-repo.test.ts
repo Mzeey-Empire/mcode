@@ -1,5 +1,4 @@
 import { createMockThreadPullRequest } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import { linkThreadPullRequest } from "../../../pull-requests/links/pull-request-link-funnel.js";
 import { describe, it, expect, beforeEach } from "vitest";
 

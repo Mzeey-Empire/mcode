@@ -1,4 +1,10 @@
 import * as NodeCrypto from "node:crypto";
+import * as NodeChildProcess from "node:child_process";
+import { z } from "zod";
+import { Context, Data, Effect, Fiber, Layer, Result, Semaphore, type Scope } from "effect";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import type { HostRuntime } from "@mcode/shared/node/host-runtime";
+import { killProcessTree } from "../../../runtime/process/containment/process-kill.js";
 import type { GithubPullRequestCommandResult, GithubPullRequestCommandRunner } from "./github-pull-request-client.js";
 
 type RunOptions = Parameters<GithubPullRequestCommandRunner["run"]>[1];
@@ -266,7 +272,7 @@ function formatResponse(response: CachedResponse, include: boolean): string {
  * Serves supported gh API calls over reused HTTPS connections with memory-only
  * credentials and a bounded conditional-response cache. Other calls retain gh semantics.
  */
-export class GithubDirectRunner implements GithubPullRequestCommandRunner {
+class GithubDirectOperations implements GithubPullRequestCommandRunner {
   private readonly tokens = new Map<string, TokenState>();
   private readonly cache = new Map<string, CachedResponse>();
   private cacheBytes = 0;
@@ -506,5 +512,172 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
       this.cacheBytes -= Buffer.byteLength(cached.body);
       this.cache.delete(key);
     }
+  }
+}
+
+const remoteFailureSchema = z.object({
+  message: z.string(),
+  code: z.union([z.string(), z.number()]).optional(),
+  retryAfterSeconds: z.number().optional(),
+  resetAt: z.string().optional(),
+  outcome: z.enum(["definite", "unknown"]).optional(),
+  failureKind: z.string().optional(),
+});
+
+/** Transport failure retaining the original CLI-compatible error and its metadata. */
+export class GithubRemoteError extends Data.TaggedError("GithubRemoteError")<z.infer<typeof remoteFailureSchema> & {
+  readonly cause: unknown;
+}> {
+  constructor({ cause }: { cause: unknown }) {
+    const parsed = remoteFailureSchema.safeParse(cause);
+    super({ cause, message: "GitHub request failed", ...(parsed.success ? parsed.data : {}) });
+  }
+}
+
+type CommandOptions = Omit<RunOptions, "signal"> & { signal?: AbortSignal };
+
+/** The server-owned GitHub transport, including credentials and child lifetimes. */
+export class GithubRemote extends Context.Service<GithubRemote, {
+  readonly run: (args: readonly string[], options: RunOptions) => Effect.Effect<GithubPullRequestCommandResult, GithubRemoteError>;
+  readonly command: (args: readonly string[], options: CommandOptions) => Effect.Effect<GithubPullRequestCommandResult, GithubRemoteError>;
+  readonly cancel: (repoPath: string | undefined, platform: HostRuntime["platform"]) => Effect.Effect<void, GithubRemoteError>;
+  readonly invalidatePullRequestCache: (owner: string, repository: string, number: number) => void;
+}>()("@mcode/server/GithubRemote") {}
+
+/** Restore the exact Promise rejection before entering the server boundary runner. */
+export async function runGithubRemote<A>(operation: Effect.Effect<A, GithubRemoteError>, runner?: BoundaryRunner<never>): Promise<A> {
+  const result = await (runner?.run ?? runBoundary)(Effect.result(operation));
+  if (Result.isFailure(result)) throw result.failure.cause;
+  return result.success;
+}
+
+/** Construct one remote owner; a supplied scope also owns every in-flight operation. */
+export function makeGithubRemote(scope?: Scope.Scope, fallback?: GithubPullRequestCommandRunner, fetcher?: Fetch): typeof GithubRemote.Service {
+  const ghGate = Semaphore.makeUnsafe(3);
+  const processes = new Set<{ child: NodeChildProcess.ChildProcess; repoPath: string; cancel: () => void }>();
+  const normalizePath = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  let cancellationRevision = 0;
+  const repositoryCancellationRevisions = new Map<string, number>();
+  const cancelled = () => new GithubRemoteError({
+    cause: Object.assign(new Error("GitHub request cancelled"), { name: "AbortError" }),
+  });
+  const own = <A, E>(operation: Effect.Effect<A, E>): Effect.Effect<A, E> => scope
+    ? Effect.scoped(Effect.gen(function* () {
+      const fiber = yield* Effect.acquireRelease(
+        Effect.forkIn(operation, scope, { startImmediately: true }),
+        Fiber.interrupt,
+      );
+      return yield* Fiber.join(fiber);
+    }))
+    : operation;
+  const command = (args: readonly string[], options: CommandOptions, serviceOwned = false) => Effect.scoped(Effect.gen(function* () {
+    let complete = false;
+    let settle!: (result: Effect.Effect<GithubPullRequestCommandResult, GithubRemoteError>) => void;
+    let completed: Effect.Effect<GithubPullRequestCommandResult, GithubRemoteError> | undefined;
+    let tracked: { child: NodeChildProcess.ChildProcess; repoPath: string; cancel: () => void } | undefined;
+    const finish = (result: Effect.Effect<GithubPullRequestCommandResult, GithubRemoteError>) => {
+      if (complete) return;
+      complete = true;
+      if (tracked) processes.delete(tracked);
+      completed = result;
+      settle?.(result);
+    };
+    const child = yield* Effect.acquireRelease(
+      Effect.try({
+        try: () => {
+          const process = NodeChildProcess.execFile("gh", [...args], {
+            encoding: "utf8", windowsHide: true, timeout: options.timeoutMs,
+            maxBuffer: options.maxBuffer, signal: options.signal, cwd: options.cwd,
+          }, (error, stdout, stderr) => {
+            finish(error
+              ? Effect.fail(new GithubRemoteError({ cause: Object.assign(error, { stdout, stderr }) }))
+              : Effect.succeed({ stdout, stderr: stderr ?? "" }));
+          });
+          if (serviceOwned && process && !complete) {
+            tracked = { child: process, repoPath: normalizePath(options.cwd ?? ""), cancel: () => finish(Effect.fail(cancelled())) };
+            processes.add(tracked);
+          }
+          return process;
+        },
+        catch: (cause) => new GithubRemoteError({ cause }),
+      }),
+      (process) => Effect.sync(() => {
+        if (tracked) processes.delete(tracked);
+        if (!complete) process?.kill();
+      }),
+    );
+    if (options.stdin !== undefined) {
+      child?.stdin?.on("error", () => undefined);
+      child?.stdin?.end(options.stdin);
+    }
+    return yield* Effect.callback<GithubPullRequestCommandResult, GithubRemoteError>((resume) => {
+      settle = resume;
+      if (completed) resume(completed);
+    });
+  }));
+  const direct = new GithubDirectOperations(fallback ?? {
+    run: (args, options) => runGithubRemote(own(command(args, options))),
+  }, fetcher);
+  return {
+    run: (args, options) => own(Effect.tryPromise({
+      try: (signal) => direct.run(args, { ...options, signal: AbortSignal.any([options.signal, signal]) }),
+      catch: (cause) => new GithubRemoteError({ cause }),
+    })),
+    command: (args, options) => {
+      const revision = cancellationRevision;
+      const repoPath = normalizePath(options.cwd ?? "");
+      const repositoryRevision = repositoryCancellationRevisions.get(repoPath);
+      return own(ghGate.withPermits(1)(Effect.suspend(() =>
+        revision !== cancellationRevision || repositoryRevision !== repositoryCancellationRevisions.get(repoPath)
+          ? Effect.fail(cancelled())
+          : command(args, options, true),
+      )));
+    },
+    cancel: (repoPath, platform) => Effect.tryPromise({
+      try: async () => {
+        if (repoPath === undefined) cancellationRevision++;
+        else {
+          const key = normalizePath(repoPath);
+          repositoryCancellationRevisions.set(key, (repositoryCancellationRevisions.get(key) ?? 0) + 1);
+        }
+        const matches = [...processes].filter((entry) => repoPath === undefined || entry.repoPath === normalizePath(repoPath));
+        await Promise.all(matches.map(async (entry) => {
+          const pid = entry.child.pid;
+          if (typeof pid === "number" && pid > 0) await killProcessTree(pid, { platform });
+          entry.cancel();
+        }));
+      },
+      catch: (cause) => new GithubRemoteError({ cause }),
+    }),
+    invalidatePullRequestCache: (owner, repository, number) => direct.invalidatePullRequestCache(owner, repository, number),
+  };
+}
+
+/** Acquire the GitHub owner in the server runtime's scope. */
+export const GithubRemoteLive = Layer.effect(GithubRemote)(Effect.gen(function* () {
+  return makeGithubRemote(yield* Effect.scope);
+}));
+
+/** Adapt the scoped remote owner to the existing injectable Promise command contract. */
+export function githubRemoteRunner(remote: typeof GithubRemote.Service, runner?: BoundaryRunner<never>): GithubPullRequestCommandRunner {
+  return {
+    run: (args, options) => runGithubRemote(remote.run(args, options), runner),
+    invalidatePullRequestCache: remote.invalidatePullRequestCache,
+  };
+}
+
+/** Promise facade retaining the direct transport's existing constructor. */
+export class GithubDirectRunner implements GithubPullRequestCommandRunner {
+  private readonly runner: GithubPullRequestCommandRunner;
+  constructor(fallback: GithubPullRequestCommandRunner, fetcher: Fetch = fetch) {
+    this.runner = githubRemoteRunner(makeGithubRemote(undefined, fallback, fetcher));
+  }
+  /** Execute a supported HTTP request or preserve the gh fallback. */
+  run(args: readonly string[], options: RunOptions): Promise<GithubPullRequestCommandResult> {
+    return this.runner.run(args, options);
+  }
+  /** Invalidate conditional bodies after a pull request changes. */
+  invalidatePullRequestCache(owner: string, repository: string, number: number): void {
+    this.runner.invalidatePullRequestCache?.(owner, repository, number);
   }
 }

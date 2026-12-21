@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { SessionOccupancyRegistry, type UserMessageStamp } from "../session-occupancy-registry.js";
 

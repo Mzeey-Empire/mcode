@@ -4,7 +4,8 @@
  * a capped list of directory entries for display in the UI.
  */
 
-import { injectable } from "tsyringe";
+import { Data, Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { FilesystemBrowseResult } from "@mcode/contracts/ws/methods";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeFS from "node:fs";
@@ -21,6 +22,7 @@ const DRIVES_CACHE_TTL_MS = 5_000;
 
 let cachedDrives: { name: string; isDir: boolean }[] | null = null;
 let cachedDrivesAt = 0;
+let pendingDrives: Promise<{ name: string; isDir: boolean }[]> | null = null;
 
 type BrowseTarget = {
   path: string;
@@ -28,32 +30,54 @@ type BrowseTarget = {
   requestedPath: FilesystemBrowseResult["requestedPath"];
 };
 
+/** Browser failure retaining the filesystem error exposed to Promise callers. */
+export class FilesystemBrowserError extends Data.TaggedError("FilesystemBrowserError")<{
+  readonly cause: unknown;
+}> {}
+
+function browsePromise<A>(operation: () => Promise<A>) {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new FilesystemBrowserError({ cause }) });
+}
+
 /**
- * Probe `A:\` through `Z:\` synchronously and return the ones that exist.
+ * Probe `A:\` through `Z:\` and return the ones that exist.
  * Result is cached for {@link DRIVES_CACHE_TTL_MS} so rapid keystrokes don't
- * fan out into 26 stat calls per character.
+ * fan out into 26 stat calls per character. Requests that arrive while a probe
+ * pass is running share it, because awaiting the probes opens a window in which
+ * the cache is still empty.
  */
-function listWindowsDrives(): { name: string; isDir: boolean }[] {
-  const now = Date.now();
-  if (cachedDrives && now - cachedDrivesAt < DRIVES_CACHE_TTL_MS) {
-    return cachedDrives;
+function listWindowsDrives(): Promise<{ name: string; isDir: boolean }[]> {
+  if (cachedDrives && Date.now() - cachedDrivesAt < DRIVES_CACHE_TTL_MS) {
+    return Promise.resolve(cachedDrives);
   }
+  pendingDrives ??= probeWindowsDrives().finally(() => {
+    pendingDrives = null;
+  });
+  return pendingDrives;
+}
+
+async function probeWindowsDrives(): Promise<{ name: string; isDir: boolean }[]> {
+  const startedAt = Date.now();
   const drives: { name: string; isDir: boolean }[] = [];
   for (let code = "A".charCodeAt(0); code <= "Z".charCodeAt(0); code++) {
     const letter = String.fromCharCode(code);
     const root = `${letter}:\\`;
-    if (NodeFS.existsSync(root)) {
+    const exists = await new Promise<boolean>((resolve) => NodeFS.exists(root, resolve));
+    if (exists) {
       drives.push({ name: root, isDir: true });
     }
   }
   cachedDrives = drives;
-  cachedDrivesAt = now;
+  cachedDrivesAt = startedAt;
   return drives;
 }
 
 /** Browses the host filesystem for the project-selector palette's folder picker. */
-@injectable()
 export class FilesystemBrowser {
+  constructor(
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {}
+
   /**
    * List entries at the given path (or its nearest existing ancestor).
    *
@@ -65,30 +89,39 @@ export class FilesystemBrowser {
    * Returns at most 500 entries. Directories sort before files; both groups are sorted alphabetically.
    */
   async browse(input: string): Promise<FilesystemBrowseResult> {
-    if (isWindowsDrivePicker(input)) return windowsDrivePickerResponse();
+    const result = await this.effectRunner.run(Effect.result(this.browseEffect(input)));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
+  }
 
-    const target = await resolveBrowseTarget(input);
-    if (!target) return windowsDrivePickerResponse();
-    const dir = target.isDirectory ? target.path : NodePath.dirname(target.path);
+  /** Browse in the caller's fiber without changing path resolution or drive caching. */
+  browseEffect(input: string): Effect.Effect<FilesystemBrowseResult, FilesystemBrowserError> {
+    return browsePromise(async () => {
+      if (isWindowsDrivePicker(input)) return windowsDrivePickerResponse();
 
-    const dirents = await NodeFSPromises.readdir(dir, { withFileTypes: true });
-    const entries = dirents
-      .map((d) => ({ name: d.name, isDir: d.isDirectory() }))
-      .sort((a, b) => {
-        // Directories before files; ties broken alphabetically.
-        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      })
-      .slice(0, MAX_ENTRIES);
+      const target = await resolveBrowseTarget(input);
+      if (!target) return windowsDrivePickerResponse();
+      const dir = target.isDirectory ? target.path : NodePath.dirname(target.path);
 
-    const parentDir = NodePath.dirname(dir);
-    return {
-      path: dir,
-      parent: parentDir === dir ? null : parentDir,
-      entries,
-      requestedPath: target.requestedPath,
-      isTooBroad: await isTooBroadFolder(await NodeFSPromises.realpath(dir)),
-    };
+      const dirents = await NodeFSPromises.readdir(dir, { withFileTypes: true });
+      const entries = dirents
+        .map((d) => ({ name: d.name, isDir: d.isDirectory() }))
+        .sort((a, b) => {
+          // Directories before files; ties broken alphabetically.
+          if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        })
+        .slice(0, MAX_ENTRIES);
+
+      const parentDir = NodePath.dirname(dir);
+      return {
+        path: dir,
+        parent: parentDir === dir ? null : parentDir,
+        entries,
+        requestedPath: target.requestedPath,
+        isTooBroad: await isTooBroadFolder(await NodeFSPromises.realpath(dir)),
+      };
+    });
   }
 }
 
@@ -96,11 +129,11 @@ function isWindowsDrivePicker(input: string): boolean {
   return input === "/" && NodeOS.platform() === "win32";
 }
 
-function windowsDrivePickerResponse(): FilesystemBrowseResult {
+async function windowsDrivePickerResponse(): Promise<FilesystemBrowseResult> {
   return {
     path: "/",
     parent: null,
-    entries: listWindowsDrives(),
+    entries: await listWindowsDrives(),
     requestedPath: "missing",
     isTooBroad: true,
   };

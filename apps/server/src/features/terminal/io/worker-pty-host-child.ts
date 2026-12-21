@@ -5,6 +5,8 @@
  */
 
 import * as NodeEvents from "node:events";
+import { Effect, Exit, Scope } from "effect";
+import { startBoundary, runBoundary } from "@mcode/shared/effect";
 import { serverModuleUrl } from "../../../runtime/environment/server-module-url.js";
 import { createHostContainment, type SpawnPtyHostChildOptions } from "../host/pty-host-child.js";
 import type { PtyHostClose, PtyHostRoute, TerminalDataEvent } from "../host/pty-host-adapter.js";
@@ -20,6 +22,9 @@ import {
 } from "./terminal-io-protocol.js";
 
 type SendCallback = (error: Error | null) => void;
+
+// Commands have already drained; an unresponsive worker must not block server disposal.
+const WORKER_SHUTDOWN_TIMEOUT_MS = 1_000;
 
 interface QueuedSend {
   readonly message: PtyHostServerMessage;
@@ -177,6 +182,9 @@ export class WorkerPtyHostChild extends NodeEvents.EventEmitter implements PtyHo
  * The worker also owns terminal output; this is main's side of it.
  */
 export class TerminalIoWorker implements PtyHostCommandChannel {
+  private readonly workerScope = Scope.makeUnsafe();
+  private readonly createWorker: TerminalIoWorkerFactory;
+  private finishShutdown: () => void = () => undefined;
   private readonly inputAdmission = new Int32Array(new SharedArrayBuffer(4));
 
   /** Closes input admission synchronously, including on the worker thread. */
@@ -201,8 +209,33 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   constructor(
     private readonly dataChannelConfig: TerminalDataChannelConfig,
-    private readonly createWorker: TerminalIoWorkerFactory = createTerminalIoWorker,
-  ) {}
+    createWorker?: TerminalIoWorkerFactory,
+    scope?: Scope.Scope,
+  ) {
+    this.createWorker = createWorker ?? ((data) => createTerminalIoWorker(data, this.workerScope));
+    // Register before the supervisor and input drain so both finish before the worker closes.
+    if (scope) startBoundary(Scope.addFinalizer(scope, Effect.promise(() => this.shutdown())));
+  }
+
+  private async shutdown(): Promise<void> {
+    this.stopInputAdmission();
+    const worker = this.worker;
+    if (worker) {
+      await runBoundary(Effect.callback<void>((resume) => {
+        const finish = () => resume(Effect.void);
+        this.finishShutdown = finish;
+        worker.addEventListener("close", finish, { once: true });
+        worker.postMessage({ kind: "shutdown" } satisfies MainToIoMessage);
+        return Effect.sync(() => {
+          worker.removeEventListener("close", finish);
+          this.finishShutdown = () => undefined;
+        });
+      }).pipe(Effect.timeoutOption(WORKER_SHUTDOWN_TIMEOUT_MS)));
+      this.worker = null;
+      worker.terminate();
+    }
+    await runBoundary(Scope.close(this.workerScope, Exit.void));
+  }
 
   /** Resolves with the data socket's port once it listens. */
   async dataChannelReady(): Promise<{ readonly port: number }> {
@@ -352,9 +385,11 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
       return;
     }
     switch (message.kind) {
+      case "shutdownComplete":
+        this.finishShutdown();
+        return;
       case "commandResult":
-        if (message.error === undefined) this.settle(message.id, undefined);
-        else this.settle(message.id, undefined, new Error(message.error));
+        this.settleCommand(message);
         return;
       case "listening":
         this.listeningPort = message.port;
@@ -379,12 +414,17 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     else pending?.resolve(value);
   }
 
+  private settleCommand(message: Extract<IoToMainMessage, { kind: "commandResult" }>): void {
+    this.settle(message.id, undefined, message.error === undefined ? undefined : new Error(message.error));
+  }
+
   private fail(worker: Worker, error: Error): void {
     if (this.worker !== worker) return;
     this.worker = null;
     // Pending discovery belongs to the adapter, not the failed generation.
     this.listeningPort = null;
     worker.terminate();
+    this.finishShutdown();
     // Only terminals that routed a process lost their replay and checkpoints.
     // Never-started approval reservations still belong to main.
     const lostTerminals = [...this.routedTerminals];
@@ -413,9 +453,29 @@ function definedEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 }
 
 /** Starts the terminal I/O worker from source or from the bundled server. */
-export function createTerminalIoWorker(workerData: TerminalIoWorkerData): Worker {
+export function createTerminalIoWorker(workerData: TerminalIoWorkerData, owner?: Scope.Scope): Worker {
   const moduleUrl = serverModuleUrl(import.meta.url);
   const filename = moduleUrl.endsWith(".cjs") ? "./terminal-io.worker.cjs" : "./terminal-io.worker.ts";
   const options = { type: "module", smol: true, workerData } satisfies WorkerOptions & { smol: boolean; workerData: TerminalIoWorkerData };
-  return new Worker(new URL(filename, moduleUrl), options);
+  const scope = owner ? Scope.forkUnsafe(owner) : Scope.makeUnsafe();
+  let worker: Worker | undefined;
+  let failure: unknown;
+  let closed = false;
+  startBoundary(Effect.acquireRelease(
+    Effect.try({ try: () => new Worker(new URL(filename, moduleUrl), options), catch: (cause) => cause }),
+    (owned) => Effect.sync(() => { if (!closed) owned.terminate(); }),
+  ).pipe(
+    Effect.tap((owned) => Effect.sync(() => { worker = owned; })),
+    Effect.catch((cause) => Effect.sync(() => { failure = cause; })),
+    Effect.provideService(Scope.Scope, scope),
+  ));
+  if (!worker) {
+    startBoundary(Scope.close(scope, Exit.void));
+    throw failure;
+  }
+  worker.addEventListener("close", () => {
+    closed = true;
+    startBoundary(Scope.close(scope, Exit.void));
+  }, { once: true });
+  return worker;
 }

@@ -2,8 +2,9 @@
  * Writes a commit message for the selected Review paths with the utility model. A failure is
  * reported as a reason; there is never fallback message text.
  */
-import { inject, injectable } from "tsyringe";
 import type { GitGenerateCommitMessageResult } from "@mcode/contracts/git-commit";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Result } from "effect";
 import { ModelCacheService } from "../../../providers/models/model-cache-service.js";
 import { isProviderAvailabilityError } from "../../../providers/availability/provider-availability-errors.js";
 import {
@@ -24,13 +25,13 @@ const STYLE_SAMPLE_SIZE = 10;
 type Failed = Extract<GitGenerateCommitMessageResult, { status: "failed" }>;
 
 /** Generates commit messages from the selected paths' diff. */
-@injectable()
 export class CommitMessageGenerator {
   constructor(
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(GitComparisonService) private readonly comparison: Pick<GitComparisonService, "readSelectedPathsDiff">,
-    @inject(UtilityCompletionService) private readonly completion: Pick<UtilityCompletionService, "complete">,
-    @inject(ModelCacheService) private readonly models: Pick<ModelCacheService, "getCached">,
+    private readonly gitExecutor: GitExecutor,
+    private readonly comparison: Pick<GitComparisonService, "readSelectedPathsDiff">,
+    private readonly completion: Pick<UtilityCompletionService, "complete">,
+    private readonly models: Pick<ModelCacheService, "getCached">,
+    private readonly runner: BoundaryRunner<never>,
   ) {}
 
   /** Generate a subject and body for `paths` in the checkout at `repoPath`. */
@@ -56,20 +57,25 @@ export class CommitMessageGenerator {
   }
 
   private async completeWithin(prompt: string, cwd: string, timeoutMs: number): Promise<UtilityCompletion | Failed> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // A completion that finishes after the timeout is dropped; the caller already has its answer.
-    const timeout = new Promise<Failed>((resolve) => {
-      timer = setTimeout(() => resolve(failed("timeout", `The model did not answer within ${timeoutMs / 1000}s.`)), timeoutMs);
-    });
     try {
-      return await Promise.race([this.completion.complete(prompt, cwd), timeout]);
+      const result = await this.runner.run(Effect.scoped(Effect.gen({ self: this }, function* () {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        // A completion that finishes after the timeout is dropped; the caller already has its answer.
+        const timeout = yield* Effect.acquireRelease(Effect.sync(() => new Promise<Failed>((resolve) => {
+          timer = setTimeout(() => resolve(failed("timeout", `The model did not answer within ${timeoutMs / 1000}s.`)), timeoutMs);
+        })), () => Effect.sync(() => clearTimeout(timer)));
+        return yield* Effect.result(Effect.tryPromise({
+          try: () => Promise.race([this.completion.complete(prompt, cwd), timeout]),
+          catch: (error) => error,
+        }));
+      })));
+      if (Result.isFailure(result)) throw result.failure;
+      return result.success;
     } catch (error) {
       if (isProviderAvailabilityError(error) || error instanceof NoCompletionProviderError) {
         return failed("provider-unavailable", error.message);
       }
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

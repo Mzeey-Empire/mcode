@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { beginTurnFileEvidence } from "../../../../agents/turns/persistence/turn-file-evidence-store.js";
 import { TurnFileEvidenceLedger } from "../../../../agents/execution/turn-file-evidence-ledger.js";
 import * as NodeChildProcess from "node:child_process";
@@ -26,7 +25,7 @@ import { RealGitExecutor } from "../../../git/execution/real-git-executor.js";
 import type { GitExecOptions, GitExecResult, GitExecutor } from "../../../git/execution/types.js";
 import { RepositoryGitMutationLock } from "../../../git/repository-git-mutation-lock.js";
 import { SnapshotService } from "../snapshot-service.js";
-import { ensureSnapshotStoreId, StoreIdSchema, type StoreId } from "../snapshot-store-identity.js";
+import { databaseFileIdentityPath, ensureSnapshotStoreId, StoreIdSchema, type StoreId } from "../snapshot-store-identity.js";
 import {
   formatPinRef,
   parsePinRef,
@@ -500,6 +499,26 @@ describe("SnapshotRefPins", () => {
 });
 
 describe("snapshot store identity", () => {
+  it("keeps one store id through a linked directory and case spelling", async () => {
+    const original = await newStore();
+    const originalId = original.storeId;
+    await closeStore(original);
+    const alias = NodePath.join(temporaryDirectory("mcode-pin-alias-"), "linked");
+    NodeFS.symlinkSync(NodePath.dirname(original.dbPath), alias, process.platform === "win32" ? "junction" : "dir");
+    const aliasPath = NodePath.join(alias, process.platform === "win32" ? "APP.SQLITE" : "app.sqlite");
+
+    const linked = await openStore(aliasPath);
+    expect(linked.storeId).toBe(originalId);
+    await closeStore(linked);
+    const reopened = await openStore(original.dbPath);
+    expect(reopened.storeId).toBe(originalId);
+  }, TEST_TIMEOUT_MS);
+
+  it("rejects a missing database file rather than minting a lexical identity", async () => {
+    const missing = NodePath.join(temporaryDirectory("mcode-pin-missing-"), "missing.sqlite");
+    await expect(databaseFileIdentityPath(missing, hostRuntime.platform)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("mints a new id for a copied database file and keeps the original's id", async () => {
     const original = await newStore();
     const originalId = original.storeId;

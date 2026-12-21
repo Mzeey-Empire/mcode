@@ -1,48 +1,46 @@
-import "reflect-metadata";
-
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Database } from "bun:sqlite";
-import { container } from "tsyringe";
-import { setupContainer } from "../../../../application/composition/container.js";
+import { describe, expect, it } from "vitest";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 import { ThreadStartupService } from "../../thread-startup-service.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import { createThreadStartupServices } from "../create-thread-startup-services.js";
+import { notifyCommittedCanonicalEvents } from "../../../agents/canonical/committed-canonical-events.js";
 
-describe("registerThreadStartupServices", () => {
-  let database: Database | undefined;
-  let temporaryDirectory: string | undefined;
-  const previousDatabasePath = process.env.MCODE_DB_PATH;
-
-  beforeEach(async () => {
-    container.reset();
-    temporaryDirectory = NodeFS.mkdtempSync(
-      NodePath.join(NodeOS.tmpdir(), "mcode-thread-startup-composition-"),
-    );
-    process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory, {
-      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-      hostname: "127.0.0.1", port: 0,
+describe("createThreadStartupServices", () => {
+  it("exposes a shared startup service through the feature composition", async () => {
+    const persistence = createThreadPersistenceTestRuntime();
+    await persistence.writer.whenReady();
+    const services = createThreadStartupServices({
+      database: persistence.reader,
+      writer: persistence.writer,
+      effectRunner: { run: runBoundary, start: startBoundary },
     });
-    database = container.resolve<Database>("Database");
-  });
+    const service = services.service;
 
-  afterEach(async () => {
-    if (container.isRegistered(ApplicationDatabaseWriter)) await container.resolve(ApplicationDatabaseWriter).close();
-    database?.close(true);
-    database = undefined;
-    container.reset();
-    if (previousDatabasePath === undefined) delete process.env.MCODE_DB_PATH;
-    else process.env.MCODE_DB_PATH = previousDatabasePath;
-    if (temporaryDirectory) NodeFS.rmSync(temporaryDirectory, { recursive: true, force: true });
-    temporaryDirectory = undefined;
-  });
-
-  it("resolves a cached startup service through the production container", () => {
-    const service = container.resolve(ThreadStartupService);
-
-    expect(service).toBeInstanceOf(ThreadStartupService);
-    expect(container.resolve(ThreadStartupService)).toBe(service);
+    try {
+      expect(service).toBeInstanceOf(ThreadStartupService);
+      const workspaceId = "00000000-0000-4000-8000-000000000201";
+      const startupId = "00000000-0000-4000-8000-000000000101";
+      persistence.database.query("INSERT INTO workspaces (id, name, path, provider_config) VALUES (?, ?, ?, ?)")
+        .run(workspaceId, "Composition", "/fixture", "{}");
+      await service.start({ startupId, workspaceId, kind: "direct" });
+      await service.advance(startupId, "thread");
+      const thread = await service.createAndBindThread(startupId, { args: [workspaceId, "Startup", "direct", "main", false, "codex", undefined, undefined, undefined] });
+      await service.advance(startupId, "agent");
+      const transitions: string[] = [];
+      service.subscribe((startup) => { transitions.push(startup.state); });
+      services.phaseObserver.start();
+      notifyCommittedCanonicalEvents([{
+        eventId: "provider-started", routing: { threadId: thread.id, turnId: "turn-1", executionId: "execution-1" },
+        sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: 1, durableRevision: 1,
+        serverTimestamps: { acceptedAt: "2026-12-13T00:00:00.000Z", persistedAt: "2026-12-13T00:00:00.000Z" },
+        payload: { type: "turn.provider-started", at: "2026-12-13T00:00:00.000Z" },
+      }]);
+      await services.phaseObserver.stop();
+      expect(service.get(startupId)).toMatchObject({ state: "completed", phase: "agent", threadId: thread.id });
+      expect(transitions).toEqual(["completed"]);
+    } finally {
+      await services.phaseObserver.stop();
+      await service.stopListeners();
+    }
   });
 });

@@ -1,6 +1,9 @@
+import { Effect, Result } from "effect";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { inject, injectable } from "tsyringe";
 import { z } from "zod";
 import { BackgroundCommandSchema, type BackgroundCommand } from "@mcode/contracts/models/tool-call-record";
 import { BACKGROUND_RESTART_NOTICE_KEY_PREFIX as RESTART_NOTICE_PREFIX } from "@mcode/shared/planned-restart";
@@ -59,13 +62,13 @@ export function backgroundCommandWriteHandlers(db: Database): ReadonlyMap<string
 }
 
 /** Read the canonical command history and change only its independent wait marks. */
-@injectable()
 export class BackgroundCommandStore {
   private readonly listeners = new Set<(threadId: string) => void>();
 
   constructor(
-    @inject("Database") private readonly db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
+    private readonly db: Database,
+    private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Return visible commands newest first, optionally limited to running ones. */
@@ -114,8 +117,11 @@ export class BackgroundCommandStore {
   /** Commit wait marks for calls still running when the writer reaches them. */
   async setAwaited(threadId: string, toolCallIds: readonly string[], awaited: boolean): Promise<void> {
     if (toolCallIds.length === 0) return;
-    await this.writer.execute(setAwaitedOperation, { threadId, toolCallIds: [...toolCallIds], awaited });
-    for (const listener of this.listeners) listener(threadId);
+    await this.commit(repositoryWriteEffect(setAwaitedOperation.name, () =>
+      this.writer.execute(setAwaitedOperation, { threadId, toolCallIds: [...toolCallIds], awaited }),
+    ).pipe(Effect.tap(() => Effect.sync(() => {
+      for (const listener of this.listeners) listener(threadId);
+    }))));
   }
 
   /** Read the execution that originally launched this running command. */
@@ -144,7 +150,16 @@ export class BackgroundCommandStore {
 
   /** Commit one restart warning keyed by the affected commands. */
   async noteRestartOrphans(threadId: string, toolCallIds: readonly string[]): Promise<void> {
-    await this.writer.execute(noteRestartOperation, { threadId, toolCallIds: [...toolCallIds] });
+    await this.commit(repositoryWriteEffect(noteRestartOperation.name, () =>
+      this.writer.execute(noteRestartOperation, { threadId, toolCallIds: [...toolCallIds] }),
+    ));
+  }
+
+  private commit<A>(program: Effect.Effect<A, PersistenceFailure>): Promise<A> {
+    return this.persistence.run(Effect.result(program)).then((result) => {
+      if (Result.isFailure(result)) throw result.failure.cause;
+      return result.success;
+    });
   }
 
   /** Observe committed command changes and wait marks. */
@@ -158,6 +173,16 @@ export class BackgroundCommandStore {
       this.listeners.delete(listener);
       unsubscribe();
     };
+  }
+
+  /** Commits setAwaited through the Promise facade with typed persistence failures. */
+  setAwaitedEffect(...args: Parameters<BackgroundCommandStore["setAwaited"]>): Effect.Effect<Awaited<ReturnType<BackgroundCommandStore["setAwaited"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(setAwaitedOperation.name, () => this.setAwaited(...args));
+  }
+
+  /** Commits noteRestartOrphans through the Promise facade with typed persistence failures. */
+  noteRestartOrphansEffect(...args: Parameters<BackgroundCommandStore["noteRestartOrphans"]>): Effect.Effect<Awaited<ReturnType<BackgroundCommandStore["noteRestartOrphans"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(noteRestartOperation.name, () => this.noteRestartOrphans(...args));
   }
 }
 

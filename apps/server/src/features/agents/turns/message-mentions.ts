@@ -16,18 +16,18 @@ export interface MentionScope {
 
 /**
  * Check every mention against the text it claims to cover and the workspace it names.
- * Returns the mentions sorted by range start. Throws on the first invalid mention.
+ * Returns the mentions sorted by range start. Rejects on the first invalid mention.
  */
-export function validateMessageMentions(
+export async function validateMessageMentions(
   files: MentionFiles | undefined,
   scope: MentionScope,
   content: string,
   mentions: readonly MessageMention[],
-): MessageMention[] {
+): Promise<MessageMention[]> {
   const sorted = [...mentions].sort((a, b) => a.range.start - b.range.start);
   let previousEnd = 0;
   for (const mention of sorted) {
-    validateMention(files, scope, content, mention, previousEnd);
+    await validateMention(files, scope, content, mention, previousEnd);
     previousEnd = mention.range.end;
   }
   return sorted;
@@ -49,7 +49,7 @@ export async function injectMentionFileContents(
     if (mention.kind !== "file" || paths.has(mention.path)) continue;
     if (!files) throw new Error("File mention injection is unavailable");
     paths.add(mention.path);
-    files.validateMentionPath(scope.workspaceId, mention.path, scope.threadId);
+    await files.validateMentionPath(scope.workspaceId, mention.path, scope.threadId);
     const result = await files.read(scope.workspaceId, mention.path, scope.threadId, "text");
     if (result.kind !== "text") continue;
     contents.push({ path: mention.path, content: result.content });
@@ -57,13 +57,13 @@ export async function injectMentionFileContents(
   return buildInjectedFileMessage(text, contents);
 }
 
-function validateMention(
+async function validateMention(
   files: MentionFiles | undefined,
   scope: MentionScope,
   content: string,
   mention: MessageMention,
   previousEnd: number,
-): void {
+): Promise<void> {
   const display = mention.kind === "command" ? `/${mention.label}` : `@${mention.label}`;
   if (mention.range.end > content.length || content.slice(mention.range.start, mention.range.end) !== display) {
     throw new Error(`Invalid mention range for ${display}`);
@@ -71,7 +71,7 @@ function validateMention(
   if (mention.range.start < previousEnd) throw new Error("Mention ranges must not overlap");
   if (mention.kind === "file") {
     if (!files) throw new Error("File mention validation is unavailable");
-    files.validateMentionPath(scope.workspaceId, mention.path, scope.threadId);
+    await files.validateMentionPath(scope.workspaceId, mention.path, scope.threadId);
     return;
   }
   if (mention.kind !== "command" && scope.providerId !== "codex") {

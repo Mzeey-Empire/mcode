@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import type { ThreadRepo } from "../../persistence/thread-repo.js";
 import { ThreadTeardownService } from "../thread-teardown-service.js";

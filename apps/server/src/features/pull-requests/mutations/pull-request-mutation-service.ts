@@ -1,5 +1,8 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { PullRequestMutationScope, runPullRequestMutation } from "./pull-request-mutation-scope.js";
 import { getMcodeDir } from "@mcode/shared";
 import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestMergeStackRequest, PullRequestMergeStackResult } from "@mcode/contracts/pull-requests";
 import {
@@ -15,7 +18,7 @@ import type {
 import type { PullRequestService } from "../queries/pull-request-service.js";
 import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import { PullRequestAttachmentStaging, type PullRequestStagedFile } from "./pull-request-attachment-staging.js";
-import { awaitStackMerge, blockingMember, confirmStack, stackMergeFailure, stackMergeOutcomeUnknown, type StackMergePolling } from "./pull-request-stack-merge.js";
+import { awaitStackMerge, blockingMember, confirmStack, stackMergeFailure, stackMergeOutcomeUnknown, stackMergePollDelay, type StackMergePolling } from "./pull-request-stack-merge.js";
 
 const DEFAULT_IDEMPOTENCY_TTL_MS = 10 * 60_000;
 const DEFAULT_IDEMPOTENCY_MAX_ENTRIES = 512;
@@ -83,6 +86,7 @@ interface PullRequestMutationServiceOptions {
   attachments?: PullRequestAttachmentStaging;
   /** How a stack merge is polled; tests inject a fake clock and sleep. */
   stackMergePolling?: Partial<StackMergePolling>;
+  runner?: BoundaryRunner<PullRequestMutationScope>;
 }
 
 interface IdempotencyEntry {
@@ -265,12 +269,17 @@ export class PullRequestMutationService {
   private readonly stackMergePolling: StackMergePolling;
   private readonly registry = new Map<string, IdempotencyEntry>();
   private readonly attachments: PullRequestAttachmentStaging;
+  private readonly scope = Scope.makeUnsafe();
+  private readonly runner: BoundaryRunner<never>;
+  private readonly pollSleep?: (ms: number) => Promise<void>;
 
   constructor(
     private readonly client: PullRequestRemoteClient & PullRequestRemoteMutationClient,
     private readonly pullRequestService: PullRequestService,
     options: PullRequestMutationServiceOptions = {},
   ) {
+    this.runner = options.runner ?? { run: runBoundary, start: startBoundary };
+    this.pollSleep = options.stackMergePolling?.sleep;
     this.now = options.now ?? Date.now;
     this.idempotencyTtlMs = Math.max(1, options.idempotencyTtlMs ?? DEFAULT_IDEMPOTENCY_TTL_MS);
     this.idempotencyMaxEntries = Math.max(
@@ -280,14 +289,28 @@ export class PullRequestMutationService {
     this.attachments = options.attachments ?? new PullRequestAttachmentStaging({
       root: NodePath.join(getMcodeDir(), "temp", "pull-request-attachments"),
       planFor: (owner, signal) => client.getAccountPlan(owner, signal),
+      runner: this.runner,
     });
     this.stackMergePolling = {
       intervalMs: STACK_MERGE_POLL_INTERVAL_MS,
       timeoutMs: STACK_MERGE_TIMEOUT_MS,
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      sleep: (ms) => this.runner.run(stackMergePollDelay(ms)),
       now: Date.now,
       ...options.stackMergePolling,
     };
+    this.runner.start(Scope.addFinalizer(this.scope, Effect.promise(() => this.attachments.dispose())));
+    if (options.runner) {
+      const scope = this.scope;
+      options.runner.start(Effect.gen(function* () {
+        const owner = yield* PullRequestMutationScope;
+        yield* Scope.addFinalizer(owner.scope, Scope.close(scope, Exit.void));
+      }));
+    }
+  }
+
+  /** Stop mutation polling and release this process's staged attachments. Accepted writes still settle. */
+  dispose(): Promise<void> {
+    return this.runner.run(Scope.close(this.scope, Exit.void));
   }
 
   /** Receive one frame of a file staged for the next comment. */
@@ -608,7 +631,9 @@ export class PullRequestMutationService {
         const started = await this.client.startStackMerge({
           target, headOid: preflight.snapshot.headOid, method: request.method, signal,
         });
-        const finished = await awaitStackMerge(this.client, started, target, signal, this.stackMergePolling);
+        const finished = await awaitStackMerge(this.client, started, target, signal, this.stackMergePolling, {
+          scope: this.scope, runner: this.runner, sleep: this.pollSleep,
+        });
         if (finished === "unknown") return failure(stackMergeOutcomeUnknown());
         if (finished.state === "failed") {
           const blockingNumber = blockingMember(finished.message, confirmation.members);
@@ -781,55 +806,56 @@ export class PullRequestMutationService {
       signal: AbortSignal,
     ) => Promise<PullRequestMutationResult>,
   ): Promise<PullRequestMutationResult> {
-    const signal = new AbortController().signal;
-    let viewer: PullRequestViewerContext;
-    try {
-      viewer = await this.client.getViewer(signal);
-    } catch (error) {
-      return failure(safeReadError(error));
-    }
-
-    const key = `${viewer.actor.providerNodeId}\0${identityKey(request.identity)}\0${effect}\0${request.idempotencyKey}`;
-    const fingerprint = requestFingerprint(request);
-    this.pruneRegistry();
-    const existing = this.registry.get(key);
-    if (existing) {
-      if (existing.fingerprint !== fingerprint) {
-        return conflict(
-          "idempotency_key_reused",
-          "The idempotency key was already used for another pull request action payload.",
-        );
+    return runPullRequestMutation(async (signal) => {
+      let viewer: PullRequestViewerContext;
+      try {
+        viewer = await this.client.getViewer(signal);
+      } catch (error) {
+        return failure(safeReadError(error));
       }
-      return existing.promise;
-    }
-    if (!this.reserveRegistrySlot()) {
-      return failure({
-        code: "rate_limited",
-        message: "Too many pull request actions are still running. Try again shortly.",
-        retryAfterSeconds: 1,
-      });
-    }
 
-    const entry: IdempotencyEntry = {
-      fingerprint,
-      createdAt: this.now(),
-      expiresAt: null,
-      promise: Promise.resolve(failure({
-        code: "remote_unavailable",
-        message: "Pull request action initialization failed.",
-      })),
-    };
-    entry.promise = this.executePreflighted(request, viewer, signal, execute)
-      .then((result) => {
-        if (result.ok || isOutcomeUnknown(result)) {
-          entry.expiresAt = this.now() + this.idempotencyTtlMs;
-        } else if (this.registry.get(key) === entry) {
-          this.registry.delete(key);
+      const key = `${viewer.actor.providerNodeId}\0${identityKey(request.identity)}\0${effect}\0${request.idempotencyKey}`;
+      const fingerprint = requestFingerprint(request);
+      this.pruneRegistry();
+      const existing = this.registry.get(key);
+      if (existing) {
+        if (existing.fingerprint !== fingerprint) {
+          return conflict(
+            "idempotency_key_reused",
+            "The idempotency key was already used for another pull request action payload.",
+          );
         }
-        return result;
-      });
-    this.registry.set(key, entry);
-    return entry.promise;
+        return existing.promise;
+      }
+      if (!this.reserveRegistrySlot()) {
+        return failure({
+          code: "rate_limited",
+          message: "Too many pull request actions are still running. Try again shortly.",
+          retryAfterSeconds: 1,
+        });
+      }
+
+      const entry: IdempotencyEntry = {
+        fingerprint,
+        createdAt: this.now(),
+        expiresAt: null,
+        promise: Promise.resolve(failure({
+          code: "remote_unavailable",
+          message: "Pull request action initialization failed.",
+        })),
+      };
+      entry.promise = this.executePreflighted(request, viewer, signal, execute)
+        .then((result) => {
+          if (result.ok || isOutcomeUnknown(result)) {
+            entry.expiresAt = this.now() + this.idempotencyTtlMs;
+          } else if (this.registry.get(key) === entry) {
+            this.registry.delete(key);
+          }
+          return result;
+        });
+      this.registry.set(key, entry);
+      return entry.promise;
+    }, this.runner);
   }
 
   private async executePreflighted(

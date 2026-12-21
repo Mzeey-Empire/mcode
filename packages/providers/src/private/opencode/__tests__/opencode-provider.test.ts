@@ -9,7 +9,8 @@ import { z } from "zod";
 import { AgentEventSchema } from "@mcode/contracts/events/agent-event";
 import { NativePlanFileRefSchema } from "@mcode/contracts/models/plan";
 import { ProviderRuntimeEventSchema } from "@mcode/contracts/events/provider-runtime-event";
-import { OpenCodeProvider, toOpenCodeModelRef } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
+import { toOpenCodeModelRef } from "../opencode-provider.js";
 import { OpenCodeServerPool } from "../opencode-server-pool.js";
 import { defaultOpenCodeHttpClient, type OpenCodeHttpClient } from "../opencode-http-client.js";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
@@ -24,7 +25,7 @@ function testProvider(http: OpenCodeHttpClient | undefined, pool: OpenCodeServer
     submitted.push(batch);
     return submit(batch);
   };
-  const provider = new OpenCodeProvider(host, {
+  const provider = createTestOpenCodeProvider(host, {
     settings: { get: getDefaultSettings },
     processScope: { create: () => null },
   });
@@ -87,7 +88,7 @@ describe("OpenCode native plans", () => {
   let cwd: string;
   let planRoot: string;
   let path: string;
-  const providers: OpenCodeProvider[] = [];
+  const providers: ReturnType<typeof createTestOpenCodeProvider>[] = [];
 
   beforeEach(() => {
     cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "opencode-plan-"));
@@ -597,7 +598,7 @@ describe("OpenCodeProvider minimal turn", () => {
     expect(http.createSession).toHaveBeenCalledTimes(1);
     // Simulate the cached session disappearing upstream, then send again:
     // the provider must recreate once instead of erroring.
-    (provider as unknown as { turns: Map<string, { upstreamSessionId: string }> })
+    (provider.native as unknown as { turns: Map<string, { upstreamSessionId: string }> })
       .turns.get("mcode-thread-1")!.upstreamSessionId = "ses_stale";
     await provider.sendTurn(turnRequest());
     expect(http.createSession).toHaveBeenCalledTimes(2);

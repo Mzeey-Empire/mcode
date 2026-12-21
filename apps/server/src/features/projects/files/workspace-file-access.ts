@@ -1,10 +1,11 @@
 /**
- * Decorator-free workspace file access shared by FileService and the image route.
- * Kept out of file-service.ts so HTTP transport imports do not load tsyringe.
+ * Workspace file access shared by FileService and the image route.
  */
 
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Effect } from "effect";
+import { filePromise, runFileEffect } from "./file-effects.js";
 
 /** Missing workspace file, preserved as a typed error by the RPC router. */
 export class WorkspaceFileNotFoundError extends Error {
@@ -16,11 +17,11 @@ export class WorkspaceFileNotFoundError extends Error {
 }
 
 /** Validates an existing file and returns its normalized relative and canonical paths. */
-export function validateWorkspaceFilePath(
+export async function validateWorkspaceFilePath(
   rootDir: string,
   relativePath: string,
   platform?: NodeJS.Platform,
-): { path: string; fullPath: string } {
+): Promise<{ path: string; fullPath: string }> {
   const segments = relativePath.split(/[\\/]/);
   if (NodePath.isAbsolute(relativePath) || /[:\0]/.test(relativePath) || segments.some((segment) => segment === ".." || segment === "")) {
     throw new Error("Invalid file path");
@@ -28,22 +29,22 @@ export function validateWorkspaceFilePath(
   const path = segments.join("/");
   const fullPath = NodePath.resolve(rootDir, path);
   try {
-    return { path, fullPath: assertPathWithinRoot(rootDir, fullPath, platform) };
+    return { path, fullPath: await assertPathWithinRoot(rootDir, fullPath, platform) };
   } catch (error) {
     if (isMissingFile(error)) throw new WorkspaceFileNotFoundError();
     throw error;
   }
 }
 
-function assertPathWithinRoot(rootDir: string, fullPath: string, platform?: NodeJS.Platform): string {
-  const canonicalRoot = normalizePathForComparison(NodeFS.realpathSync(rootDir), platform);
-  const realPath = NodeFS.realpathSync(fullPath);
+async function assertPathWithinRoot(rootDir: string, fullPath: string, platform?: NodeJS.Platform): Promise<string> {
+  const canonicalRoot = normalizePathForComparison(await NodeFS.promises.realpath(rootDir), platform);
+  const realPath = await NodeFS.promises.realpath(fullPath);
   const canonicalPath = normalizePathForComparison(realPath, platform);
   const relative = NodePath.relative(canonicalRoot, canonicalPath);
   if (relative === ".." || relative.startsWith(`..${NodePath.sep}`) || NodePath.isAbsolute(relative)) {
     throw new Error("File path escapes workspace root");
   }
-  if (!NodeFS.statSync(realPath).isFile()) throw new WorkspaceFileNotFoundError();
+  if (!(await NodeFS.promises.stat(realPath)).isFile()) throw new WorkspaceFileNotFoundError();
   return realPath;
 }
 
@@ -63,6 +64,11 @@ export function workspaceImageMime(path: string): string | undefined {
 
 /** Reads at most limit + 1 bytes so callers can reject oversized or growing files. */
 export async function readWorkspaceFileBytes(path: string, limit: number): Promise<Buffer> {
+  // A read owns its handle until finally closes it, including on interruption.
+  return runFileEffect(filePromise(() => readFileBytes(path, limit)).pipe(Effect.uninterruptible));
+}
+
+async function readFileBytes(path: string, limit: number): Promise<Buffer> {
   try {
     const file = await NodeFS.promises.open(path, "r");
     try {

@@ -1,13 +1,68 @@
 import { describe, expect, it, vi } from "vitest";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import { runBoundary } from "@mcode/shared/effect";
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_OPERATIONS, BrowserAutomationHostDispatchSchema, type BrowserAutomationHostRegistration, type BrowserAutomationRequest } from "@mcode/contracts/models/browser-automation";
 import type { WebSocket } from "ws";
-import { BrowserAutomationBroker, type BrowserAutomationBrokerOptions } from "../broker.js";
+import { BrowserAutomationBroker, BrowserAutomationEffects, type BrowserAutomationBrokerOptions } from "../broker.js";
 import type { BrowserAutomationCredentialClaims } from "../../access/credential-registry.js";
 import { BrowserAutomationTelemetry, type BrowserAutomationTelemetryEvent } from "../../observability/telemetry.js";
 
 function socket(name: string): WebSocket {
   return { name } as unknown as WebSocket;
 }
+
+describe("scoped broker deadlines", () => {
+  it("expires a lease at 30 seconds and rejects its old generation", async () => {
+    await runBoundary(Effect.scoped(Effect.gen(function* () {
+      const context = yield* Layer.build(BrowserAutomationBroker.layer({ send: () => true }));
+      const broker = Context.get(context, BrowserAutomationEffects);
+      const hostSocket = socket("first");
+      const generation = register(broker, hostSocket, "first", "workspace-a");
+      updateTargets(broker, hostSocket, "first", generation, ["thread-a"]);
+      const credential = claims("thread-a", "workspace-a");
+      const pending = broker.execute(credential, request(credential));
+      yield* TestClock.adjust(29_999);
+      expect(broker.status()).toEqual({ hosts: 1, pending: 1, assignments: 1 });
+      yield* TestClock.adjust(1);
+      expect(yield* Effect.promise(() => pending)).toMatchObject({
+        ok: false, error: { code: "HOST_UNAVAILABLE", message: "Visible browser host disconnected" },
+      });
+      expect(broker.status()).toEqual({ hosts: 0, pending: 0, assignments: 0 });
+      expect(() => broker.heartbeat(hostSocket, "first", generation)).toThrow();
+      expect(() => broker.respond(hostSocket, "first", generation, {})).toThrow();
+      const sleeps = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps));
+      expect(sleeps).toEqual([]);
+    })).pipe(Effect.provide(TestClock.layer())));
+  });
+
+  it("renews a lease and settles pending work without timers when its scope closes", async () => {
+    await runBoundary(Effect.scoped(Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope);
+      const context = yield* Layer.buildWithScope(BrowserAutomationBroker.layer({ send: () => true }), scope);
+      const broker = Context.get(context, BrowserAutomationEffects);
+      const hostSocket = socket("first");
+      const generation = register(broker, hostSocket, "first", "workspace-a");
+      updateTargets(broker, hostSocket, "first", generation, ["thread-a"]);
+      const credential = claims("thread-a", "workspace-a");
+      const pending = broker.execute(credential, request(credential));
+      yield* TestClock.adjust(20_000);
+      broker.heartbeat(hostSocket, "first", generation);
+      yield* TestClock.adjust(10_000);
+      expect(broker.status()).toEqual({ hosts: 1, pending: 1, assignments: 1 });
+      yield* Scope.close(scope, Exit.void);
+      expect(yield* Effect.promise(() => pending)).toMatchObject({
+        ok: false, error: { code: "HOST_UNAVAILABLE", message: "Visible browser host disconnected" },
+      });
+      expect(broker.status()).toEqual({ hosts: 0, pending: 0, assignments: 0 });
+      const sleeps = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps));
+      expect(sleeps).toEqual([]);
+      broker.shutdown();
+      yield* TestClock.adjust(60_000);
+      expect(broker.status()).toEqual({ hosts: 0, pending: 0, assignments: 0 });
+    })).pipe(Effect.provide(TestClock.layer())));
+  });
+});
 
 function options(overrides: Partial<BrowserAutomationBrokerOptions> = {}): BrowserAutomationBrokerOptions {
   return { ...overrides };

@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import { Effect, Result } from "effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { StartupFixStartInputSchema, type StartupFix, type StartupFixListResult, type StartupFixStartInput } from "@mcode/contracts/startup-fix";
@@ -36,7 +38,7 @@ export interface StartupFixDeps {
   environment: Pick<WorkspaceEnvironmentService, "getAutomaticSetup" | "retryAutomaticSetup">;
   runtimePhase: (threadId: string) => TurnRuntimePhase | undefined;
   runtimeReleaseTimeoutMs?: number;
-  scheduleFollowUpRetry?: (retry: () => void, delayMs: number) => void;
+  scheduleFollowUpRetry?: (retry: () => void, delayMs: number) => () => void;
   actions: Pick<ProjectActionService, "get" | "restart">;
   messages: Pick<MessageRepo, "findByIdInThread">;
   canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
@@ -55,11 +57,19 @@ interface StartupFixCheckout {
 export class StartupFixService {
   private readonly followUps = new Map<string, Promise<void>>();
   private readonly followUpFailures = new Map<string, number>();
-  private readonly scheduledFollowUps = new Set<string>();
+  private readonly scheduledFollowUps = new Map<string, () => void>();
+  private disposed = false;
   private readonly checkouts = new Map<string, StartupFixCheckout>();
   private readonly parentOperations = new Map<string, Promise<unknown>>();
   private readonly deletingParents = new Map<string, number>();
   constructor(private readonly deps: StartupFixDeps) {}
+
+  /** Cancel pending retries and prevent queued follow-ups from starting after teardown. */
+  dispose(): void {
+    this.disposed = true;
+    for (const cancel of this.scheduledFollowUps.values()) cancel();
+    this.scheduledFollowUps.clear();
+  }
 
   /** Replay a pending claim through Setup's serialized expected-attempt guard. */
   runFollowUp(fix: StartupFix): Promise<void> {
@@ -96,6 +106,7 @@ export class StartupFixService {
   }
 
   private async performFollowUp(fixId: string): Promise<void> {
+    if (this.disposed) return;
     const fix = this.deps.store.get(fixId);
     if (fix?.state !== "completed" || fix.followUp !== "pending") return;
     const threadId = this.fixThreadId(fix);
@@ -117,7 +128,7 @@ export class StartupFixService {
   }
 
   private async retryFollowUp(fix: StartupFix): Promise<void> {
-    if (this.scheduledFollowUps.has(fix.fixId)) return;
+    if (this.disposed || this.scheduledFollowUps.has(fix.fixId)) return;
     const failures = (this.followUpFailures.get(fix.fixId) ?? 0) + 1;
     this.followUpFailures.set(fix.fixId, failures);
     if (failures >= 3) {
@@ -125,14 +136,14 @@ export class StartupFixService {
       logger.error("Startup fix follow-up retries exhausted", { fixId: fix.fixId, parentThreadId: fix.parentThreadId });
       return;
     }
-    this.scheduledFollowUps.add(fix.fixId);
     const schedule = this.deps.scheduleFollowUpRetry ?? scheduleFollowUpRetry;
-    schedule(() => {
+    const cancel = schedule(() => {
       this.scheduledFollowUps.delete(fix.fixId);
       void this.runFollowUp(fix).catch((error: unknown) => {
         logger.error("Startup fix follow-up retry failed", { fixId: fix.fixId, error });
       });
     }, failures * 5_000);
+    this.scheduledFollowUps.set(fix.fixId, cancel);
   }
 
   private async restartFollowUpTarget(fix: StartupFix): Promise<void> {
@@ -330,7 +341,7 @@ export class StartupFixService {
     while (!checkout.released && threadId && this.isRuntimeBusy(threadId)) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw stillStopping();
-      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, remaining)));
+      await runBoundary(Effect.sleep(Math.min(25, remaining)));
     }
     this.releaseCheckout(parentThreadId, checkout);
   }
@@ -449,19 +460,20 @@ export class StartupFixService {
 }
 
 async function waitForStopping(stopping: Promise<void>, timeout: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      stopping,
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(stillStopping()), timeout); }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  const result = await runBoundary(Effect.result(Effect.callback<void, unknown>((resume) => {
+    const timer = setTimeout(() => resume(Effect.fail(stillStopping())), timeout);
+    void stopping.finally(() => clearTimeout(timer)).then(() => resume(Effect.void), (error: unknown) => resume(Effect.fail(error)));
+    return Effect.sync(() => clearTimeout(timer));
+  })));
+  if (Result.isFailure(result)) throw result.failure;
 }
 
-function scheduleFollowUpRetry(retry: () => void, delayMs: number): void {
-  setTimeout(retry, delayMs).unref();
+function scheduleFollowUpRetry(retry: () => void, delayMs: number): () => void {
+  return startBoundary(Effect.callback<void>((resume) => {
+    const timer = setTimeout(() => resume(Effect.sync(retry)), delayMs);
+    timer.unref();
+    return Effect.sync(() => clearTimeout(timer));
+  }));
 }
 
 function stillStopping(): StartupFixServiceError {

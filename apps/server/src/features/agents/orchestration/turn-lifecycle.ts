@@ -1,5 +1,5 @@
 import type { TurnStopCause } from "@mcode/contracts/compat/agent-model";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import type { ObservedProviderRetries } from "../canonical/turn-ending.js";
 import type { ExecutionIdentity } from "../execution/execution-mailbox-protocol.js";
 import type { PreparedTurnDispatch, TurnRuntimeLease } from "../turns/turn-admission-dispatch-coordinator.js";
@@ -9,7 +9,7 @@ import type { TurnOutcome } from "../turns/turn-outcome.js";
 export interface WorkerOwnedTurn {
   readonly execution: ExecutionIdentity;
   readonly prepared: PreparedTurnDispatch;
-  readonly provider: IAgentProvider;
+  readonly provider: ReturnType<(typeof NativeProviderRegistry.Service)["resolve"]>;
   deliveryAttempt: number;
   terminalCommitted: boolean;
   persistedPublished: boolean;

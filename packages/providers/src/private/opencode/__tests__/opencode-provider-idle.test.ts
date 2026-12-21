@@ -1,7 +1,7 @@
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js";
 import { describe, expect, it, vi } from "vitest";
-import { OpenCodeProvider } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
 import { OpenCodeServerPool } from "../opencode-server-pool.js";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 
@@ -35,7 +35,7 @@ function testProvider(http: never) {
     submitted.push(batch);
     return submit(batch);
   };
-  const provider = new OpenCodeProvider(host, {
+  const provider = createTestOpenCodeProvider(host, {
     settings: { get: getDefaultSettings },
     processScope: { create: () => null },
   });

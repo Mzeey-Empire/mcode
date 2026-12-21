@@ -1,4 +1,5 @@
 import type { TurnSavingStatus } from "@mcode/contracts/models/turn-runtime";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 
 /** Schedules a trailing publication and returns its cancellation function. */
 export interface SavingStatusTimer {
@@ -6,13 +7,6 @@ export interface SavingStatusTimer {
 }
 
 const TRAILING_PUBLISH_MS = 250;
-
-const defaultTimer: SavingStatusTimer = {
-  schedule(callback, delayMs) {
-    const timer = setTimeout(callback, delayMs);
-    return () => clearTimeout(timer);
-  },
-};
 
 interface PendingStatus {
   status: TurnSavingStatus;
@@ -28,12 +22,15 @@ interface ExecutionPublication {
 /** Coalesces progress while preserving immediate failure and recovery edges for each family. */
 export class SavingStatusPublisher {
   private readonly threads = new Map<string, Map<string, ExecutionPublication>>();
+  private closed = false;
 
   constructor(private readonly broadcast: (status: TurnSavingStatus) => void,
-    private readonly timer: SavingStatusTimer = defaultTimer) {}
+    private readonly timer?: SavingStatusTimer,
+    private readonly persistence: PersistenceScope = new PersistenceScope()) {}
 
   /** Capture the latest status and family targets without retaining a live owner lookup. */
   publish(status: TurnSavingStatus, familyTargets: readonly string[]): void {
+    if (this.closed || this.persistence.isClosed) return;
     let executions = this.threads.get(status.threadId);
     if (!executions) {
       executions = new Map();
@@ -55,7 +52,7 @@ export class SavingStatusPublisher {
     } else {
       const publication = execution;
       execution.pending = { status, targets,
-        cancel: this.timer.schedule(() => this.flush(publication), TRAILING_PUBLISH_MS) };
+        cancel: this.persistence.schedule(() => this.flush(publication), TRAILING_PUBLISH_MS, this.timer) };
     }
   }
 
@@ -68,6 +65,7 @@ export class SavingStatusPublisher {
   /** Flush only after storage callbacks can no longer publish another status. */
   close(): void {
     for (const threadId of this.threads.keys()) this.flushThread(threadId);
+    this.closed = true;
   }
 
   private flush(execution: ExecutionPublication): void {
@@ -75,7 +73,7 @@ export class SavingStatusPublisher {
     if (!pending) return;
     pending.cancel();
     execution.pending = undefined;
-    this.send(execution, pending.status, pending.targets);
+    if (!this.persistence.isClosed) this.send(execution, pending.status, pending.targets);
   }
 
   private send(execution: ExecutionPublication, status: TurnSavingStatus, targets: readonly string[]): void {

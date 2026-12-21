@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodePerfHooks from "node:perf_hooks";
 import type { Database } from "bun:sqlite";
 import { CONVERSATION_HISTORY_PAGE_MAX_BYTES } from "@mcode/contracts/models/conversation-history-page";

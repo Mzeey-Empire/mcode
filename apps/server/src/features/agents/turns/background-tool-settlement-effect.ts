@@ -1,11 +1,11 @@
-import { inject, injectable } from "tsyringe";
-import type { ProviderBackgroundToolSettlement } from "@mcode/providers";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider, ProviderBackgroundToolSettlement } from "@mcode/providers";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Result } from "effect";
 import { CanonicalAgentBoundary } from "../canonical/canonical-agent-boundary.js";
 import type { CanonicalAcceptedProgress } from "../canonical/canonical-accepted-progress.js";
 import { ORPHANED_BACKGROUND_TOOL_OUTPUT } from "@mcode/shared/planned-restart";
 import type { BackgroundCommandStore } from "../background/background-command-store.js";
-import { TURN_FEATURE_EFFECTS, type TurnFeatureEffects } from "./turn-feature-effects.js";
+import type { TurnFeatureEffects } from "./turn-feature-effects.js";
 
 /** A held background call stopped because its provider did not survive startup. */
 export type StoppedBackgroundCall = ReturnType<CanonicalAgentBoundary["listHeldBackgroundToolCalls"]>[number];
@@ -13,7 +13,6 @@ export type StoppedBackgroundCall = ReturnType<CanonicalAgentBoundary["listHeldB
 type RestartWarnings = Pick<BackgroundCommandStore, "noteRestartOrphans">;
 
 /** Settles background tool calls against the finished turn that launched them. */
-@injectable()
 export class BackgroundToolSettlementEffect {
   private acceptedProgress: Pick<CanonicalAcceptedProgress, "acceptLateToolResult" | "waitForSaved"> | undefined;
   private shutdownCommands: Map<string, Set<string>> | undefined;
@@ -21,8 +20,9 @@ export class BackgroundToolSettlementEffect {
   private progressClosing = false;
 
   constructor(
-    @inject(CanonicalAgentBoundary) private readonly canonical: Pick<CanonicalAgentBoundary, "listHeldBackgroundToolCalls">,
-    @inject(TURN_FEATURE_EFFECTS) private readonly featureEffects: Pick<TurnFeatureEffects, "subagentToolChanged">,
+    private readonly canonical: Pick<CanonicalAgentBoundary, "listHeldBackgroundToolCalls">,
+    private readonly featureEffects: Pick<TurnFeatureEffects, "subagentToolChanged">,
+    private readonly runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
   ) {}
 
   /** Compose accepted admission independently of the terminal save acknowledgement. */
@@ -43,12 +43,14 @@ export class BackgroundToolSettlementEffect {
     commands: Pick<BackgroundCommandStore, "runningLaunch">,
     threadId: string,
     toolCallId: string,
-    stopTask: IAgentProvider["stopBackgroundTask"],
+    stopTask: NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }>["stopBackgroundTask"],
   ): Promise<"stopped" | "not-running"> {
     const launch = commands.runningLaunch(threadId, toolCallId);
     if (!launch) return "not-running";
     if (stopTask && launch.taskId !== null) {
-      const outcome = await stopTask(`mcode-${threadId}`, launch.taskId);
+      const stopped = await this.runner.run(Effect.result(stopTask(`mcode-${threadId}`, launch.taskId)));
+      if (Result.isFailure(stopped)) throw stopped.failure.cause;
+      const outcome = stopped.success;
       if (outcome === "stopped") return "stopped";
       if (outcome === "settling") throw new Error("The command's final state is not confirmed yet. Try Stop again in a moment.");
     }

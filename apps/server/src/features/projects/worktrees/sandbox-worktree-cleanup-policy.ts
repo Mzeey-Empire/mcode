@@ -1,9 +1,8 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { getMcodeDir } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
-import { normalizePathForComparison } from "../../../shared/filesystem/path-identity.js";
+import { normalizePathForComparisonAsync } from "../../../shared/filesystem/path-identity.js";
 import { GitRepositoryService } from "../git/git-repository-service.js";
 import {
   NonCanonicalManagedWorktreePathError,
@@ -23,12 +22,11 @@ export type SandboxWorktreeCleanupDecision =
   };
 
 /** Decides whether Mcode may remove a checkout during thread cleanup. */
-@injectable()
 export class SandboxWorktreeCleanupPolicy {
   constructor(
-    @inject(WorktreeSafetyService) private readonly worktreeSafety: WorktreeSafetyService,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
+    private readonly worktreeSafety: WorktreeSafetyService,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly hostRuntime: HostRuntime,
   ) {}
 
   /** Resolve a worktree path only when its canonical target is in Mcode storage. */
@@ -51,7 +49,7 @@ export class SandboxWorktreeCleanupPolicy {
     checkoutState?: "named" | "branchless";
   }): Promise<SandboxWorktreeCleanupDecision> {
     const sandboxPath = await this.resolveSandboxPath(input.worktreePath);
-    if (!sandboxPath && !this.isMissingSandboxPath(input.worktreePath)) {
+    if (!sandboxPath && !await this.isMissingSandboxPath(input.worktreePath)) {
       return { action: "retain", reason: "outside-sandbox" };
     }
 
@@ -109,14 +107,15 @@ export class SandboxWorktreeCleanupPolicy {
   }
 
   /** Compare paths using canonical Windows-aware identity. */
-  isSameSandboxPath(left: string, right: string): boolean {
-    return normalizePathForComparison(left, this.hostRuntime.platform)
-      === normalizePathForComparison(right, this.hostRuntime.platform);
+  async isSameSandboxPath(left: string, right: string): Promise<boolean> {
+    const leftIdentity = await normalizePathForComparisonAsync(left, this.hostRuntime.platform);
+    const rightIdentity = await normalizePathForComparisonAsync(right, this.hostRuntime.platform);
+    return leftIdentity === rightIdentity;
   }
 
-  private isMissingSandboxPath(worktreePath: string): boolean {
+  private async isMissingSandboxPath(worktreePath: string): Promise<boolean> {
     try {
-      NodeFS.lstatSync(worktreePath);
+      await NodeFSPromises.lstat(worktreePath);
       return false;
     } catch (error) {
       if (!isMissingPathError(error)) throw error;

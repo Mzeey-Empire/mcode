@@ -71,7 +71,7 @@ async function seed(socket, root, count) {
     save();
     console.log(JSON.stringify({ threadId: thread.id, title: receipt.title, receiptPath }));
     for (let index = 0; index < count; index += 1) {
-      await seedTurn(socket, workspace.id, thread.id, index, count);
+      await seedTurn(socket, thread.id, index, count);
       receipt.completedTurns = index + 1;
       save();
     }
@@ -83,14 +83,14 @@ async function seed(socket, root, count) {
   console.log(JSON.stringify({ ok: true, completedTurns: receipt.completedTurns, restoredCli: receipt.restoredCli, receiptPath }));
 }
 
-async function seedTurn(socket, workspaceId, threadId, index, count) {
+async function seedTurn(socket, threadId, index, count) {
   await socket.rpc("agent.send", {
     threadId, content: `Transcript fixture request ${index + 1}${index === count - 1 ? ": long narrative" : ""}`,
     messageId: NodeCrypto.randomUUID(), provider: "codex", model: "gpt-5.6-luna", permissionMode: "full",
   });
   const deadline = Date.now() + 60000;
   while (Date.now() < deadline) {
-    const threads = await socket.rpc("thread.list", { workspaceId });
+    const threads = await socket.rpc("thread.listAll", {});
     if (threads.find((thread) => thread.id === threadId)?.status === "completed") {
       const page = await socket.rpc("message.list", { threadId, limit: 1000 });
       const answers = page.messages.filter((message) => message.role === "assistant");
