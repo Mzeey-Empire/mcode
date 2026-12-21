@@ -10,12 +10,13 @@ const SOURCE_ROOTS = [
   "packages/contracts/src",
 ] as const;
 const ALLOWED_LEGACY_IMPORTERS = new Set([
+  // Replaces the removed container as the construction seam for the legacy terminal owner and backend.
+  "apps/server/src/features/terminal/composition/legacy-terminal-services.ts",
   "apps/server/src/features/terminal/backends/terminal-backend.ts",
   "apps/web/src/features/terminal/adapters/terminal-client.ts",
   "apps/web/src/features/terminal/state/terminalStore.ts",
   "apps/web/src/transport/types.ts",
-  "apps/server/src/features/terminal/composition/register-terminal.ts",
-  // Test-only wiring that mirrors register-terminal so service tests reach the backend through its seam.
+  // Test-only wiring that mirrors application composition so service tests reach the backend through its seam.
   "apps/server/src/features/terminal/testing/action-terminal-test-fixture.ts",
   "apps/web/src/features/terminal/adapters/__tests__/legacy-terminal-client.test.ts",
   // Constructs the only Terminal client now that the backend selector is gone.
@@ -34,6 +35,8 @@ const ALLOWED_LEGACY_IMPORTERS = new Set([
   "apps/web/src/__tests__/helpers/terminal-data-peer.ts",
   "apps/web/src/transport/__tests__/terminal-data-socket.test.ts",
   "apps/web/src/features/terminal/surfaces/__tests__/TerminalView.focus.test.tsx",
+  // Encodes binary terminal frames to prove push delivery keeps their order.
+  "apps/web/src/transport/__tests__/push-delivery.test.ts",
   "packages/contracts/src/ws/__tests__/terminal-legacy-binary.test.ts",
   "packages/contracts/src/ws/channels.ts",
   "packages/contracts/src/ws/methods.ts",

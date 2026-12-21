@@ -1,7 +1,8 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
-import { inject, injectable } from "tsyringe";
+import { Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { ApprovalReviewMode, DevinMode, InteractionMode, OrchestrationMode, PermissionMode } from "@mcode/contracts/models/enums";
@@ -20,11 +21,11 @@ import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import { ThreadStartupFetchDecisions } from "../../thread-startup/thread-startup-fetch-decisions.js";
 import { ThreadBranchingService, type BranchedThreadLifecycle } from "../../projects/worktrees/thread-branching-service.js";
 import { PlanTurnService } from "../planning/plan-turn-service.js";
+import { AgentResources } from "../composition/agent-resources.js";
 import { verifyPullRequestPick, type PullRequestPickPorts, type VerifiedPullRequestPick } from "./pull-request-pick.js";
 import { ThreadStartupConflictError, ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 import { DatabaseWriteOutcomeUnknown } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import {
-  TURN_ADMISSION_DISPATCH_COORDINATOR,
   type SendMessageCommand,
   TurnAdmissionDispatchCoordinator,
 } from "./turn-admission-dispatch-coordinator.js";
@@ -135,22 +136,23 @@ function initialBranch(command: CreateAndSendCommand): string {
 }
 
 /** Owns persistence and worktree provisioning for a thread before first-turn admission. */
-@injectable()
 export class ThreadCreationCoordinator {
   private readonly inFlightStartups = new Map<string, { fingerprint: string; result: Promise<CreatedInitialTurn> }>();
 
   constructor(
-    @inject(ThreadRepo) private readonly threads: ThreadRepo,
+    private readonly threads: ThreadRepo,
     private readonly threadService: () => ThreadService,
-    @inject(TURN_ADMISSION_DISPATCH_COORDINATOR) private readonly admissions: Pick<TurnAdmissionDispatchCoordinator, "admitInitialAutomaticTurn" | "createAttachedExistingWorktreeThread">,
+    private readonly admissions: Pick<TurnAdmissionDispatchCoordinator, "admitInitialAutomaticTurn" | "createAttachedExistingWorktreeThread">,
     private readonly gitRepository: Pick<GitRepositoryService, "fetchPullRequestHead" | "fetchOriginTrackingBranch" | "resolveOriginRepository">,
-    @inject(WorkspaceRepo) private readonly workspaces: Pick<WorkspaceRepo, "findById">,
-    @inject(ThreadStartupFetchDecisions) private readonly fetchDecisions: ThreadStartupFetchDecisions,
+    private readonly workspaces: Pick<WorkspaceRepo, "findById">,
+    private readonly fetchDecisions: ThreadStartupFetchDecisions,
     private readonly branching?: () => ThreadBranchingService | undefined,
     private readonly plans: () => PlanTurnService | undefined = () => undefined,
     private readonly startups: () => ThreadStartupService | undefined = () => undefined,
     private readonly pullRequestPicks: () => PullRequestPickPorts | undefined = () => undefined,
     private readonly threadTitleService: Pick<ThreadTitleService, "generateInitialTitle"> = { generateInitialTitle: async () => {} },
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Provision a thread and prepare its first command without acquiring runtime authority. */
@@ -159,7 +161,10 @@ export class ThreadCreationCoordinator {
     params.options = options;
     this.validateSetupSkip(params);
     this.validateWorktreeStart(params);
-    if (!command.startupId) return this.provisionInitialTurn(command, params, undefined, await this.verifyPick(params));
+    if (!command.startupId) return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      const pick = yield* creationStep(() => this.verifyPick(params));
+      return yield* this.provisionInitialTurn(command, params, undefined, pick);
+    }));
 
     const fingerprint = NodeCrypto.createHash("sha256").update(JSON.stringify(params)).digest("hex");
     const inFlight = this.inFlightStartups.get(command.startupId);
@@ -168,12 +173,12 @@ export class ThreadCreationCoordinator {
       const created = await inFlight.result;
       return { kind: "replay", thread: created.thread, startupId: command.startupId };
     }
-    const result = this.startAndProvisionInitialTurn(command, params, fingerprint);
+    const result = this.resources.run(this.effectRunner, this.startAndProvisionInitialTurn(command, params, fingerprint));
     this.inFlightStartups.set(command.startupId, { fingerprint, result });
     try {
       return await result;
     } finally {
-      this.inFlightStartups.delete(command.startupId);
+      if (this.inFlightStartups.get(command.startupId)?.result === result) this.inFlightStartups.delete(command.startupId);
     }
   }
 
@@ -199,12 +204,14 @@ export class ThreadCreationCoordinator {
     }
   }
 
-  private async startAndProvisionInitialTurn(command: CreateAndSendCommand, params: BranchedInitialTurnParams, fingerprint: string): Promise<CreatedInitialTurn> {
-    // A startup that already exists is a replay: it keeps the pick it started with and must not re-ask the repository.
-    const replaying = command.startupId !== undefined && this.startups()?.get(command.startupId) != null;
-    const pick = replaying ? undefined : await this.verifyPick(params);
-    const started = await this.startStartup(command, params, fingerprint);
-    return started?.existing ? this.replayStartup(started.startup) : this.provisionInitialTurn(command, params, started?.startup, pick);
+  private startAndProvisionInitialTurn(command: CreateAndSendCommand, params: BranchedInitialTurnParams, fingerprint: string): Effect.Effect<CreatedInitialTurn, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      // A startup that already exists is a replay: it keeps the pick it started with and must not re-ask the repository.
+      const replaying = command.startupId !== undefined && this.startups()?.get(command.startupId) != null;
+      const pick = replaying ? undefined : yield* creationStep(() => this.verifyPick(params));
+      const started = yield* this.startStartup(command, params, fingerprint);
+      return started?.existing ? this.replayStartup(started.startup) : yield* this.provisionInitialTurn(command, params, started?.startup, pick);
+    });
   }
 
   /**
@@ -327,74 +334,67 @@ export class ThreadCreationCoordinator {
     return params;
   }
 
-  private async createStandaloneInitialTurn(
+  private createStandaloneInitialTurn(
     command: CreateAndSendCommand,
     params: BranchedInitialTurnParams,
     startup?: ThreadStartup,
     pick?: VerifiedPullRequestPick,
-  ): Promise<CreatedInitialTurn> {
+  ): Effect.Effect<CreatedInitialTurn, unknown> {
     const startupId = startup?.startupId;
-    const creation: CreateThreadForTurnInput = {
-      lineage: params.options?.lineage,
-      workspaceId: params.workspaceId,
-      title: params.title,
-      mode: params.mode,
-      branch: params.branch,
-      worktreeBranchMode: params.startFromOrigin ? "branchless" : params.worktreeBranchMode,
-      provider: params.provider,
-      model: params.model,
-      permissionMode: params.permissionMode,
-      reasoningLevel: params.reasoningLevel,
-      interactionMode: params.interactionMode,
-      orchestrationMode: params.orchestrationMode,
-      thinking: params.thinking,
-      fastMode: params.fastMode,
-      devinMode: params.devinMode,
-    };
-    try {
-      await this.fetchInitialBranch(params, startupId, pick);
-      const startPoint = await this.resolveStartPoint(params, startupId);
-      const thread = await this.linkPickedPullRequest(
-        await this.createStandaloneThread(params, { ...creation, startPoint }, startupId), pick);
+    return Effect.gen({ self: this }, function* () {
+      const creation: CreateThreadForTurnInput = {
+        lineage: params.options?.lineage,
+        workspaceId: params.workspaceId,
+        title: params.title,
+        mode: params.mode,
+        branch: params.branch,
+        worktreeBranchMode: params.startFromOrigin ? "branchless" : params.worktreeBranchMode,
+        provider: params.provider,
+        model: params.model,
+        permissionMode: params.permissionMode,
+        reasoningLevel: params.reasoningLevel,
+        interactionMode: params.interactionMode,
+        orchestrationMode: params.orchestrationMode,
+        thinking: params.thinking,
+        fastMode: params.fastMode,
+        devinMode: params.devinMode,
+      };
+      yield* this.fetchInitialBranch(params, startupId, pick);
+      const startPoint = yield* this.resolveStartPoint(params, startupId);
+      const created = yield* this.createStandaloneThread(params, { ...creation, startPoint }, startupId);
+      const thread = yield* creationStep(() => this.linkPickedPullRequest(created, pick));
       this.generateTitle(params, thread);
-      await this.startManagedSetup(startupId, startup?.kind);
+      yield* creationStep(() => this.startManagedSetup(startupId, startup?.kind));
       if (params.options?.setupSkip) {
-        await this.skipImplementSetup(params, startupId);
+        yield* this.skipImplementSetup(params, startupId);
         return this.initialTurnResult(command, params, thread, { kind: "not-managed" }, startupId);
       }
-      const automatic = await this.admitInitialTurn(command, params, thread.id);
+      const automatic = yield* creationStep(() => this.admitInitialTurn(command, params, thread.id));
       return this.initialTurnResult(command, params, thread, automatic, startupId);
-    } catch (error) {
-      if (error instanceof StartupCancelledError || error instanceof DatabaseWriteOutcomeUnknown) throw error;
-      await this.failStartup(startupId, error);
-      throw error;
-    }
+    }).pipe(Effect.tapError((error) => error instanceof StartupCancelledError || error instanceof DatabaseWriteOutcomeUnknown
+      ? Effect.void : creationStep(() => this.failStartup(startupId, error))));
   }
 
-  private async skipImplementSetup(params: BranchedInitialTurnParams, startupId: string | undefined): Promise<void> {
-    this.validateSetupSkip(params);
-    if (startupId) await this.startups()?.skip(startupId, "setup", {
-      phase: "setup", skipReason: params.options?.setupSkip?.reason,
+  private skipImplementSetup(params: BranchedInitialTurnParams, startupId: string | undefined): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.try({ try: () => this.validateSetupSkip(params), catch: (error) => error });
+      if (startupId) yield* creationStep(async () => this.startups()?.skip(startupId, "setup", {
+        phase: "setup", skipReason: params.options?.setupSkip?.reason,
+      }));
+      yield* creationStep(() => this.cancelIfRequested(startupId));
     });
-    await this.cancelIfRequested(startupId);
   }
 
-  private async resolveStartPoint(params: BranchedInitialTurnParams, startupId: string | undefined): Promise<string | undefined> {
-    return params.options?.worktreeStart?.commit
-      ?? (params.startFromOrigin ? await this.fetchOrigin(params, startupId) : undefined);
+  private resolveStartPoint(params: BranchedInitialTurnParams, startupId: string | undefined): Effect.Effect<string | undefined, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      return params.options?.worktreeStart?.commit
+        ?? (params.startFromOrigin ? yield* this.fetchOrigin(params, startupId) : undefined);
+    });
   }
 
   /** Create and configure a thread without starting a provider runtime. */
-  async create(input: CreateThreadForTurnInput, startupId?: string): Promise<Thread & { warnings?: string[] }> {
-    const startupService = startupId ? this.startups() : undefined;
-    const created = input.mode === "worktree"
-      ? await this.createManagedThread(input, startupId)
-      : startupId && startupService
-        ? await startupService.createAndBindThread(startupId, { args: [
-          input.workspaceId, input.title, "direct", input.branch, true, input.provider, input.lineage, undefined, undefined,
-        ] })
-        : await this.threads.create(input.workspaceId, input.title, "direct", input.branch, true, input.provider, input.lineage);
-    return this.configure(created, input);
+  create(input: CreateThreadForTurnInput, startupId?: string): Promise<Thread & { warnings?: string[] }> {
+    return this.resources.run(this.effectRunner, this.createThread(input, startupId));
   }
 
   private generateTitle(params: BranchedInitialTurnParams, thread: Thread): void {
@@ -405,28 +405,45 @@ export class ThreadCreationCoordinator {
     });
   }
 
-  private async createStandaloneThread(
+  private createThread(input: CreateThreadForTurnInput, startupId?: string): Effect.Effect<Thread & { warnings?: string[] }, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const startupService = startupId ? this.startups() : undefined;
+      const created = input.mode === "worktree"
+        ? yield* this.createManagedThread(input, startupId)
+        : startupId && startupService
+          ? yield* creationStep(() => startupService.createAndBindThread(startupId, { args: [
+            input.workspaceId, input.title, "direct", input.branch, true, input.provider, input.lineage, undefined, undefined,
+          ] }))
+          : yield* creationStep(() => this.threads.create(input.workspaceId, input.title, "direct", input.branch, true, input.provider, input.lineage));
+      return yield* this.configureThread(created, input);
+    });
+  }
+
+  private createStandaloneThread(
     params: BranchedInitialTurnParams,
     creation: CreateThreadForTurnInput,
     startupId: string | undefined,
-  ): Promise<Thread & { warnings?: string[] }> {
-    if (!params.existingWorktreePath) return await this.create(creation, startupId);
-    const startupService = this.startups();
-    const attached = await this.admissions.createAttachedExistingWorktreeThread({
-      workspaceId: params.workspaceId,
-      title: params.title,
-      existingWorktreePath: params.existingWorktreePath,
-      provider: params.provider,
-      baseBranch: params.existingWorktreeBaseBranch,
-      lineage: creation.lineage,
-    }, startupId && startupService ? (input) => startupService.createAndBindThread(startupId, input) : undefined);
-    const thread = await this.configure(attached, creation);
-    if (startupId) {
-      await this.startups()?.bindThread(startupId, thread.id);
-      await this.startups()?.advance(startupId, "worktree", worktreeDetail(thread.worktree_path ?? params.existingWorktreePath, "opened"));
-    }
-    await this.cancelIfRequested(startupId);
-    return thread;
+  ): Effect.Effect<Thread & { warnings?: string[] }, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const existingWorktreePath = params.existingWorktreePath;
+      if (!existingWorktreePath) return yield* this.createThread(creation, startupId);
+      const startupService = this.startups();
+      const attached = yield* creationStep(() => this.admissions.createAttachedExistingWorktreeThread({
+        workspaceId: params.workspaceId,
+        title: params.title,
+        existingWorktreePath,
+        provider: params.provider,
+        baseBranch: params.existingWorktreeBaseBranch,
+        lineage: creation.lineage,
+      }, startupId && startupService ? (input) => startupService.createAndBindThread(startupId, input) : undefined));
+      const thread = yield* this.configureThread(attached, creation);
+      if (startupId) {
+        yield* creationStep(async () => this.startups()?.bindThread(startupId, thread.id));
+        yield* creationStep(async () => this.startups()?.advance(startupId, "worktree", worktreeDetail(thread.worktree_path ?? params.existingWorktreePath, "opened")));
+      }
+      yield* creationStep(() => this.cancelIfRequested(startupId));
+      return thread;
+    });
   }
 
   private async startManagedSetup(startupId: string | undefined, kind: string | undefined): Promise<void> {
@@ -446,66 +463,63 @@ export class ThreadCreationCoordinator {
     return { ...thread, pull_requests: result.links };
   }
 
-  private async fetchInitialBranch(
+  private fetchInitialBranch(
     params: BranchedInitialTurnParams,
     startupId: string | undefined,
     pick: VerifiedPullRequestPick | undefined,
-  ): Promise<void> {
-    if (!pick) return;
-    if (startupId) await this.startups()?.advance(startupId, "fetch");
-    try {
-      await this.gitRepository.fetchPullRequestHead(params.workspaceId, {
+  ): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      if (!pick) return;
+      if (startupId) yield* creationStep(async () => this.startups()?.advance(startupId, "fetch"));
+      yield* creationStep(() => this.gitRepository.fetchPullRequestHead(params.workspaceId, {
         remoteUrl: pick.remoteUrl, number: pick.pick.number, branch: params.branch,
-      });
-    } catch (cause) {
-      if (startupId) {
-        await this.startups()?.fail(startupId, {
-          code: "FETCH_FAILED", message: "Git fetch failed", retryable: true,
-          detail: startupErrorDetail(cause),
-        });
-      }
-      throw cause;
-    }
-    await this.cancelIfRequested(startupId);
+      })).pipe(Effect.tapError((cause) => startupId ? creationStep(async () => this.startups()?.fail(startupId, {
+        code: "FETCH_FAILED", message: "Git fetch failed", retryable: true,
+        detail: startupErrorDetail(cause),
+      })).pipe(Effect.asVoid) : Effect.void));
+      yield* creationStep(() => this.cancelIfRequested(startupId));
+    });
   }
 
-  private async fetchOrigin(params: BranchedInitialTurnParams, startupId: string | undefined): Promise<string | undefined> {
-    const workspace = this.workspaces.findById(params.workspaceId);
-    if (!workspace) throw new Error(`Workspace not found: ${params.workspaceId}`);
-    if (startupId) await this.startups()?.advance(startupId, "fetch");
-    for (;;) {
-      await this.cancelIfRequested(startupId);
-      try {
-        await this.gitRepository.fetchOriginTrackingBranch(workspace.path, params.branch);
-      } catch (error) {
-        await this.cancelIfRequested(startupId);
-        const startups = this.startups();
-        if (!startupId || !startups) throw error;
-        const decision = await this.waitForFetchDecision(startups, startupId, params.branch, error);
-        await this.cancelIfRequested(startupId);
-        if (decision === "continue") {
-          await startups.skip(startupId, "fetch");
-          await this.cancelIfRequested(startupId);
-          return undefined;
+  private fetchOrigin(params: BranchedInitialTurnParams, startupId: string | undefined): Effect.Effect<string | undefined, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const workspace = this.workspaces.findById(params.workspaceId);
+      if (!workspace) return yield* Effect.fail(new Error(`Workspace not found: ${params.workspaceId}`));
+      if (startupId) yield* creationStep(async () => this.startups()?.advance(startupId, "fetch"));
+      for (;;) {
+        yield* creationStep(() => this.cancelIfRequested(startupId));
+        const fetched = yield* Effect.result(creationStep(() => this.gitRepository.fetchOriginTrackingBranch(workspace.path, params.branch)));
+        if (Result.isFailure(fetched)) {
+          const error = fetched.failure;
+          yield* creationStep(() => this.cancelIfRequested(startupId));
+          const startups = this.startups();
+          if (!startupId || !startups) return yield* Effect.fail(error);
+          const decision = yield* this.waitForFetchDecision(startups, startupId, params.branch, error);
+          yield* creationStep(() => this.cancelIfRequested(startupId));
+          if (decision === "continue") {
+            yield* creationStep(() => startups.skip(startupId, "fetch"));
+            yield* creationStep(() => this.cancelIfRequested(startupId));
+            return undefined;
+          }
+          yield* creationStep(() => startups.resume(startupId));
+          continue;
         }
-        await startups.resume(startupId);
-        continue;
+        yield* creationStep(() => this.cancelIfRequested(startupId));
+        return `refs/remotes/origin/${params.branch}`;
       }
-      await this.cancelIfRequested(startupId);
-      return `refs/remotes/origin/${params.branch}`;
-    }
+    });
   }
 
   private waitForFetchDecision(startups: ThreadStartupService, startupId: string, branch: string, error: unknown) {
-    return this.fetchDecisions.wait(startupId, async () => {
-      await startups.block(startupId, {
+    return creationStep(() => this.fetchDecisions.wait(startupId, () => this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      yield* creationStep(() => startups.block(startupId, {
         code: "start_from_origin_failed",
         message: error instanceof OriginFetchError ? error.message : "Could not fetch from origin.",
         detail: error instanceof OriginFetchError ? (error.detail || error.message) : startupErrorDetail(error),
         actions: ["retry", "continue"],
-      }, { phase: "fetch", ref: `origin/${branch}`, branch });
+      }, { phase: "fetch", ref: `origin/${branch}`, branch }));
       if (startups.isCancellationRequested(startupId)) this.fetchDecisions.cancel(startupId);
-    });
+    })))).pipe(Effect.onInterrupt(() => Effect.sync(() => this.fetchDecisions.cancel(startupId))));
   }
 
   private async admitInitialTurn(
@@ -581,65 +595,70 @@ export class ThreadCreationCoordinator {
     };
   }
 
-  private async createManagedThread(
+  private createManagedThread(
     input: CreateThreadForTurnInput,
     startupId: string | undefined,
-  ): Promise<Thread & { warnings?: string[] }> {
-    const created = await this.threadService().create(input.workspaceId, input.title, "worktree", input.branch, {
-      branchless: input.startPoint !== undefined || input.worktreeBranchMode !== "named",
-      startPoint: input.startPoint,
-      lineage: input.lineage,
-      provider: input.provider,
-      ...this.managedLifecycle(startupId),
+  ): Effect.Effect<Thread & { warnings?: string[] }, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const created = yield* creationStep(() => this.threadService().create(input.workspaceId, input.title, "worktree", input.branch, {
+        branchless: input.startPoint !== undefined || input.worktreeBranchMode !== "named",
+        startPoint: input.startPoint,
+        lineage: input.lineage,
+        provider: input.provider,
+        ...this.managedLifecycle(startupId),
+      }));
+      if (startupId && created.worktree_path) {
+        yield* creationStep(async () => this.startups()?.advance(startupId, "worktree", worktreeDetail(created.worktree_path, "created")));
+      }
+      if (startupId && this.startups()?.isCancellationRequested(startupId)) {
+        yield* creationStep(() => this.threadService().delete(created.id, true));
+        yield* creationStep(async () => this.startups()?.markCancelled(startupId));
+        return yield* Effect.fail(new StartupCancelledError());
+      }
+      return created;
     });
-    if (startupId && created.worktree_path) {
-      await this.startups()?.advance(startupId, "worktree", worktreeDetail(created.worktree_path, "created"));
-    }
-    if (startupId && this.startups()?.isCancellationRequested(startupId)) {
-      await this.threadService().delete(created.id, true);
-      await this.startups()?.markCancelled(startupId);
-      throw new StartupCancelledError();
-    }
-    return created;
   }
 
   private managedLifecycle(startupId: string | undefined): { lifecycle?: { onThreadPersisted(thread: Thread): Promise<void> } } {
     if (!startupId) return {};
     return {
       lifecycle: {
-        onThreadPersisted: async (thread) => {
-          await this.startups()?.bindThread(startupId, thread.id);
-          await this.startups()?.advance(startupId, "worktree", worktreeDetail(thread.worktree_path, "created"));
-          await this.cancelIfRequested(startupId);
-        },
+        onThreadPersisted: (thread) => this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+          yield* creationStep(async () => this.startups()?.bindThread(startupId, thread.id));
+          yield* creationStep(async () => this.startups()?.advance(startupId, "worktree", worktreeDetail(thread.worktree_path, "created")));
+          yield* creationStep(() => this.cancelIfRequested(startupId));
+        })),
       },
     };
   }
 
-  private async startStartup(command: CreateAndSendCommand, params: BranchedInitialTurnParams, fingerprint?: string) {
-    if (!command.startupId) return undefined;
-    const startupService = this.startups();
-    if (!startupService) return undefined;
-    const existing = startupService.get(command.startupId) !== null;
-    const startup = await startupService.start({
-      startupId: command.startupId,
-      workspaceId: params.workspaceId,
-      kind: params.existingWorktreePath
-        ? "attached-worktree"
-        : params.mode === "worktree" ? "managed-worktree" : "direct",
-      fetch: params.startFromOrigin ? { ref: `origin/${params.branch}`, branch: params.branch }
-        : params.pullRequest !== undefined && !params.existingWorktreePath && !params.parentThreadId ? {
-        ref: `pull/${params.pullRequest.number}/head`,
-        pullRequestNumber: params.pullRequest.number,
-        pullRequestRepository: params.pullRequest.repository,
-        branch: params.branch,
-      } : undefined,
-    }, fingerprint);
-    if (!existing) {
-      await startupService.advance(startup.startupId, "thread");
-      await this.cancelIfRequested(startup.startupId);
-    }
-    return { startup, existing };
+  private startStartup(command: CreateAndSendCommand, params: BranchedInitialTurnParams, fingerprint?: string) {
+    return Effect.gen({ self: this }, function* () {
+      const startupId = command.startupId;
+      if (!startupId) return undefined;
+      const startupService = this.startups();
+      if (!startupService) return undefined;
+      const existing = startupService.get(startupId) !== null;
+      const startup = yield* creationStep(() => startupService.start({
+        startupId,
+        workspaceId: params.workspaceId,
+        kind: params.existingWorktreePath
+          ? "attached-worktree"
+          : params.mode === "worktree" ? "managed-worktree" : "direct",
+        fetch: params.startFromOrigin ? { ref: `origin/${params.branch}`, branch: params.branch }
+          : params.pullRequest !== undefined && !params.existingWorktreePath && !params.parentThreadId ? {
+          ref: `pull/${params.pullRequest.number}/head`,
+          pullRequestNumber: params.pullRequest.number,
+          pullRequestRepository: params.pullRequest.repository,
+          branch: params.branch,
+        } : undefined,
+      }, fingerprint));
+      if (!existing) {
+        yield* creationStep(() => startupService.advance(startup.startupId, "thread"));
+        yield* creationStep(() => this.cancelIfRequested(startup.startupId));
+      }
+      return { startup, existing };
+    });
   }
 
   private provisionInitialTurn(
@@ -647,7 +666,7 @@ export class ThreadCreationCoordinator {
     params: BranchedInitialTurnParams,
     startup?: ThreadStartup,
     pick?: VerifiedPullRequestPick,
-  ): Promise<CreatedInitialTurn> {
+  ): Effect.Effect<CreatedInitialTurn, unknown> {
     if (params.parentThreadId) {
       return this.createBranchedInitialTurn(params as BranchedInitialTurnParams & { parentThreadId: string }, startup);
     }
@@ -688,13 +707,19 @@ export class ThreadCreationCoordinator {
   }
 
   /** Apply first-turn provider settings to an already-provisioned thread. */
-  async configure(
+  configure(
     created: Thread & { warnings?: string[] },
     input: CreateThreadForTurnInput,
   ): Promise<Thread & { warnings?: string[] }> {
-    await this.threads.updateModel(created.id, input.model);
-    await this.threads.updateSettings(created.id, this.settings(input));
-    return this.configuredThread(created, input);
+    return this.resources.run(this.effectRunner, this.configureThread(created, input));
+  }
+
+  private configureThread(created: Thread & { warnings?: string[] }, input: CreateThreadForTurnInput): Effect.Effect<Thread & { warnings?: string[] }, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      yield* creationStep(() => this.threads.updateModel(created.id, input.model));
+      yield* creationStep(() => this.threads.updateSettings(created.id, this.settings(input)));
+      return this.configuredThread(created, input);
+    });
   }
 
   private configuredThread(
@@ -756,18 +781,17 @@ export class ThreadCreationCoordinator {
     };
   }
 
-  private async createBranchedInitialTurn(
+  private createBranchedInitialTurn(
     params: BranchedInitialTurnParams & { parentThreadId: string },
     startup?: ThreadStartup,
-  ): Promise<CreatedInitialTurn> {
-    try {
-      return await this.provisionBranchedInitialTurn(params, startup);
-    } catch (error) {
-      if (error instanceof DatabaseWriteOutcomeUnknown) throw error;
-      await this.clearRemovedBranchedThreadBinding(startup);
-      if (!(error instanceof StartupCancelledError)) await this.failStartup(startup?.startupId, error);
-      throw error;
-    }
+  ): Effect.Effect<CreatedInitialTurn, unknown> {
+    return this.provisionBranchedInitialTurn(params, startup).pipe(Effect.tapError((error) => {
+      if (error instanceof DatabaseWriteOutcomeUnknown) return Effect.void;
+      return Effect.gen({ self: this }, function* () {
+        yield* creationStep(() => this.clearRemovedBranchedThreadBinding(startup));
+        if (!(error instanceof StartupCancelledError)) yield* creationStep(() => this.failStartup(startup?.startupId, error));
+      });
+    }));
   }
 
   private async clearRemovedBranchedThreadBinding(startup: ThreadStartup | undefined): Promise<void> {
@@ -778,75 +802,79 @@ export class ThreadCreationCoordinator {
     if (!thread || thread.deleted_at) await this.startups()?.clearThreadBinding(startup.startupId);
   }
 
-  private async initialPlanPrompt(threadId: string, providerId: ProviderId, mode: InteractionMode | undefined, prompt: string): Promise<string> {
-    const plans = this.plans();
-    if (!plans || mode !== "plan") return prompt;
-    await plans.prepareNativeQuestions(threadId, providerId);
-    return plans.usesNativeQuestions(threadId) ? prompt : plans.buildQuestionPrompt(prompt);
+  private initialPlanPrompt(threadId: string, providerId: ProviderId, mode: InteractionMode | undefined, prompt: string): Effect.Effect<string, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const plans = this.plans();
+      if (!plans || mode !== "plan") return prompt;
+      yield* creationStep(() => plans.prepareNativeQuestions(threadId, providerId));
+      return plans.usesNativeQuestions(threadId) ? prompt : plans.buildQuestionPrompt(prompt);
+    });
   }
 
-  private async provisionBranchedInitialTurn(
+  private provisionBranchedInitialTurn(
     params: BranchedInitialTurnParams & { parentThreadId: string },
     startup?: ThreadStartup,
-  ): Promise<CreatedInitialTurn> {
-    const branching = this.branching?.();
-    if (!branching) throw new Error("Thread branching is not configured");
-    const provisioned = await branching.create({
-      workspaceId: params.workspaceId,
-      content: params.content,
-      attachments: params.attachments,
-      model: params.model,
-      permissionMode: params.permissionMode,
-      mode: params.mode,
-      branch: params.branch,
-      worktreeBranchMode: params.worktreeBranchMode,
-      existingWorktreePath: params.existingWorktreePath,
-      existingWorktreeBaseBranch: params.existingWorktreeBaseBranch,
-      reasoningLevel: params.reasoningLevel,
-      provider: params.provider,
-      interactionMode: params.interactionMode,
-      parentThreadId: params.parentThreadId,
-      forkedFromMessageId: params.forkedFromMessageId,
-      title: params.title,
-      thinking: params.thinking,
-      fastMode: params.fastMode,
-      devinMode: params.devinMode,
-      orchestrationMode: params.orchestrationMode,
-    }, this.branchedLifecycle(startup));
-    await this.finishBranchedStartup(startup, provisioned.thread);
-    this.generateTitle(params, provisioned.thread);
-    const providerWireOverride = await this.initialPlanPrompt(provisioned.thread.id, params.provider,
-      params.interactionMode, params.content);
-    return {
-      kind: "dispatch",
-      ...(startup ? { startupId: startup.startupId } : {}),
-      thread: {
-        ...provisioned.thread,
-        ...(provisioned.warnings?.length ? { warnings: provisioned.warnings } : {}),
-      },
-      command: {
-        threadId: provisioned.thread.id,
+  ): Effect.Effect<CreatedInitialTurn, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const branching = this.branching?.();
+      if (!branching) return yield* Effect.fail(new Error("Thread branching is not configured"));
+      const provisioned = yield* creationStep(() => branching.create({
+        workspaceId: params.workspaceId,
         content: params.content,
-        permissionMode: params.permissionMode,
-        approvalReviewMode: params.approvalReviewMode,
-        model: params.model,
         attachments: params.attachments,
+        model: params.model,
+        permissionMode: params.permissionMode,
+        mode: params.mode,
+        branch: params.branch,
+        worktreeBranchMode: params.worktreeBranchMode,
+        existingWorktreePath: params.existingWorktreePath,
+        existingWorktreeBaseBranch: params.existingWorktreeBaseBranch,
         reasoningLevel: params.reasoningLevel,
         provider: params.provider,
         interactionMode: params.interactionMode,
-        thinking: provisioned.thinking,
-        fastMode: provisioned.fastMode,
-        devinMode: provisioned.devinMode,
-        providerWireOverride,
-        handoffPreamble: provisioned.handoffPreamble,
-        displayContent: params.displayContent,
-        mentions: params.mentions,
-        previewAnnotations: params.previewAnnotations,
-        selectedTextComments: params.selectedTextComments,
-        goalObjective: params.goalObjective,
+        parentThreadId: params.parentThreadId,
+        forkedFromMessageId: params.forkedFromMessageId,
+        title: params.title,
+        thinking: params.thinking,
+        fastMode: params.fastMode,
+        devinMode: params.devinMode,
         orchestrationMode: params.orchestrationMode,
-      },
-    };
+      }, this.branchedLifecycle(startup)));
+      yield* this.finishBranchedStartup(startup, provisioned.thread);
+      this.generateTitle(params, provisioned.thread);
+      const providerWireOverride = yield* this.initialPlanPrompt(provisioned.thread.id, params.provider,
+        params.interactionMode, params.content);
+      return {
+        kind: "dispatch",
+        ...(startup ? { startupId: startup.startupId } : {}),
+        thread: {
+          ...provisioned.thread,
+          ...(provisioned.warnings?.length ? { warnings: provisioned.warnings } : {}),
+        },
+        command: {
+          threadId: provisioned.thread.id,
+          content: params.content,
+          permissionMode: params.permissionMode,
+          approvalReviewMode: params.approvalReviewMode,
+          model: params.model,
+          attachments: params.attachments,
+          reasoningLevel: params.reasoningLevel,
+          provider: params.provider,
+          interactionMode: params.interactionMode,
+          thinking: provisioned.thinking,
+          fastMode: provisioned.fastMode,
+          devinMode: provisioned.devinMode,
+          providerWireOverride,
+          handoffPreamble: provisioned.handoffPreamble,
+          displayContent: params.displayContent,
+          mentions: params.mentions,
+          previewAnnotations: params.previewAnnotations,
+          selectedTextComments: params.selectedTextComments,
+          goalObjective: params.goalObjective,
+          orchestrationMode: params.orchestrationMode,
+        },
+      };
+    });
   }
 
   private branchedLifecycle(startup: ThreadStartup | undefined): BranchedThreadLifecycle | undefined {
@@ -854,35 +882,42 @@ export class ThreadCreationCoordinator {
     const startupService = this.startups();
     if (!startupService) throw new Error(`Startup ${startup.startupId} has no lifecycle service`);
     return {
-      createAndBindDirectThread: async (input) => {
-        await this.cancelIfRequested(startup.startupId);
-        const thread = await startupService.createAndBindThread(startup.startupId, input);
+      createAndBindDirectThread: (input) => this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+        yield* creationStep(() => this.cancelIfRequested(startup.startupId));
+        const thread = yield* creationStep(() => startupService.createAndBindThread(startup.startupId, input));
         if (startup.kind === "attached-worktree") {
-          await startupService.advance(startup.startupId, "worktree", worktreeDetail(thread.worktree_path, "opened"));
+          yield* creationStep(() => startupService.advance(startup.startupId, "worktree", worktreeDetail(thread.worktree_path, "opened")));
         }
         return thread;
-      },
-      onManagedThreadPersisted: async (thread) => {
-        await this.cancelIfRequested(startup.startupId);
-        await startupService.bindThread(startup.startupId, thread.id);
-        await startupService.advance(startup.startupId, "worktree", worktreeDetail(thread.worktree_path, "created"));
-      },
+      })),
+      onManagedThreadPersisted: (thread) => this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+        yield* creationStep(() => this.cancelIfRequested(startup.startupId));
+        yield* creationStep(() => startupService.bindThread(startup.startupId, thread.id));
+        yield* creationStep(() => startupService.advance(startup.startupId, "worktree", worktreeDetail(thread.worktree_path, "created")));
+      })),
     };
   }
 
-  private async finishBranchedStartup(startup: ThreadStartup | undefined, thread: Thread): Promise<void> {
-    if (!startup) return;
-    if (startup.kind === "managed-worktree" && thread.worktree_path) {
-      await this.startups()?.advance(startup.startupId, "worktree", worktreeDetail(thread.worktree_path, "created"));
-    }
-    if (startup.kind === "managed-worktree" || startup.kind === "attached-worktree") {
-      await this.startups()?.advance(startup.startupId, "setup");
-      await this.startups()?.skip(startup.startupId, "setup", {
-        phase: "setup",
-      });
-    }
-    await this.cancelIfRequested(startup.startupId);
+  private finishBranchedStartup(startup: ThreadStartup | undefined, thread: Thread): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      if (!startup) return;
+      if (startup.kind === "managed-worktree" && thread.worktree_path) {
+        yield* creationStep(async () => this.startups()?.advance(startup.startupId, "worktree", worktreeDetail(thread.worktree_path, "created")));
+      }
+      if (startup.kind === "managed-worktree" || startup.kind === "attached-worktree") {
+        yield* creationStep(async () => this.startups()?.advance(startup.startupId, "setup"));
+        yield* creationStep(async () => this.startups()?.skip(startup.startupId, "setup", {
+          phase: "setup",
+        }));
+      }
+      yield* creationStep(() => this.cancelIfRequested(startup.startupId));
+    });
   }
+}
+
+// Keep the public repository calls so instance-level fault injection and original rejection causes survive.
+function creationStep<A>(run: () => Promise<A>): Effect.Effect<A, unknown> {
+  return Effect.tryPromise({ try: run, catch: (error) => error });
 }
 
 function worktreeDetail(path: string | null | undefined, mode: "created" | "opened"): ThreadStartupStepDetail | undefined {

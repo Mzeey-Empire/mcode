@@ -1,4 +1,4 @@
-import "reflect-metadata";
+import * as NodeFSPromises from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as NodePath from "node:path";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
@@ -34,7 +34,10 @@ describe("strict thread checkout resolution", () => {
   afterEach(async () => { await fixture.close(); });
 
   it("returns worktree-missing without reading the workspace root", async () => {
-    fixture.db.prepare("UPDATE threads SET mode = 'worktree', worktree_path = ?").run(NodePath.join(fixture.directory, "deleted-checkout"));
+    const deletedCheckout = NodePath.join(fixture.directory, "deleted-checkout");
+    await NodeFSPromises.mkdir(deletedCheckout);
+    await NodeFSPromises.rm(deletedCheckout, { recursive: true });
+    fixture.db.prepare("UPDATE threads SET mode = 'worktree', worktree_path = ?").run(deletedCheckout);
     expect(await routeGitRpc("git.reviewComparison", { workspaceId: "ws", threadId: "thread", view: "staged" }, deps))
       .toMatchObject({ status: "failed", failure: { kind: "worktree-missing" } });
     expect(executor.calls).toEqual([]);

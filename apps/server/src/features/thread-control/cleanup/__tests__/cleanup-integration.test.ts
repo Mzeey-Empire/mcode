@@ -3,7 +3,7 @@
  * Uses real database and repos (not mocks) to verify the end-to-end path:
  * ThreadService.delete -> CleanupJobRepo.insert -> CleanupWorker.poll -> hardDelete
  */
-import "reflect-metadata";
+import { Effect } from "effect";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
@@ -18,7 +18,7 @@ import { WorkspaceStore } from "../../../projects/persistence/workspace-store.js
 import { CleanupWorker } from "../cleanup-worker.js";
 import { HandoffStorage } from "../../../handoff/index.js";
 import { ThreadService } from "../../index.js";
-import type { ClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
+import type { NativeClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
 import type { GitExecutor } from "../../../projects/git/execution/index.js";
 import { AttachmentService } from "../../../attachments/storage/attachment-service.js";
 import {
@@ -67,7 +67,7 @@ describe("Cleanup integration", () => {
     workspaceRepo = new WorkspaceRepo(persistenceRuntime.reader, persistenceRuntime.writer);
 
     mockClaudeProvider = {
-      waitForSessionExit: vi.fn().mockResolvedValue(undefined),
+      waitForSessionExit: vi.fn(() => Effect.void),
     } as unknown as ClaudeProvider;
 
     mockGitWorktrees = {

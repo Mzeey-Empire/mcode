@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +22,7 @@ import { buildSetupFixHandoff } from "../handoff-message.js";
 import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type { StartupFix } from "@mcode/contracts/startup-fix";
 import { StartupFixOutcomeObserver } from "../startup-fix-outcome-observer.js";
+import { registerStartupFix } from "../composition/register-startup-fix.js";
 import { routeMessage, type RouterDeps } from "../../../application/transport/ws-router.js";
 import { WorkspaceEnvironmentService } from "../../projects/environment/workspace-environment-service.js";
 import { ThreadDeletionTeardownService } from "../../thread-control/lifecycle/thread-deletion-teardown-service.js";
@@ -857,10 +857,56 @@ async function actionHarness(createdAfterDeletionSnapshot = false) {
 }
 
 describe("action startup fixes", () => {
+  it.each(["success", "failure"] as const)("clears the stop deadline after early %s", async (outcome) => {
+    const h = await actionHarness();
+    await h.service.start(h.input);
+    const failure = new Error("Stop failed");
+    h.deps.cancellation.agentService.stopSession = async () => {
+      if (outcome === "failure") throw failure;
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      if (outcome === "failure") await expect(h.service.stop(h.parent.id)).rejects.toBe(failure);
+      else await expect(h.service.stop(h.parent.id)).resolves.toMatchObject({ state: "stopped" });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels scheduled follow-ups when the feature stops", async () => {
+    const h = await actionHarness();
+    const registration = registerStartupFix({
+      database: h.db, writer: h.writer, owners: h.deps,
+      environment: { bindSetupRecoveryGuard: () => {} },
+      deletion: { bindStartupFixStop: () => {} },
+      threads: { bindStartupFixStop: () => {} },
+      runtime: { bindStartupFixGuard: () => {} },
+      agentService: { onRuntimeReleased: () => () => {} },
+      publish: () => {},
+    });
+    const fix = await registration.service.start(h.input);
+    await h.store.settle(fix.fixId, "completed");
+    vi.spyOn(h.actions, "restart").mockRejectedValueOnce(new Error("Backend temporarily unavailable"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await expect(registration.service.runFollowUp(fix)).rejects.toThrow("Backend temporarily unavailable");
+      expect(vi.getTimerCount()).toBe(1);
+      await registration.stop();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.acceptedRuns()).toBe(0);
+      expect(h.store.get(fix.fixId)?.followUp).toBe("pending");
+    } finally {
+      await registration.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("continues boot reconciliation after one follow-up fails", async () => {
     const h = await actionHarness();
     const scheduled: Array<() => void> = [];
-    h.deps.scheduleFollowUpRetry = (retry) => { scheduled.push(retry); };
+    h.deps.scheduleFollowUpRetry = (retry) => { scheduled.push(retry); return () => {}; };
     const fix = await h.service.start(h.input);
     await h.store.settle(fix.fixId, "completed");
     const other = await h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() });
@@ -876,7 +922,7 @@ describe("action startup fixes", () => {
   it("retries a live transient follow-up failure and accepts one successor", async () => {
     const h = await actionHarness();
     const scheduled: Array<{ retry: () => void; delayMs: number }> = [];
-    h.deps.scheduleFollowUpRetry = (retry, delayMs) => { scheduled.push({ retry, delayMs }); };
+    h.deps.scheduleFollowUpRetry = (retry, delayMs) => { scheduled.push({ retry, delayMs }); return () => {}; };
     const fix = await h.service.start(h.input);
     await h.store.settle(fix.fixId, "completed");
     vi.spyOn(h.actions, "restart").mockRejectedValueOnce(new Error("Backend temporarily unavailable"));
@@ -894,7 +940,7 @@ describe("action startup fixes", () => {
   it.each(["setup", "action"] as const)("settles an exhausted %s follow-up after three failures", async (target) => {
     const h = target === "setup" ? await harness() : await actionHarness();
     const scheduled: Array<{ retry: () => void; delayMs: number }> = [];
-    h.deps.scheduleFollowUpRetry = (retry, delayMs) => { scheduled.push({ retry, delayMs }); };
+    h.deps.scheduleFollowUpRetry = (retry, delayMs) => { scheduled.push({ retry, delayMs }); return () => {}; };
     let attempts = 0;
     const rejectFollowUp = async (): Promise<never> => { attempts++; throw new Error("Backend unavailable"); };
     if (target === "setup") h.deps.environment.retryAutomaticSetup = rejectFollowUp;

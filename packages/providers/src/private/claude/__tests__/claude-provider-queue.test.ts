@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, it, expect, afterEach } from "vitest";
 import { createPromptQueue } from "../claude-provider.js";
 
@@ -95,7 +96,7 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
   let provider: ClaudeProvider | undefined;
 
   afterEach(() => {
-    provider?.shutdown();
+    if (provider) runClaudeCommand(provider.shutdown());
     provider = undefined;
   });
 
@@ -123,7 +124,7 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
     // First send establishes the session
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-t1",
       threadId: "t1",
@@ -133,7 +134,7 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     // Simulate race by closing the queue directly
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -142,7 +143,7 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
 
     // Second send on same sessionId: push hits a closed queue
     await expect(
-      provider.sendTurn({
+      runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
         sessionId: "mcode-t1",
         threadId: "t1",
@@ -152,7 +153,7 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
         permissionMode: "default",
         interactionMode: "build",
         providerOptions: {},
-      }),
+      })),
     ).rejects.toThrow(/closed/i);
 
     const errorEvents = events.filter((runtimeEvent) => runtimeEvent.event.type === AgentEventType.Error);
@@ -188,7 +189,7 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
     provider.on("event", (runtimeEvent: ProviderRuntimeEvent) => events.push(runtimeEvent));
 
     // First send establishes the session
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-overflow",
       threadId: "overflow",
@@ -198,14 +199,14 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     // Saturate the queue: MAX_QUEUE_DEPTH is 20, so push many more than that.
     // Some will succeed (within depth), then one will throw with "queue full".
     let overflowErr: Error | undefined;
     for (let i = 0; i < 25; i++) {
       try {
-        await provider.sendTurn({
+        await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
           sessionId: "mcode-overflow",
           threadId: "overflow",
@@ -215,7 +216,7 @@ describe("ClaudeProvider sendMessage on closed queue (#292)", () => {
           permissionMode: "default",
           interactionMode: "build",
           providerOptions: {},
-        });
+        }));
       } catch (e) {
         overflowErr = e as Error;
         break;

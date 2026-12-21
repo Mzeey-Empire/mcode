@@ -1,7 +1,11 @@
-import { inject, injectable } from "tsyringe";
+import { Effect, Result } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { NativeProviderRegistry, ProviderResources } from "../composition/provider-resources.js";
 import { PROVIDER_CATALOG, getCatalogEntry } from "@mcode/contracts/providers/catalog";
 import { type ProviderAvailability } from "@mcode/contracts/providers/availability";
-import { type ProviderId, type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderStatusFacts } from "@mcode/contracts/providers/provider-status";
 import { logger } from "@mcode/shared";
 import { SettingsService } from "../../settings/settings-service.js";
 import {
@@ -56,20 +60,21 @@ export const defaultResolver: CliResolver = {
  * it checks the enabled flag and `comingSoon` without requiring a CLI binary.
  * Use `assertUsable` before send/execution calls that require the CLI binary.
  */
-@injectable()
 export class ProviderAvailabilityService {
   private cliCache = new Map<ProviderId, CliRuntime>();
 
   constructor(
-    @inject(SettingsService) private readonly settings: SettingsService,
-    @inject("IProviderRegistry") private readonly registry: IProviderRegistry,
-    @inject("CliResolver") private readonly resolver: CliResolver = defaultResolver,
+    private readonly settings: SettingsService,
+    private readonly registry: Pick<typeof NativeProviderRegistry.Service, "resolveAll">,
+    private readonly resolver: CliResolver = defaultResolver,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Build the full availability list from catalog + settings + cached CLI state. */
   listAvailability(): ProviderAvailability[] {
     const s = this.settings.get();
-    const registered = new Map(this.registry.resolveAll().map((provider) => [provider.id, provider]));
+    const registered = new Map<ProviderId, ReturnType<typeof this.registry.resolveAll>[number]>(this.registry.resolveAll().map((provider) => [provider.id, provider]));
 
     return PROVIDER_CATALOG.map((entry): ProviderAvailability => {
       const cliRuntime: CliRuntime = this.cliCache.get(entry.id) ?? {
@@ -117,6 +122,17 @@ export class ProviderAvailabilityService {
    * Caches the result for subsequent `listAvailability` calls.
    */
   async verifyCli(id: ProviderId): Promise<CliRuntime> {
+    const result = await this.resources.run(this.effectRunner,
+      Effect.tryPromise({ try: () => this.resolveCli(id), catch: (cause) => new ProviderOperationFailed({ cause, provider: id, operation: "verifyCli" }) }).pipe(
+        Effect.flatMap((result) => id === "claude" && !this.resources.closed ? this.verifyClaude(result) : Effect.succeed(result)),
+        Effect.tap((result) => Effect.sync(() => this.cliCache.set(id, result))),
+        Effect.result,
+      ));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
+  }
+
+  private async resolveCli(id: ProviderId): Promise<CliRuntime> {
     const s = this.settings.get();
     const configured = hasCliPath(id) ? s.provider.cli[id] : "";
 
@@ -129,6 +145,7 @@ export class ProviderAvailabilityService {
     } else {
       let resolved: string | null = null;
       for (const binary of cliPathLookupBinaries(id)) {
+        if (this.resources.closed) break;
         try {
           resolved = await this.resolver.which(binary);
           break;
@@ -140,22 +157,22 @@ export class ProviderAvailabilityService {
         ? { status: "found", resolvedPath: resolved }
         : { status: "not_found", resolvedPath: null };
     }
-    if (id === "claude") result = await this.verifyClaude(result);
-    this.cliCache.set(id, result);
     return result;
   }
 
-  private async verifyClaude(result: CliRuntime): Promise<CliRuntime> {
-    const provider = this.registry.resolveAll().find((entry) => entry.id === "claude");
-    const facts = await provider?.describeStatus?.();
-    if (facts?.cli) {
-      result = facts.cli.problem
-        ? { status: "not_found", resolvedPath: facts.cli.resolvedPath, message: facts.cli.problem }
-        : { status: "found", resolvedPath: facts.cli.resolvedPath, ...(facts.cli.warning ? { warning: facts.cli.warning } : {}) };
-    } else if (result.status === "not_found") {
-      result.message = "Claude Code is not installed. Install Claude Code or configure its CLI path.";
-    }
-    return result;
+  private verifyClaude(result: CliRuntime) {
+    return Effect.gen({ self: this }, function* () {
+      const provider = this.registry.resolveAll().find((entry) => entry.id === "claude");
+      const facts: ProviderStatusFacts | undefined = provider?.describeStatus ? yield* provider.describeStatus() : undefined;
+      if (facts?.cli) {
+        const current: CliRuntime = facts.cli.problem
+          ? { status: "not_found", resolvedPath: facts.cli.resolvedPath, message: facts.cli.problem }
+          : { status: "found", resolvedPath: facts.cli.resolvedPath, ...(facts.cli.warning ? { warning: facts.cli.warning } : {}) };
+        return current;
+      }
+      if (result.status === "not_found") result.message = "Claude Code is not installed. Install Claude Code or configure its CLI path.";
+      return result;
+    });
   }
 
   /**
@@ -192,7 +209,7 @@ export class ProviderAvailabilityService {
   /** Run verification for every provider whose enabled flag is true and that has an adapter. */
   async verifyAllEnabled(): Promise<void> {
     const s = this.settings.get();
-    const registered = new Set(this.registry.resolveAll().map((p) => p.id));
+    const registered = new Set<ProviderId>(this.registry.resolveAll().map((p) => p.id));
     const targets = PROVIDER_CATALOG.filter(
       (entry) => s.provider.enabled[entry.id] && registered.has(entry.id),
     );
@@ -206,20 +223,25 @@ export class ProviderAvailabilityService {
 
   /** Register a broadcast callback invoked whenever availability changes due to a settings update. */
   onChange(cb: (list: ProviderAvailability[]) => void): void {
+    if (this.resources.closed) return;
     this.broadcastListeners.push(cb);
+    this.resources.onDispose(this.effectRunner, () => {
+      this.broadcastListeners = this.broadcastListeners.filter((listener) => listener !== cb);
+    });
     // Subscribe to SettingsService once, no matter how many onChange callers there are.
     if (!this.settingsSubscribed) {
       this.settingsSubscribed = true;
       this.lastProviderSnapshot = JSON.stringify(this.settings.get().provider);
-      this.settings.on("change", (s) => {
-        void this.handleSettingsChange(s);
-      });
+      this.resources.subscribe(this.effectRunner, () => this.settings.on("change", (s) => {
+        this.resources.start(this.effectRunner, Effect.promise(() => this.handleSettingsChange(s)));
+      }));
     }
   }
 
   private async handleSettingsChange(
     next: ReturnType<SettingsService["get"]>,
   ): Promise<void> {
+    if (this.resources.closed) return;
     // Settings emits on every update — skip when the provider slice didn't change
     // to avoid respawning `which`/`fs.access` probes on unrelated edits (theme, terminal, etc.).
     const snapshot = JSON.stringify(next.provider);
@@ -229,6 +251,7 @@ export class ProviderAvailabilityService {
     try {
       await this.verifyAllEnabled();
     } catch (err) {
+      if (this.resources.closed) return;
       // Log and continue — listeners still need to receive the updated availability
       // snapshot. Per-provider CLI entries will stay at their prior cached status.
       logger.warn("verifyAllEnabled failed during settings change", {
@@ -239,6 +262,7 @@ export class ProviderAvailabilityService {
   }
 
   private broadcastAvailability(): void {
+    if (this.resources.closed) return;
     const list = this.listAvailability();
     for (const cb of this.broadcastListeners) {
       try {

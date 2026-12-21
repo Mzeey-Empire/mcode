@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
-import { OpenCodeProvider } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
 import { OpenCodeServerPool } from "../opencode-server-pool.js";
 import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js";
 
@@ -18,7 +18,7 @@ describe("OpenCodeProvider shutdown", () => {
     const probeReleased = deferred();
     const events: ProviderRuntimeEvent[] = [];
     const host = mockShutdownHost((event) => events.push(event));
-    const provider = new OpenCodeProvider(host, {
+    const provider = createTestOpenCodeProvider(host, {
       settings: { get: getDefaultSettings },
       processScope: { create: () => null },
     });

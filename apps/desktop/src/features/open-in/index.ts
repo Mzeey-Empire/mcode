@@ -5,12 +5,15 @@
  */
 
 import * as NodePath from "node:path";
+import type { shell } from "electron";
+import { createExecutableResolver, spawnDetached } from "./launch/spawn-launch.js";
 import { createEditorAdapter, type EditorAdapterConfig } from "./adapters/editor.js";
 import { createGitGuiAdapter, type GitGuiAdapterConfig } from "./adapters/git-gui.js";
 import { createFileExplorerAdapter } from "./adapters/file-explorer.js";
 import {
   createTerminalAdapter,
   type TerminalAdapterConfig,
+  type TerminalAdapterDeps,
 } from "./adapters/terminal.js";
 import {
   registerOpenInHandlers as registerOpenInHandlersForRegistry,
@@ -44,7 +47,7 @@ function visualStudioPaths(): string[] {
 }
 
 /** Known editors, with Windows fallback install paths for PATH-less setups. */
-const EDITOR_CONFIGS: readonly EditorAdapterConfig[] = [
+export const EDITOR_CONFIGS: readonly EditorAdapterConfig[] = [
   {
     id: "code",
     label: "VS Code",
@@ -102,7 +105,7 @@ const EDITOR_CONFIGS: readonly EditorAdapterConfig[] = [
 ];
 
 /** Known git GUIs. GitHub Desktop adds a `github` PATH command on install. */
-const GIT_GUI_CONFIGS: readonly GitGuiAdapterConfig[] = [
+export const GIT_GUI_CONFIGS: readonly GitGuiAdapterConfig[] = [
   {
     id: "github-desktop",
     label: "GitHub Desktop",
@@ -118,7 +121,7 @@ const GIT_GUI_CONFIGS: readonly GitGuiAdapterConfig[] = [
  * Known external terminals, with Windows fallback install paths for setups where
  * the launcher is not on PATH (Git Bash in particular ships no PATH entry).
  */
-const TERMINAL_CONFIGS: readonly TerminalAdapterConfig[] = [
+export const TERMINAL_CONFIGS: readonly TerminalAdapterConfig[] = [
   {
     id: "windows-terminal",
     label: "Windows Terminal",
@@ -163,12 +166,17 @@ const TERMINAL_CONFIGS: readonly TerminalAdapterConfig[] = [
 /**
  * Create the registry in menu order for the platform selected by app composition.
  */
-export function createOpenInRegistry(platform: NodeJS.Platform): OpenInRegistry {
+export function createOpenInRegistry(platform: NodeJS.Platform, dependencies: {
+  resolveExecutable?: typeof createExecutableResolver;
+  launch?: typeof spawnDetached;
+  terminal?: TerminalAdapterDeps;
+  openPath?: typeof shell.openPath;
+} = {}): OpenInRegistry {
   return new OpenInRegistry([
-    ...EDITOR_CONFIGS.map((config) => createEditorAdapter(config, platform)),
-    ...GIT_GUI_CONFIGS.map((config) => createGitGuiAdapter(config, platform)),
-    ...TERMINAL_CONFIGS.map((config) => createTerminalAdapter(config, platform)),
-    createFileExplorerAdapter(),
+    ...EDITOR_CONFIGS.map((config) => createEditorAdapter(config, platform, dependencies.resolveExecutable, dependencies.launch)),
+    ...GIT_GUI_CONFIGS.map((config) => createGitGuiAdapter(config, platform, dependencies.resolveExecutable, dependencies.launch)),
+    ...TERMINAL_CONFIGS.map((config) => createTerminalAdapter(config, platform, dependencies.terminal, dependencies.launch)),
+    createFileExplorerAdapter(dependencies.openPath),
   ]);
 }
 

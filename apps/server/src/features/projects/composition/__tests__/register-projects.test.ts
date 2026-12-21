@@ -1,56 +1,48 @@
-import "reflect-metadata";
-import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import { describe, expect, it } from "vitest";
-import { container } from "tsyringe";
-import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
-import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { TERMINAL_BACKEND_TOKEN, type TerminalBackend } from "../../../terminal/backends/terminal-backend.js";
-import { TerminalCommandService } from "../../../terminal/commands/terminal-command-service.js";
-import { WorkspaceRepo } from "../../persistence/workspace-repo.js";
+import type { TerminalBackend } from "../../../terminal/backends/terminal-backend.js";
 import { ProjectActionService } from "../../environment/project-action-service.js";
-import { WorkspaceEnvironmentService } from "../../environment/workspace-environment-service.js";
-import { registerProjectServices } from "../register-projects.js";
+import { createProjectActions } from "../project-actions.js";
+import { projectCompositionTestFixture } from "../project-composition-test-support.js";
 
-const TEST_HOST_RUNTIME: HostRuntime = Object.freeze({
-  platform: "win32",
-  architecture: "x64",
-  nodeAbi: "127",
-});
+describe("project service composition", () => {
+  it("retains one stateful workspace environment lifecycle service", async () => {
+    const { environment } = await projectCompositionTestFixture();
+    const service = environment.environment;
 
-describe("registerProjectServices", () => {
-  it("registers one stateful workspace environment lifecycle service", async () => {
-    const persistence = createThreadPersistenceTestRuntime();
-    await persistence.writer.whenReady();
-    const projectContainer = container.createChildContainer();
-    projectContainer.register("Database", { useValue: persistence.reader });
-    projectContainer.registerInstance(ApplicationDatabaseWriter, persistence.writer);
-    projectContainer.register(ThreadRepo, { useValue: {} as ThreadRepo });
-    projectContainer.register(WorkspaceRepo, { useValue: {} as WorkspaceRepo });
-    projectContainer.register(TerminalCommandService, { useValue: {} as TerminalCommandService });
-    projectContainer.register<HostRuntime>("HostRuntime", { useValue: TEST_HOST_RUNTIME });
-
-    registerProjectServices(projectContainer);
-
-    expect(projectContainer.resolve(WorkspaceEnvironmentService)).toBe(
-      projectContainer.resolve(WorkspaceEnvironmentService),
-    );
+    expect(environment.environment).toBe(service);
   });
 
-  it("resolves Project Actions with production clock and run-ID registrations", async () => {
-    const persistence = createThreadPersistenceTestRuntime();
-    await persistence.writer.whenReady();
-    const projectContainer = container.createChildContainer();
-    projectContainer.registerInstance(ApplicationDatabaseWriter, persistence.writer);
-    projectContainer.register(ThreadRepo, { useValue: {} as ThreadRepo });
-    projectContainer.register("ThreadRepo", { useFactory: (c) => c.resolve(ThreadRepo) });
-    projectContainer.register(TerminalCommandService, { useValue: {} as TerminalCommandService });
-    projectContainer.register(TERMINAL_BACKEND_TOKEN, { useValue: {} as TerminalBackend });
-    projectContainer.register("Database", { useValue: persistence.reader });
-    projectContainer.register<HostRuntime>("HostRuntime", { useValue: TEST_HOST_RUNTIME });
+  it("builds Project Actions with production clock and run-ID inputs", async () => {
+    const { repositories, inputs, environment } = await projectCompositionTestFixture();
+    const unexpectedTerminalCall = (): never => { throw new Error("Project Action construction must not use terminals"); };
+    const terminal: TerminalBackend = {
+      capabilities: unexpectedTerminalCall,
+      setSender: unexpectedTerminalCall,
+      create: unexpectedTerminalCall,
+      pause: unexpectedTerminalCall,
+      resume: unexpectedTerminalCall,
+      onBufferedAmountTick: unexpectedTerminalCall,
+      write: unexpectedTerminalCall,
+      resize: unexpectedTerminalCall,
+      kill: unexpectedTerminalCall,
+      killByThread: unexpectedTerminalCall,
+      shutdown: unexpectedTerminalCall,
+      setGracefulKill: unexpectedTerminalCall,
+      reattach: unexpectedTerminalCall,
+      checkpoint: unexpectedTerminalCall,
+      listActiveSessions: unexpectedTerminalCall,
+      hasChildren: unexpectedTerminalCall,
+      openActionTerminal: unexpectedTerminalCall,
+      disconnectClient: unexpectedTerminalCall,
+      cleanupDisconnectedCreate: unexpectedTerminalCall,
+    };
+    const actions = createProjectActions({
+      runs: repositories.projects.actionRuns, environment: environment.environment,
+      threads: repositories.threads.threads, terminal,
+      now: environment.now, createRunId: environment.createRunId,
+      monitors: undefined, runner: inputs.runner,
+    });
 
-    registerProjectServices(projectContainer);
-
-    expect(projectContainer.resolve(ProjectActionService)).toBeInstanceOf(ProjectActionService);
+    expect(actions).toBeInstanceOf(ProjectActionService);
   });
 });

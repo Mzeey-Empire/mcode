@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import { Context, Data, Effect, Layer, Result } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { HTML_VISUAL_MAX_HEIGHT } from "@mcode/contracts/models/html-visual";
 import {
   VISUAL_PREVIEW_QUEUE_LIMIT_MS,
@@ -49,7 +51,11 @@ export interface HtmlPreviewRenderer {
 }
 
 /** The desktop host is unavailable and the message explains how to recover. */
-export class HtmlPreviewUnavailableError extends Error {}
+export class HtmlPreviewUnavailableError extends Error {
+  readonly _tag = "HtmlPreviewUnavailableError";
+}
+
+class HtmlPreviewFailure extends Data.TaggedError("HtmlPreviewFailure")<{ cause: unknown }> {}
 
 const MAX_CONSOLE_ENTRIES = 50;
 const MAX_CONSOLE_TEXT_LENGTH = 2000;
@@ -107,7 +113,23 @@ export class DesktopHtmlPreviewRenderer implements HtmlPreviewRenderer {
   private readonly hosts = new Set<WebSocket>();
   private readonly pending = new Map<string, Pending>();
 
-  constructor(private readonly send: DirectedSender) {}
+  constructor(
+    private readonly send: DirectedSender,
+    private readonly effectContext: Context.Context<never> = Context.empty(),
+  ) {}
+
+  /** Shares the server clock and releases outstanding replies when its scope closes. */
+  static layer(send: DirectedSender) {
+    return Layer.effect(HtmlPreviewEffects)(Effect.gen(function* () {
+      const context = yield* Effect.context();
+      return yield* Effect.acquireRelease(
+        Effect.sync(() => new DesktopHtmlPreviewRenderer(send, context)),
+        (renderer) => Effect.sync(() => {
+          for (const host of renderer.hosts) renderer.disconnect(host);
+        }),
+      );
+    }));
+  }
 
   /** Registers an authenticated connection using the same authorization as the Browser host. */
   registerHost(socket: WebSocket, authorization?: BrowserAutomationHostConnectionAuthorization | null): void {
@@ -133,50 +155,66 @@ export class DesktopHtmlPreviewRenderer implements HtmlPreviewRenderer {
 
   /** Renders an inlined page via the most recently registered open desktop host. */
   async render(request: HtmlPreviewRequest): Promise<HtmlPreview> {
-    request.signal.throwIfAborted();
-    const socket = [...this.hosts].reverse().find((host) => host.readyState === host.OPEN);
-    if (!socket) {
-      throw new HtmlPreviewUnavailableError("html_preview renders in the Mcode desktop app, and no desktop app is connected to this server. Open Mcode desktop, then retry.");
-    }
-    const frameDocument = buildHtmlVisualDocument(request.html, HTML_VISUAL_DEFAULT_THEMES[request.appearance]);
-    const outcome = await this.requestPreview(socket, {
-      requestId: NodeCrypto.randomUUID(),
-      frameDocument,
-      width: request.width,
-      maxHeight: HTML_VISUAL_MAX_HEIGHT,
-      deadlineMs: RENDER_DEADLINE_MS,
-    }, request.signal);
-    return toPreview(request, outcome);
+    const result = await runBoundary(Effect.result(this.renderEffect(request)).pipe(Effect.provideContext(this.effectContext)));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
-  private requestPreview(socket: WebSocket, request: VisualPreviewRequest, signal: AbortSignal): Promise<VisualPreviewOutcome> {
+  private renderEffect(request: HtmlPreviewRequest): Effect.Effect<HtmlPreview, HtmlPreviewFailure> {
+    const renderer = this;
+    return Effect.gen(function* () {
+      const prepared = yield* Effect.try({
+        try: () => {
+          request.signal.throwIfAborted();
+          const socket = [...renderer.hosts].reverse().find((host) => host.readyState === host.OPEN);
+          if (!socket) throw new HtmlPreviewUnavailableError("html_preview renders in the Mcode desktop app, and no desktop app is connected to this server. Open Mcode desktop, then retry.");
+          return { socket, dispatch: {
+            requestId: NodeCrypto.randomUUID(),
+            frameDocument: buildHtmlVisualDocument(request.html, HTML_VISUAL_DEFAULT_THEMES[request.appearance]),
+            width: request.width, maxHeight: HTML_VISUAL_MAX_HEIGHT, deadlineMs: RENDER_DEADLINE_MS,
+          } };
+        },
+        catch: (cause) => new HtmlPreviewFailure({ cause }),
+      });
+      const outcome = yield* renderer.requestPreview(prepared.socket, prepared.dispatch, request.signal);
+      return yield* Effect.try({ try: () => toPreview(request, outcome), catch: (cause) => new HtmlPreviewFailure({ cause }) });
+    });
+  }
+
+  private requestPreview(socket: WebSocket, request: VisualPreviewRequest, signal: AbortSignal): Effect.Effect<VisualPreviewOutcome, HtmlPreviewFailure> {
     const { requestId } = request;
-    return new Promise((resolve, reject) => {
+    return Effect.callback<VisualPreviewOutcome, HtmlPreviewFailure>((resume) => {
       const cleanup = () => {
         if (!this.pending.delete(requestId)) return false;
-        clearTimeout(timer);
         signal.removeEventListener("abort", abort);
         return true;
       };
       const pending: Pending = {
         socket,
         resolve(outcome) {
-          if (cleanup()) resolve(outcome);
+          if (cleanup()) resume(Effect.succeed(outcome));
         },
         reject(reason) {
-          if (cleanup()) reject(reason);
+          if (cleanup()) resume(Effect.fail(new HtmlPreviewFailure({ cause: reason })));
         },
       };
       const abort = () => pending.reject(signal.reason);
-      const timer = setTimeout(() => pending.reject(desktopStoppedResponding()), REPLY_DEADLINE_MS);
       this.pending.set(requestId, pending);
       signal.addEventListener("abort", abort, { once: true });
 
       try {
-        if (!this.send(socket, "visualPreview.request", request)) pending.reject(desktopStoppedResponding());
+        if (signal.aborted) abort();
+        else if (!this.send(socket, "visualPreview.request", request)) pending.reject(desktopStoppedResponding());
       } catch (error) {
         pending.reject(error);
       }
-    });
+      return Effect.sync(cleanup);
+    }).pipe(Effect.timeoutOrElse({
+      duration: REPLY_DEADLINE_MS,
+      orElse: () => Effect.fail(new HtmlPreviewFailure({ cause: desktopStoppedResponding() })),
+    }));
   }
 }
+
+/** The renderer shared by visual tools and synchronous WebSocket host handlers. */
+export class HtmlPreviewEffects extends Context.Service<HtmlPreviewEffects, DesktopHtmlPreviewRenderer>()("@mcode/server/HtmlPreview") {}

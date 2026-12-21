@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import type { Database } from "bun:sqlite";
 import type { Message } from "@mcode/contracts/models/message";

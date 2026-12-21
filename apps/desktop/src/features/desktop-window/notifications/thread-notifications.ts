@@ -26,6 +26,7 @@ export interface ThreadNotificationWindow {
 /** The subset of Electron's `Notification` instance this feature drives. */
 export interface ThreadNotificationHandle {
   on(event: "click" | "close", listener: () => void): void;
+  removeListener?(event: "click" | "close", listener: () => void): void;
   show(): void;
   close(): void;
 }
@@ -61,24 +62,46 @@ export function parseThreadNotificationRequest(input: unknown): ThreadNotificati
 /** Raises one OS notification per thread and brings Mcode forward on that thread when clicked. */
 export class ThreadNotifications {
   private readonly live = new Map<string, ThreadNotificationHandle>();
+  private readonly releases = new Map<ThreadNotificationHandle, () => void>();
+  private disposed = false;
 
   constructor(private readonly dependencies: ThreadNotificationsDependencies) {}
 
   /** Replace any live notification for the request's tag with a new one. */
   show(request: ThreadNotificationRequest): void {
-    if (!this.dependencies.notification.isSupported()) return;
-    this.live.get(request.tag)?.close();
+    if (this.disposed || !this.dependencies.notification.isSupported()) return;
+    const previous = this.live.get(request.tag);
+    if (previous) { this.releases.get(previous)?.(); previous.close(); }
     const notification = this.dependencies.notification.create({ title: request.title, body: request.body });
     this.live.set(request.tag, notification);
-    notification.on("click", () => {
+    const click = () => {
+      if (this.disposed || this.live.get(request.tag) !== notification) return;
       this.forget(request.tag, notification);
       this.focusThread(request.tag);
+    };
+    const close = () => this.forget(request.tag, notification);
+    this.releases.set(notification, () => {
+      notification.removeListener?.("click", click);
+      notification.removeListener?.("close", close);
+      this.releases.delete(notification);
     });
-    notification.on("close", () => this.forget(request.tag, notification));
+    notification.on("click", click);
+    notification.on("close", close);
     notification.show();
   }
 
+  /** Close this owner's notifications and fence late native callbacks. */
+  dispose(): void {
+    this.disposed = true;
+    for (const notification of this.live.values()) {
+      this.releases.get(notification)?.();
+      notification.close();
+    }
+    this.live.clear();
+  }
+
   private forget(tag: string, notification: ThreadNotificationHandle): void {
+    this.releases.get(notification)?.();
     // A replaced notification's late close must not drop its successor.
     if (this.live.get(tag) === notification) this.live.delete(tag);
   }

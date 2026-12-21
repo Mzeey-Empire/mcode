@@ -4,8 +4,8 @@
  * Extracted from apps/desktop/src/main/config.ts.
  */
 
-import { injectable } from "tsyringe";
 import * as NodeFS from "node:fs";
+import * as NodeUtil from "node:util";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import which from "which";
@@ -21,10 +21,9 @@ export interface ConfigSummary {
 }
 
 /** Discovers Claude Code configuration from user and project directories. */
-@injectable()
 export class ConfigService {
   /** Discover Claude Code configuration for a given workspace path. */
-  discover(workspacePath: string): ConfigSummary {
+  async discover(workspacePath: string): Promise<ConfigSummary> {
     const home = NodeOS.homedir();
     const userConfigDir = NodePath.join(home, ".claude");
     const projectConfigDir = NodePath.join(workspacePath, ".claude");
@@ -33,20 +32,21 @@ export class ConfigService {
 
     let cliAvailable = false;
     try {
-      which.sync(cliPath);
+      await which(cliPath);
       cliAvailable = true;
     } catch {
       // CLI not found on PATH
     }
 
+    const exists = NodeUtil.promisify(NodeFS.exists);
     const hasProjectClaudeMd =
-      NodeFS.existsSync(NodePath.join(workspacePath, "CLAUDE.md")) ||
-      NodeFS.existsSync(NodePath.join(projectConfigDir, "CLAUDE.md"));
+      await exists(NodePath.join(workspacePath, "CLAUDE.md")) ||
+      await exists(NodePath.join(projectConfigDir, "CLAUDE.md"));
 
     return {
-      has_user_config: NodeFS.existsSync(userConfigDir),
-      has_project_config: NodeFS.existsSync(projectConfigDir),
-      has_user_claude_md: NodeFS.existsSync(NodePath.join(home, ".claude", "CLAUDE.md")),
+      has_user_config: await exists(userConfigDir),
+      has_project_config: await exists(projectConfigDir),
+      has_user_claude_md: await exists(NodePath.join(home, ".claude", "CLAUDE.md")),
       has_project_claude_md: hasProjectClaudeMd,
       cli_path: cliPath,
       cli_available: cliAvailable,

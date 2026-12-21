@@ -1,4 +1,6 @@
 import { useCallback, useRef, useEffect } from "react";
+import { startBoundary } from "@mcode/shared/effect";
+import { Effect, Exit, Scope } from "effect";
 import { LexicalComposer } from "@lexical/react/LexicalComposer";
 import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable";
@@ -126,18 +128,26 @@ function EditorRefPlugin({
  * One element holds focus at a time, so one slot is enough. A pointer press or focus landing anywhere cancels
  * it, so a composer never takes focus from what the user reached for meanwhile.
  */
-let pendingFocusReturn: { readonly key: string; readonly listeners: AbortController } | null = null;
+let pendingFocusReturn: { readonly key: string; readonly release: () => void } | null = null;
 
 function holdFocusReturn(key: string): void {
   releaseFocusReturn();
-  const listeners = new AbortController();
-  document.addEventListener("focusin", releaseFocusReturn, { capture: true, signal: listeners.signal });
-  document.addEventListener("pointerdown", releaseFocusReturn, { capture: true, signal: listeners.signal });
-  pendingFocusReturn = { key, listeners };
+  const scope = Scope.makeUnsafe();
+  startBoundary(Effect.acquireRelease(
+    Effect.sync(() => new AbortController()),
+    (listeners) => Effect.sync(() => listeners.abort()),
+  ).pipe(
+    Effect.tap((listeners) => Effect.sync(() => {
+      document.addEventListener("focusin", releaseFocusReturn, { capture: true, signal: listeners.signal });
+      document.addEventListener("pointerdown", releaseFocusReturn, { capture: true, signal: listeners.signal });
+      pendingFocusReturn = { key, release: () => { startBoundary(Scope.close(scope, Exit.void)); } };
+    })),
+    Effect.provideService(Scope.Scope, scope),
+  ));
 }
 
 function releaseFocusReturn(): void {
-  pendingFocusReturn?.listeners.abort();
+  pendingFocusReturn?.release();
   pendingFocusReturn = null;
 }
 

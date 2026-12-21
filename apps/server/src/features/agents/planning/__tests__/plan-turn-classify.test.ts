@@ -1,7 +1,7 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeEvents from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../orchestration/__tests__/scripted-provider.js";
 import type { PlanVersionStatus } from "@mcode/contracts/models/plan";
 import type { ThreadAttention } from "@mcode/contracts/models/thread-attention";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
@@ -38,16 +38,16 @@ async function fixture() {
   const workspace = await new WorkspaceRepo(db, writer).create("Planning", process.cwd());
   const thread = await threads.create(workspace.id, "Planning", "direct", "main", false, "codex");
   await threads.updateSettings(thread.id, { interaction_mode: "plan" });
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
     supportsCompletion: false,  maxInputCharactersPerTurn: 100_000,
 
     sendTurn: async () => {}, stopSession: () => {}, shutdown: () => {}, listModels: async () => [],
   });
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
   const answers = new PlanQuestionAnswersRepo(db, writer);
   const questionService = new PlanQuestionService(messages, answers);
-  const turns = new PlanTurnService(threads, providers, questionService, plans, new AgentTurnCommandPort(new AgentRuntimeCommandPort()));
+  const turns = new PlanTurnService(threads, nativeProviderFixture(providers), questionService, plans, new AgentTurnCommandPort(new AgentRuntimeCommandPort()));
   const files = new PlanFileWriter(id => plans.listByThread(id), () => process.cwd());
   const service = new PlanService(writer, undefined, files);
   const pushes: ThreadAttention[] = [];

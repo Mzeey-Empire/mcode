@@ -32,6 +32,53 @@ function sink(submit: ProviderEventSinkPort["submit"]): ProviderEventSinkPort {
 }
 
 describe("CodexCanonicalEventPublisher", () => {
+  it("drains accepted text before completion and rejects late output during shutdown", async () => {
+    let completeFirst!: (receipt: ProviderEventSubmissionReceipt) => void;
+    const submit = vi.fn<ProviderEventSinkPort["submit"]>()
+      .mockImplementationOnce(() => new Promise((resolve) => { completeFirst = resolve; }))
+      .mockResolvedValue(acceptedReceipt);
+    const publisher = new CodexCanonicalEventPublisher(sink(submit));
+    publisher.publish(routing, providerRuntimeEvent({ type: AgentEventType.TextDelta,
+      threadId: routing.threadId, turnExecutionId: routing.executionId, delta: "accepted" }));
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    publisher.publish(routing, providerRuntimeEvent({ type: AgentEventType.Ended,
+      threadId: routing.threadId, turnExecutionId: routing.executionId, outcome: "completed" }));
+    const shutdown = publisher.stopAdmissionAndDrain();
+    expect(publisher.stopAdmissionAndDrain()).toBe(shutdown);
+    publisher.publish(routing, providerRuntimeEvent({ type: AgentEventType.TextDelta,
+      threadId: routing.threadId, turnExecutionId: routing.executionId, delta: "late" }));
+    expect(submit).toHaveBeenCalledOnce();
+    completeFirst(acceptedReceipt);
+    await shutdown;
+
+    expect(submit.mock.calls.map(([batch]) => batch.events[0]?.sourceSequence)).toEqual([1, 2]);
+    expect(submit.mock.calls.map(([batch]) => batch.events[0]?.payload)).toMatchObject([
+      { item: { payload: { runtimeEvent: { event: { type: "textDelta", delta: "accepted" } } } } },
+      { item: { payload: { runtimeEvent: { event: { type: "ended", outcome: "completed" } } } } },
+    ]);
+    await publisher.retireExecution(routing);
+  });
+
+  it("releases a failed attempt on retirement without poisoning its retry", async () => {
+    const submit = vi.fn<ProviderEventSinkPort["submit"]>()
+      .mockRejectedValueOnce(new Error("writer unavailable"))
+      .mockResolvedValue(acceptedReceipt);
+    const publisher = new CodexCanonicalEventPublisher(sink(submit));
+    const end = providerRuntimeEvent({ type: AgentEventType.Ended,
+      threadId: routing.threadId, turnExecutionId: routing.executionId, outcome: "completed" });
+    publisher.publish(routing, end);
+    await expect(publisher.retireExecution(routing)).rejects.toThrow("writer unavailable");
+    await publisher.waitForExecution(routing);
+    const retry = { ...routing, deliveryAttempt: 2 };
+    publisher.publish(retry, { ...end, deliveryAttempt: 2 });
+    await publisher.retireExecution(retry);
+    await publisher.stopAdmissionAndDrain();
+    expect(submit.mock.calls.map(([batch]) => batch.batchId)).toEqual([
+      `codex:${routing.executionId}:attempt:1:event:1`,
+      `codex:${routing.executionId}:attempt:2:event:1`,
+    ]);
+  });
+
   it("labels parent and child fragments live, leaving boundaries saved", async () => {
     const submit = vi.fn<(batch: ProviderEventBatch) => Promise<ProviderEventSubmissionReceipt>>().mockResolvedValue(acceptedReceipt);
     const publisher = new CodexCanonicalEventPublisher(sink(submit));

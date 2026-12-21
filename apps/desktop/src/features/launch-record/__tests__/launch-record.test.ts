@@ -8,7 +8,7 @@ function setup({ body = {} as unknown, t0 = 900 as number | null } = {}) {
   const write = vi.fn();
   const fetch = vi.fn(async (_usableAt?: number) => new Response(JSON.stringify(body)));
   const recorder = createLaunchRecord({ launchId, appVersion: "1.0", t0, bootAt: 0, mainModuleStart: 1000,
-    now: Date.now, setTimeout, clearTimeout, fetch, write });
+    now: Date.now, fetch, write });
   return { recorder, write, fetch };
 }
 beforeEach(() => {
@@ -16,6 +16,16 @@ beforeEach(() => {
   vi.setSystemTime(1000);
 });
 afterEach(() => vi.useRealTimers());
+
+it("releases the usable deadline when the record is disposed", async () => {
+  const { recorder, fetch, write } = setup();
+  recorder.serverHealthy("spawned");
+  recorder.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fetch).toHaveBeenCalledTimes(0);
+  expect(write).toHaveBeenCalledTimes(0);
+});
 
 it("asks the server to hold its window from the usable frame and writes once it answers", async () => {
   const { recorder, write, fetch } = setup({ body: telemetry });

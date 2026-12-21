@@ -1,4 +1,7 @@
-import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentResources } from "../../composition/agent-resources.js";
+import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
 import { logger } from "@mcode/shared";
 import { PLANNED_RESTART_NOTICE_KEY_PREFIX, plannedRestartNoticeText } from "@mcode/shared/planned-restart";
 import { turnAdmissionFailureReason } from "@mcode/shared/turn-admission";
@@ -26,9 +29,12 @@ function noticeKeyOf(action: ContinuationAction): string {
  * Run each step after the previous one, because the database writer admits a bounded queue, and run every step
  * even when one fails, so one failed warning cannot leave later threads pending.
  */
-async function eachInTurn<T>(items: Iterable<T>, step: (item: T) => Promise<void>): Promise<void> {
+async function eachInTurn<T>(items: Iterable<T>, step: (item: T) => Promise<void>, signal?: AbortSignal): Promise<void> {
   const failures: unknown[] = [];
-  for (const item of items) await step(item).catch((error: unknown) => { failures.push(error); });
+  for (const item of items) {
+    signal?.throwIfAborted();
+    await step(item).catch((error: unknown) => { failures.push(error); });
+  }
   if (failures.length > 0) throw new AggregateError(failures, "Could not record background restart warnings");
 }
 
@@ -38,10 +44,9 @@ function startedNotice(action: ContinuationAction): string {
 }
 
 /** Continues work interrupted by an intentional application stop. */
-@injectable()
 export class PlannedRestart {
   private readonly store = new PlannedRestartStore();
-  private loaded = false;
+  private loading: Promise<void> | undefined;
   private stopping = false;
   private stoppedAt: string | undefined;
   private readonly pending = new Map<string, ContinuationAction>();
@@ -51,10 +56,13 @@ export class PlannedRestart {
   private readonly noticeListeners = new Set<(threadId: string) => void>();
 
   constructor(
-    @inject(CanonicalAgentBoundary) private readonly canonical: CanonicalAgentBoundary,
-    @inject(TurnRecoveryService) private readonly recovery: Pick<TurnRecoveryService, "resumeTurn" | "wakeParent">,
-    @inject(MessageRepo) private readonly messages: MessageRepo,
-    @inject(BackgroundCommandStore) private readonly commands?: Pick<BackgroundCommandStore, "noteRestartOrphans">,
+    private readonly canonical: CanonicalAgentBoundary,
+    private readonly recovery: Pick<TurnRecoveryService, "resumeTurn" | "wakeParent">,
+    private readonly messages: MessageRepo,
+    private readonly commands?: Pick<BackgroundCommandStore, "noteRestartOrphans">,
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Prevent further continuation admissions; turns this stop interrupts end after this moment. */
@@ -65,17 +73,20 @@ export class PlannedRestart {
 
   /** Mark the stop before draining: startup decides from the final saved state. */
   async record(): Promise<void> {
-    this.store.record({ version: 1, stoppedAt: this.stoppedAt ?? new Date().toISOString(), ...this.unfinished() });
+    if (this.loading) await this.loading;
+    await this.store.record({ version: 1, stoppedAt: this.stoppedAt ?? new Date().toISOString(), ...this.unfinished() });
   }
 
   /**
    * Rebuild pending work before coordinator recovery, retaining it until dispatch can start. Runs before held
    * background calls are settled, so the rewritten file keeps their wakes if this start exits early.
    */
-  load(held: readonly StoppedBackgroundCall[] = []): void {
-    if (this.loaded) return;
-    this.loaded = true;
-    const saved = this.store.read();
+  load(held: readonly StoppedBackgroundCall[] = []): Promise<void> {
+    return this.loading ??= this.loadRecord(held);
+  }
+
+  private async loadRecord(held: readonly StoppedBackgroundCall[]): Promise<void> {
+    const saved = await this.store.read();
     if (!saved) return;
     const interrupted = saved.stoppedAt === undefined ? [] : this.canonical.listTurnsInterruptedByStop(saved.stoppedAt);
     for (const turn of [...interrupted, ...saved.resumes]) {
@@ -83,7 +94,7 @@ export class PlannedRestart {
     }
     for (const wake of saved.wakes) this.add({ kind: "wake", ...wake });
     for (const call of held) this.addHeldWake(call);
-    this.store.record({ version: 1, ...this.unfinished() });
+    await this.store.record({ version: 1, ...this.unfinished() });
   }
 
   private addHeldWake(call: StoppedBackgroundCall): void {
@@ -163,22 +174,27 @@ export class PlannedRestart {
   }
 
   /** Await every dispatch, with at most four continuations in flight. */
-  async continueAtStartup(dispatch: TurnDispatch): Promise<void> {
-    this.load();
-    if (!this.store.clear()) {
-      // The next start would read the file again and repeat whatever fails here, and a continuation is never retried.
-      await eachInTurn(this.pending.keys(), (threadId) => this.releaseWithoutNotice(threadId));
-      return;
-    }
-    const queue = [...this.pending.values()];
-    await Promise.all(Array.from({ length: 4 }, async () => {
-      while (!this.stopping) {
-        const action = queue.shift();
-        if (!action) return;
-        await this.runAction(action, dispatch);
+  continueAtStartup(dispatch: TurnDispatch): Promise<void> {
+    return this.resources.run(this.runner, Effect.gen({ self: this }, function* () {
+      yield* Effect.tryPromise({ try: () => this.load(), catch: (error) => error });
+      const cleared = yield* Effect.tryPromise({ try: () => this.store.clear(), catch: (error) => error });
+      if (!cleared) {
+        // The next start would read the file again and repeat whatever fails here, and a continuation is never retried.
+        yield* Effect.tryPromise({ try: (signal) => eachInTurn(this.pending.keys(),
+          (threadId) => this.releaseWithoutNotice(threadId, signal), signal), catch: (error) => error });
+        return;
       }
+      const queue = [...this.pending.values()];
+      yield* Effect.forEach(Array.from({ length: 4 }), () => Effect.tryPromise({ try: async (signal) => {
+        while (!this.stopping && !signal.aborted) {
+          const action = queue.shift();
+          if (!action) return;
+          await this.runAction(action, dispatch, signal);
+        }
+      }, catch: (error) => error }), { concurrency: 4, discard: true });
+      if (this.stopping) yield* Effect.tryPromise({ try: (signal) => eachInTurn(this.pending.values(),
+        (action) => this.warnStoppedCommands(action), signal), catch: (error) => error });
     }));
-    if (this.stopping) await eachInTurn(this.pending.values(), (action) => this.warnStoppedCommands(action));
   }
 
   private valid(action: ContinuationAction): boolean {
@@ -197,42 +213,49 @@ export class PlannedRestart {
       && latest.ending?.outcome === "interrupted" && latest.ending.cause === "app_closed";
   }
 
-  private async runAction(action: ContinuationAction, dispatch: TurnDispatch): Promise<void> {
+  private async runAction(action: ContinuationAction, dispatch: TurnDispatch, signal: AbortSignal): Promise<void> {
     const threadId = threadOf(action);
     if (!this.pending.has(threadId)) return;
-    if (!this.valid(action)) { await this.releaseWithoutNotice(threadId); return; }
+    if (!this.valid(action)) { await this.releaseWithoutNotice(threadId, signal); return; }
     let admitted = false;
     let nativeTurnId: string | undefined;
-    const guarded: TurnDispatch = (command) => dispatch({ ...command, admissionGuard: () => {
-      this.guardAdmission(action, admitted, nativeTurnId);
-      if (!admitted) {
-        nativeTurnId = command.sourceTurnId;
-        if (nativeTurnId) this.attempts.set(threadId, nativeTurnId);
-      }
-      admitted = true;
-    } });
+    const guarded: TurnDispatch = (command) => {
+      signal.throwIfAborted();
+      return dispatch({ ...command, admissionGuard: () => {
+        signal.throwIfAborted();
+        this.guardAdmission(action, admitted, nativeTurnId);
+        if (!admitted) {
+          nativeTurnId = command.sourceTurnId;
+          if (nativeTurnId) this.attempts.set(threadId, nativeTurnId);
+        }
+        admitted = true;
+      } });
+    };
     const failure = plannedRestartNoticeText(action.kind, "failed");
     const report = this.reporter(threadId, noticeKeyOf(action));
     let noticeWritten = false;
     const context = { onLateFailure: (error: unknown) => {
       if (this.lostRace(error)) return;
       logger.warn(failure, { threadId, error: String(error) });
-      void report.failure(failure);
+      this.resources.start(this.runner, Effect.promise((signal) => report.failure(failure, signal)));
     } };
     try {
       if (action.kind === "resume") await this.recovery.resumeTurn(action.turn, guarded, context);
       else await this.recovery.wakeParent(action, guarded, context);
-      noticeWritten = await report.success(startedNotice(action));
+      signal.throwIfAborted();
+      noticeWritten = await report.success(startedNotice(action), signal);
     } catch (error) {
+      if (signal.aborted) return;
       // Shutdown already listed this unadmitted work for the next start, so it stays pending rather than failing.
       if (this.stopping && !admitted) return;
       if (this.shouldReport(action, error, admitted)) {
         logger.warn(failure, { threadId, error: String(error) });
-        noticeWritten = await report.failure(failure);
+        noticeWritten = await report.failure(failure, signal);
       }
     }
+    signal.throwIfAborted();
     if (noticeWritten) this.release(threadId);
-    else await this.releaseWithoutNotice(threadId);
+    else await this.releaseWithoutNotice(threadId, signal);
   }
 
   private guardAdmission(action: ContinuationAction, admitted: boolean, nativeTurnId: string | undefined): void {
@@ -261,13 +284,13 @@ export class PlannedRestart {
    * A fallback can fail before or after the success notice is written. Writes run in call order and a failure
    * suppresses any later success, so the failure is always the notice left under the shared key.
    */
-  private reporter(threadId: string, noticeKey: string): { success(content: string): Promise<boolean>; failure(content: string): Promise<boolean> } {
+  private reporter(threadId: string, noticeKey: string): { success(content: string, signal: AbortSignal): Promise<boolean>; failure(content: string, signal: AbortSignal): Promise<boolean> } {
     let written = Promise.resolve(false);
     let failed = false;
-    const write = (content: string) => (written = written.then(() => this.notice(threadId, content, noticeKey)));
+    const write = (content: string, signal: AbortSignal) => (written = written.then(() => this.notice(threadId, content, noticeKey, signal)));
     return {
-      success: (content) => (failed ? written : write(content)),
-      failure: (content) => { failed = true; return write(content); },
+      success: (content, signal) => (failed ? written : write(content, signal)),
+      failure: (content, signal) => { failed = true; return write(content, signal); },
     };
   }
 
@@ -275,15 +298,17 @@ export class PlannedRestart {
    * A late failure replaces the success notice and moves after the attempt's output, so it reads where it
    * happened and stays newer than the last turn for attention. The publication reaches an open thread live.
    */
-  private async notice(threadId: string, content: string, noticeKey: string): Promise<boolean> {
+  private async notice(threadId: string, content: string, noticeKey: string, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false;
     const systemNotice = { kind: "diagnostic", presentation: "timeline", noticeKey } as const;
     let written: { id: string; sequence: number };
     try {
-      written = await this.messages.replaceKeyedSystemNotice(threadId, content, systemNotice);
+      written = await this.persistence.run(Effect.promise(() => this.messages.replaceKeyedSystemNotice(threadId, content, systemNotice)));
     } catch (error) {
       logger.error("Planned restart notice was not written", { threadId, error: String(error) });
       return false;
     }
+    if (signal.aborted) return false;
     for (const listener of this.noticeListeners) listener(threadId);
     try {
       this.canonical.recordSynthesizedPublications(threadId, [{ type: "system", threadId, subtype: "planned-restart.notice",
@@ -301,12 +326,12 @@ export class PlannedRestart {
     for (const listener of this.releaseListeners) listener(threadId);
   }
 
-  private async releaseWithoutNotice(threadId: string): Promise<void> {
+  private async releaseWithoutNotice(threadId: string, signal?: AbortSignal): Promise<void> {
     const action = this.pending.get(threadId);
     try {
       if (action) await this.warnStoppedCommands(action);
     } finally {
-      this.release(threadId);
+      if (!signal?.aborted) this.release(threadId);
     }
   }
 

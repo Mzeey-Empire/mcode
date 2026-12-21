@@ -5,6 +5,7 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { showRightPanelAdaptive } from "@/lib/right-panel-layout";
 import { navCodeToPageError } from "./nav-errors";
 import { usePreviewTabsStore } from "../state/previewTabsStore";
+import { previewNavigationSession, type PreviewNavigationSession } from "./previewNavigationSession";
 
 const WINDOWS_ABSOLUTE_PATH_RE = /^[A-Z]:[\\/]/i;
 
@@ -88,10 +89,12 @@ async function resolvePreviewTabTarget(
   workspaceId: string,
   tabsApi: PreviewTabsApi,
   newTab: boolean,
+  session: PreviewNavigationSession,
 ): Promise<{ readonly tabId?: string } | null> {
   if (!tabsApi?.list || !tabsApi.open) return null;
 
   const listed = await tabsApi.list(threadId, workspaceId);
+  if (session.isClosed) return null;
   if (!listed.ok) return newTab ? {} : null;
 
   const active = findActiveTab(listed.data.tabs, listed.data.activeTabId);
@@ -108,15 +111,16 @@ async function openTabWithAddress(
   workspaceId: string,
   target: { readonly tabId?: string } | null,
   address: string,
+  session: PreviewNavigationSession,
 ): Promise<{ readonly tabId: string | null } | null> {
-  if (!target || !tabsApi.open) return null;
+  if (session.isClosed || !target || !tabsApi.open) return null;
   let opened = await tabsApi.open(threadId, workspaceId, {
     activate: true,
     ...target,
     initialAddress: address,
   });
   // A listed tab can close between list and open; retry as a fresh tab.
-  if (!opened.ok && target.tabId) {
+  if (!session.isClosed && !opened.ok && target.tabId) {
     opened = await tabsApi.open(threadId, workspaceId, {
       activate: true,
       initialAddress: address,
@@ -138,15 +142,16 @@ async function openPreviewErrorTab(
   input: string,
   code: string,
   newTab: boolean,
+  session: PreviewNavigationSession,
 ): Promise<boolean> {
   if (!tabsApi?.open) return false;
-  const target = await resolvePreviewTabTarget(threadId, workspaceId, tabsApi, newTab);
+  const target = await resolvePreviewTabTarget(threadId, workspaceId, tabsApi, newTab, session);
   if (!target) return false;
   const opened = await tabsApi.open(threadId, workspaceId, {
     activate: true,
     ...target,
   });
-  if (!opened.ok) return false;
+  if (session.isClosed || !opened.ok) return false;
   // Land the host's tab set before the pending entry: a stale tabs snapshot
   // arriving afterwards would otherwise prune the just-opened tab's error.
   usePreviewTabsStore.getState().setTabSet(workspaceId, threadId, opened.data.tabs);
@@ -189,6 +194,7 @@ function revealPreviewPanel(threadId: string): string | undefined {
 }
 
 interface OpenPreviewAddressInput {
+  readonly session: PreviewNavigationSession;
   readonly url: string;
   readonly threadId: string;
   readonly workspaceId: string;
@@ -205,8 +211,9 @@ async function openResolvedAddress(
   input: OpenPreviewAddressInput,
   address: string,
 ): Promise<void> {
-  const target = await resolvePreviewTabTarget(input.threadId, input.workspaceId, preview.tabs, input.newTab);
-  const opened = await openTabWithAddress(preview.tabs, input.threadId, input.workspaceId, target, address);
+  const target = await resolvePreviewTabTarget(input.threadId, input.workspaceId, preview.tabs, input.newTab, input.session);
+  const opened = await openTabWithAddress(preview.tabs, input.threadId, input.workspaceId, target, address, input.session);
+  if (input.session.isClosed) return;
   if (opened) {
     input.setPreviewUrlForThread(input.threadId, address);
     return;
@@ -215,10 +222,11 @@ async function openResolvedAddress(
   // resolve and open (invalid-initial-address). Re-resolving turns that race
   // into the same error page rather than a dead click.
   const recheck = await preview.resolveNavigation?.(input.url, input.wsPath ?? undefined);
+  if (input.session.isClosed) return;
   if (recheck && !recheck.ok) {
-    if (await openPreviewErrorTab(preview.tabs, input.threadId, input.workspaceId, input.url, recheck.error, input.newTab)) return;
+    if (await openPreviewErrorTab(preview.tabs, input.threadId, input.workspaceId, input.url, recheck.error, input.newTab, input.session)) return;
   }
-  openUrlExternally(input.url, input.wsPath);
+  if (!input.session.isClosed) openUrlExternally(input.url, input.wsPath);
 }
 
 /** Resolves then opens the address; every failure surfaces as an error tab or an external open. */
@@ -227,6 +235,7 @@ async function openPreviewAddress(
   input: OpenPreviewAddressInput,
 ): Promise<void> {
   const resolved = await preview.resolveNavigation?.(input.url, input.wsPath ?? undefined);
+  if (input.session.isClosed) return;
   if (resolved?.ok) {
     await openResolvedAddress(preview, input, resolved.url);
     return;
@@ -240,8 +249,9 @@ async function openPreviewAddress(
     input.url,
     resolved.error,
     input.newTab,
+    input.session,
   )) return;
-  openUrlExternally(input.url, input.wsPath);
+  if (!input.session.isClosed) openUrlExternally(input.url, input.wsPath);
 }
 
 /**
@@ -267,7 +277,8 @@ export function openUrlInPreview({
   const wsPath = resolveWorkspacePath(workspacePath, workspaceId);
 
   // Defer until the preview panel has mounted and reported bounds.
-  setTimeout(() => {
+  const session = previewNavigationSession(workspaceId ?? threadId, threadId);
+  session.defer(() => {
     void openPreviewAddress(preview, {
       url,
       threadId,
@@ -275,8 +286,9 @@ export function openUrlInPreview({
       wsPath,
       newTab,
       setPreviewUrlForThread,
+      session,
     });
-  }, 0);
+  });
 }
 
 function samePage(a: string | null, b: string): boolean {

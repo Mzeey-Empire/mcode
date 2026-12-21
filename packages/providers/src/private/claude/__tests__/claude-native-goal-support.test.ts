@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import type { HeldBackgroundCall } from "../claude-event-mapper.js";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
@@ -83,7 +84,7 @@ describe("ClaudeProvider native goal support detection", () => {
     const events: ProviderRuntimeEvent[] = [];
     claude.on("event", (event) => events.push(event));
 
-    await claude.sendTurn({
+    await runClaudeCommand(claude.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-1",
       workspaceId: "workspace-test",
@@ -94,7 +95,7 @@ describe("ClaudeProvider native goal support detection", () => {
       permissionMode: "default",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     for (let i = 0; i < 20 && !events.some((runtimeEvent) => runtimeEvent.event.type === AgentEventType.Compacting); i++) {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -117,7 +118,7 @@ describe("ClaudeProvider native goal support detection", () => {
       get: vi.fn(() => nativeSessionEntry(pushMessage, new Set(["tool-1"]))),
     };
 
-    await expect(claude.runNativeGoalCommand("mcode-thread-1", "/goal", 10)).resolves.toBeNull();
+    await expect(runClaudeCommand(claude.runNativeGoalCommand("mcode-thread-1", "/goal", 10))).resolves.toBeNull();
     expect(pushMessage).not.toHaveBeenCalled();
   });
 });

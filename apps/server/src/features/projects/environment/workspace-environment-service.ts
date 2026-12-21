@@ -103,6 +103,7 @@ export interface WorkspaceEnvironmentServiceOptions {
   readonly now?: () => Date;
   readonly database?: Database;
   readonly databaseWriter?: ApplicationDatabaseWriter;
+  readonly configuration?: WorkspaceEnvironmentConfigurationRepo;
 }
 
 function environmentRepositories(options: WorkspaceEnvironmentServiceOptions, now: () => string): {
@@ -113,7 +114,7 @@ function environmentRepositories(options: WorkspaceEnvironmentServiceOptions, no
   if (!options.databaseWriter) throw new Error("Project environment persistence requires its database writer");
   return {
     automatic: new WorkspaceEnvironmentAutomaticRepository(options.database, now, options.databaseWriter),
-    configuration: new WorkspaceEnvironmentConfigurationRepo(options.database, options.databaseWriter),
+    configuration: options.configuration ?? new WorkspaceEnvironmentConfigurationRepo(options.database, options.databaseWriter),
   };
 }
 

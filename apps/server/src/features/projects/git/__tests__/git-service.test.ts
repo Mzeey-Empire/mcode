@@ -1,11 +1,11 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { WorkspaceRepo } from "../../persistence/workspace-repo.js";
 
-const { mockRemove, mockRmdir, mockExistsSync, mockLogger } = vi.hoisted(() => ({
+const { mockRemove, mockRmdir, mockExistsSync, mockPathPresent, mockLogger } = vi.hoisted(() => ({
   mockRemove: vi.fn(),
   mockRmdir: vi.fn(),
   mockExistsSync: vi.fn(),
+  mockPathPresent: vi.fn(),
   mockLogger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
@@ -16,6 +16,11 @@ vi.mock("fs", () => ({
 
 vi.mock("fs/promises", () => ({
   rmdir: mockRmdir,
+  access: async (path: string) => {
+    if (!mockPathPresent(path)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  },
+  realpath: async (path: string) => path,
+  lstat: async () => ({ isSymbolicLink: () => false, isDirectory: () => true }),
 }));
 
 vi.mock("@mcode/shared", () => ({
@@ -34,7 +39,7 @@ import { createMockGitExecutor } from "../execution/__tests__/mock-git-executor.
 
 describe("GitComparisonService.readReviewComparison", () => {
   beforeEach(() => {
-    mockExistsSync.mockReturnValue(true);
+    mockPathPresent.mockReturnValue(true);
   });
 
   it("returns one batched status result for changed, renamed, copied, and binary files", async () => {
@@ -156,7 +161,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("removes worktree and branch when git succeeds", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     const result = await gitService.removeWorktree(
       "/repo",
@@ -189,7 +194,7 @@ describe("GitWorktreeService.removeWorktree", () => {
       .mockRejectedValueOnce(new Error("git worktree remove failed"))
       .mockResolvedValueOnce({ stdout: "", stderr: "" }) // prune
       .mockResolvedValueOnce({ stdout: "", stderr: "" }); // branch -d
-    mockExistsSync.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    mockPathPresent.mockReturnValueOnce(true).mockReturnValueOnce(false);
     mockRemove.mockResolvedValue(undefined);
 
     const result = await gitService.removeWorktree("/repo", "my-worktree");
@@ -201,7 +206,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("propagates the fallback removal error when the directory cannot be removed", async () => {
     execFn.mockRejectedValue(new Error("git failed"));
-    mockExistsSync.mockReturnValue(true);
+    mockPathPresent.mockReturnValue(true);
     mockRemove.mockRejectedValue(new Error("permission denied"));
 
     await expect(gitService.removeWorktree("/repo", "my-worktree")).rejects.toThrow("permission denied");
@@ -212,7 +217,7 @@ describe("GitWorktreeService.removeWorktree", () => {
       .mockResolvedValueOnce({ stdout: "", stderr: "" }) // worktree remove
       .mockResolvedValueOnce({ stdout: "", stderr: "" }) // prune
       .mockRejectedValueOnce(new Error("branch not found")); // branch -d
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     const result = await gitService.removeWorktree(
       "/repo",
@@ -228,7 +233,7 @@ describe("GitWorktreeService.removeWorktree", () => {
     execFn.mockRejectedValueOnce(new Error("git failed")); // worktree remove
     execFn.mockResolvedValueOnce({ stdout: "", stderr: "" }); // prune
     execFn.mockResolvedValueOnce({ stdout: "", stderr: "" }); // branch -d
-    mockExistsSync.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    mockPathPresent.mockReturnValueOnce(true).mockReturnValueOnce(false);
     mockRemove.mockResolvedValue(undefined);
 
     await gitService.removeWorktree("/repo", "my-worktree");
@@ -238,7 +243,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("uses double --force for git worktree remove", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     await gitService.removeWorktree("/repo", "my-worktree", { branchName: "feat/test" });
 
@@ -250,7 +255,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("skips branch deletion when deleteBranch is false", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     const result = await gitService.removeWorktree("/repo", "my-worktree", {
       deleteBranch: false,
@@ -268,7 +273,7 @@ describe("GitWorktreeService.removeWorktree", () => {
     execFn
       .mockRejectedValueOnce(new Error("not a working tree"))
       .mockResolvedValueOnce({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
     mockRmdir.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
 
     await expect(
@@ -285,7 +290,7 @@ describe("GitWorktreeService.removeWorktree", () => {
   it("propagates a lock error from fallback removal so the job records the real cause", async () => {
     execFn.mockRejectedValueOnce(new Error("git failed")); // worktree remove
     mockRemove.mockRejectedValueOnce(Object.assign(new Error("EBUSY"), { code: "EBUSY" }));
-    mockExistsSync.mockReturnValue(true);
+    mockPathPresent.mockReturnValue(true);
 
     await expect(gitService.removeWorktree("/repo", "my-worktree")).rejects.toThrow("EBUSY");
     expect(execFn).toHaveBeenCalledTimes(1);
@@ -296,7 +301,7 @@ describe("GitWorktreeService.removeWorktree", () => {
       .mockRejectedValueOnce(new Error("git failed")) // worktree remove
       .mockResolvedValueOnce({ stdout: "", stderr: "" }) // prune
       .mockResolvedValueOnce({ stdout: "", stderr: "" }); // branch -d
-    mockExistsSync.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    mockPathPresent.mockReturnValueOnce(true).mockReturnValueOnce(false);
     mockRemove.mockResolvedValue(undefined);
 
     await gitService.removeWorktree("/repo", "my-worktree", {
@@ -323,7 +328,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("removes an empty managed parent directory after worktree cleanup", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
     mockRmdir.mockResolvedValue(undefined);
 
     await gitService.removeWorktree("/repo", "my-worktree");
@@ -342,7 +347,7 @@ describe("GitWorktreeService.removeWorktree", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     await gitService.removeWorktree("/repo", "my-worktree", {
       worktreePath: "/external/worktrees/my-worktree",
@@ -354,7 +359,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("rejects unregistered external worktree paths before filesystem cleanup", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     await expect(
       gitService.removeWorktree("/repo", "my-worktree", {
@@ -367,7 +372,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("retries EBUSY on parent dir rmdir and succeeds on later attempt", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     const ebusyErr = Object.assign(new Error("EBUSY"), { code: "EBUSY" });
     mockRmdir
@@ -387,7 +392,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("does not fail removal when only an empty parent dir remains locked", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     const ebusyErr = Object.assign(new Error("EBUSY"), { code: "EBUSY" });
     mockRmdir.mockRejectedValue(ebusyErr);
@@ -405,7 +410,7 @@ describe("GitWorktreeService.removeWorktree", () => {
 
   it("retries EPERM on parent dir rmdir the same as EBUSY", async () => {
     execFn.mockResolvedValue({ stdout: "", stderr: "" });
-    mockExistsSync.mockReturnValue(false);
+    mockPathPresent.mockReturnValue(false);
 
     const epermErr = Object.assign(new Error("EPERM"), { code: "EPERM" });
     mockRmdir

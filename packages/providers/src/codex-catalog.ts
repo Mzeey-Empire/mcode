@@ -103,6 +103,7 @@ export interface CodexCatalogConfigResult {
 export interface CodexCatalogClient {
   readonly isAlive: boolean;
   on(event: "notification", listener: (notification: unknown) => void): this;
+  off(event: "notification", listener: (notification: unknown) => void): this;
   start(): Promise<void>;
   listModels(): Promise<import("@mcode/contracts/providers/models").ProviderModelInfo[]>;
   listSkills(cwds?: string[], forceReload?: boolean): Promise<CodexCatalogSkillsResult>;

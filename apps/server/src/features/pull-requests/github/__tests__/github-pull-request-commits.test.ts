@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import type { PullRequestIdentity } from "@mcode/contracts/pull-requests";
 import { GithubPullRequestClient } from "../github-pull-request-client.js";

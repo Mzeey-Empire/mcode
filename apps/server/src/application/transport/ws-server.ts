@@ -8,6 +8,8 @@ import * as NodeHTTP from "node:http";
 import * as NodeCrypto from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Latch, Scope } from "effect";
 import {
   type DisconnectedTerminalCreate,
 } from "../../features/terminal/backends/terminal-backend.js";
@@ -20,6 +22,7 @@ import { extractToken, buildAuthCookie, matchesAuthToken, validateInstanceAttach
 import { handleWorkspaceImageRequest } from "../../features/projects/files/transport/workspace-image-route.js";
 import { handleLaunchTelemetryRequest } from "./launch-telemetry-route.js";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared";
 import type { BrowserAutomationHostConnectionAuthorization } from "../../features/browser-automation/index.js";
@@ -93,21 +96,66 @@ interface WsMessageContext {
 
 class RequestAdmission {
   private accepting = true;
-  private readonly pending = new Set<Promise<void>>();
+  private pending = 0;
+  private readonly drained = Latch.makeUnsafe(true);
+  private readonly scope = Scope.makeUnsafe();
+
+  constructor(private readonly runner: Pick<BoundaryRunner<never>, "run">) {}
 
   run(handler: () => Promise<void>): boolean {
     if (!this.accepting) return false;
-    const task = Promise.resolve().then(handler).catch((error: unknown) => {
-      logger.error("Admitted transport request failed", { error: describeError(error) });
-    }).finally(() => this.pending.delete(task));
-    this.pending.add(task);
+    // Reserve before the runtime can yield or shutdown can start draining.
+    this.pending += 1;
+    this.drained.closeUnsafe();
+    const task = Effect.tryPromise({ try: handler, catch: (error) => error }).pipe(
+      Effect.catch((error) => Effect.sync(() => {
+        logger.error("Admitted transport request failed", { error: describeError(error) });
+      })),
+      Effect.ensuring(Effect.sync(() => {
+        this.pending -= 1;
+        if (this.pending === 0) this.drained.openUnsafe();
+      })),
+    );
+    void this.runner.run(Effect.forkIn(task, this.scope));
     return true;
   }
 
-  async stopAdmissionAndDrain(): Promise<void> {
+  stopAdmissionAndDrain(): Promise<void> {
     this.accepting = false;
-    await Promise.all(this.pending);
+    return this.runner.run(this.drained.await.pipe(
+      Effect.andThen(Scope.close(this.scope, Exit.void)),
+    ));
   }
+}
+
+class TransportCloseFailed extends Data.TaggedError("TransportCloseFailed")<{
+  readonly cause: Error;
+}> {}
+
+function closeServer(server: NodeHTTP.Server | WebSocketServer) {
+  return Effect.callback<void, TransportCloseFailed>((resume) => {
+    server.close((error?: Error) => resume(error
+      ? Effect.fail(new TransportCloseFailed({ cause: error }))
+      : Effect.void));
+  });
+}
+
+function acquireTransportResource<A extends object>(
+  acquisition: Effect.Effect<A, unknown, Scope.Scope>,
+  scope: Scope.Closeable,
+): A {
+  let resource: A | undefined;
+  let failure: unknown;
+  startBoundary(acquisition.pipe(
+    Effect.tap((owned) => Effect.sync(() => { resource = owned; })),
+    Effect.catch((cause) => Effect.sync(() => { failure = cause; })),
+    Effect.provideService(Scope.Scope, scope),
+  ));
+  if (!resource) {
+    startBoundary(Scope.close(scope, Exit.void));
+    throw failure;
+  }
+  return resource;
 }
 
 /** Create and configure the HTTP + WebSocket server. */
@@ -116,25 +164,42 @@ export function createWsServer(deps: WsServerDeps): {
   wss: WebSocketServer;
   /** Refuses new routed requests and waits for admitted handlers and Terminal cleanup. */
   stopAdmissionAndDrain(): Promise<void>;
+  /** Joins both server close handshakes at the final transport shutdown phase. */
+  close(): Promise<void>;
 } {
-  const admission = new RequestAdmission();
+  const admission = new RequestAdmission(deps.effectRunner ?? { run: runBoundary });
   const terminalRelays = new Set<import("node:stream").Duplex>();
   let acceptingTerminalConnections = true;
+  const connections = Scope.makeUnsafe();
+  const servers = Scope.makeUnsafe("parallel");
+  const relays = Scope.makeUnsafe();
+  const closeErrors: Error[] = [];
   let wss: WebSocketServer;
-  const httpServer = NodeHTTP.createServer((req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse) => {
-    const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
-    if (handleSpecialHttpRequest(req, res, requestPath, deps, wss, admission)) return;
-    if (handleHealthRequest(req, res, deps)) return;
-    if (handleShutdownRequest(req, res, deps)) return;
-    if (handleLaunchTelemetryRequest(req, res, deps.authToken)) return;
-    if (handleAttachmentRequest(req, res, deps)) return;
-    if (handleWorkspaceImageRequest(req, res, deps)) return;
+  const releaseServer = (owned: NodeHTTP.Server | WebSocketServer) => closeServer(owned).pipe(
+    Effect.catchTag("TransportCloseFailed", (error) => Effect.sync(() => { closeErrors.push(error.cause); })),
+  );
+  const httpServer = acquireTransportResource(Effect.acquireRelease(Effect.try({
+    try: () => NodeHTTP.createServer((req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse) => {
+      const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
+      if (handleSpecialHttpRequest(req, res, requestPath, deps, wss, admission)) return;
+      if (handleHealthRequest(req, res, deps)) return;
+      if (handleShutdownRequest(req, res, deps)) return;
+      if (handleLaunchTelemetryRequest(req, res, deps.authToken)) return;
+      if (handleAttachmentRequest(req, res, deps, admission)) return;
+      if (requestPath.startsWith("/workspace-images/")) {
+        admitHttpRequest(res, admission, async () => {
+          if (!await handleWorkspaceImageRequest(req, res, deps)) sendHttpFailure(res, 404, "Not found");
+        });
+        return;
+      }
 
-    res.writeHead(404);
-    res.end("Not found");
-  });
+      res.writeHead(404);
+      res.end("Not found");
+    }),
+    catch: (cause) => cause,
+  }), releaseServer), servers);
 
-  wss = new WebSocketServer({
+  wss = acquireTransportResource(Effect.acquireRelease(Effect.try({ try: () => new WebSocketServer({
     noServer: true,
     maxPayload: 45 * 1024 * 1024,
     perMessageDeflate: {
@@ -148,7 +213,7 @@ export function createWsServer(deps: WsServerDeps): {
       clientNoContextTakeover: false,
       serverNoContextTakeover: true,
     },
-  });
+  }), catch: (cause) => cause }), releaseServer), servers);
 
   httpServer.on("upgrade", async (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -169,10 +234,12 @@ export function createWsServer(deps: WsServerDeps): {
     socket.on("close", () => terminalRelays.delete(socket));
     // Relay raw bytes so the worker owns framing, authentication and flow
     // control even when only the main HTTPS endpoint is publicly reachable.
-    const upstream = NodeHTTP.request({
+    const relay = Scope.forkUnsafe(relays);
+    const upstream = acquireTransportResource(Effect.acquireRelease(Effect.try({ try: () => NodeHTTP.request({
       hostname: "127.0.0.1", port: channel.port, path: req.url,
       headers: req.headers,
-    });
+    }), catch: (cause) => cause }), (owned) => Effect.sync(() => owned.destroy())), relay);
+    socket.once("close", () => { startBoundary(Scope.close(relay, Exit.void)); });
     upstream.on("upgrade", (response, target, upstreamHead) => {
       if (socket.destroyed) { target.destroy(); return; }
       socket.write("HTTP/1.1 101 Switching Protocols\r\n");
@@ -203,6 +270,8 @@ export function createWsServer(deps: WsServerDeps): {
       stack: (err as Error).stack,
     });
   });
+
+  wss.once("close", () => { void runBoundary(Scope.close(connections, Exit.void)); });
 
   wss.on("connection", (ws: WebSocket, req: NodeHTTP.IncomingMessage) => {
     const instanceCheck = validateInstanceAttachment(req, deps);
@@ -235,7 +304,7 @@ export function createWsServer(deps: WsServerDeps): {
     const conn = NodeCrypto.randomUUID().slice(0, 8);
     const client = requestClient(req);
     diag.emit("ws.connection", {}, () => ({ step: "opened", conn, client }));
-    addClient(ws, conn);
+    const scope = Scope.forkUnsafe(connections);
     let browserAutomationDesktopInstanceId: string | null = null;
 
     const resolveCurrentBrowserAutomationAuthorization = (): ReturnType<WsServerDeps["resolveBrowserAutomationHostAuthorization"]> => {
@@ -261,31 +330,53 @@ export function createWsServer(deps: WsServerDeps): {
       pendingUpload: null,
     };
 
-    ws.on("message", (data: Buffer | string, isBinary: boolean) => handleWsMessage(data, isBinary, messageContext));
+    const onMessage = (data: Buffer | string, isBinary: boolean) => handleWsMessage(data, isBinary, messageContext);
 
-    ws.on("close", (code: number) => {
+    const onClose = (code: number) => {
       diag.emit("ws.connection", {}, () => ({ step: "closed", conn, code }));
       logger.info("WebSocket client disconnected");
-      deps.browserAutomationBroker?.disconnect(ws);
-      deps.desktopHtmlPreviewRenderer?.disconnect(ws);
-      deps.terminalService.disconnectClient(ws);
-      removeClient(ws);
-    });
+      void runBoundary(Scope.close(scope, Exit.void));
+    };
 
-    ws.on("error", (err) => {
+    const onError = (err: Error) => {
       logger.error("WebSocket error", { error: err.message });
-      deps.browserAutomationBroker?.disconnect(ws);
-      deps.desktopHtmlPreviewRenderer?.disconnect(ws);
-      deps.terminalService.disconnectClient(ws);
-      removeClient(ws);
-    });
+      void runBoundary(Scope.close(scope, Exit.void));
+    };
+
+    void runBoundary(Effect.acquireRelease(
+      Effect.sync(() => {
+        addClient(ws, conn);
+        ws.on("message", onMessage);
+        ws.on("close", onClose);
+        ws.on("error", onError);
+      }),
+      () => Effect.sync(() => {
+        ws.removeListener("message", onMessage);
+        ws.removeListener("close", onClose);
+        ws.removeListener("error", onError);
+        deps.browserAutomationBroker?.disconnect(ws);
+        deps.desktopHtmlPreviewRenderer?.disconnect(ws);
+        deps.terminalService.disconnectClient(ws);
+        removeClient(ws);
+      }),
+    ).pipe(Effect.provideService(Scope.Scope, scope)));
   });
 
-  return { httpServer, wss, stopAdmissionAndDrain: async () => {
-    acceptingTerminalConnections = false;
-    await admission.stopAdmissionAndDrain();
-    for (const socket of terminalRelays) socket.destroy();
-  } };
+  return {
+    httpServer,
+    wss,
+    stopAdmissionAndDrain: async () => {
+      acceptingTerminalConnections = false;
+      await admission.stopAdmissionAndDrain();
+      for (const socket of terminalRelays) socket.destroy();
+      await runBoundary(Scope.close(relays, Exit.void));
+    },
+    close: async () => {
+      // The application runtime is disposed before this phase; these effects need no services.
+      await runBoundary(Scope.close(servers, Exit.void));
+      if (closeErrors.length > 0) throw closeErrors[0];
+    },
+  };
 }
 
 /** Routes authenticated HTTP endpoints that require an asynchronous handler. */
@@ -424,7 +515,7 @@ function handleShutdownRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Serv
 }
 
 /** Serves an authenticated attachment request after path validation. */
-function handleAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse, deps: WsServerDeps): boolean {
+function handleAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse, deps: WsServerDeps, admission: RequestAdmission): boolean {
   if (req.method !== "GET" || !req.url?.startsWith("/attachments/")) return false;
   if (!matchesAuthToken(extractToken(req), deps.authToken)) {
     res.writeHead(401);
@@ -433,7 +524,7 @@ function handleAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Se
   }
   const attachment = parseAttachmentRequest(req, res);
   if (!attachment) return true;
-  serveAttachment(attachment.threadId, attachment.filename, res);
+  admitHttpRequest(res, admission, () => serveAttachment(attachment.threadId, attachment.filename, res));
   return true;
 }
 
@@ -454,17 +545,31 @@ function parseAttachmentRequest(req: NodeHTTP.IncomingMessage, res: NodeHTTP.Ser
   return { threadId: threadId!, filename: filename! };
 }
 
-/** Streams one validated attachment file to the HTTP response. */
-function serveAttachment(threadId: string, filename: string, res: NodeHTTP.ServerResponse): void {
+/**
+ * Starts streaming one validated attachment file to the HTTP response.
+ *
+ * Only the existence check is awaited. The download itself is driven by stream events, so a
+ * slow or stalled client never holds the admitted request, and with it shutdown drain.
+ */
+async function serveAttachment(threadId: string, filename: string, res: NodeHTTP.ServerResponse): Promise<void> {
   const filePath = NodePath.join(getMcodeDir(), "attachments", threadId, filename);
-  if (!NodeFS.existsSync(filePath)) {
-    res.writeHead(404);
-    res.end("Not found");
+  try {
+    await NodeFSPromises.access(filePath);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      handleAttachmentStreamError(res);
+      return;
+    }
+    sendHttpFailure(res, 404, "Not found");
     return;
   }
+  // A client that left during the check has already emitted its close event, so no listener
+  // registered now would ever fire.
+  if (res.destroyed) return;
   const ext = filename.split(".").pop() ?? "";
   const stream = NodeFS.createReadStream(filePath);
   stream.on("error", () => handleAttachmentStreamError(res));
+  res.once("close", () => stream.destroy());
   res.writeHead(200, {
     "Content-Type": ATTACHMENT_EXT_MIME[ext] ?? "application/octet-stream",
     "Cache-Control": "public, max-age=31536000, immutable",

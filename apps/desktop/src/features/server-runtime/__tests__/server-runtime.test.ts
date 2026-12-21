@@ -1,5 +1,7 @@
 import * as NodeHTTP from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ManagedRuntime } from "effect";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
 
 vi.mock("electron", () => ({
   app: {
@@ -8,6 +10,7 @@ vi.mock("electron", () => ({
 }));
 
 import { ServerRuntime } from "../index.js";
+import { DesktopServerSupervisionLive } from "../supervision.js";
 
 type RuntimeDependencies = ConstructorParameters<typeof ServerRuntime>[0];
 
@@ -337,6 +340,28 @@ describe("ServerRuntime Desktop Window seam", () => {
     const response = await read;
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ held: true });
+  });
+
+  it("closes a pending launch-telemetry connection when the desktop runtime is disposed", async () => {
+    let connected!: () => void;
+    let closed!: () => void;
+    const connection = new Promise<void>((resolve) => { connected = resolve; });
+    const disconnection = new Promise<void>((resolve) => { closed = resolve; });
+    const port = await listen((request) => {
+      request.socket.once("close", closed);
+      connected();
+    });
+    const runtime = ManagedRuntime.make(DesktopServerSupervisionLive);
+    try {
+      const read = createRuntime(port, { runner: makeBoundaryRunner(runtime) }).fetchLaunchTelemetry();
+      const rejected = expect(read).rejects.toThrow();
+      await connection;
+      await runtime.dispose();
+      await rejected;
+      await disconnection;
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it.each([

@@ -1,7 +1,9 @@
 import { create } from "zustand";
+import { Data, Effect } from "effect";
 import { PlanVersionSchema, type PlanImplement, type PlanVersion } from "@mcode/contracts/models/plan";
 import { getTransport, INTERACTION_MODES } from "@/transport";
 import { RpcError } from "@/transport/ws-transport";
+import { planDraftSessions, registerPlanImplementationSubscription } from "@/transport/planDraftSessionsLayer";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { selectViewedPlanVersion, usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
@@ -42,8 +44,10 @@ function setNotice(threadId: string, notice: string | null): void {
 
 /** Marks the thread's Plan panel as on screen until the returned cleanup runs. */
 export function showPlanPanel(threadId: string): () => void {
-  usePlanImplementStore.setState((s) => ({ panelsOnScreen: withEntry(s.panelsOnScreen, threadId, true) }));
-  return () => usePlanImplementStore.setState((s) => ({ panelsOnScreen: withEntry(s.panelsOnScreen, threadId, null) }));
+  return planDraftSessions().showPanel(() => {
+    usePlanImplementStore.setState((s) => ({ panelsOnScreen: withEntry(s.panelsOnScreen, threadId, true) }));
+    return () => usePlanImplementStore.setState((s) => ({ panelsOnScreen: withEntry(s.panelsOnScreen, threadId, null) }));
+  });
 }
 
 /** Clears the notice an earlier Implement left on the thread. */
@@ -78,15 +82,18 @@ function currentTarget(threadId: string): ImplementPick | null {
   return target && latest ? { target, latest } : null;
 }
 
-function untilConnected(): Promise<void> {
-  if (useConnectionStore.getState().status === "connected") return Promise.resolve();
-  return new Promise((resolve) => {
-    const unsubscribe = useConnectionStore.subscribe((state) => {
-      if (state.status !== "connected") return;
-      unsubscribe();
-      resolve();
-    });
-  });
+function untilConnected(): Effect.Effect<void> {
+  return Effect.scoped(Effect.gen(function* () {
+    if (useConnectionStore.getState().status === "connected") return;
+    let connected = () => {};
+    yield* Effect.acquireRelease(
+      Effect.sync(() => useConnectionStore.subscribe((state) => {
+        if (state.status === "connected") connected();
+      })),
+      (unsubscribe) => Effect.sync(unsubscribe),
+    );
+    yield* Effect.callback<void>((resume) => { connected = () => resume(Effect.void); });
+  }));
 }
 
 function classifyImplementFailure(error: unknown): Exclude<ImplementOutcome, { kind: "admitted" }> {
@@ -109,14 +116,15 @@ function isConnectionDrop(error: unknown): boolean {
  * as a push at all, so the source's switch to Build follows the store transition rather than any one
  * of those paths. Only the initiating press mirrors an immediate admission.
  */
-usePlanStore.subscribe((state, previous) => {
+registerPlanImplementationSubscription(() => usePlanStore.subscribe((state, previous) => {
+  if (planDraftSessions().closed) return;
   if (state.pendingImplementByThread === previous.pendingImplementByThread) return;
   for (const [threadId, held] of Object.entries(previous.pendingImplementByThread)) {
     if (state.pendingImplementByThread[threadId]) continue;
     const version = state.plansByThread[threadId]?.find((candidate) => candidate.version === held.version);
     if (version?.status === "accepted") mirrorAdmittedBuildMode(threadId);
   }
-});
+}));
 
 function mayReplay(target: PlanImplement["target"], alreadyReplayed: boolean): boolean {
   return target === "thread" || !alreadyReplayed;
@@ -126,26 +134,29 @@ type ImplementResult =
   | Exclude<ImplementOutcome, { kind: "admitted" }>
   | { kind: "admitted"; targetThreadId: string; version: number; waitingForSetup: boolean };
 
-async function sendImplementWithReplay(request: PlanImplement): Promise<ImplementResult> {
-  let replayed = false;
-  while (true) {
-    try {
-      const receipt = await getTransport().implementPlan(request);
-      return {
-        kind: "admitted",
-        targetThreadId: receipt.targetThreadId,
-        version: receipt.version,
-        waitingForSetup: receipt.state === "waiting-for-setup",
-      };
-    } catch (error) {
-      if (!isConnectionDrop(error) || !mayReplay(request.target, replayed)) return classifyImplementFailure(error);
+class PlanImplementationRequestFailed extends Data.TaggedError("PlanImplementationRequestFailed")<{ readonly cause: unknown }> {}
+
+function sendImplementWithReplay(request: PlanImplement, wait: (milliseconds: number) => Effect.Effect<void>): Effect.Effect<ImplementResult> {
+  return Effect.gen(function* () {
+    let replayed = false;
+    while (true) {
+      const result = yield* Effect.tryPromise({
+        try: () => getTransport().implementPlan(request),
+        catch: (cause) => new PlanImplementationRequestFailed({ cause }),
+      }).pipe(
+        Effect.map((receipt) => ({ kind: "receipt" as const, receipt })),
+        Effect.catchTag("PlanImplementationRequestFailed", (error) => Effect.succeed({ kind: "failure" as const, error: error.cause })),
+      );
+      if (result.kind === "receipt") {
+        return { kind: "admitted", targetThreadId: result.receipt.targetThreadId, version: result.receipt.version, waitingForSetup: result.receipt.state === "waiting-for-setup" };
+      }
+      if (!isConnectionDrop(result.error) || !mayReplay(request.target, replayed)) return classifyImplementFailure(result.error);
+      replayed = true;
+      // Socket rejection can precede the task that marks the connection lost.
+      yield* wait(25);
+      yield* untilConnected();
     }
-    replayed = true;
-    // A closing socket rejects before its close event marks the connection
-    // lost, so the status can still read connected until a later task runs.
-    await new Promise<void>((resolve) => setTimeout(resolve, 25));
-    await untilConnected();
-  }
+  });
 }
 
 /**
@@ -155,16 +166,17 @@ async function sendImplementWithReplay(request: PlanImplement): Promise<Implemen
  * does nothing.
  */
 export async function implementPlan(threadId: string, target: PlanImplement["target"] = "thread"): Promise<void> {
-  if (usePlanImplementStore.getState().busy[threadId]) return;
+  const owner = planDraftSessions();
+  if (owner.closed || usePlanImplementStore.getState().busy[threadId]) return;
   setBusy(threadId, true);
   dismissImplementNotice(threadId);
-  try {
+  await owner.implement((wait) => Effect.gen(function* () {
     const scheduler = planSaveScheduler(threadId);
-    const basis = await scheduler.beginImplement(() => currentTarget(threadId));
+    const basis = yield* Effect.promise(() => scheduler.beginImplement(() => currentTarget(threadId)));
     if (!basis) return;
     const carried = basis.pending !== undefined;
     const applyReceiptHold = usePlanStore.getState().beginPendingImplementRead(threadId);
-    const outcome = await sendImplementWithReplay({ requestId: crypto.randomUUID(), threadId, target, ...basis });
+    const outcome = yield* sendImplementWithReplay({ requestId: crypto.randomUUID(), threadId, target, ...basis }, wait);
     scheduler.finishImplement(outcome);
     if (outcome.kind === "admitted") {
       // The source stays in Plan until the target's first turn is admitted behind Setup.
@@ -173,24 +185,24 @@ export async function implementPlan(threadId: string, target: PlanImplement["tar
       } else {
         mirrorAdmittedBuildMode(threadId);
       }
-      if (target !== "thread") await openImplementedThread(threadId, outcome.targetThreadId);
+      if (target !== "thread") yield* openImplementedThread(threadId, outcome.targetThreadId);
     } else if (outcome.kind === "conflict" && !carried) {
       usePlanStore.getState().setActiveVersion(threadId, null);
       setNotice(threadId, PLAN_CHANGED_NOTICE);
     } else if (outcome.kind === "failed") {
       setNotice(threadId, IMPLEMENT_FAILED_NOTICE);
     }
-  } finally {
-    setBusy(threadId, false);
-  }
+  }).pipe(Effect.ensuring(Effect.sync(() => setBusy(threadId, false)))));
 }
 
-async function openImplementedThread(sourceThreadId: string, targetThreadId: string): Promise<void> {
-  const workspace = useWorkspaceStore.getState();
-  const source = workspace.threads.find(thread => thread.id === sourceThreadId);
-  if (source) {
-    if (!workspace.threads.some(thread => thread.id === targetThreadId)) await workspace.hydrateThreads();
-    workspace.setActiveWorkspace(source.workspace_id);
-  }
-  workspace.setActiveThread(targetThreadId);
+function openImplementedThread(sourceThreadId: string, targetThreadId: string): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const workspace = useWorkspaceStore.getState();
+    const source = workspace.threads.find(thread => thread.id === sourceThreadId);
+    if (source) {
+      if (!workspace.threads.some(thread => thread.id === targetThreadId)) yield* Effect.promise(() => workspace.hydrateThreads());
+      workspace.setActiveWorkspace(source.workspace_id);
+    }
+    workspace.setActiveThread(targetThreadId);
+  });
 }

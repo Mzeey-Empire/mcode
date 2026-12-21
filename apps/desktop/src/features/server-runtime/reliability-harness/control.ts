@@ -3,6 +3,8 @@ import * as NodeHTTP from "node:http";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type * as NodeNet from "node:net";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 
 /** Controls exposed by the opt-in packaged reliability harness. */
 export const RELIABILITY_HARNESS_CONTROLS = [
@@ -123,10 +125,15 @@ export class ReliabilityHarnessControlPlane {
   private readonly capability: ReliabilityHarnessCapability;
   private readonly callbacks: ReliabilityHarnessControlPlaneCallbacks;
   private server: ReturnType<typeof NodeHTTP.createServer> | null = null;
+  private scope: Scope.Closeable | null = null;
   private rendezvousPath: string | null = null;
 
   /** Construct a control plane from a validated capability file, or remain disabled. */
-  constructor(capabilityPath: string, callbacks: ReliabilityHarnessControlPlaneCallbacks) {
+  constructor(
+    capabilityPath: string,
+    callbacks: ReliabilityHarnessControlPlaneCallbacks,
+    private readonly runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
+  ) {
     const capability = readReliabilityHarnessCapability(capabilityPath);
     if (!capability) throw new Error("Invalid reliability harness capability");
     this.capabilityPath = NodePath.resolve(capabilityPath);
@@ -137,17 +144,28 @@ export class ReliabilityHarnessControlPlane {
   /** Start on a loopback ephemeral port and publish token-free rendezvous data. */
   async start(): Promise<ReliabilityHarnessRendezvous> {
     if (this.server) throw new Error("Reliability harness control plane already started");
-    const server = NodeHTTP.createServer((request, response) => {
-      void this.handleRequest(request, response);
-    });
-    this.server = server;
-    await new Promise<void>((resolvePromise, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolvePromise();
-      });
-    });
+    const scope = Scope.makeUnsafe();
+    this.scope = scope;
+    const { server, listening } = await this.runner.run(Effect.acquireRelease(
+      Effect.sync(() => {
+        const server = NodeHTTP.createServer((request, response) => {
+          void this.handleRequest(request, response);
+        });
+        this.server = server;
+        const listening = new Promise<void>((resolvePromise, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", () => {
+            server.off("error", reject);
+            resolvePromise();
+          });
+        });
+        return { server, listening };
+      }),
+      ({ server }) => Effect.promise(() => new Promise<void>((resolvePromise) => {
+        server.close(() => resolvePromise());
+      })),
+    ).pipe(Effect.provideService(Scope.Scope, scope)));
+    await listening;
     const address = server.address() as NodeNet.AddressInfo;
     const rendezvous = { version: 1 as const, port: address.port, pid: process.pid };
     this.rendezvousPath = NodePath.join(NodePath.dirname(this.capabilityPath), "desktop-reliability-rendezvous.json");
@@ -158,11 +176,10 @@ export class ReliabilityHarnessControlPlane {
 
   /** Stop the control plane and remove its rendezvous file. */
   async dispose(): Promise<void> {
-    const server = this.server;
+    const scope = this.scope;
+    this.scope = null;
     this.server = null;
-    if (server) {
-      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
-    }
+    if (scope) await this.runner.run(Scope.close(scope, Exit.void));
     if (this.rendezvousPath) {
       try {
         NodeFS.unlinkSync(this.rendezvousPath);

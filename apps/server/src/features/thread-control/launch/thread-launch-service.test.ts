@@ -1,10 +1,11 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "../../agents/orchestration/__tests__/native-provider-fixture.js";
+import { Effect } from "effect";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../agents/orchestration/__tests__/scripted-provider.js";
 import type { ThreadLaunchResult } from "@mcode/contracts/thread-control";
 import type { InternalThreadControlAuthority } from "@mcode/thread-orchestration";
 import { createOriginFixture, git } from "../../projects/git/__tests__/start-from-origin-fixture.js";
@@ -60,24 +61,33 @@ async function harness(coordinatorMode: "direct" | "worktree" | "no_project" = "
   const messages = new MessageRepo(runtime.reader, runtime.writer);
   const startups = new ThreadStartupService(new ThreadStartupRepo(runtime.reader, runtime.writer), runtime.writer);
   const settings = new SettingsService();
+  await settings.load();
   disposables.push(() => settings.dispose());
-  const sendTurn = vi.fn<IAgentProvider["sendTurn"]>(async () => {});
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const sendTurn = vi.fn<ScriptedProvider["sendTurn"]>(async () => {});
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] }, subagentReporting: null,
     supportsCompletion: false, sessionForkOnResume: "unsupported" as const, maxInputCharactersPerTurn: 100_000,
     forker: { fork: async () => { throw new Error("Launch starts a new session"); } },
     sendTurn, stopSession: () => {}, shutdown: () => {},
     listModels: async () => [{ id: "gpt-test", name: "Test" }],
   });
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
-  const models = new ModelCacheService(new ModelCacheRepo(runtime.reader, runtime.writer), providers,
+  const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const nativeProvider = {
+    id: "codex" as const, descriptor: provider.descriptor, subagentReporting: provider.subagentReporting,
+    supportsCompletion: false, maxInputCharactersPerTurn: provider.maxInputCharactersPerTurn,
+    sendTurn: () => Effect.void, stopSession: () => Effect.void, shutdown: () => Effect.void,
+    discardSession: () => Effect.void, on: () => () => {},
+    listModels: () => Effect.succeed([{ id: "gpt-test", name: "Test" }]),
+  };
+  const nativeProviders = { resolve: () => nativeProvider, resolveAll: () => [nativeProvider] };
+  const models = new ModelCacheService(new ModelCacheRepo(runtime.reader, runtime.writer), nativeProviders,
     new ModelSightingsRepo(runtime.reader, runtime.writer));
   disposables.push(() => models.close());
-  const targets = new DelegationTargetResolver(providers, models, settings);
+  const targets = new DelegationTargetResolver(nativeProviderFixture(providers), models, settings);
   const canonical = new CanonicalAgentBoundary(runtime.reader, runtime.writer, new CanonicalAgentWriterClient(runtime.writer), notifyCommittedCanonicalEvents);
   const attachments = new AttachmentService();
   const commands = new AgentRuntimeCommandPort();
-  const plans = new PlanTurnService(threads, providers, new PlanQuestionService(messages, new PlanQuestionAnswersRepo(runtime.reader, runtime.writer)),
+  const plans = new PlanTurnService(threads, nativeProviderFixture(providers), new PlanQuestionService(messages, new PlanQuestionAnswersRepo(runtime.reader, runtime.writer)),
     new PlanRepo(runtime.reader, runtime.writer), new AgentTurnCommandPort(commands));
   let finishSetup: (result: TerminalCommandCompletion) => void = () => { throw new Error("Setup not prepared"); };
   const completion = new Promise<TerminalCommandCompletion>((resolve) => { finishSetup = resolve; });
@@ -93,8 +103,8 @@ async function harness(coordinatorMode: "direct" | "worktree" | "no_project" = "
   if (setup) await environment.save({ workspaceId: workspace.id, sourceRevision: null,
     document: { version: "0.1.0", actions: [{ id: "setup", name: "Setup", command: { default: "setup" }, runOnStartup: true }] } });
   const admission = new TurnAdmissionDispatchCoordinator(threads, workspaces, messages, new TurnRevertStore(runtime.reader), worktrees,
-    attachments, providers, new ProviderAvailabilityService(settings, providers), canonical, settings, plans,
-    new GoalLifecycleService(threads, providers, runtime.writer, commands, canonical), environment,
+    attachments, nativeProviderFixture(providers), new ProviderAvailabilityService(settings, nativeProviders), canonical, settings, plans,
+    new GoalLifecycleService(threads, nativeProviderFixture(providers), runtime.writer, commands, canonical), environment,
     new FileService(workspaces, threads, worktrees, executor, host), host.platform, noModels,
     createTestParentStartOwner(runtime.database, notifyCommittedCanonicalEvents));
   const projects = new ProjectWorktreeService(threads, workspaces, runtime.writer, worktrees,
@@ -110,7 +120,7 @@ async function harness(coordinatorMode: "direct" | "worktree" | "no_project" = "
   };
   const dispatch = async (command: Parameters<typeof admission.admit>[0]) => {
     const admitted = await admission.admit(command, authority);
-    if (admitted.kind === "dispatch") await admitted.provider.sendTurn(admitted.request);
+    if (admitted.kind === "dispatch") await Effect.runPromise(admitted.provider.sendTurn(admitted.request));
   };
   environment.setAutomaticSetupDispatcher({ dispatch: async (submission) => {
     await dispatch(admission.queuedCommand(submission));

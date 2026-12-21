@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 
@@ -21,9 +20,8 @@ export interface TurnRuntimePersistence {
 export const TURN_RUNTIME_PERSISTENCE = "TurnRuntimePersistence";
 
 /** Implements runtime persistence with the thread feature's durable store. */
-@injectable()
 export class ThreadRuntimePersistence implements TurnRuntimePersistence {
-  constructor(@inject(ThreadRepo) private readonly threads: ThreadRepo) {}
+  constructor(private readonly threads: ThreadRepo) {}
 
   load(threadId: string): TurnRuntimePersistenceState | null {
     return this.threads.findById(threadId);

@@ -11,7 +11,7 @@ import type { LaunchTarget, OpenInAdapter } from "../contracts/types.js";
 export const FILE_EXPLORER_ID = "explorer";
 
 /** Build the File Explorer adapter. */
-export function createFileExplorerAdapter(): OpenInAdapter {
+export function createFileExplorerAdapter(openPath = shell.openPath): OpenInAdapter {
   return {
     id: FILE_EXPLORER_ID,
     label: "File Explorer",
@@ -26,7 +26,7 @@ export function createFileExplorerAdapter(): OpenInAdapter {
       // Matches the prior open-in-explorer behavior: shell.openPath resolves
       // with an error string rather than rejecting, and that string was never
       // surfaced. Path validity is enforced upstream by the IPC handler.
-      await shell.openPath(target.path);
+      await openPath(target.path);
     },
   };
 }

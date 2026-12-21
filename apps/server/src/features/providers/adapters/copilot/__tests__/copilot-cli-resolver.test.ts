@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import * as NodePath from "node:path";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import {
   resolveCopilotCli,
   createNodeResolverIO,
@@ -20,8 +22,8 @@ function fakeIO(opts: {
   const execMap = opts.exec ?? {};
   return {
     platform: opts.platform ?? "linux",
-    exists: (p) => existsSet.has(p),
-    readFile: (p) => (p in files ? files[p]! : null),
+    exists: async (p) => existsSet.has(p),
+    readFile: async (p) => (p in files ? files[p]! : null),
     exec: async (command, args) => {
       const key = [command, ...args].join(" ");
       return key in execMap ? execMap[key]! : null;
@@ -31,6 +33,9 @@ function fakeIO(opts: {
 
 const COPILOT_PKG = (version: string) =>
   JSON.stringify({ name: "@github/copilot", version });
+
+const NOT_FOUND_MESSAGE = "GitHub Copilot CLI not found. Install it with: npm install -g @github/copilot\n\n" +
+  "Or set a custom path in Settings > Providers > Copilot CLI path.";
 
 /** Help text that satisfies the SDK capability probe via documented flags. */
 const SDK_COMPAT_HELP = "  --headless  Run the CLI as a headless server";
@@ -71,6 +76,56 @@ describe("resolveCopilotCli", () => {
     clearResolutionCache();
   });
 
+  it("waits for a missing configured path before falling through to discovery", async () => {
+    const existence = Promise.withResolvers<boolean>();
+    const commands: string[] = [];
+    const io: CopilotCliResolverIO = {
+      ...fakeIO({}),
+      exists: () => existence.promise,
+      exec: async (command) => { commands.push(command); return null; },
+    };
+    const resolution = resolveCopilotCli({ configuredPath: "/missing/copilot" }, io);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(commands).toEqual([]);
+    existence.resolve(false);
+    await expect(resolution).resolves.toEqual({
+      source: "not-found", entry: null, version: null, message: NOT_FOUND_MESSAGE,
+    });
+    expect(commands).toEqual(["npm", "which", "gh"]);
+  });
+
+  it.each([
+    ["current", "1.0.57", "npm-global"],
+    ["old", "1.0.24", "not-found"],
+    ["unreadable", null, "not-found"],
+    ["missing", undefined, "not-found"],
+  ] as const)("discovers a %s package through real filesystem probes", async (_name, version, source) => {
+    const root = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "copilot-discovery-"));
+    try {
+      const pkg = NodePath.join(root, "@github", "copilot");
+      if (version !== undefined) {
+        await NodeFS.promises.mkdir(pkg, { recursive: true });
+        await NodeFS.promises.writeFile(NodePath.join(pkg, "index.js"), "fixture");
+        const manifest = NodePath.join(pkg, "package.json");
+        if (version === null) await NodeFS.promises.mkdir(manifest);
+        else await NodeFS.promises.writeFile(manifest, COPILOT_PKG(version));
+      }
+      const io = createNodeResolverIO({}, "linux", async ({ command }) => ({
+        stdout: command === "npm" ? root : "", stderr: "",
+      }));
+      const result = await resolveCopilotCli({}, io);
+      if (source === "npm-global") {
+        expect(result).toEqual({ source, entry: NodePath.join(pkg, "index.js"), version: "1.0.57" });
+      } else {
+        expect(result).toMatchObject({ source: "not-found", entry: null, version: null });
+        if (version === "1.0.24") expect("message" in result && result.message).toContain("1.0.24 is too old");
+        else expect("message" in result && result.message).toBe(NOT_FOUND_MESSAGE);
+      }
+    } finally {
+      await NodeFS.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("resolves the Copilot CLI without blocking the event loop", async () => {
     const configured = "/tools/copilot";
     const probe = Promise.withResolvers<string | null>();
@@ -102,6 +157,7 @@ describe("resolveCopilotCli", () => {
     };
     const first = resolveCopilotCli({ configuredPath: configured }, io);
     const second = resolveCopilotCli({ configuredPath: ` ${configured} ` }, io);
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(calls).toBe(1);
     probe.resolve("GitHub Copilot CLI 1.0.57.");
     const expected = { source: "configured", entry: configured, version: "1.0.57" };

@@ -1,20 +1,23 @@
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Layer } from "effect";
+import { runWithLayer } from "../../../../shared/src/effect/testing.js";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
-import { isTurnSteerCapable, type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { isNativeTurnSteerCapable as isTurnSteerCapable, createCodexProvider } from "../../index.js";
+import { mockShutdownHost } from "../../private/__tests__/helpers/mock-shutdown-host.js";
 import { type NativePlanQuestionBatch } from "@mcode/contracts/models/plan-questions";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import { CodexProvider, stubEnvService } from "./codex-provider-test-fixture.js";
 import { CodexEventMapper } from "../../private/codex/codex-event-mapper.js";
-import type { ProviderBackgroundToolSettlement, ProviderEventSinkPort } from "../../host-ports.js";
-import { checkCodexVersion, clearVersionCache } from "../../private/codex/codex-version.js";
+import type { ProviderBackgroundToolSettlement, ProviderEventSinkPort, ProviderProcessRunner } from "../../host-ports.js";
+import { currentCodexVersion, clearVersionCache } from "../../private/codex/codex-version.js";
 
 const { spawn, cli } = vi.hoisted(() => ({ spawn: vi.fn(), cli: { version: "0.150.0" } }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   spawn,
-  spawnSync: () => ({ status: 0, stdout: `codex-cli ${cli.version}`, stderr: "" }),
 }));
 vi.mock("which", () => ({ default: async () => "/usr/bin/codex" }));
 
@@ -164,7 +167,7 @@ function settleIo(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function createProvider(eventSink?: ProviderEventSinkPort) {
+function createProvider(eventSink?: ProviderEventSinkPort, runProcess: ProviderProcessRunner = async () => ({ stdout: `codex-cli ${cli.version}`, stderr: "" })) {
   const settings = { provider: { cli: { codex: "codex" } } };
   const getSettings = vi.fn(async () => settings);
   const child = new NativeProcess();
@@ -182,6 +185,7 @@ function createProvider(eventSink?: ProviderEventSinkPort) {
       refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: catalogShutdown,
     },
     undefined, undefined, eventSink, async (settlement) => { settlements.push(settlement); },
+    undefined, runProcess,
   );
   const events: ProviderRuntimeEvent[] = [];
   provider.observeCanonicalEvents((event: ProviderRuntimeEvent) => events.push(event));
@@ -228,6 +232,47 @@ afterEach(() => {
 const STEER_ID = "1d7f7a1e-58a1-4d0b-9a55-4f4b3c0f6a10";
 
 describe("Codex provider lifecycle through native transport", () => {
+  it("clears the Stop deadline after a mid-stream interrupt and fences late output", async () => {
+    const f = createProvider();
+    try {
+      await f.provider.sendTurn(request);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      f.child.stdout.write(answerLine("before Stop"));
+      await settleIo();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await f.provider.stopSession(request.sessionId);
+      expect(vi.getTimerCount()).toBe(0);
+      f.child.stdout.write(answerLine("late after Stop"));
+      await settleIo();
+      expect(turnTexts(f.events)).toEqual(["before Stop"]);
+      expect(turnEnds(f.events)).toEqual([{ type: AgentEventType.Ended, threadId: request.threadId,
+        turnExecutionId: request.turnExecutionId, outcome: "cancelled" }]);
+      expect(f.child.kill).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); await f.provider.shutdown(); }
+  });
+
+  it("clears the replacement deadline after a mid-stream interrupt and fences late old output", async () => {
+    const f = createProvider();
+    try {
+      await f.provider.sendTurn(request);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      f.child.stdout.write(answerLine("before interrupt"));
+      await settleIo();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await f.provider.sendTurn({ ...request, turnId: "turn-2", turnExecutionId: STEER_ID });
+      await settleIo();
+      await settleIo();
+      expect(f.starts()).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+      f.child.stdout.write(answerLine("late old output"));
+      f.child.complete("native-turn-2");
+      await settleIo();
+      expect(turnTexts(f.events)).toEqual(["before interrupt"]);
+      expect(turnEnds(f.events)).toEqual([{ type: AgentEventType.Ended, threadId: request.threadId,
+        turnExecutionId: request.turnExecutionId, outcome: "cancelled" }]);
+    } finally { vi.useRealTimers(); await f.provider.shutdown(); }
+  });
+
   it("starts the replacement without a bare interrupt when the old start fails before binding", async () => {
     const f = createProvider();
     f.child.holdTurnStart = true;
@@ -553,6 +598,31 @@ describe("Codex provider lifecycle through native transport", () => {
     } finally { f.child.interruptReply = undefined; await f.provider.shutdown(); }
   });
 
+  it.each([
+    ["the probe fails", () => { throw new Error("spawn codex ENOENT"); }],
+    ["the version is unsupported", () => ({ stdout: "codex-cli 0.1.0", stderr: "" })],
+  ])("ends cancelled, not failed, when Stop arrives while the CLI check is pending and %s", async (_name, settle) => {
+    const probe = Promise.withResolvers<void>();
+    const probing = Promise.withResolvers<void>();
+    const { provider, events, starts } = createProvider(undefined, async () => {
+      probing.resolve();
+      await probe.promise;
+      return settle();
+    });
+    const sending = provider.sendTurn(request);
+    await probing.promise;
+    await provider.stopSession(request.sessionId);
+    probe.resolve();
+    await sending;
+    await provider.flushCanonicalEvents();
+    expect(turnEventsOf(events).filter((event) => event.type === AgentEventType.Error)).toEqual([]);
+    expect(turnEnds(events)).toEqual([{
+      type: AgentEventType.Ended, threadId: request.threadId, turnExecutionId: request.turnExecutionId, outcome: "cancelled",
+    }]);
+    expect(starts()).toEqual([]);
+    await provider.shutdown();
+  });
+
   it("keeps final output when Stop arrives before the turn start response", async () => {
     const { provider, child, starts, events } = createProvider();
     child.holdTurnStart = true;
@@ -710,18 +780,62 @@ describe("Codex provider lifecycle through native transport", () => {
     }
   });
 
-  it("consumes native completion even when its optional mapper throws", async () => {
+  it.each(["synchronous", "asynchronous"])("consumes native completion even when its optional mapper fails %s", async (mode) => {
     const { provider, complete, events } = createProvider();
     let mapperFault: ReturnType<typeof vi.spyOn> | undefined;
     try {
       await provider.sendTurn(request);
-      mapperFault = vi.spyOn(CodexEventMapper.prototype, "mapNotification").mockImplementationOnce(() => { throw new Error("optional projection failed"); });
+      const failure = Object.assign(new Error("optional projection failed"), { code: "ENOSPC" });
+      mapperFault = vi.spyOn(CodexEventMapper.prototype, "mapValidatedNotification").mockImplementationOnce(() => {
+        if (mode === "asynchronous") return Promise.reject(failure);
+        throw failure;
+      });
       await complete(1, request.turnExecutionId);
       expect(events.filter(({ event }) => event.type === AgentEventType.Ended)).toHaveLength(1);
       expect(events.some(({ event }) => event.type === AgentEventType.Error)).toBe(false);
     } finally {
       mapperFault?.mockRestore();
       await provider.shutdown();
+    }
+  });
+
+  it("publishes nothing from an artifact projection that outlives the shutdown output drain", async () => {
+    const { provider, child, complete, events } = createProvider();
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const write = new Promise<void>((resolve) => { release = resolve; });
+    const mapValidated = CodexEventMapper.prototype.mapValidatedNotification;
+    let heldWrite: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      await provider.sendTurn(request);
+      await complete(1, request.turnExecutionId);
+      heldWrite = vi.spyOn(CodexEventMapper.prototype, "mapValidatedNotification").mockImplementationOnce(
+        async function (this: CodexEventMapper, ...args: Parameters<typeof mapValidated>) {
+          enter();
+          await write;
+          return mapValidated.apply(this, args);
+        },
+      );
+      child.stdout.write(JSON.stringify({ method: "configWarning", params: { summary: "Late config warning", details: null } }) + "\n");
+      await entered;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const shutdown = Promise.resolve(provider.shutdown());
+      await vi.advanceTimersByTimeAsync(20_000);
+      await shutdown;
+      vi.useRealTimers();
+      await provider.flushCanonicalEvents();
+      const afterTeardown = events.length;
+
+      release();
+      await vi.waitFor(() => expect(heldWrite).toHaveReturned());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await provider.flushCanonicalEvents();
+      expect(events.slice(afterTeardown)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      release();
+      heldWrite?.mockRestore();
     }
   });
 
@@ -1193,11 +1307,23 @@ describe("Codex provider lifecycle through native transport", () => {
     }
   });
 
-  it.each([["0.98.9", false], ["0.99.0", true]])("declares turn-steer for Codex CLI %s: %s", (version, supported) => {
-    const { provider } = createProvider();
+  it.each([["0.98.9", false], ["0.99.0", true]])("declares turn-steer for Codex CLI %s: %s", async (version, supported) => {
+    const host = mockShutdownHost(() => {});
+    host.processes.run = async () => ({ stdout: `codex-cli ${cli.version}`, stderr: "" });
+    const provider = createCodexProvider({
+      configuration: { cliPath: "codex", idleSessionTtlMs: 600_000 },
+      host,
+      codex: {
+        settings: { get: () => ({ cliPath: "codex" }) },
+        attachments: { persistGeneratedImageFromPath: () => { throw new Error("Unexpected image"); } },
+        catalog: { listModels: async () => [], currentSkills: () => [], currentPrompts: () => [],
+          refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: async () => {} },
+      },
+    });
     cli.version = version;
 
-    expect(checkCodexVersion("codex")).toEqual({ ok: true, version });
+    await runWithLayer(provider.supportsNativePlanQuestions(), Layer.empty);
+    expect(currentCodexVersion()).toBe(version);
     expect(isTurnSteerCapable(provider)).toBe(supported);
   });
 

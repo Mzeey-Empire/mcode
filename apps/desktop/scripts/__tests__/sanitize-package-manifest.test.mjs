@@ -9,6 +9,7 @@ describe("sanitizePackageManifest", () => {
       dependencies: {
         "@mcode/server": "workspace:*",
         "node-pty": "^1.1.0",
+        effect: "catalog:",
       },
       devDependencies: {
         "@mcode/browser-conformance": "workspace:*",

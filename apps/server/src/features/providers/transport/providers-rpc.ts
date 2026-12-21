@@ -1,4 +1,6 @@
-import type { IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import { Effect, Result } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import type { NativeProviderRegistry } from "../composition/provider-resources.js";
 import type { ProviderCapabilityKind, ProviderCatalogContext, ProviderCatalogFreshness, ProviderCatalogRequest, ProviderCatalogSourceDiagnostic, ProviderPluginCapability, SelectableProviderAgent } from "@mcode/contracts/providers/capability-catalog";
 import type { ProviderUsageInfo } from "@mcode/contracts/providers/usage";
 import type { SkillInfo } from "@mcode/contracts/skills";
@@ -66,7 +68,8 @@ export interface ProviderRouterDeps {
     "assertEnabled" | "assertUsable" | "refreshAvailability"
   >;
   modelCacheService: Pick<ModelCacheService, "listModels">;
-  providerRegistry: IProviderRegistry;
+  nativeProviderRegistry: Pick<typeof NativeProviderRegistry.Service, "resolve">;
+  effectRunner: BoundaryRunner<never>;
   providerStatus: Pick<ProviderStatusService, "listStatus" | "updateCli" | "acknowledgeModels">;
 }
 
@@ -78,15 +81,19 @@ type ProviderRpcHandlerMap = {
 };
 
 const providerRpcHandlers: ProviderRpcHandlerMap = {
-  "config.discover": (deps, params) => deps.configService.discover(params.workspacePath),
+  "config.discover": async (deps, params) => await deps.configService.discover(params.workspacePath),
   "provider.catalog": (deps, params) => routeProviderCatalog(deps, params),
   "provider.listModels": (deps, params) => {
     deps.providerAvailability.assertEnabled(params.providerId);
     return deps.modelCacheService.listModels(params.providerId);
   },
-  "provider.listModes": (deps, params) => {
+  "provider.listModes": async (deps, params) => {
     deps.providerAvailability.assertEnabled(params.providerId);
-    return deps.providerRegistry.resolve(params.providerId).listModes?.() ?? null;
+    const provider = deps.nativeProviderRegistry.resolve(params.providerId);
+    if (!provider.listModes) return null;
+    const command: Effect.Effect<string[] | null, Effect.Error<ReturnType<typeof provider.listModes>>> = provider.listModes();
+    const result = await deps.effectRunner.run(Effect.result(command));
+    return Result.getOrThrowWith(result, (failure) => failure.cause);
   },
   "provider.getUsage": (deps, params) => routeProviderUsage(deps, params.providerId),
   "providers.listAvailability": (deps) => deps.providerAvailability.refreshAvailability(),
@@ -263,13 +270,13 @@ async function routeProviderUsage(
   providerId: ProviderCatalogRequest["providerId"],
 ): Promise<ProviderUsageInfo> {
   await deps.providerAvailability.assertUsable(providerId);
-  const provider = deps.providerRegistry.resolve(providerId);
+  const provider = deps.nativeProviderRegistry.resolve(providerId);
   if (!provider.getUsage) return unsupportedUsageSnapshot(provider.id);
-  try {
-    return readyUsageSnapshot(await provider.getUsage());
-  } catch (error) {
-    return unavailableUsageSnapshot(provider.id, error);
-  }
+  const command: Effect.Effect<ProviderUsageInfo, Effect.Error<ReturnType<typeof provider.getUsage>>> = provider.getUsage();
+  const result = await deps.effectRunner.run(Effect.result(command));
+  return Result.isFailure(result)
+    ? unavailableUsageSnapshot(provider.id, result.failure.cause)
+    : readyUsageSnapshot(result.success);
 }
 
 function unsupportedUsageSnapshot(providerId: string): ProviderUsageInfo {

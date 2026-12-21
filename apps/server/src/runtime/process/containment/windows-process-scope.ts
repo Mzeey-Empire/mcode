@@ -1,5 +1,7 @@
 import * as NodeModule from "node:module";
+import { Context, Effect, Layer } from "effect";
 import { serverModuleUrl } from "../../environment/server-module-url.js";
+import { sharedContainmentPolling } from "./containment-polling.js";
 
 const nativeRequire = NodeModule.createRequire(serverModuleUrl(import.meta.url));
 const PROCESS_SET_QUOTA = 0x0100;
@@ -117,7 +119,11 @@ export class WindowsProcessScope {
   private assigned = false;
   private authoritative = false;
 
-  constructor(native: WindowsProcessScopeNative | null, architecture: NodeJS.Architecture) {
+  constructor(
+    native: WindowsProcessScopeNative | null,
+    architecture: NodeJS.Architecture,
+    private readonly onClose?: () => void,
+  ) {
     this.native = native;
     this.layout = createWindowsProcessScopeLayout(architecture);
   }
@@ -331,13 +337,14 @@ export class WindowsProcessScope {
 
   /** Wait asynchronously until the scope is empty or the timeout expires. */
   async waitForEmpty(timeoutMs: number): Promise<WindowsProcessScopeResult> {
-    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const polling = sharedContainmentPolling();
+    const deadline = polling.now() + Math.max(0, timeoutMs);
     do {
       const snapshot = this.queryProcessIds();
       if (!snapshot.ok) return snapshot;
       if (!snapshot.overflow && snapshot.processIds.length === 0) return { ok: true };
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    } while (Date.now() < deadline);
+      await polling.sleep(10);
+    } while (polling.now() < deadline);
     return { ok: false, error: `process scope remained non-empty after ${timeoutMs}ms` };
   }
 
@@ -349,6 +356,7 @@ export class WindowsProcessScope {
     this.assigned = false;
     this.authoritative = false;
     try { native.closeHandle(native.jobHandle); } catch { /* best effort */ }
+    this.onClose?.();
   }
 
   private nativeFailure(native: WindowsProcessScopeNative, operation: string): WindowsProcessScopeResult {
@@ -482,14 +490,27 @@ export class WindowsProcessScope {
 /** Creates per-terminal Windows process scopes, or unavailable scopes off Windows. */
 export class WindowsProcessScopeFactory {
   private readonly layout: WindowsProcessScopeLayout;
+  private readonly scopes = new Set<WindowsProcessScope>();
+  private stopped = false;
 
   constructor(private readonly host: WindowsProcessScopeHostFacts) {
     this.layout = createWindowsProcessScopeLayout(host.architecture);
   }
 
+  /** Owns independent terminal jobs, never the job containing the server itself. */
+  static layer(host: WindowsProcessScopeHostFacts) {
+    return Layer.effect(WindowsProcessScopes)(Effect.acquireRelease(
+      Effect.sync(() => new WindowsProcessScopeFactory(host)),
+      (factory) => Effect.sync(() => {
+        factory.stopped = true;
+        for (const scope of factory.scopes) scope.close();
+      }),
+    ));
+  }
+
   /** Create one isolated terminal process scope. */
   create(): WindowsProcessScope {
-    if (this.host.platform !== "win32") return new WindowsProcessScope(null, this.host.architecture);
+    if (this.stopped || this.host.platform !== "win32") return new WindowsProcessScope(null, this.host.architecture);
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const koffi = nativeRequire("koffi") as any;
@@ -512,7 +533,7 @@ export class WindowsProcessScopeFactory {
         closeHandle(jobHandle);
         return new WindowsProcessScope(null, this.host.architecture);
       }
-      return new WindowsProcessScope({
+      const scope = new WindowsProcessScope({
         jobHandle,
         closeHandle,
         assignProcessToJobObject: kernel32.func("int __stdcall AssignProcessToJobObject(void*, void*)"),
@@ -528,12 +549,17 @@ export class WindowsProcessScopeFactory {
         getProcessTimes: kernel32.func(
           "int __stdcall GetProcessTimes(void*, void*, void*, void*, void*)",
         ),
-      }, this.host.architecture);
+      }, this.host.architecture, () => this.scopes.delete(scope));
+      this.scopes.add(scope);
+      return scope;
     } catch {
       return new WindowsProcessScope(null, this.host.architecture);
     }
   }
 }
+
+/** The synchronous terminal job factory owned by the server Effect runtime. */
+export class WindowsProcessScopes extends Context.Service<WindowsProcessScopes, WindowsProcessScopeFactory>()("@mcode/server/WindowsProcessScopes") {}
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
