@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import * as NodePath from "node:path";
 import { WebSocket, WebSocketServer } from "ws";

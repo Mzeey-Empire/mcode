@@ -40,7 +40,7 @@ Usage:
 
 Commands:
   setup
-      Create the stopped-Electron fixture.
+      Create the fixture in the stopped managed runtime's database.
   proof
       Capture the selected-text comments proof in Electron.
   cleanup

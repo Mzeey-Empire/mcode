@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { notifyCommittedCanonicalEvents } from "../../canonical/committed-canonical-events.js";

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { openDatabase } from "../src/runtime/persistence/sqlite/database.js";

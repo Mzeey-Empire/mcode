@@ -1,7 +1,8 @@
-import "reflect-metadata";
+import { createProjectActions } from "../../composition/project-actions.js";
 import { logger } from "@mcode/shared";
 import { decodeTerminalDataFrame, TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeNet from "node:net";
@@ -11,14 +12,18 @@ import {
   PreparedTerminalCommandStartError,
   type ActionTerminal,
 } from "../../../terminal/backends/terminal-backend.js";
-import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, previewDue } from "../project-action-service.js";
+import { ProjectActionService, previewDue } from "../project-action-service.js";
 import { ProjectActionRunRepo } from "../persistence/project-action-run-repo.js";
+import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 import { WorkspaceEnvironmentService } from "../workspace-environment-service.js";
 import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../../terminal/testing/action-terminal-test-fixture.js";
-import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
+import type { PtyHostCommand } from "../../../terminal/host/pty-host-adapter.js";
 
-class Runs {
+class Runs extends ProjectActionRunRepo {
+  constructor(persistence = createThreadPersistenceTestRuntime()) {
+    super(persistence.reader, persistence.writer);
+  }
   private readonly values = new Map<string, WorkspaceEnvironmentActionRun>();
   get(threadId: string, actionId: string) { return this.values.get(`${threadId}\0${actionId}`) ?? null; }
   list(threadId: string) { return [...this.values.values()].filter((run) => run.threadId === threadId); }
@@ -137,13 +142,14 @@ async function actionFixture(shared = false, script = "vite --open http://localh
     await environment.save({ workspaceId: ACTION_TEST_WORKSPACE, sourceRevision: null, document });
   }
   const runs = new Runs();
-  fixture.scope.registerInstance<unknown>(ProjectActionRunRepo, runs);
-  fixture.scope.registerInstance(WorkspaceEnvironmentService, environment);
-  fixture.scope.registerInstance(TERMINAL_BACKEND_TOKEN, fixture.backend);
-  fixture.scope.registerInstance(PROJECT_ACTION_CLOCK_TOKEN, () => new Date("2026-10-10T12:00:00.000Z"));
   let id = 0;
-  fixture.scope.registerInstance(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, () => `run-${++id}`);
-  const actions = fixture.scope.resolve(ProjectActionService);
+  const actions = createProjectActions({
+    runs, environment, threads: fixture.threads, terminal: fixture.backend,
+    now: () => new Date("2026-10-10T12:00:00.000Z"),
+    createRunId: () => `run-${++id}`,
+    monitors: undefined,
+    runner: { run: runBoundary, start: startBoundary },
+  });
   integrationCleanups.push(async () => {
     await fixture.terminals.shutdown();
     await NodeFSPromises.rm(root, { recursive: true, force: true });

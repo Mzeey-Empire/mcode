@@ -37,7 +37,7 @@ vi.mock("fs", () => ({
 
 vi.mock("fs/promises", () => ({ readFile: vi.fn() }));
 
-import { removeServerLockIfUnchanged, type ServerLock } from "../lock.js";
+import { removeServerLockIfUnchanged, tryExistingServer, type ServerLock } from "../lock.js";
 
 /** Create an error shaped like a filesystem failure. */
 function createFileError(code: string): NodeJS.ErrnoException {
@@ -52,6 +52,33 @@ const expectedLock: ServerLock = {
   startedAt: "2026-01-01T00:00:00.000Z",
   version: "0.1.0-test",
 };
+
+describe("existing server health deadline", () => {
+  it.each([true, false])("releases its deadline after health success=%s", async (healthy) => {
+    vi.useFakeTimers();
+    const lock = { ...expectedLock, pid: process.pid };
+    refs.files.set(refs.lockPath, JSON.stringify(lock));
+    let signal: AbortSignal | null | undefined;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((_url, options) => {
+      signal = options?.signal;
+      return healthy ? Promise.resolve(new Response(null)) : new Promise<Response>(() => {});
+    });
+    try {
+      const pending = tryExistingServer(refs.lockPath, 19600, 19700);
+      await vi.advanceTimersByTimeAsync(healthy ? 0 : 2_999);
+      if (!healthy) {
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(await pending).toEqual(healthy ? lock : null);
+      expect(signal?.aborted).toBe(!healthy);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      fetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("removeServerLockIfUnchanged", () => {
   beforeEach(() => {

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

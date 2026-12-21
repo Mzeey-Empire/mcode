@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";

@@ -249,6 +249,33 @@ NodeTest.test("agentDown does not force-stop a server that exits gracefully", as
   }
 });
 
+NodeTest.test("agentDown lets the server finish after ten seconds but before its shutdown watchdog", async () => {
+  const repo = makeRepo();
+  const originalFetch = globalThis.fetch;
+  let clock = 0;
+  let forceStops = 0;
+  globalThis.fetch = async () => new Response("", { status: 200 });
+  try {
+    const paths = getRuntimePaths(repo);
+    writeGracefulRuntimeContract(repo, 41_129);
+    NodeFS.mkdirSync(paths.pidsDir, { recursive: true });
+    const pidFile = NodePath.join(paths.pidsDir, "server.pid");
+    NodeFS.writeFileSync(pidFile, "700002\n");
+    await agentDown(repo, {
+      isProcessAlive: () => forceStops === 0 && clock < 20_000,
+      now: () => clock,
+      sleep: async (durationMs) => { clock += durationMs; },
+      stop: async () => { forceStops++; },
+    });
+    NodeAssertStrict.default.equal(forceStops, 0);
+    NodeAssertStrict.default.equal(clock, 20_000);
+    NodeAssertStrict.default.equal(NodeFS.existsSync(pidFile), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    NodeFS.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 NodeTest.test("agentDown force-stops a server that ignores graceful shutdown", async () => {
   const repo = makeRepo();
   const originalFetch = globalThis.fetch;

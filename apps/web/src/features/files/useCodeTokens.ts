@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getWorker, nextRequestId, pending, workerGeneration, type WorkerResponse } from "@/lib/shiki-worker-client";
+import { getWorkerGeneration, nextRequestId, requestShiki, type WorkerResponse } from "@/lib/shiki-worker-client";
 import { langFromPath } from "@/lib/lang-from-path";
 import type { TokenSpan } from "@/workers/shiki.worker";
 
@@ -38,20 +38,16 @@ export function useCodeTokens(path: string, content: string | null): TokenSpan[]
     if (content === null || content.length === 0 || content.length > MAX_HIGHLIGHT_CHARS || language === "text") return;
     if (typeof Worker === "undefined") return;
     const id = nextRequestId("files-hl");
-    const generationAtRequest = workerGeneration;
-    pending.set(id, (response) => {
-      if (generationAtRequest !== workerGeneration) return;
-      const lines = linesFromResponse(response);
-      if (lines) setTokens({ key, lines });
-    });
-    getWorker().postMessage({
+    const generationAtRequest = getWorkerGeneration();
+    return requestShiki({
       id,
       type: "tokenize",
       blocks: [{ blockId: BLOCK_ID, code: content, language, theme: "mcode-files" }],
+    }, (response) => {
+      if (generationAtRequest !== getWorkerGeneration()) return;
+      const lines = linesFromResponse(response);
+      if (lines) setTokens({ key, lines });
     });
-    return () => {
-      pending.delete(id);
-    };
   }, [content, key, language]);
 
   return tokens?.key === key ? tokens.lines : null;

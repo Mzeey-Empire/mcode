@@ -1,9 +1,11 @@
 // apps/web/src/components/chat/FileTagPopup.tsx
-import { useRef, useEffect, useCallback, useState, memo } from "react";
+import { useRef, useEffect, useCallback, useMemo, useState, memo } from "react";
+import { compileQuery } from "@/lib/fuzzy-match";
 import { cn } from "@/lib/utils";
 import type { MentionSuggestion } from "./useFileAutocomplete";
 import { ComposerOverlaySurface } from "./ComposerOverlaySurface";
 import { EntityIcon } from "./EntityToken";
+import { HighlightedText, mentionPositions, type RowPositions } from "./match-highlight";
 import { Button } from "@/components/ui/button";
 
 const ITEM_HEIGHT = 36;
@@ -27,6 +29,8 @@ interface FileTagPopupProps {
   listRef: React.RefObject<HTMLDivElement | null>;
   /** Controlled selection index driven by useFileTagPopup state. */
   selectedIndex: number;
+  /** The text typed after "@"; the letters of each row's name, path or description that matched it are set in semibold. */
+  query?: string;
   /** Viewport rect the popup opens above. The popup renders nothing until it is known. */
   anchorRect?: DOMRect | null;
   /** Compact annotation treatment; colours follow the app theme. */
@@ -55,12 +59,13 @@ function SuggestionRowIcon({ item, isFile, isDark }: { item: MentionSuggestion; 
   return <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-md ring-1 ring-inset", isDark ? "bg-hover text-muted ring-border" : "bg-hover/65 text-muted ring-border/60")}><EntityIcon kind={item.kind} filePath={isFile ? item.path : undefined} size={14} className="flex items-center justify-center" /></span>;
 }
 
-function AgentSuggestionRowText({ item, name, isDark }: { item: Extract<MentionSuggestion, { kind: "agent" }>; name: string; isDark: boolean }) {
-  return <span className="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden"><span className={cn("min-w-0 shrink text-fade font-medium", isDark ? "text-ink" : "")}>{name}</span>{item.description ? <span className={cn("min-w-12 flex-1 text-fade", isDark ? "text-muted group-hover:text-muted group-aria-selected:text-muted" : "text-muted group-hover:text-ink/70 group-focus-visible:text-ink/70 group-aria-selected:text-ink/70")}>{item.description}</span> : null}</span>;
+function AgentSuggestionRowText({ item, name, matchedLetters, isDark }: { item: Extract<MentionSuggestion, { kind: "agent" }>; name: string; matchedLetters: RowPositions; isDark: boolean }) {
+  return <span className="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden"><span className={cn("min-w-0 shrink text-fade font-medium", isDark ? "text-ink" : "")}><HighlightedText text={name} positions={matchedLetters.name} /></span>{item.description ? <span className={cn("min-w-12 flex-1 text-fade", isDark ? "text-muted group-hover:text-muted group-aria-selected:text-muted" : "text-muted group-hover:text-ink/70 group-focus-visible:text-ink/70 group-aria-selected:text-ink/70")}><HighlightedText text={item.description} positions={matchedLetters.description} /></span> : null}</span>;
 }
 
-function FileSuggestionRowText({ dir, name, isDark }: { dir: string; name: string; isDark: boolean }) {
-  return <span className="min-w-0 flex-1 text-fade"><span className={cn(isDark ? "text-muted group-hover:text-muted group-aria-selected:text-muted" : "text-muted group-hover:text-ink/70 group-focus-visible:text-ink/70 group-aria-selected:text-ink/70")}>{dir}</span><span className={cn("font-medium", isDark ? "text-ink" : "")}>{name}</span></span>;
+/** `matchedLetters` index the whole shown text, `dir` then `name`. */
+function FileSuggestionRowText({ dir, name, matchedLetters, isDark }: { dir: string; name: string; matchedLetters: readonly number[]; isDark: boolean }) {
+  return <span className="min-w-0 flex-1 text-fade"><span className={cn(isDark ? "text-muted group-hover:text-muted group-aria-selected:text-muted" : "text-muted group-hover:text-ink/70 group-focus-visible:text-ink/70 group-aria-selected:text-ink/70")}><HighlightedText text={dir} positions={matchedLetters} /></span><span className={cn("font-medium", isDark ? "text-ink" : "")}><HighlightedText text={name} positions={matchedLetters} offset={dir.length} /></span></span>;
 }
 
 /** Hook for keyboard navigation within the file tag popup. */
@@ -78,11 +83,13 @@ export function useFileTagPopup({
   const selectedIndexRef = useRef(0);
   const selectedItemIdRef = useRef(items[0]?.id);
   const previousQueryRef = useRef(query);
+  const arrowQueryRef = useRef<string | null>(null);
 
   // Preserve the active item while an open picker reconciles catalog changes.
   useEffect(() => {
     const queryChanged = previousQueryRef.current !== query;
     previousQueryRef.current = query;
+    if (queryChanged) arrowQueryRef.current = null;
     const retainedIndex = queryChanged
       ? -1
       : items.findIndex((item) => item.id === selectedItemIdRef.current);
@@ -92,46 +99,58 @@ export function useFileTagPopup({
     selectedItemIdRef.current = items[nextIndex]?.id;
   }, [items, query]);
 
+  const moveHighlight = useCallback(
+    (key: "ArrowDown" | "ArrowUp") => {
+      arrowQueryRef.current = query;
+      setSelectedIndex((prev) => {
+        const next = key === "ArrowDown" ? Math.min(prev + 1, items.length - 1) : Math.max(prev - 1, 0);
+        selectedIndexRef.current = next;
+        selectedItemIdRef.current = items[next]?.id;
+        return next;
+      });
+    },
+    [items, query],
+  );
+
+  const pickHighlighted = useCallback(
+    (key: "Enter" | "Tab"): boolean => {
+      if (key === "Enter" && /\s/.test(query) && arrowQueryRef.current !== query) {
+        onDismiss();
+        return false;
+      }
+      // Read from ref so we get the value set by a preceding Arrow key in
+      // the same synchronous event batch, not the stale closure snapshot.
+      const selected = items[selectedIndexRef.current];
+      if (selected) onSelect(selected);
+      return true;
+    },
+    [items, onDismiss, onSelect, query],
+  );
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent): boolean => {
-      if (!isOpen || items.length === 0) return false;
-
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setSelectedIndex((prev) => {
-          const next = Math.min(prev + 1, items.length - 1);
-          selectedIndexRef.current = next;
-          selectedItemIdRef.current = items[next]?.id;
-          return next;
-        });
-        return true;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setSelectedIndex((prev) => {
-          const next = Math.max(prev - 1, 0);
-          selectedIndexRef.current = next;
-          selectedItemIdRef.current = items[next]?.id;
-          return next;
-        });
-        return true;
-      }
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        // Read from ref so we get the value set by a preceding Arrow key in
-        // the same synchronous event batch, not the stale closure snapshot.
-        const selected = items[selectedIndexRef.current];
-        if (selected) onSelect(selected);
-        return true;
-      }
+      if (!isOpen) return false;
+      // With no row showing, Escape is still the way out: the popup is open and holds the keys until it is closed.
       if (e.key === "Escape") {
         e.preventDefault();
         onDismiss();
         return true;
       }
+      if (items.length === 0) return false;
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        moveHighlight(e.key);
+        return true;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        const picked = pickHighlighted(e.key);
+        if (picked) e.preventDefault();
+        return picked;
+      }
       return false;
     },
-    [isOpen, items, onSelect, onDismiss],
+    [isOpen, items.length, moveHighlight, onDismiss, pickHighlighted],
   );
 
   return { handleKeyDown, listRef, selectedIndex };
@@ -145,11 +164,13 @@ export function useFileTagPopup({
 const SuggestionRow = memo(function SuggestionRow({
   item,
   selected,
+  matchedLetters,
   onSelect,
   tone = "default",
 }: {
   item: MentionSuggestion;
   selected: boolean;
+  matchedLetters: RowPositions;
   onSelect: (item: MentionSuggestion) => void;
   tone?: "default" | "dark";
 }) {
@@ -168,7 +189,7 @@ const SuggestionRow = memo(function SuggestionRow({
       className={getSuggestionRowClass(isDark, selected)}
     >
       <SuggestionRowIcon item={item} isFile={isFile} isDark={isDark} />
-      {item.kind === "agent" ? <AgentSuggestionRowText item={item} name={name} isDark={isDark} /> : <FileSuggestionRowText dir={dir} name={name} isDark={isDark} />}
+      {item.kind === "agent" ? <AgentSuggestionRowText item={item} name={name} matchedLetters={matchedLetters} isDark={isDark} /> : <FileSuggestionRowText dir={dir} name={name} matchedLetters={matchedLetters.name} isDark={isDark} />}
     </Button>
   );
 });
@@ -180,12 +201,18 @@ export function FileTagPopup({
   onSelect,
   listRef,
   selectedIndex,
+  query = "",
   anchorRect,
   tone = "default",
   className,
   presentation = "compact",
 }: FileTagPopupProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Matched once per query and list, so moving the selection does not match every row again.
+  const matchedLetters = useMemo(() => {
+    const compiled = compileQuery(query);
+    return items.map((item) => mentionPositions(compiled, item));
+  }, [items, query]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -212,7 +239,7 @@ export function FileTagPopup({
       className="p-1"
       style={{ maxHeight, overflowY: "auto" }}
     >
-      {items.map((item) => {
+      {items.map((item, at) => {
         const index = renderedIndex++;
         const showGroup = item.group !== currentGroup;
         currentGroup = item.group;
@@ -233,6 +260,7 @@ export function FileTagPopup({
               <SuggestionRow
                 item={item}
                 selected={index === selectedIndex}
+                matchedLetters={matchedLetters[at]}
                 onSelect={onSelect}
                 tone={tone}
               />

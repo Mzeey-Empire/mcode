@@ -1,24 +1,15 @@
-import { Lifecycle, type DependencyContainer } from "tsyringe";
+import type { Database } from "bun:sqlite";
+import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 
 import { ModelCacheRepo } from "../models/persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../status/model-sightings-repo.js";
 import { ProviderCatalogSnapshotRepo } from "../catalog/persistence/provider-catalog-snapshot-repo.js";
 
-/** Register provider-owned persistence repositories in application order. */
-export function registerProviderRepositories(container: DependencyContainer): void {
-  container.register(ModelSightingsRepo, { useClass: ModelSightingsRepo }, { lifecycle: Lifecycle.Singleton });
-  container.register(
-    ModelCacheRepo,
-    { useClass: ModelCacheRepo },
-    { lifecycle: Lifecycle.Singleton },
-  );
-}
-
-/** Register the provider catalog snapshot repository after pull-request persistence. */
-export function registerProviderCatalogRepository(container: DependencyContainer): void {
-  container.register(
-    ProviderCatalogSnapshotRepo,
-    { useClass: ProviderCatalogSnapshotRepo },
-    { lifecycle: Lifecycle.Singleton },
-  );
+/** Construct provider-owned repositories once with the shared database writer. */
+export function createProviderRepositories(deps: { db: Database; writer: ApplicationDatabaseWriter }) {
+  return {
+    sightings: new ModelSightingsRepo(deps.db, deps.writer),
+    models: new ModelCacheRepo(deps.db, deps.writer),
+    snapshots: new ProviderCatalogSnapshotRepo(deps.db, deps.writer),
+  };
 }

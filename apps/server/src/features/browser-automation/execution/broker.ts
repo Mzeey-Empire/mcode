@@ -1,5 +1,7 @@
 import type { WebSocket } from "ws";
 import * as NodeCrypto from "node:crypto";
+import { Clock, Context, Effect, Layer } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS, BrowserAutomationHostDispatchTargetSchema, BrowserAutomationHostDispatchSchema, BrowserAutomationHostRegistrationSchema, BrowserAutomationRequestSchema, BrowserAutomationResponseSchema, type BrowserAutomationErrorCode, type BrowserAutomationActStep, type BrowserAutomationHostRegistration, type BrowserAutomationHostDispatchTarget, type BrowserAutomationHostDispatch, type BrowserAutomationRequest, type BrowserAutomationResponse, type BrowserAutomationOperation, type BrowserAutomationPublicOperation, type BrowserAutomationRequestOperation } from "@mcode/contracts/models/browser-automation";
 import { sendToClient } from "../../../application/transport/push.js";
 import type { BrowserAutomationCredentialClaims } from "../access/credential-registry.js";
@@ -17,7 +19,7 @@ interface RegisteredHost {
   generation: number;
   lastHeartbeatAt: number;
   pending: number;
-  heartbeatTimer?: ReturnType<typeof setTimeout>;
+  heartbeatTimer?: () => void;
   targets: Map<string, BrowserAutomationHostDispatchTarget>;
   targetGenerationTombstones: Map<string, { generation: number; windowId: number }>;
 }
@@ -29,7 +31,7 @@ interface PendingRequest {
   target?: BrowserAutomationHostDispatchTarget;
   dispatch?: BrowserAutomationHostDispatch;
   resolve: (response: BrowserAutomationResponse) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: () => void;
   startedAt: number;
   credentialOperations: readonly BrowserAutomationPublicOperation[];
 }
@@ -600,9 +602,13 @@ export class BrowserAutomationBroker {
     roundTripLatency: { samples: 0, p50Ms: null, p95Ms: null, p99Ms: null },
   };
 
-  constructor(options: BrowserAutomationBrokerOptions) {
+  constructor(
+    options: BrowserAutomationBrokerOptions,
+    private readonly effectContext: Context.Context<never> = Context.empty(),
+  ) {
     this.send = optionValue(options.send, sendToClient);
-    this.now = optionValue(options.now, Date.now);
+    const clock = Context.get(effectContext, Clock.Clock);
+    this.now = optionValue(options.now, () => clock.currentTimeMillisUnsafe());
     this.maxPendingRequests = optionValue(options.maxPendingRequests, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS);
     this.maxAssignments = optionValue(options.maxAssignments, 256);
     this.assignmentTtlMs = optionValue(options.assignmentTtlMs, 30 * 60_000);
@@ -612,6 +618,24 @@ export class BrowserAutomationBroker {
     this.maxLatencySamples = optionValue(options.maxLatencySamples, MAX_LATENCY_SAMPLES);
     this.telemetry = optionValue(options.telemetry, new BrowserAutomationTelemetry());
     this.validateLimits();
+  }
+
+  /** Owns one synchronous broker and all its deadlines until the server scope closes. */
+  static layer(options: BrowserAutomationBrokerOptions = {}) {
+    return Layer.effect(BrowserAutomationEffects)(Effect.gen(function* () {
+      const context = yield* Effect.context();
+      return yield* Effect.acquireRelease(
+        Effect.sync(() => new BrowserAutomationBroker(options, context)),
+        (broker) => Effect.sync(() => broker.shutdown()),
+      );
+    }));
+  }
+
+  private schedule(timeoutMs: number, onDeadline: () => void): () => void {
+    return startBoundary(Effect.sleep(timeoutMs).pipe(
+      Effect.andThen(Effect.sync(onDeadline)),
+      Effect.provideContext(this.effectContext),
+    ));
   }
 
   private validateLimits(): void {
@@ -759,7 +783,7 @@ export class BrowserAutomationBroker {
   heartbeat(socket: WebSocket, hostId: string, generation: number): void {
     const host = this.requireHost(socket, hostId, generation);
     host.lastHeartbeatAt = this.now();
-    clearTimeout(host.heartbeatTimer);
+    this.cancelHeartbeatExpiry(host);
     host.heartbeatTimer = this.scheduleHeartbeatExpiry(host);
   }
 
@@ -1313,7 +1337,7 @@ export class BrowserAutomationBroker {
     }
     return new Promise((resolve) => {
       const timeoutMs = Math.max(1, Math.min(60_000, request.deadline - this.now()));
-      const timer = setTimeout(() => {
+      const timer = this.schedule(timeoutMs, () => {
         const pending = this.pending.get(key);
         if (!pending) return;
         this.trySend(host.socket, "browserAutomation.cancel", {
@@ -1325,8 +1349,7 @@ export class BrowserAutomationBroker {
           reason: "deadline-exceeded",
         });
         this.settle(key, pending, failure(request, "DEADLINE_EXCEEDED", "Browser request timed out", true));
-      }, timeoutMs);
-      timer.unref?.();
+      });
       const pending: PendingRequest = {
         host,
         providerId: claims.providerId,
@@ -1367,7 +1390,7 @@ export class BrowserAutomationBroker {
     const host = this.hostsBySocket.get(socket);
     if (!host) return;
     this.hostsBySocket.delete(socket);
-    clearTimeout(host.heartbeatTimer);
+    this.cancelHeartbeatExpiry(host);
     for (const [replayKey, record] of this.openReplay) {
       if (record.host === host) this.openReplay.delete(replayKey);
     }
@@ -1747,7 +1770,7 @@ export class BrowserAutomationBroker {
     }
     return new Promise((resolve) => {
       const timeoutMs = Math.max(1, Math.min(60_000, request.deadline - this.now()));
-      const timer = setTimeout(() => {
+      const timer = this.schedule(timeoutMs, () => {
         const pending = this.pending.get(key);
         if (!pending) return;
         this.trySend(host.socket, "browserAutomation.cancel", {
@@ -1758,8 +1781,7 @@ export class BrowserAutomationBroker {
           reason: "deadline-exceeded",
         });
         this.settle(key, pending, failure(request, "DEADLINE_EXCEEDED", "Browser request timed out", true));
-      }, timeoutMs);
-      timer.unref?.();
+      });
       const pending: PendingRequest = { host, providerId, request, resolve, timer, startedAt: this.now(), credentialOperations: [request.operation as BrowserAutomationPublicOperation] };
       this.pending.set(key, pending);
       host.pending++;
@@ -1784,7 +1806,7 @@ export class BrowserAutomationBroker {
 
   private settle(key: string, pending: PendingRequest, response: BrowserAutomationResponse): void {
     if (!this.pending.delete(key)) return;
-    clearTimeout(pending.timer);
+    pending.timer();
     pending.host.pending = Math.max(0, pending.host.pending - 1);
     const boundedResponse = response;
     const latencyMs = Math.max(0, this.now() - pending.startedAt);
@@ -2122,8 +2144,12 @@ export class BrowserAutomationBroker {
     }
   }
 
-  private scheduleHeartbeatExpiry(host: RegisteredHost): ReturnType<typeof setTimeout> {
-    const timer = setTimeout(() => {
+  private cancelHeartbeatExpiry(host: RegisteredHost): void {
+    host.heartbeatTimer?.();
+  }
+
+  private scheduleHeartbeatExpiry(host: RegisteredHost): () => void {
+    return this.schedule(this.hostHeartbeatTimeoutMs, () => {
       const current = this.hostsBySocket.get(host.socket);
       if (current !== host) return;
       if (this.now() - host.lastHeartbeatAt >= this.hostHeartbeatTimeoutMs) {
@@ -2131,9 +2157,7 @@ export class BrowserAutomationBroker {
         return;
       }
       host.heartbeatTimer = this.scheduleHeartbeatExpiry(host);
-    }, this.hostHeartbeatTimeoutMs);
-    timer.unref?.();
-    return timer;
+    });
   }
 
   private pruneExpiredState(): void {
@@ -2154,3 +2178,6 @@ export class BrowserAutomationBroker {
     if (oldest) this.assignments.delete(oldest[0]);
   }
 }
+
+/** The single scoped browser broker shared by RPC, provider and disconnect boundaries. */
+export class BrowserAutomationEffects extends Context.Service<BrowserAutomationEffects, BrowserAutomationBroker>()("@mcode/server/BrowserAutomation") {}

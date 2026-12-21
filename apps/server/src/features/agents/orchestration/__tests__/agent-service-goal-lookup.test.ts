@@ -1,7 +1,7 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import type { GoalLookupResult, GoalState } from "@mcode/contracts/models/goal";
-import type { IAgentProvider, IGoalCapable } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedGoalProvider } from "./scripted-provider.js";
 import { GoalLifecycleService } from "../../goals/goal-lifecycle-service.js";
 
 const openGoal: GoalState = {
@@ -25,19 +25,18 @@ type GoalLifecycleHarness = Pick<GoalLifecycleService, "get" | "clear"> & {
 
 function makeService(opts: {
   thread?: { id: string; provider: string | null };
-  provider: Partial<IAgentProvider>;
+  provider: Partial<ScriptedProvider>;
 }): GoalLifecycleHarness {
   const service = Object.create(GoalLifecycleService.prototype) as GoalLifecycleHarness;
   service.threads = {
     findById: vi.fn().mockReturnValue(opts.thread ?? null),
   };
-  service.providers = {
-    resolve: vi.fn().mockReturnValue(opts.provider),
-  };
+  const registry = { resolve: vi.fn().mockReturnValue(opts.provider), resolveAll: () => [], shutdown: async () => {} };
+  service.providers = { resolve: vi.fn(nativeProviderFixture(registry).resolve) };
   return service;
 }
 
-function goalProvider(result: GoalLookupResult): IGoalCapable {
+function goalProvider(result: GoalLookupResult): ScriptedGoalProvider {
   return {
     id: "codex",
     supportsCompletion: false,
@@ -60,7 +59,7 @@ function clearableProvider(opts: {
   clearResult: boolean | Error;
   getResult?: GoalState | undefined;
   getLookupResult?: GoalLookupResult;
-}): IGoalCapable {
+}): ScriptedGoalProvider {
   const provider = {
     id: opts.id ?? "codex",
     supportsCompletion: false,
@@ -110,7 +109,7 @@ describe("GoalLifecycleService.get", () => {
         shutdown: vi.fn(),
         listModels: vi.fn(),
         on: vi.fn(),
-      } as unknown as IAgentProvider,
+      } as unknown as ScriptedProvider,
     });
 
     await expect(service.get("thread-1")).resolves.toEqual({
@@ -172,7 +171,7 @@ describe("GoalLifecycleService.clear", () => {
         shutdown: vi.fn(),
         listModels: vi.fn(),
         on: vi.fn(),
-      } as unknown as IAgentProvider,
+      } as unknown as ScriptedProvider,
     });
 
     await expect(service.clear("thread-1")).resolves.toEqual({

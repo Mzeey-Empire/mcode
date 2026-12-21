@@ -91,22 +91,28 @@ describe("reliability harness server adapter", () => {
 
     const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
     try {
+      const exitResponse = responseStub();
       await adapter.handleRequest(
         requestStub(JSON.stringify({ control: "server-exit" }), "c".repeat(64)),
-        responseStub(),
+        exitResponse,
         new Set() as never,
       );
+      expect(exitResponse.end).toHaveBeenCalledWith(JSON.stringify({ accepted: true, control: "server-exit" }));
+      expect(exit).not.toHaveBeenCalled();
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(exit).toHaveBeenCalledWith(137);
     } finally {
       exit.mockRestore();
     }
 
+    const hangResponse = responseStub();
     await adapter.handleRequest(
       requestStub(JSON.stringify({ control: "server-hang", durationMs: 1 }), "c".repeat(64)),
-      responseStub(),
+      hangResponse,
       new Set() as never,
     );
+    expect(hangResponse.end).toHaveBeenCalledWith(JSON.stringify({ accepted: true, control: "server-hang" }));
+    expect(blockEventLoop).not.toHaveBeenCalled();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(blockEventLoop).toHaveBeenCalledWith(1);
   });

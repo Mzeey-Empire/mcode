@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTimeout } from "@mcode/shared/effect";
 import type { GitCommitParams, GitCommitRejection, GitCommitResult } from "@mcode/contracts/git-commit";
 import type { ReviewFileChange } from "@mcode/contracts/models/review-comparison";
 import { getTransport } from "@/transport";
@@ -104,10 +105,10 @@ export function useCommitSheet(options: UseCommitSheetOptions): CommitSheetModel
   const [submission, setSubmission] = useState<CommitSubmission>({ kind: "idle" });
   const connection = useConnectionStore((state) => state.status);
   const request = useRef<GitCommitParams | null>(null);
-  const lifeRef = useRef<{ alive: boolean; generation: number; poll: ReturnType<typeof setTimeout> | null }>({
+  const lifeRef = useRef<{ alive: boolean; generation: number; cancelPoll: (() => void) | null }>({
     alive: true,
     generation: 0,
-    poll: null,
+    cancelPoll: null,
   });
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
@@ -193,7 +194,7 @@ export function useCommitSheet(options: UseCommitSheetOptions): CommitSheetModel
             }
             if (isPendingPush(result)) {
               setSubmission({ kind: "pushing", shortSha: result.shortSha });
-              lifeRef.current.poll = setTimeout(() => send(params), PUSH_POLL_INTERVAL_MS);
+              lifeRef.current.cancelPoll = startTimeout(PUSH_POLL_INTERVAL_MS, () => send(params));
               return;
             }
             settle(result);
@@ -252,7 +253,7 @@ export function useCommitSheet(options: UseCommitSheetOptions): CommitSheetModel
     return () => {
       life.alive = false;
       life.generation++;
-      if (life.poll) clearTimeout(life.poll);
+      life.cancelPoll?.();
       // An already-dropped request has no promise left to hand off, so resume it here.
       const params = request.current;
       if (params && submissionRef.current.kind === "interrupted") {

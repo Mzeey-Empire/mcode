@@ -7,6 +7,37 @@ import { runBoundedWriteBatches } from "../bounded-write-batches.js";
 import { openMemoryDatabase } from "../database.js";
 
 describe("runBoundedWriteBatches", () => {
+  it("lets pending work observe a committed batch before starting the next transaction", async () => {
+    const db = new Database(":memory:", { strict: true });
+    try {
+      db.exec("CREATE TABLE records (id INTEGER PRIMARY KEY)");
+      const insert = db.prepare("INSERT INTO records (id) VALUES (?)");
+      let observedRows: unknown[] = [];
+      let observedTransaction: boolean | undefined;
+
+      const result = await runBoundedWriteBatches({
+        db,
+        items: [1, 2],
+        limits: { maxRows: 1, maxBytes: 100, maxElapsedMs: 100 },
+        byteLength: () => 1,
+        write: (id) => {
+          insert.run(id);
+          if (id === 1) setImmediate(() => {
+            observedRows = db.prepare("SELECT id FROM records ORDER BY id").all();
+            observedTransaction = db.inTransaction;
+          });
+        },
+      });
+
+      expect(observedRows).toEqual([{ id: 1 }]);
+      expect(observedTransaction).toBe(false);
+      expect(result).toEqual({ batches: 2, rows: 2, bytes: 2 });
+      expect(db.prepare("SELECT id FROM records ORDER BY id").all()).toEqual([{ id: 1 }, { id: 2 }]);
+    } finally {
+      db.close(true);
+    }
+  });
+
   it("commits bounded batches and yields only after each transaction closes", async () => {
     const db = openMemoryDatabase();
     db.exec("CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");

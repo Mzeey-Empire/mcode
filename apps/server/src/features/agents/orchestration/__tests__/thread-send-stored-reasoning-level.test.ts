@@ -1,10 +1,5 @@
-import "reflect-metadata";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
-import { container } from "tsyringe";
+import type { ScriptedProvider } from "./scripted-provider.js";
 import { expect, it, vi } from "vitest";
-import { ThreadControlService } from "../../../thread-control/authority/thread-control-service.js";
-import { ModelCacheService } from "../../../providers/models/model-cache-service.js";
-import { ApprovalService } from "../../approvals/approval-service.js";
 import { openWorkerServiceFixture } from "./worker-turn-fixture.js";
 
 it("runs a thread_send follow-up at the target thread's stored reasoning level", async () => {
@@ -13,9 +8,9 @@ it("runs a thread_send follow-up at the target thread's stored reasoning level",
     const coordinator = await fixture.threads.create(fixture.workspace.id, "Coordinator", "direct", "main", true, "codex");
     await fixture.threads.updateSettings(fixture.thread.id, { reasoning_level: "low", model: "gpt-5.5" });
     // thread_send requires the target model to appear in the provider's model list.
-    const provider: Pick<IAgentProvider, "listModels"> = fixture.provider;
+    const provider: Pick<ScriptedProvider, "listModels"> = fixture.provider;
     vi.spyOn(provider, "listModels").mockResolvedValue([{ id: "gpt-5.5", name: "GPT-5.5", provider: "codex" }]);
-    const control = container.resolve(ThreadControlService);
+    const control = fixture.composition.threadControl.control;
     const result = await control.threadSend(
       {
         type: "internal", userId: "local-user", sourceThreadId: coordinator.id, sourceTurnId: "turn-1",
@@ -34,18 +29,18 @@ it("runs a thread_send follow-up at the target thread's stored reasoning level",
 it("runs an approved thread_send at the stored reasoning level when model discovery fails after cache invalidation", async () => {
   const fixture = await openWorkerServiceFixture();
   try {
-    container.resolve(ApprovalService).start({
+    fixture.composition.agents.approvals.start({
       publishApprovalRequest: vi.fn(),
       publishApprovalResolved: vi.fn(),
       stopSession: async () => {},
     });
     const coordinator = await fixture.threads.create(fixture.workspace.id, "Coordinator", "direct", "main", true, "codex");
     await fixture.threads.updateSettings(fixture.thread.id, { reasoning_level: "low", model: "gpt-5.5" });
-    const provider: Pick<IAgentProvider, "listModels"> = fixture.provider;
+    const provider: Pick<ScriptedProvider, "listModels"> = fixture.provider;
     const listModels = vi.spyOn(provider, "listModels").mockResolvedValue([
       { id: "gpt-5.5", name: "GPT-5.5", provider: "codex" },
     ]);
-    const control = container.resolve(ThreadControlService);
+    const control = fixture.composition.threadControl.control;
     const result = await control.threadSend(
       {
         type: "internal", userId: "local-user", sourceThreadId: coordinator.id, sourceTurnId: "turn-1",
@@ -57,7 +52,7 @@ it("runs an approved thread_send at the stored reasoning level when model discov
     expect(fixture.sent).toHaveLength(0);
     if (result.status !== "pending_approval") throw new Error("Expected a pending thread_send approval");
 
-    await container.resolve(ModelCacheService).invalidate("codex");
+    await fixture.composition.providerRuntime.models.invalidate("codex");
     listModels.mockRejectedValue(new Error("discovery down"));
     await control.respondToApproval(result.approvalId, { choiceId: "allow" });
 
@@ -73,11 +68,11 @@ it("skips a stored reasoning level the thread_send target model does not support
   try {
     const coordinator = await fixture.threads.create(fixture.workspace.id, "Coordinator", "direct", "main", true, "codex");
     await fixture.threads.updateSettings(fixture.thread.id, { reasoning_level: "max", model: "gpt-5.5" });
-    const provider: Pick<IAgentProvider, "listModels"> = fixture.provider;
+    const provider: Pick<ScriptedProvider, "listModels"> = fixture.provider;
     vi.spyOn(provider, "listModels").mockResolvedValue([{
       id: "gpt-5.5", name: "GPT-5.5", provider: "codex", supportedReasoningEfforts: ["low", "medium", "high"],
     }]);
-    const control = container.resolve(ThreadControlService);
+    const control = fixture.composition.threadControl.control;
     const result = await control.threadSend(
       {
         type: "internal", userId: "local-user", sourceThreadId: coordinator.id, sourceTurnId: "turn-1",

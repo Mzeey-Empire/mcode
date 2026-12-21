@@ -3,6 +3,8 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import { BrowserWindow, app, ipcMain, type WebContents } from "electron";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { BrowserScreenshotOverlayPollSchema, PREVIEW_ANNOTATION_STRING_MAX, type BrowserPreviewElementStyle, type BrowserScreenshotSelection } from "@mcode/contracts/models/browser-preview";
 import { type AttachmentMeta } from "@mcode/contracts/models/attachment";
 import {
@@ -972,8 +974,8 @@ export function abortOverlayCapture(s: PreviewSession, error: string): void {
 }
 
 function clearOverlayPollTimers(s: PreviewSession): void {
-  if (s.elementPickPollTimer) clearTimeout(s.elementPickPollTimer);
-  if (s.regionPollTimer) clearTimeout(s.regionPollTimer);
+  s.elementPickPollTimer?.();
+  s.regionPollTimer?.();
   s.elementPickPollTimer = null;
   s.regionPollTimer = null;
 }
@@ -1004,12 +1006,18 @@ function attachMainFrameNavigationAbort(s: PreviewSession, webContents: WebConte
 /**
  * Starts a new overlay capture session, replacing any previous navigation abort listener.
  */
-function beginOverlaySession(s: PreviewSession, webContents: WebContents): void {
-  if (s.navigationAbortDisposable) {
-    s.navigationAbortDisposable();
-    s.navigationAbortDisposable = null;
-  }
-  s.navigationAbortDisposable = attachMainFrameNavigationAbort(s, webContents);
+function beginOverlaySession(s: PreviewSession, webContents: WebContents, runner: BoundaryRunner<never>): void {
+  endOverlaySession(s);
+  s.navigationAbortDisposable = runner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => attachMainFrameNavigationAbort(s, webContents)),
+      (removeListener) => Effect.sync(() => {
+        removeListener();
+        clearOverlayPollTimers(s);
+      }),
+    );
+    yield* Effect.never;
+  })));
 }
 
 /** Returns whether the pending capture still owns the currently adopted guest. */
@@ -1069,19 +1077,12 @@ function finishOverlaySession(
   if (s.overlayPending === pending) {
     s.overlayPending = null;
     endOverlaySession(s);
-    if (pending.mode === "region") {
-      if (s.regionPollTimer) clearTimeout(s.regionPollTimer);
-      s.regionPollTimer = null;
-    } else {
-      if (s.elementPickPollTimer) clearTimeout(s.elementPickPollTimer);
-      s.elementPickPollTimer = null;
-    }
   }
   pending.finish(result);
 }
 
 /** Registers capture and cancellation IPC handlers. Call once at app startup. */
-export function registerOverlayHandlers(): void {
+export function registerOverlayHandlers(runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): void {
   ipcMain.handle("preview:cancel-capture", (event): void => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
@@ -1118,7 +1119,7 @@ export function registerOverlayHandlers(): void {
 
         const pending = { mode: "region" as const, finish: finishOnce, hostWin: win, webContents };
         s.overlayPending = pending;
-        beginOverlaySession(s, webContents);
+        beginOverlaySession(s, webContents, runner);
 
         void (async (): Promise<void> => {
           await injectRgMarqueeHighlighter(webContents);
@@ -1126,7 +1127,7 @@ export function registerOverlayHandlers(): void {
             await cleanupLateInjection(s, pending, removeRgMarqueeHighlighter);
             return;
           }
-          schedulePollRegion(s, win);
+          startOverlayPoll(s, win, runner, "region");
         })();
       });
     },
@@ -1160,7 +1161,7 @@ export function registerOverlayHandlers(): void {
 
         const pending = { mode: "element" as const, finish: finishOnce, hostWin: win, webContents };
         s.overlayPending = pending;
-        beginOverlaySession(s, webContents);
+        beginOverlaySession(s, webContents, runner);
 
         void (async (): Promise<void> => {
           await injectEpPickHighlighter(webContents);
@@ -1168,19 +1169,13 @@ export function registerOverlayHandlers(): void {
             await cleanupLateInjection(s, pending, removeEpPickHighlighter);
             return;
           }
-          schedulePoll(s, win);
+          startOverlayPoll(s, win, runner, "element");
         })();
       });
     },
   );
 }
 
-/**
- * Schedules the next region-capture poll tick. Mirrors {@link schedulePoll} for
- * element pick; uses a separate timer slot so the two in-guest sessions can
- * coexist conceptually (the system only allows one at a time today, but the
- * separation keeps cancellation paths clean).
- */
 /**
  * Steady-state poll interval (ms) for the in-guest capture state objects.
  *
@@ -1193,14 +1188,29 @@ export function registerOverlayHandlers(): void {
  */
 const CAPTURE_POLL_MS = 120;
 
-function schedulePollRegion(s: PreviewSession, hostWin: BrowserWindow): void {
-  if (s.regionPollTimer) {
-    clearTimeout(s.regionPollTimer);
-  }
-  s.regionPollTimer = setTimeout(() => {
-    s.regionPollTimer = null;
-    void runRegionPollTick(s, hostWin);
-  }, CAPTURE_POLL_MS);
+/** Keeps one non-overlapping poll loop alive until capture or its owner stops it. */
+function startOverlayPoll(
+  s: PreviewSession,
+  hostWin: BrowserWindow,
+  runner: BoundaryRunner<never>,
+  mode: "region" | "element",
+): void {
+  const pending = s.overlayPending;
+  if (!pending || pending.mode !== mode) return;
+  const slot = mode === "region" ? "regionPollTimer" : "elementPickPollTimer";
+  s[slot]?.();
+  const stop: () => void = runner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      if (s[slot] === stop) s[slot] = null;
+    }));
+    while (s.overlayPending === pending) {
+      yield* Effect.sleep(CAPTURE_POLL_MS);
+      yield* Effect.promise(() => mode === "region"
+        ? runRegionPollTick(s, hostWin)
+        : runElementPickPollTick(s, hostWin));
+    }
+  })));
+  s[slot] = stop;
 }
 
 /**
@@ -1214,7 +1224,6 @@ async function runRegionPollTick(s: PreviewSession, hostWin: BrowserWindow): Pro
   if (!overlayPollStillCurrent(s, pending, "region")) return;
   if (raw === null) {
     await reinjectOverlayPoll(pending.webContents, RG_INJECT_JS);
-    schedulePollRegion(s, hostWin);
     return;
   }
   const parsed = BrowserScreenshotOverlayPollSchema().safeParse(raw);
@@ -1225,7 +1234,6 @@ async function runRegionPollTick(s: PreviewSession, hostWin: BrowserWindow): Pro
   const payload = parsed.data;
   if (payload.state === "gone") {
     await reinjectOverlayPoll(pending.webContents, RG_INJECT_JS);
-    schedulePollRegion(s, hostWin);
     return;
   }
 
@@ -1239,7 +1247,6 @@ async function runRegionPollTick(s: PreviewSession, hostWin: BrowserWindow): Pro
     return;
   }
 
-  schedulePollRegion(s, hostWin);
 }
 
 /** Remove the marquee before capturePage so it does not appear in the PNG. */
@@ -1267,21 +1274,6 @@ async function finishScreenshotCapture(s: PreviewSession, selection: BrowserScre
 }
 
 /**
- * Schedules the next state poll in the element-pick loop. The recursive setTimeout
- * (vs. setInterval) lets us await executeJavaScript between ticks so we never queue
- * up overlapping polls if the guest is slow.
- */
-function schedulePoll(s: PreviewSession, hostWin: BrowserWindow): void {
-  if (s.elementPickPollTimer) {
-    clearTimeout(s.elementPickPollTimer);
-  }
-  s.elementPickPollTimer = setTimeout(() => {
-    s.elementPickPollTimer = null;
-    void runElementPickPollTick(s, hostWin);
-  }, CAPTURE_POLL_MS);
-}
-
-/**
  * Drives one tick of the element-pick poll loop: reads `window.__mcodeEpState`,
  * commits or cancels accordingly, otherwise reschedules.
  */
@@ -1293,7 +1285,6 @@ async function runElementPickPollTick(s: PreviewSession, hostWin: BrowserWindow)
   if (!overlayPollStillCurrent(s, pending, "element")) return;
   if (!payload || payload.state === "gone") {
     await reinjectOverlayPoll(webContents, EP_INJECT_JS);
-    schedulePoll(s, hostWin);
     return;
   }
 
@@ -1307,7 +1298,6 @@ async function runElementPickPollTick(s: PreviewSession, hostWin: BrowserWindow)
     return;
   }
 
-  schedulePoll(s, hostWin);
 }
 
 function overlayPollCanStart(
@@ -1425,12 +1415,12 @@ async function prepareElementPickCapture(
 }
 
 function clearRegionPollTimer(s: PreviewSession): void {
-  if (s.regionPollTimer) clearTimeout(s.regionPollTimer);
+  s.regionPollTimer?.();
   s.regionPollTimer = null;
 }
 
 function clearElementPickPollTimer(s: PreviewSession): void {
-  if (s.elementPickPollTimer) clearTimeout(s.elementPickPollTimer);
+  s.elementPickPollTimer?.();
   s.elementPickPollTimer = null;
 }
 

@@ -1,3 +1,4 @@
+import { startTimeout } from "@mcode/shared/effect";
 import {
   SERVER_SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_DATABASE_CLOSE_RESERVE_MS,
@@ -23,18 +24,21 @@ export interface ShutdownPhases {
  * persistence needs. A service still running then is left to the process exit. A service failure is rethrown
  * after persistence, so it cannot skip the save either.
  */
-export async function runShutdownPhases(phases: ShutdownPhases): Promise<void> {
-  const saveAttemptsUntil = Date.now() + SERVER_SHUTDOWN_DEADLINE_MS - SHUTDOWN_DATABASE_CLOSE_RESERVE_MS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+export async function runShutdownPhases(phases: ShutdownPhases, timing = {
+  now: Date.now,
+  schedule: (callback: () => void, delayMs: number): (() => void) => startTimeout(delayMs, callback),
+}): Promise<void> {
+  const saveAttemptsUntil = timing.now() + SERVER_SHUTDOWN_DEADLINE_MS - SHUTDOWN_DATABASE_CLOSE_RESERVE_MS;
+  let cancelTimer: (() => void) | undefined;
   const persistenceDue = new Promise<"overrun">((resolve) => {
-    timer = setTimeout(() => resolve("overrun"), SHUTDOWN_PERSISTENCE_START_MS);
+    cancelTimer = timing.schedule(() => resolve("overrun"), SHUTDOWN_PERSISTENCE_START_MS);
   });
   const services = phases.stopServices().then(
     () => ({ failed: false as const }),
     (error: unknown) => ({ failed: true as const, error }),
   );
   const stopped = await Promise.race([services, persistenceDue]);
-  clearTimeout(timer);
+  cancelTimer?.();
   if (stopped === "overrun") phases.onServicesOverrun();
   await phases.persist(saveAttemptsUntil);
   if (stopped !== "overrun" && stopped.failed) throw stopped.error;

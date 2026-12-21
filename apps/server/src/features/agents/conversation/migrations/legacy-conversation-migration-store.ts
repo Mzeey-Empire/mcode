@@ -1,5 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { MessageSchema, type Message } from "@mcode/contracts/models/message";
 import { type HookExecutionRecord } from "@mcode/contracts/models/hook-execution";
 import { type ProviderIdentity } from "@mcode/contracts/compat/agent-model";
@@ -292,7 +294,10 @@ export class LegacyConversationMigrationStore {
   async runToCompletion(): Promise<LegacyConversationMigrationBatchResult> {
     let result = this.runBatch();
     while (!result.completed) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await runBoundary(Effect.callback<void>((resume) => {
+        const immediate = setImmediate(() => resume(Effect.void));
+        return Effect.sync(() => clearImmediate(immediate));
+      }));
       result = this.runBatch();
     }
     return result;

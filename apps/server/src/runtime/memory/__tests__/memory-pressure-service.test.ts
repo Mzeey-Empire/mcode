@@ -1,8 +1,10 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gc } from "bun";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
-import { MemoryPressureService } from "../memory-pressure-service.js";
+import { MemoryPressureEffects, MemoryPressureService } from "../memory-pressure-service.js";
+import { Effect, Exit, Layer, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import { runBoundary } from "@mcode/shared/effect";
 import type { Database } from "bun:sqlite";
 import { createOwnedTestDatabase, type OwnedTestDatabase } from "../../../features/projects/testing/owned-test-database.js";
 import { openReadOnlyDatabase } from "../../persistence/sqlite/read-only-database.js";
@@ -224,5 +226,28 @@ describe("MemoryPressureService", () => {
     service.markForeground();
     await vi.advanceTimersByTimeAsync(100_000);
     expect(db.run).not.toHaveBeenCalled();
+  });
+
+  it("cancels scoped maintenance before the next interval and leaves no clock sleeps", async () => {
+    vi.useRealTimers();
+    await runBoundary(Effect.scoped(Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope);
+      const context = yield* Layer.buildWithScope(MemoryPressureService.layer(db, settingsWithHeapBudget(() => 512), database.writer), scope);
+      const memory = yield* Effect.provide(MemoryPressureEffects, context);
+      memory.markIdle();
+      yield* TestClock.adjust(29_999);
+      expect(memory.currentState).toBe("active");
+      const sleeps = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps.length));
+      expect(sleeps).toBe(1);
+
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust(60_000);
+
+      expect(memory.currentState).toBe("active");
+      expect(db.run).not.toHaveBeenCalled();
+      expect(gc).not.toHaveBeenCalled();
+      const remaining = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps));
+      expect(remaining).toEqual([]);
+    })).pipe(Effect.provide(TestClock.layer())));
   });
 });

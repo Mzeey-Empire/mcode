@@ -5,10 +5,9 @@ import {
   type ChatHighlightRequestHandle,
 } from "@/lib/chat-highlight-coordinator";
 import {
-  getWorker,
+  getWorkerGeneration,
   nextRequestId,
-  pending,
-  workerGeneration,
+  requestShiki,
 } from "@/lib/shiki-worker-client";
 import {
   recordShikiWorkerTiming,
@@ -53,23 +52,19 @@ type CoordinatorHighlightInput = Omit<DirectHighlightInput, "requestIdRef"> & {
   requestTokenRef: MutableValue<symbol | null>;
 };
 
-function getAvailableWorker(): Worker | null {
-  try {
-    return getWorker();
-  } catch {
-    return null;
-  }
-}
-
 function handleDirectHighlightResponse(
   input: DirectHighlightInput,
   id: string,
   generationAtRequest: number,
   response: unknown,
 ): void {
-  if (input.requestIdRef.current !== id || workerGeneration !== generationAtRequest) return;
+  if (input.requestIdRef.current !== id || getWorkerGeneration() !== generationAtRequest) return;
   const result = response as HighlightResponse | null;
-  if (!result || result.type !== "highlight") return;
+  if (!result) {
+    input.setHtml(null);
+    return;
+  }
+  if (result.type !== "highlight") return;
   const responseMeasured = input.measurePerformance && result.timing
     ? recordShikiWorkerTiming(id, result.timing, performance.now(), Date.now())
     : false;
@@ -78,38 +73,22 @@ function handleDirectHighlightResponse(
   input.setHtml(result.error ? null : result.html);
 }
 
-function postDirectHighlightRequest(worker: Worker, input: DirectHighlightInput, id: string): boolean {
-  try {
-    worker.postMessage({
-      id,
-      type: "highlight",
-      code: input.code,
-      language: input.language,
-      theme: input.theme,
-      ...(input.measurePerformance ? { measurePerformance: true } : {}),
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function requestDirectHighlight(input: DirectHighlightInput): (() => void) | undefined {
-  const worker = getAvailableWorker();
-  if (!worker) return undefined;
   const id = nextRequestId("hl");
-  const generationAtRequest = workerGeneration;
+  const generationAtRequest = getWorkerGeneration();
   input.requestIdRef.current = id;
   if (input.measurePerformance) startShikiMeasurement(id, performance.now());
-  pending.set(id, (response) => handleDirectHighlightResponse(input, id, generationAtRequest, response));
-
-  if (!postDirectHighlightRequest(worker, input, id)) {
-    pending.delete(id);
-    input.setHtml(null);
-  }
+  const cancel = requestShiki({
+    id,
+    type: "highlight",
+    code: input.code,
+    language: input.language,
+    theme: input.theme,
+    ...(input.measurePerformance ? { measurePerformance: true } : {}),
+  }, (response) => handleDirectHighlightResponse(input, id, generationAtRequest, response));
 
   return () => {
-    pending.delete(id);
+    cancel();
     if (input.requestIdRef.current === id) input.requestIdRef.current = null;
   };
 }

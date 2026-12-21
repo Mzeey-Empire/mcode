@@ -153,7 +153,7 @@ export const DIAG_CATALOG = {
     [],
     "Each shutdown phase as it starts, so a run killed before it recorded app.exit still shows how far shutdown got.",
   ),
-  "app.exit": event<{ code: number; phase: string; uptimeMs: number; stallWarningLossCount?: number; fatal?: "uncaughtException" | "unhandledRejection"; control?: string; errors?: { name: string; message: string }[] }>()(
+  "app.exit": event<{ code: number; phase: string; uptimeMs: number; stallWarningLossCount?: number; fatal?: "uncaughtException" | "unhandledRejection"; control?: string; errors?: { name: string; message: string; phase?: string; cause?: { name: string; message: string; stack?: string } }[] }>()(
     [],
     "The process's own exit: code, last phase, and uptime. `stallWarningLossCount` includes failed, dropped and still-pending normal-log warnings. `control` names the app.control whose command ended it; `errors` keeps up to three failed cleanup causes even when later phases completed. A run with no app.exit was killed, crashed, or still running at capture; the absence does not name a killer.",
   ),

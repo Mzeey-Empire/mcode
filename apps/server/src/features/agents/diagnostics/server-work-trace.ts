@@ -15,4 +15,3 @@ export const serverWorkTrace = NodeWorkerThreads.isMainThread && process.env.MCO
   ? new ServerWorkTrace((report) => logger.warn("Server work trace", report))
   : null;
 
-serverWorkTrace?.start();

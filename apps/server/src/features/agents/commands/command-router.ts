@@ -1,4 +1,4 @@
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
 
 /**
  * Per-send context handed to a matched {@link McodeCommand}. The provider is
@@ -8,7 +8,7 @@ import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
 export interface CommandContext {
   readonly threadId: string;
   readonly content: string;
-  readonly provider: IAgentProvider;
+  readonly provider: NativeAgentProvider<{ readonly _tag: string }>;
 }
 
 /** A feature-owned effect request created while routing a command. */
@@ -49,7 +49,7 @@ export interface McodeCommand {
    * resolved provider, the router passes the message through untouched so the
    * model still sees the raw text.
    */
-  requiredCapability?(provider: IAgentProvider): boolean;
+  requiredCapability?(provider: NativeAgentProvider<{ readonly _tag: string }>): boolean;
   /** Service a claimed message and describe how the caller should proceed. */
   handle(ctx: CommandContext): CommandOutcome | Promise<CommandOutcome>;
 }

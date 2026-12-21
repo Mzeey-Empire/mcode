@@ -1,5 +1,16 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
+import * as NodePath from "node:path";
+import which from "which";
 import { describe, expect, it, vi } from "vitest";
+import { sharedProcessStartWorkerClient } from "../../../../runtime/process/process-start-worker-client.js";
 import { CliUpdateRunner, type CliUpdateProcessHost } from "../cli-update-runner.js";
+
+vi.mock("which", () => ({ default: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  return { ...original, execFile: vi.fn(original.execFile) };
+});
 
 function fixture(prefix = "/scratch/npm", platform: NodeJS.Platform = "linux") {
   const run = vi.fn<CliUpdateProcessHost["run"]>(async () => ({ kind: "exited", code: 0, output: prefix }));
@@ -7,6 +18,34 @@ function fixture(prefix = "/scratch/npm", platform: NodeJS.Platform = "linux") {
 }
 
 describe("CliUpdateRunner", () => {
+  it.each([0, 1])("releases abort listeners after npm exits with code %i", async (code) => {
+    const prefix = NodePath.resolve(".dev/npm-test-prefix");
+    const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const listeners = vi.spyOn(AbortSignal.prototype, "addEventListener");
+    vi.mocked(which).mockResolvedValue(process.execPath);
+    vi.spyOn(sharedProcessStartWorkerClient(), "open").mockImplementation((_request, observer) => ({
+      write: () => {},
+      stop: () => {},
+      exited: Promise.resolve().then(() => {
+        observer.onStdout?.(`${prefix}\n`);
+        observer.onExit?.(0, null);
+      }),
+    }));
+    vi.mocked(NodeChildProcess.execFile).mockImplementation((_file, _args, options, callback) =>
+      execFile(process.execPath, ["-e", `process.exit(${code})`], options, callback));
+    try {
+      expect(await new CliUpdateRunner().update({
+        resolvedPath: NodePath.join(prefix, "codex"), npmPackage: "@openai/codex", target: "1.0.0",
+      })).toEqual(code === 0 ? { ok: true } : { ok: false, reason: "npm exited with code 1." });
+      for (const signal of new Set(listeners.mock.contexts)) {
+        expect(NodeEvents.getEventListeners(signal, "abort")).toEqual([]);
+      }
+    } finally {
+      vi.mocked(NodeChildProcess.execFile).mockImplementation(execFile);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("checks the server prefix, then installs the exact package with fixed argv and a five-minute timeout", async () => {
     const { runner, run } = fixture();
     expect(await runner.update({ resolvedPath: "/scratch/npm/bin/codex", npmPackage: "@openai/codex", target: "1.0.0-beta.1" })).toEqual({ ok: true });

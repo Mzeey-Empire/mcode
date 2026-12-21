@@ -1,13 +1,15 @@
-import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { PlanCapture, IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { PlanCapture, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { InteractionMode, PermissionMode } from "@mcode/contracts/models/enums";
 import type { NativePlanQuestionBatch, PlanQuestionSettlement } from "@mcode/contracts/models/plan-questions";
 import { broadcast } from "../../../application/transport/push.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import {
-  AGENT_TURN_COMMAND_PORT,
   type AgentTurnCommandPort,
 } from "../orchestration/agent-turn-command-port.js";
 import { PlanExecutionState } from "./plan-execution-state.js";
@@ -22,8 +24,10 @@ import type { SendMessageCommand } from "../turns/turn-admission-dispatch-coordi
 /** Admission decision shared by the provider request and worker capture setup. */
 export type PlanTurnClassification = NonNullable<TurnRequest["planTurn"]> | { kind: "implement" | "none" };
 
+type NativePlanProvider = Pick<ReturnType<typeof NativeProviderRegistry.Service["resolve"]>,
+  "bindPlanQuestions" | "supportsNativePlanQuestions" | "respondToPlanQuestions">;
+
 /** Owns plan-question turns and durable plan capture materialization. */
-@injectable()
 export class PlanTurnService {
   private readonly executionByThread = new Map<string, PlanExecutionState>();
   private readonly nativeQuestionThreads = new Set<string>();
@@ -31,11 +35,13 @@ export class PlanTurnService {
   private projection: { progress: Pick<CanonicalAcceptedProgress, "waitForTerminalSaves"> | undefined; files: PlanFileWriter } | undefined;
 
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject("IProviderRegistry") private readonly providerRegistry: IProviderRegistry,
-    @inject(PlanQuestionService) private readonly questions: PlanQuestionService,
-    @inject(PlanRepo) private readonly planRepo: PlanRepo,
-    @inject(AGENT_TURN_COMMAND_PORT) private readonly commands: AgentTurnCommandPort,
+    private readonly threadRepo: ThreadRepo,
+    private readonly providerRegistry: { resolve(id: ProviderId): NativePlanProvider; resolveAll(): NativePlanProvider[] },
+    private readonly questions: PlanQuestionService,
+    private readonly planRepo: PlanRepo,
+    private readonly commands: AgentTurnCommandPort,
+    private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Connect plan answers and endings to the worker's terminal saves and the plan file. */
@@ -48,21 +54,24 @@ export class PlanTurnService {
     this.publishNativeReceipt = publish;
     for (const provider of this.providerRegistry.resolveAll()) {
       provider.bindPlanQuestions?.({
-        requested: async batch => {
-          await this.questions.createNative(batch);
+        requested: batch => this.runAcknowledged(Effect.gen({ self: this }, function* () {
+          yield* Effect.promise(() => this.questions.createNative(batch));
           this.threadRepo.publishPlanPhase(batch.threadId);
           broadcast("plan.questions", { threadId: batch.threadId, questions: batch.questions });
-        },
+        })),
         settled: (batch, status) => this.settleNativeQuestions(batch, status),
       });
     }
   }
 
   /** Freeze the adapter decision before classification and prompt construction. */
-  async prepareNativeQuestions(threadId: string, providerId: ProviderId): Promise<void> {
-    const enabled = await this.providerRegistry.resolve(providerId).supportsNativePlanQuestions?.();
-    if (enabled) this.nativeQuestionThreads.add(threadId);
-    else this.nativeQuestionThreads.delete(threadId);
+  prepareNativeQuestions(threadId: string, providerId: ProviderId): Promise<void> {
+    return this.run(Effect.gen({ self: this }, function* () {
+      this.nativeQuestionThreads.delete(threadId);
+      const enabled = yield* (this.providerRegistry.resolve(providerId).supportsNativePlanQuestions?.() ?? Effect.succeed(false));
+      if (enabled) this.nativeQuestionThreads.add(threadId);
+      else this.nativeQuestionThreads.delete(threadId);
+    }));
   }
 
   /** Whether this admission uses the provider's question and plan protocol. */
@@ -71,28 +80,36 @@ export class PlanTurnService {
   }
 
   /** A server restart cannot recover JSON-RPC responders from persisted batches. */
-  async recoverNativeQuestions(): Promise<void> {
-    for (const batch of this.questions.pendingNative()) {
-      await this.settleNativeQuestions(batch, "expired");
-    }
+  recoverNativeQuestions(): Promise<void> {
+    return this.run(Effect.gen({ self: this }, function* () {
+      for (const batch of this.questions.pendingNative()) yield* this.settleNativeQuestionsEffect(batch, "expired");
+    }));
   }
 
-  private async settleNativeQuestions(batch: NativePlanQuestionBatch, status: PlanQuestionSettlement): Promise<void> {
-    const receipt = await this.questions.settleNative(batch, status);
-    if (!receipt) return;
-    broadcast(status === "answered" ? "plan.answered" : "plan.dismissed", {
-      threadId: batch.threadId, assistantMessageId: batch.requestId,
+  private settleNativeQuestions(batch: NativePlanQuestionBatch, status: PlanQuestionSettlement): Promise<void> {
+    return this.runAcknowledged(this.settleNativeQuestionsEffect(batch, status));
+  }
+
+  private settleNativeQuestionsEffect(batch: NativePlanQuestionBatch, status: PlanQuestionSettlement): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const receipt = yield* Effect.promise(() => this.questions.settleNative(batch, status));
+      if (!receipt) return;
+      broadcast(status === "answered" ? "plan.answered" : "plan.dismissed", {
+        threadId: batch.threadId, assistantMessageId: batch.requestId,
+      });
+      this.threadRepo.publishPlanPhase(batch.threadId);
+      this.publishNativeReceipt?.({ type: "system", threadId: batch.threadId, subtype: "plan.questions.settled",
+        message: receipt.content, messageId: receipt.id,
+        systemNotice: { kind: "diagnostic", presentation: "timeline", scope: "turn", noticeKey: batch.requestId } });
     });
-    this.threadRepo.publishPlanPhase(batch.threadId);
-    this.publishNativeReceipt?.({ type: "system", threadId: batch.threadId, subtype: "plan.questions.settled",
-      message: receipt.content, messageId: receipt.id,
-      systemNotice: { kind: "diagnostic", presentation: "timeline", scope: "turn", noticeKey: batch.requestId } });
   }
 
   /** Refuse admission when the provider would see a stale plan file. */
-  async prepareTurn(threadId: string): Promise<void> {
-    await this.projection?.progress?.waitForTerminalSaves(threadId);
-    await this.projection?.files.write(threadId);
+  prepareTurn(threadId: string): Promise<void> {
+    return this.run(Effect.gen({ self: this }, function* () {
+      yield* Effect.promise(async () => this.projection?.progress?.waitForTerminalSaves(threadId));
+      yield* Effect.promise(async () => this.projection?.files.write(threadId));
+    }));
   }
 
   /** Classify only after the preceding execution releases its worker and capture state. */
@@ -120,14 +137,16 @@ export class PlanTurnService {
   }
 
   /** Publish durable phase changes only after the parent turn has been admitted. */
-  async admitted(threadId: string, classification: PlanTurnClassification): Promise<void> {
-    if (classification.kind === "planning" || classification.kind === "revise") {
-      await this.threadRepo.updatePlanPhase(threadId, "planning");
-    } else if (classification.kind === "implement") {
-      this.threadRepo.publishPlanPhase(threadId);
-    } else if (classification.kind === "questions") {
-      await this.dismissQuestions(threadId);
-    }
+  admitted(threadId: string, classification: PlanTurnClassification): Promise<void> {
+    return this.run(Effect.gen({ self: this }, function* () {
+      if (classification.kind === "planning" || classification.kind === "revise") {
+        yield* Effect.promise(() => this.threadRepo.updatePlanPhase(threadId, "planning"));
+      } else if (classification.kind === "implement") {
+        this.threadRepo.publishPlanPhase(threadId);
+      } else if (classification.kind === "questions") {
+        yield* this.dismissQuestionsEffect(threadId);
+      }
+    }));
   }
 
   /** Read committed notes after admission, while the running turn excludes user edits. */
@@ -191,54 +210,76 @@ ${userMessage}`;
   }
 
   /** Submit answers and dispatch the complete answer turn through the command facade. */
-  async answerQuestions(
+  answerQuestions(
     threadId: string,
     answers: PlanAnswerInput[],
     permissionMode: PermissionMode | "default" = "default",
     reasoningLevel?: ReasoningLevel,
     thinking?: boolean,
   ): Promise<void> {
-    const thread = this.threadRepo.findById(threadId);
-    if (!thread) throw new Error(`Thread not found: ${threadId}`);
-    const native = this.questions.pendingNative(threadId)[0];
-    if (native) {
-      const provider = this.providerRegistry.resolve(ProviderIdSchema.parse(thread.provider));
-      if (!await provider.respondToPlanQuestions?.(threadId, native.requestId, answers)) {
-        await this.settleNativeQuestions(native, "expired");
-        throw new Error("Questions expired");
+    return this.run(Effect.gen({ self: this }, function* () {
+      const thread = this.threadRepo.findById(threadId);
+      if (!thread) throw new Error(`Thread not found: ${threadId}`);
+      const native = this.questions.pendingNative(threadId)[0];
+      if (native) {
+        const provider = this.providerRegistry.resolve(ProviderIdSchema.parse(thread.provider));
+        const response: Effect.Effect<boolean, { readonly cause: unknown }> = provider.respondToPlanQuestions?.(threadId, native.requestId, answers) ?? Effect.succeed(false);
+        // The provider owns failure settlement; a rejected competing answer must keep the current batch.
+        if (!(yield* response)) {
+          yield* this.settleNativeQuestionsEffect(native, "expired");
+          throw new Error("Questions expired");
+        }
+        return;
       }
-      return;
-    }
-    if (answers.some(answer => isNativePlanQuestionId(answer.questionId))) throw new Error("Questions expired");
-    const payload = this.questions.buildAnswerPayload(threadId, answers);
-    await this.commands.sendMessage({
-      threadId,
-      content: payload.content,
-      permissionMode,
-      model: thread.model ?? "claude-sonnet-4-6",
-      attachments: [],
-      reasoningLevel,
-      provider: (thread.provider as ProviderId) ?? "claude",
-      thinking,
-      markPlanAnswerForMessageId: payload.markPlanAnswerForMessageId,
-    });
+      if (answers.some(answer => isNativePlanQuestionId(answer.questionId))) throw new Error("Questions expired");
+      const payload = this.questions.buildAnswerPayload(threadId, answers);
+      yield* Effect.promise(() => this.commands.sendMessage({
+        threadId,
+        content: payload.content,
+        permissionMode,
+        model: thread.model ?? "claude-sonnet-4-6",
+        attachments: [],
+        reasoningLevel,
+        provider: (thread.provider as ProviderId) ?? "claude",
+        thinking,
+        markPlanAnswerForMessageId: payload.markPlanAnswerForMessageId,
+      }));
+    }));
   }
 
   /** Settle the latest plan-question batch without sending a provider turn. */
-  async dismissQuestions(threadId: string): Promise<void> {
-    const native = this.questions.pendingNative(threadId)[0];
-    if (native) {
-      const thread = this.threadRepo.findById(threadId);
-      const provider = this.providerRegistry.resolve(ProviderIdSchema.parse(thread?.provider));
-      if (!await provider.respondToPlanQuestions?.(threadId, native.requestId, "dismiss")) {
-        await this.settleNativeQuestions(native, "expired");
+  dismissQuestions(threadId: string): Promise<void> {
+    return this.run(this.dismissQuestionsEffect(threadId));
+  }
+
+  private dismissQuestionsEffect(threadId: string): Effect.Effect<void, { readonly cause: unknown }> {
+    return Effect.gen({ self: this }, function* () {
+      const native = this.questions.pendingNative(threadId)[0];
+      if (native) {
+        const thread = this.threadRepo.findById(threadId);
+        const provider = this.providerRegistry.resolve(ProviderIdSchema.parse(thread?.provider));
+        const response: Effect.Effect<boolean, { readonly cause: unknown }> = provider.respondToPlanQuestions?.(threadId, native.requestId, "dismiss") ?? Effect.succeed(false);
+        if (!(yield* response)) {
+          yield* this.settleNativeQuestionsEffect(native, "expired");
+        }
+        return;
       }
-      return;
-    }
-    const assistantMessageId = await this.questions.dismiss(threadId);
-    if (assistantMessageId) broadcast("plan.dismissed", { threadId, assistantMessageId });
-    if (this.threadRepo.findById(threadId)?.plan_phase === "questions") await this.threadRepo.updatePlanPhase(threadId, null);
-    this.threadRepo.publishPlanPhase(threadId);
+      const assistantMessageId = yield* Effect.promise(() => this.questions.dismiss(threadId));
+      if (assistantMessageId) broadcast("plan.dismissed", { threadId, assistantMessageId });
+      if (this.threadRepo.findById(threadId)?.plan_phase === "questions") yield* Effect.promise(() => this.threadRepo.updatePlanPhase(threadId, null));
+      this.threadRepo.publishPlanPhase(threadId);
+    });
+  }
+
+  private run(task: Effect.Effect<void, { readonly cause: unknown }>): Promise<void> {
+    if (this.resources.closed) return Promise.resolve();
+    return this.resources.run(this.runner, task.pipe(Effect.mapError(failure => failure.cause)));
+  }
+
+  private runAcknowledged(task: Effect.Effect<void>): Promise<void> {
+    if (this.resources.closed) return Promise.resolve();
+    // Native responders may await a settlement callback; retain that acknowledgement during disposal.
+    return this.resources.runAcknowledged(this.runner, task);
   }
 
   /** Record a capture already persisted by the execution worker. */

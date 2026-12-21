@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -32,6 +31,7 @@ describe("WorkspaceService.create", () => {
   let repo: WorkspaceRepo;
   let threads: ThreadRepo;
   let service: WorkspaceService;
+  let git: FakeGitExecutor;
 
   beforeEach(async () => {
     vi.setSystemTime(new Date(2026, 0, 5, 12));
@@ -45,6 +45,7 @@ describe("WorkspaceService.create", () => {
     reader = openReadOnlyDatabase(owned.db.filename);
     repo = new WorkspaceRepo(reader, owned.writer);
     threads = new ThreadRepo(reader, owned.writer);
+    git = new FakeGitExecutor();
     service = new WorkspaceService(repo, threads, owned.writer,
       { removeForThread: vi.fn() },
       {
@@ -53,7 +54,7 @@ describe("WorkspaceService.create", () => {
         beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
         notifyThreadsHidden: vi.fn(),
       },
-      new FakeGitExecutor(),
+      git,
       { killByThread: vi.fn(async () => undefined) },
       directory,
     );
@@ -73,6 +74,19 @@ describe("WorkspaceService.create", () => {
     expect(result).toMatchObject({ ok: true, reused: false, workspace: { name: "project", path: project } });
     if (!result.ok) throw new Error("Expected successful registration");
     expect(repo.listAll()).toEqual([result.workspace]);
+  });
+
+  it.each(["directory", "file", "missing"])("detects a %s Git marker when Git fails", async (marker) => {
+    git.setResponse(["rev-parse", "--git-dir"], new Error("Git unavailable"));
+    const path = NodePath.join(project, ".git");
+    if (marker === "directory") await NodeFSPromises.mkdir(path);
+    if (marker === "file") await NodeFSPromises.writeFile(path, "gitdir: ../checkout.git");
+
+    const result = await service.create(undefined, project);
+    expect(result).toMatchObject({
+      ok: true, reused: false, workspace: { path: project, is_git_repo: marker !== "missing" },
+    });
+    expect(repo.listAll().map((workspace) => workspace.is_git_repo)).toEqual([marker !== "missing"]);
   });
 
   it("rejects a second creation with the same no-project ID and preserves the original workspace", async () => {

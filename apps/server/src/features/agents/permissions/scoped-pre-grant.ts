@@ -4,7 +4,6 @@
  * the normal permission flow. The turn owner clears unused grants on completion.
  */
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 
 interface ScopedGrant {
@@ -24,12 +23,12 @@ function normalizePath(p: string, platform: NodeJS.Platform): string {
   return platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-@injectable()
+/** Owns the one-shot file permissions issued for each thread's current turn. */
 export class ScopedPreGrantService {
   /** threadId -> active grants for that thread's current granted Turn. */
   private readonly grantsByThread = new Map<string, ScopedGrant[]>();
 
-  constructor(@inject("HostRuntime") private readonly hostRuntime?: HostRuntime) {}
+  constructor(private readonly hostRuntime?: HostRuntime) {}
 
   /**
    * Authorise a one-shot Read of `path` on `threadId`'s next Turn. Call

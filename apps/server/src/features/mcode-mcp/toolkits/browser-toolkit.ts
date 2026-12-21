@@ -1,4 +1,7 @@
 import * as NodeCrypto from "node:crypto";
+import { Effect, Exit } from "effect";
+import type { AbortableBoundaryRunner } from "@mcode/shared/effect";
+import { runToolkitEffect, toolkitAttempt, toolkitExternal } from "./toolkit-effect.js";
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_RESULT_BYTES, BROWSER_AUTOMATION_OPERATION_METADATA, BROWSER_V2_CORE_OPERATIONS, BrowserAutomationRequestSchema, type BrowserAutomationError, type BrowserAutomationPublicOperation, type BrowserAutomationRequest, type BrowserAutomationResponse, type BrowserAutomationResult } from "@mcode/contracts/models/browser-automation";
 import { ErrorCode, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type {
@@ -35,6 +38,7 @@ export interface BrowserToolkitOptions {
   now?: () => number;
   maxSequenceEntries?: number;
   sequenceTtlMs?: number;
+  effectRunner?: Pick<AbortableBoundaryRunner<never>, "runWithSignal">;
 }
 
 interface BrowserGrant {
@@ -109,6 +113,7 @@ export class BrowserToolkit implements McodeToolkit {
   readonly name = "browser";
   private readonly lease: BrowserToolkitOptions["lease"];
   private readonly broker: BrowserToolkitOptions["broker"];
+  private readonly effectRunner: BrowserToolkitOptions["effectRunner"];
   private readonly now: () => number;
   private readonly maxSequenceEntries: number;
   private readonly sequenceTtlMs: number;
@@ -120,6 +125,7 @@ export class BrowserToolkit implements McodeToolkit {
   constructor(options: BrowserToolkitOptions) {
     this.lease = options.lease;
     this.broker = options.broker;
+    this.effectRunner = options.effectRunner;
     this.now = options.now ?? Date.now;
     this.maxSequenceEntries = options.maxSequenceEntries ?? 256;
     this.sequenceTtlMs = options.sequenceTtlMs ?? 30 * 60_000;
@@ -313,10 +319,16 @@ export class BrowserToolkit implements McodeToolkit {
     const startedAt = this.now();
     this.broker.recordMcpLifecycle("mcp-routing", claims.providerId, request, { outcome: "accepted" });
     const activeKey = JSON.stringify([claims.credentialId, call.toolCallId]);
-    this.assertAdmitted(activeKey);
     const active: ActiveCall = { claims, requestId: request.requestId, sequence: request.sequence };
-    this.activeCalls.set(activeKey, active);
-    const result = await this.executeActiveCall(activeKey, active, request, call.signal);
+    let result: BrowserAutomationResponse;
+    try {
+      result = await runToolkitEffect(Effect.scoped(this.executeActiveCall(activeKey, active, request)), call.signal, this.effectRunner);
+    } catch (error) {
+      if (!call.signal.aborted) throw error;
+      result = { contractVersion: BROWSER_AUTOMATION_CONTRACT_VERSION, requestId: request.requestId, sequence: request.sequence, ok: false,
+        error: { code: "OPERATION_CANCELLED", message: "Browser operation was cancelled by its provider", retryable: false,
+          stage: "transport", effect: "none", recovery: "do_not_retry", correlationId: request.requestId } };
+    }
     this.broker.recordMcpLifecycle("receipt-delivery", claims.providerId, request, {
       durationMs: Math.max(0, this.now() - startedAt),
       outcome: result.ok ? "completed" : "failed",
@@ -334,28 +346,22 @@ export class BrowserToolkit implements McodeToolkit {
     }
   }
 
-  private async executeActiveCall(
+  private executeActiveCall(
     activeKey: string,
     active: ActiveCall,
     request: BrowserAutomationRequest,
-    signal: AbortSignal,
-  ): Promise<BrowserAutomationResponse> {
-    const cancel = (): void => this.cancelActiveCall(activeKey);
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      const pending = this.broker.execute(active.claims, request);
-      if (signal.aborted) cancel();
-      return await pending;
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      if (this.activeCalls.get(activeKey) === active) this.activeCalls.delete(activeKey);
-    }
-  }
-
-  private cancelActiveCall(activeKey: string): void {
-    const active = this.activeCalls.get(activeKey);
-    if (!active) return;
-    this.activeCalls.delete(activeKey);
-    this.broker.cancelFromProvider(active.claims, active.requestId, active.sequence);
+  ) {
+    const toolkit = this;
+    return Effect.gen(function* () {
+      yield* Effect.acquireRelease(toolkitAttempt(() => {
+        toolkit.assertAdmitted(activeKey);
+        toolkit.activeCalls.set(activeKey, active);
+      }), (_, exit) => Effect.sync(() => {
+        if (toolkit.activeCalls.get(activeKey) !== active) return;
+        toolkit.activeCalls.delete(activeKey);
+        if (Exit.hasInterrupts(exit)) toolkit.broker.cancelFromProvider(active.claims, active.requestId, active.sequence);
+      }));
+      return yield* toolkitExternal(() => toolkit.broker.execute(active.claims, request));
+    });
   }
 }

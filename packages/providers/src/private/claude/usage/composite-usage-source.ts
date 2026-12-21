@@ -1,7 +1,11 @@
 import type { QuotaCategory } from "@mcode/contracts/providers/usage";
 import type { IUsageSource } from "@mcode/shared/usage";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect } from "effect";
 
 const CACHE_TTL_MS = 90_000;
+
+class ClaudeUsageSourceFailed extends Data.TaggedError("ClaudeUsageSourceFailed")<{ readonly cause: unknown }> {}
 
 interface CacheEntry {
   result: QuotaCategory[];
@@ -22,18 +26,24 @@ export class CompositeUsageSource implements IUsageSource {
   private generation = 0;
 
   /** @param sources Ordered list of sources; earlier sources take priority. */
-  constructor(private readonly sources: IUsageSource[]) {}
+  constructor(
+    private readonly sources: IUsageSource[],
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {}
 
   /** True when at least one source in the chain reports available. */
   async isAvailable(): Promise<boolean> {
-    for (const source of this.sources) {
-      try {
-        if (await source.isAvailable()) return true;
-      } catch {
-        // Source threw — treat as unavailable and continue to next source.
+    const sources = this.sources;
+    return await this.runner.run(Effect.gen(function* () {
+      for (const source of sources) {
+        const available = yield* Effect.tryPromise({
+          try: () => source.isAvailable(),
+          catch: (cause) => new ClaudeUsageSourceFailed({ cause }),
+        }).pipe(Effect.catch(() => Effect.succeed(false)));
+        if (available) return true;
       }
-    }
-    return false;
+      return false;
+    }));
   }
 
   /**
@@ -54,27 +64,28 @@ export class CompositeUsageSource implements IUsageSource {
     if (this.inflight) return this.inflight;
 
     const gen = this.generation;
-    this.inflight = (async () => {
-      for (const source of this.sources) {
-        try {
-          const result = await source.fetch();
-          if (result !== null) {
-            // Only write to cache if no invalidate() occurred while we were
-            // awaiting the network round-trip.
-            if (this.generation === gen) {
-              this.cache = { result, expiresAt: Date.now() + CACHE_TTL_MS };
-            }
-            return result;
+    const self = this;
+    this.inflight = this.runner.run(Effect.gen(function* () {
+      for (const source of self.sources) {
+        const result = yield* Effect.tryPromise({
+          try: () => source.fetch(),
+          catch: (cause) => new ClaudeUsageSourceFailed({ cause }),
+        }).pipe(Effect.catch(() => Effect.succeed(null)));
+        if (result !== null) {
+          // An invalidated in-flight result still reaches its caller, but cannot repopulate the cache.
+          if (self.generation === gen) {
+            self.cache = { result, expiresAt: Date.now() + CACHE_TTL_MS };
           }
-        } catch {
-          // Source threw — continue to next source in the fallback chain.
+          return result;
         }
       }
       return null;
-    })().finally(() => {
-      this.inflight = null;
-    });
+    }));
 
-    return this.inflight;
+    try {
+      return await this.inflight;
+    } finally {
+      this.inflight = null;
+    }
   }
 }

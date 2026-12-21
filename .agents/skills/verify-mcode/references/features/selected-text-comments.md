@@ -3,7 +3,7 @@
 Hosts: desktop
 Layer: app
 
-The first Electron launch creates its isolated database. Stop that Electron session before fixture setup or cleanup.
+Initialize the managed database with `bun run --shell system agent:up --desktop` and `bun run agent:ready`, then stop it with `bun run --shell system agent:down` before fixture setup. Setup and cleanup edit only `.dev/db/app.sqlite` and require the managed server and Electron to be stopped. Restart the managed desktop runtime for the proof, and stop it again before cleanup.
 
 For highlight alignment, compare the highlight and selection rectangles within one CSS pixel. Presence alone does not prove alignment.
 
