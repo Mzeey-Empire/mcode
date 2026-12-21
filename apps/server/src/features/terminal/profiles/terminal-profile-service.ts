@@ -3,6 +3,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import which from "which";
 import { TerminalCustomProfileSchema, TerminalCustomProfileIdSchema, TerminalProfileReferenceSchema, TerminalResolvedProfileSchema, type TerminalCustomProfile, type TerminalPlatform, type TerminalProfileReference, type TerminalResolvedProfile } from "@mcode/contracts/models/terminal";
+import type { TerminalSettings } from "@mcode/contracts/models/terminal-settings";
 import type { SettingsService } from "../../settings/settings-service.js";
 import type { WorkspaceTerminalPreferencesService } from "../preferences/workspace-terminal-preferences-service.js";
 import { terminalPlatform } from "../terminal-platform.js";
@@ -81,27 +82,29 @@ export function createTerminalProfileServiceOptions(
     platform: terminalPlatform(platform),
     resolveExecutable: async (executable) => {
       if (NodePath.isAbsolute(executable)) {
-        try {
-          return NodeFS.statSync(executable).isFile() ? executable : null;
-        } catch {
-          return null;
-        }
+        return await isProfileExecutableFile(executable) ? executable : null;
       }
       if (platform === "win32" && executable.toLowerCase() === "powershell.exe") {
         const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
         if (systemRoot) {
           const systemShell = NodePath.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-          try {
-            if (NodeFS.statSync(systemShell).isFile()) return systemShell;
-          } catch {
-            // An unusual Windows installation may still expose PowerShell through PATH.
-          }
+          if (await isProfileExecutableFile(systemShell)) return systemShell;
         }
       }
       return await which(executable, { nothrow: true });
     },
     createId: NodeCrypto.randomUUID,
   };
+}
+
+async function isProfileExecutableFile(executable: string): Promise<boolean> {
+  try {
+    return (await NodeFS.promises.stat(executable)).isFile();
+  } catch (error) {
+    // Filesystem failures mean unavailable, including inaccessible installations.
+    if (error instanceof Error && "code" in error) return false;
+    throw error;
+  }
 }
 
 /** Discovers, persists, validates, and resolves immutable Terminal profiles. */
@@ -131,15 +134,15 @@ export class TerminalProfileService {
     });
   }
 
-  private discoverCertifiedProfiles(): Promise<readonly TerminalResolvedProfile[]> {
+  private async discoverCertifiedProfiles(): Promise<readonly TerminalResolvedProfile[]> {
     if (this.certifiedDiscovery) return this.certifiedDiscovery;
     const discovery = this.probeCertifiedProfiles();
     this.certifiedDiscovery = discovery;
-    const clearDiscovery = () => {
+    try {
+      return await discovery;
+    } finally {
       if (this.certifiedDiscovery === discovery) this.certifiedDiscovery = null;
-    };
-    void discovery.then(clearDiscovery, clearDiscovery);
-    return discovery;
+    }
   }
 
   private async probeCertifiedProfiles(): Promise<readonly TerminalResolvedProfile[]> {
@@ -151,15 +154,15 @@ export class TerminalProfileService {
     return Object.freeze(resolved.filter((profile): profile is TerminalResolvedProfile => profile !== null));
   }
 
-  private discoverAutomaticProfile(): Promise<TerminalResolvedProfile | null> {
+  private async discoverAutomaticProfile(): Promise<TerminalResolvedProfile | null> {
     if (this.automaticDiscovery) return this.automaticDiscovery;
     const discovery = this.probeAutomaticProfile();
     this.automaticDiscovery = discovery;
-    const clearDiscovery = () => {
+    try {
+      return await discovery;
+    } finally {
       if (this.automaticDiscovery === discovery) this.automaticDiscovery = null;
-    };
-    void discovery.then(clearDiscovery, clearDiscovery);
-    return discovery;
+    }
   }
 
   private async probeAutomaticProfile(): Promise<TerminalResolvedProfile | null> {
@@ -173,30 +176,24 @@ export class TerminalProfileService {
 
   /** Creates one validated custom profile with a server-generated identifier. */
   async create(input: Omit<TerminalCustomProfile, "id">): Promise<TerminalCustomProfile> {
-    const current = this.settings.get().terminal;
-    if (current.profiles.length >= 32) {
-      throw new Error("Terminal custom profile limit reached");
-    }
+    assertProfileCapacity(this.settings.get().terminal);
     const profile = TerminalCustomProfileSchema().parse({
       ...input,
       id: `custom:${this.options.createId()}`,
     });
     await this.assertCustomProfileAvailable(profile);
-    this.settings.replaceTerminalSettings({
-      ...current,
-      profiles: [...current.profiles, profile],
+    // Recheck inside the settings owner: another create may have landed during the executable probe.
+    await this.settings.updateTerminalSettings((current) => {
+      assertProfileCapacity(current);
+      return { ...current, profiles: [...current.profiles, profile] };
     });
     return cloneCustomProfile(profile);
   }
 
   /** Replaces one custom profile definition without changing its stable identifier. */
   async update(input: Omit<TerminalCustomProfile, "id"> & { readonly profileId: string }): Promise<TerminalCustomProfile> {
-    const current = this.settings.get().terminal;
     const profileId = TerminalCustomProfileIdSchema().parse(input.profileId);
-    const index = current.profiles.findIndex((profile) => profile.id === profileId);
-    if (index < 0) {
-      throw new TerminalProfileNotFoundError(profileId);
-    }
+    profileIndex(this.settings.get().terminal, profileId);
     const profile = TerminalCustomProfileSchema().parse({
       id: profileId,
       name: input.name,
@@ -204,37 +201,37 @@ export class TerminalProfileService {
       arguments: input.arguments,
     });
     await this.assertCustomProfileAvailable(profile);
-    const profiles = current.profiles.slice();
-    profiles[index] = profile;
-    this.settings.replaceTerminalSettings({ ...current, profiles });
+    await this.settings.updateTerminalSettings((current) => {
+      const profiles = current.profiles.slice();
+      profiles[profileIndex(current, profileId)] = profile;
+      return { ...current, profiles };
+    });
     return cloneCustomProfile(profile);
   }
 
   /** Deletes one unreferenced custom profile. */
   async delete(profileId: string): Promise<void> {
-    profileId = TerminalCustomProfileIdSchema().parse(profileId);
-    const current = this.settings.get().terminal;
-    if (!current.profiles.some((profile) => profile.id === profileId)) {
-      throw new TerminalProfileNotFoundError(profileId);
-    }
-    const references = {
-      globalDefault: current.defaultProfileId === profileId,
-      workspaceIds: this.workspacePreferences.listReferences(profileId),
-    } satisfies TerminalProfileReferences;
-    if (references.globalDefault || references.workspaceIds.length > 0) {
-      throw new TerminalProfileInUseError(profileId, references);
-    }
-    this.settings.replaceTerminalSettings({
-      ...current,
-      profiles: current.profiles.filter((profile) => profile.id !== profileId),
+    const customProfileId = TerminalCustomProfileIdSchema().parse(profileId);
+    await this.settings.updateTerminalSettings((current) => {
+      profileIndex(current, customProfileId);
+      const references = {
+        globalDefault: current.defaultProfileId === customProfileId,
+        workspaceIds: this.workspacePreferences.listReferences(customProfileId),
+      } satisfies TerminalProfileReferences;
+      if (references.globalDefault || references.workspaceIds.length > 0) {
+        throw new TerminalProfileInUseError(customProfileId, references);
+      }
+      return {
+        ...current,
+        profiles: current.profiles.filter((profile) => profile.id !== customProfileId),
+      };
     });
   }
 
   /** Sets the global profile used by new Terminal sessions. */
   async setDefault(profileId: TerminalProfileReference): Promise<TerminalProfileReference> {
     const validated = await this.validateProfileReference(profileId);
-    const current = this.settings.get().terminal;
-    this.settings.replaceTerminalSettings({ ...current, defaultProfileId: validated });
+    await this.settings.updateTerminalSettings((current) => ({ ...current, defaultProfileId: validated }));
     return validated;
   }
 
@@ -342,6 +339,20 @@ export class TerminalProfileService {
       throw new TerminalProfileUnavailableError(profile.id);
     }
   }
+}
+
+function assertProfileCapacity(terminal: TerminalSettings): void {
+  if (terminal.profiles.length >= 32) {
+    throw new Error("Terminal custom profile limit reached");
+  }
+}
+
+function profileIndex(terminal: TerminalSettings, profileId: TerminalCustomProfile["id"]): number {
+  const index = terminal.profiles.findIndex((profile) => profile.id === profileId);
+  if (index < 0) {
+    throw new TerminalProfileNotFoundError(profileId);
+  }
+  return index;
 }
 
 function cloneCustomProfile(profile: TerminalCustomProfile): TerminalCustomProfile {

@@ -2,12 +2,17 @@
   "name": "mcode",
   "version": "0.14.0",
   "private": true,
-  "workspaces": [
-    "packages/*",
-    "apps/desktop",
-    "apps/web",
-    "apps/server"
-  ],
+  "workspaces": {
+    "packages": [
+      "packages/*",
+      "apps/desktop",
+      "apps/web",
+      "apps/server"
+    ],
+    "catalog": {
+      "effect": "~4.2.1"
+    }
+  },
   "scripts": {
     "diag": "bun apps/server/src/runtime/diagnostics/reader/cli.ts",
     "deps:ensure": "bun scripts/agent/ensure-dependencies.mjs",
@@ -30,6 +35,7 @@
     "typecheck": "turbo run typecheck",
     "check:changed": "bun scripts/agent/check-changed.mjs",
     "check:server-blocking": "bun scripts/agent/check-server-blocking.mjs",
+    "check:effect-coverage": "node scripts/agent/check-effect-coverage.mjs",
     "test:files": "bun scripts/agent/test-files.mjs",
     "logs:tail": "bun scripts/logs-tail.mjs",
     "state:paths": "bun scripts/state-paths.mjs",

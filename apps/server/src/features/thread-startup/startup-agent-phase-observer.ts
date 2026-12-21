@@ -1,6 +1,8 @@
 import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type { ThreadStartup } from "@mcode/contracts/thread-startup";
 import { logger } from "@mcode/shared";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { subscribeCommittedCanonicalEvents } from "../agents/canonical/committed-canonical-events.js";
 import type { ThreadStartupService } from "./thread-startup-service.js";
 
@@ -55,25 +57,41 @@ function transitionFor(event: CanonicalAgentEvent): StartupTransition | undefine
  * accept a turn and still fail before it sends anything.
  */
 export class StartupAgentPhaseObserver {
-  private unsubscribe: (() => void) | undefined;
+  private scope: Scope.Closeable | undefined;
+  private stopping: Promise<void> | undefined;
   // Transitions for one startup run in arrival order so a later fact never races an earlier one.
   private readonly pending = new Map<string, Promise<void>>();
 
   constructor(
     private readonly startups: StartupAgentPhaseTransitions,
     private readonly subscribe: CommittedCanonicalEventsSubscription = subscribeCommittedCanonicalEvents,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Begin observing committed canonical events. Calling it twice keeps one subscription. */
   start(): void {
-    this.unsubscribe ??= this.subscribe((events) => this.observe(events));
+    if (this.scope) return;
+    const scope = this.scope = Scope.makeUnsafe();
+    this.effectRunner.start(Effect.gen({ self: this }, function* () {
+      yield* Effect.acquireRelease(Effect.void, () => Effect.promise(() => Promise.all(this.pending.values())));
+      yield* Effect.acquireRelease(
+        Effect.sync(() => this.subscribe((events) => this.observe(events))),
+        (unsubscribe) => Effect.sync(unsubscribe),
+      );
+    }).pipe(Scope.provide(scope)));
   }
 
   /** Stop observing and wait for transitions already in flight. */
   async stop(): Promise<void> {
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    await Promise.all(this.pending.values());
+    if (this.stopping) return this.stopping;
+    const scope = this.scope;
+    if (!scope) return;
+    // The runtime's services close before accepted-turn drain; this scope closes only in the late phase.
+    this.stopping = runBoundary(Scope.close(scope, Exit.void)).finally(() => {
+      if (this.scope === scope) this.scope = undefined;
+      this.stopping = undefined;
+    });
+    await this.stopping;
   }
 
   private observe(events: readonly CanonicalAgentEventEnvelope[]): void {

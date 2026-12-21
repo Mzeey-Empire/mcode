@@ -1,4 +1,5 @@
 import { BROWSER_TAB_INFO_STRING_MAX } from "@mcode/contracts/models/browser-tab";
+import { BrowserSurfaceScope } from "@/transport/browserSurfaceHostLayer";
 import type {
   BrowserSurfaceAdapter,
   BrowserSurfaceAdapterEvent,
@@ -81,6 +82,7 @@ function sameOriginObservation(frame: HTMLIFrameElement): WebIframeBrowserSurfac
 
 /** Adapter that owns one HTMLIFrameElement and reports safe semantic events. */
 export class WebIframeBrowserSurfaceAdapter implements BrowserSurfaceAdapter {
+  private readonly lifetime = new BrowserSurfaceScope();
   private readonly listeners = new Set<(event: BrowserSurfaceAdapterEvent) => void>();
   private readonly frame: HTMLIFrameElement;
   private readonly documentRef: Document;
@@ -95,7 +97,7 @@ export class WebIframeBrowserSurfaceAdapter implements BrowserSurfaceAdapter {
   ) {
     this.documentRef = options.document ?? document;
     this.onLoadObserved = options.onLoad;
-    this.frame = this.documentRef.createElement("iframe");
+    this.frame = this.lifetime.acquire(() => this.documentRef.createElement("iframe"), () => this.releaseResources());
     this.frame.title = options.title ?? "Browser surface";
     this.frame.dataset.testid = "web-runtime-preview-iframe";
     this.frame.dataset.workspaceId = identity.workspaceId;
@@ -169,6 +171,10 @@ export class WebIframeBrowserSurfaceAdapter implements BrowserSurfaceAdapter {
 
   /** Removes DOM listeners and releases the owned iframe. */
   public dispose(): void {
+    this.lifetime.close();
+  }
+
+  private releaseResources(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.frame.removeEventListener("load", this.onLoad);

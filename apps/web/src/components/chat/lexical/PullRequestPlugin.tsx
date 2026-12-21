@@ -6,9 +6,9 @@ import { $createPullRequestNode, type PullRequestNodeData } from "./PullRequestN
 import { replaceActiveTrigger } from "./SlashCommandPlugin";
 
 interface PullRequestPluginProps {
-  /** Called when the caret sits on a `#` word, with the text before the caret and its text node's key. */
+  /** Called when the caret sits on a `#` search, with the text before the caret and its text node's key. */
   readonly onTrigger: (textBeforeCaret: string, nodeKey: string) => void;
-  /** Called whenever the caret is not on a `#` word, so the owner can close the menu. */
+  /** Called whenever the caret is not on a `#` search, so the owner can close the menu. */
   readonly onDismiss: () => void;
 }
 
@@ -21,8 +21,8 @@ function $caretTextBefore(): { readonly nodeKey: string; readonly text: string }
 }
 
 /**
- * Lexical plugin that reports the `#` word under the caret. A `#` counts at the start of the text or after
- * whitespace, and a space after the word ends it.
+ * Lexical plugin that reports the `#` search under the caret. A `#` counts at the start of the text or after
+ * whitespace, and the search runs on across spaces to the end of the line.
  */
 export function PullRequestPlugin({ onTrigger, onDismiss }: PullRequestPluginProps): null {
   const [editor] = useLexicalComposerContext();
@@ -56,10 +56,7 @@ export function insertPullRequestNode(editor: LexicalEditor, data: PullRequestNo
   );
 }
 
-/**
- * Types a space at the caret. Escape on the `#` menu does this, so the typed `#` and query stay in the draft and the
- * space ends the word, which closes the menu.
- */
+/** Types a space at the caret. Escape on the `#` menu does this, so the typed `#` and query stay in the draft. */
 export function insertSpaceAtCaret(editor: LexicalEditor): void {
   editor.update(() => {
     const selection = $getSelection();

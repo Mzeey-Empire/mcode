@@ -196,7 +196,7 @@ export class ThreadMoveService {
   private async cleanupProvisioning(move: WorktreeRecord, repoPath: string | undefined): Promise<void> {
     try {
       if (this.threads.findById(move.threadId)?.worktree_path === move.worktreePath) return;
-      if (this.threads.hasOtherThreadAtWorktree(move.threadId, move.worktreePath)) {
+      if (await this.threads.hasOtherThreadAtWorktree(move.threadId, move.worktreePath)) {
         logger.warn("Interrupted move left a worktree used by another thread untouched", {
           moveId: move.id, worktreePath: move.worktreePath,
         });

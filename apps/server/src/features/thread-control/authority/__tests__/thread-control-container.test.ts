@@ -1,53 +1,33 @@
-import "reflect-metadata";
-import { describe, expect, it, vi } from "vitest";
-import { container } from "tsyringe";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { WorktreeRepo } from "../../../projects/persistence/worktree-repo.js";
-import { ThreadRepo } from "../../persistence/thread-repo.js";
-import { ThreadControlApprovalRepo } from "../persistence/thread-control-approval-repo.js";
-import { ThreadControlAuditRepo } from "../persistence/thread-control-audit-repo.js";
-import { GitRepositoryService, GitWorktreeService } from "../../../projects/index.js";
-import { ProjectWorktreeService } from "../../../projects/worktrees/project-worktree-service.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThreadControlService } from "../thread-control-service.js";
-import { ThreadService } from "../../lifecycle/thread-service.js";
-import { SettingsService } from "../../../settings/settings-service.js";
-import { DelegationTargetResolver } from "../../../agents/collaboration/delegation-target-resolver.js";
+import { threadControlCompositionFixture } from "../../composition/thread-control-composition-test-support.js";
+import type { InternalThreadControlAuthority } from "@mcode/thread-orchestration";
 
-describe("thread-control DI", () => {
-  it("resolves explicit repository and Git dependencies", () => {
-    const child = container.createChildContainer();
-    child.registerInstance(WorkspaceRepo, {} as WorkspaceRepo);
-    child.registerInstance(WorktreeRepo, {} as WorktreeRepo);
-    child.registerInstance(ThreadRepo, {} as ThreadRepo);
-    child.registerInstance(ThreadService, {} as ThreadService);
-    child.registerInstance(SettingsService, {} as SettingsService);
-    child.registerInstance(ThreadControlApprovalRepo, {} as ThreadControlApprovalRepo);
-    child.registerInstance(ThreadControlAuditRepo, {} as ThreadControlAuditRepo);
-    child.registerInstance(GitRepositoryService, {} as GitRepositoryService);
-    child.registerInstance(GitWorktreeService, {} as GitWorktreeService);
-    child.registerInstance(ProjectWorktreeService, {} as ProjectWorktreeService);
-    child.register(ThreadControlService, { useClass: ThreadControlService });
+function buildControl(fixture: Awaited<ReturnType<typeof threadControlCompositionFixture>>) {
+  const deps = fixture.deps;
+  return new ThreadControlService(deps.approvals, deps.workspaces, deps.worktrees, deps.gitWorktrees, deps.gitRepository,
+    deps.repositories.threads, deps.projectWorktrees, deps.agents, deps.settings, deps.providers, deps.models,
+    deps.repositories.approvals, deps.repositories.audit);
+}
 
-    expect(() => child.resolve(ThreadControlService)).not.toThrow();
+afterEach(() => vi.restoreAllMocks());
+
+describe("thread-control construction", () => {
+  it("constructs with explicit repository and Git dependencies", async () => {
+    const fixture = await threadControlCompositionFixture();
+    try { expect(() => buildControl(fixture)).not.toThrow(); } finally { await fixture.close(); }
   });
 
-  it("does not construct the delegation resolver while resolving thread control", () => {
-    const child = container.createChildContainer();
-    child.registerInstance(WorkspaceRepo, {} as WorkspaceRepo);
-    child.registerInstance(WorktreeRepo, {} as WorktreeRepo);
-    child.registerInstance(ThreadRepo, {} as ThreadRepo);
-    child.registerInstance(ThreadService, {} as ThreadService);
-    child.registerInstance(SettingsService, {} as SettingsService);
-    child.registerInstance(ThreadControlApprovalRepo, {} as ThreadControlApprovalRepo);
-    child.registerInstance(ThreadControlAuditRepo, {} as ThreadControlAuditRepo);
-    child.registerInstance(GitRepositoryService, {} as GitRepositoryService);
-    child.registerInstance(GitWorktreeService, {} as GitWorktreeService);
-    child.registerInstance(ProjectWorktreeService, {} as ProjectWorktreeService);
-    const resolverFactory = vi.fn(() => ({} as DelegationTargetResolver));
-    child.register(DelegationTargetResolver, { useFactory: resolverFactory });
-    child.register(ThreadControlService, { useClass: ThreadControlService });
-
-    expect(() => child.resolve(ThreadControlService)).not.toThrow();
-    expect(resolverFactory).not.toHaveBeenCalled();
+  it("leaves delegation target discovery idle until a caller requests it", async () => {
+    const fixture = await threadControlCompositionFixture();
+    const resolverFactory = vi.spyOn(fixture.deps.providers, "resolveAll");
+    const authority: InternalThreadControlAuthority = { type: "internal", userId: "local-user",
+      sourceThreadId: "thread", sourceTurnId: "turn", sourceToolCallId: "call", sourceProviderId: "codex", permissionMode: "full" };
+    try {
+      expect(() => buildControl(fixture)).not.toThrow();
+      expect(resolverFactory).not.toHaveBeenCalled();
+      await buildControl(fixture).threadTargetList(authority);
+      expect(resolverFactory).toHaveBeenCalledTimes(1);
+    } finally { await fixture.close(); }
   });
 });

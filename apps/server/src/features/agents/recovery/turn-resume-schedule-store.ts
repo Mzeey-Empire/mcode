@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { eq } from "drizzle-orm";
@@ -37,11 +36,10 @@ export function turnResumeScheduleWriteHandlers(db: Database): ReadonlyMap<strin
 }
 
 /** Reads resume intents and commits their mutations through the shared writer. */
-@injectable()
 export class TurnResumeScheduleStore {
   private readonly orm;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.orm = drizzle(db);
   }
 

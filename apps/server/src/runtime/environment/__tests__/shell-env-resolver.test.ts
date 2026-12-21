@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, vi } from "vitest";
 import { ShellEnvResolver } from "../shell-env-resolver.js";
 import type { ProcessStartRunner } from "../../process/process-start.js";

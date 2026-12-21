@@ -1,4 +1,5 @@
 import type { BrowserAutomationHostDispatch } from "@mcode/contracts/models/browser-automation";
+import { startTimeout } from "@mcode/shared/effect";
 import { browserAutomationTargetKey } from "./browserAutomationStore";
 import { normalizeWebPreviewUrl } from "./browserAutomationRuntime";
 import { resolveSameOriginFrame } from "./webBrowserInteractionExecutor";
@@ -53,7 +54,7 @@ export function waitForWebPreviewIframe(
     let observedIframe: HTMLIFrameElement | null = null;
     let onLoad: (() => void) | null = null;
     const cleanup = () => {
-      window.clearTimeout(timeout);
+      cancelTimeout();
       signal.removeEventListener("abort", onAbort);
       if (observedIframe && onLoad) observedIframe.removeEventListener("load", onLoad);
       observer.disconnect();
@@ -78,12 +79,12 @@ export function waitForWebPreviewIframe(
       iframe.addEventListener("load", onLoad, { once: true });
     };
     const observer = new MutationObserver(observeReady);
-    const timeout = window.setTimeout(() => {
+    const cancelTimeout = startTimeout(Math.max(1, Math.min(60_000, deadline - Date.now())), () => {
       if (settled) return;
       settled = true;
       cleanup();
       reject(new Error("Web Preview iframe did not attach before the request deadline"));
-    }, Math.max(1, Math.min(60_000, deadline - Date.now())));
+    });
     const onAbort = () => {
       if (settled) return;
       settled = true;

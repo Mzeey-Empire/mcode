@@ -1,3 +1,4 @@
+import { BrowserSurfaceScope } from "@/transport/browserSurfaceHostLayer";
 import type {
   BrowserSurfaceHost,
   BrowserSurfaceIdentity,
@@ -110,13 +111,31 @@ function boundedCoveredRight(overlap: number, width: number, scale: number): num
  * persistent BrowserSurfaceHost. The coordinator owns every present/hide call.
  */
 export class BrowserSurfacePresentationCoordinator {
+  private lifetime: BrowserSurfaceScope;
   private readonly records = new Map<string, SurfaceIntents>();
   private readonly automationAnchors = new Map<string, Map<symbol, AnchorRegistration>>();
   private readonly listeners = new Set<() => void>();
   private activityRailOverlap = 0;
 
   /** Creates a coordinator for one renderer-window BrowserSurfaceHost. */
-  public constructor(private readonly host: BrowserSurfaceHost) {}
+  public constructor(private readonly host: BrowserSurfaceHost) {
+    this.lifetime = this.createLifetime();
+  }
+
+  private createLifetime(): BrowserSurfaceScope {
+    const scope = new BrowserSurfaceScope();
+    scope.acquire(() => undefined, () => {
+      for (const record of this.records.values()) this.host.hide(record.identity);
+      this.records.clear();
+      this.automationAnchors.clear();
+      this.notify();
+    });
+    return scope;
+  }
+
+  private ensureLifetime(): void {
+    if (this.lifetime.isClosed) this.lifetime = this.createLifetime();
+  }
 
   /** Publishes or replaces one source's presentation intent. */
   public publish(
@@ -124,6 +143,7 @@ export class BrowserSurfacePresentationCoordinator {
     intent: BrowserSurfacePresentationIntent,
     registrationToken?: symbol,
   ): () => void {
+    this.ensureLifetime();
     const key = identityKey(identity);
     const record = this.records.get(key) ?? createSurfaceIntents(identity);
     if (registrationToken) {
@@ -173,6 +193,7 @@ export class BrowserSurfacePresentationCoordinator {
     source: BrowserSurfacePresentationSource,
     element: HTMLElement,
   ): BrowserSurfacePresentationRegistration {
+    this.ensureLifetime();
     const key = identityKey(identity);
     const record = this.records.get(key) ?? createSurfaceIntents(identity);
     const token = Symbol(`browser-${source}-anchor`);
@@ -193,6 +214,7 @@ export class BrowserSurfacePresentationCoordinator {
     element: HTMLElement | null,
     visible = true,
   ): () => void {
+    this.ensureLifetime();
     const key = scopeKey(workspaceId, threadId);
     if (!element) {
       this.reapplyScope(workspaceId, threadId);
@@ -205,12 +227,16 @@ export class BrowserSurfacePresentationCoordinator {
     registrations.set(token, registration);
     this.automationAnchors.set(key, registrations);
     if (typeof ResizeObserver === "function") {
-      const observer = new ResizeObserver(() => {
-        this.reapplyScope(workspaceId, threadId);
-        this.notify();
-      });
-      observer.observe(element);
-      registration.stopResize = () => observer.disconnect();
+      const scope = this.lifetime.fork();
+      scope.acquire(() => {
+        const observer = new ResizeObserver(() => {
+          this.reapplyScope(workspaceId, threadId);
+          this.notify();
+        });
+        observer.observe(element);
+        return observer;
+      }, (observer) => observer.disconnect());
+      registration.stopResize = () => scope.close();
     }
     this.reapplyScope(workspaceId, threadId);
     this.notify();
@@ -280,13 +306,7 @@ export class BrowserSurfacePresentationCoordinator {
 
   /** Hides every coordinated surface and releases coordinator-owned state. */
   public dispose(): void {
-    for (const record of this.records.values()) this.host.hide(record.identity);
-    for (const registrations of this.automationAnchors.values()) {
-      for (const registration of registrations.values()) registration.stopResize?.();
-    }
-    this.records.clear();
-    this.automationAnchors.clear();
-    this.notify();
+    this.lifetime.close();
   }
 
   private readonly apply = (record: SurfaceIntents): void => {

@@ -207,6 +207,64 @@ describe("the composer's # menu", () => {
     ]));
   });
 
+  it("finds a link by several words of its title, typed with spaces", async () => {
+    const { type } = await openComposer();
+
+    await type("#link threads");
+
+    const listbox = await findMenu();
+    await waitFor(() => expect(optionLabels(listbox)).toEqual(["#412Link pull requests to threads, Open"]));
+  });
+
+  it("closes on a space after a word that no link and no repository pull request matches, and stays closed", async () => {
+    const { type } = await openComposer();
+    await type("#zzz");
+    expect(await screen.findByText(/No pull requests in/)).toBeInTheDocument();
+
+    await type(" ");
+    await waitFor(() => expect(screen.queryByText(/No pull requests in|Searching/)).toBeNull());
+
+    await type("yy");
+    expect(screen.queryByText(/No pull requests in|Searching/)).toBeNull();
+  });
+
+  describe("Enter after a query with a space", () => {
+    it("closes the menu and leaves Enter to the composer until an arrow key moved the highlight", async () => {
+      const { editor, user, type } = await openComposer();
+      await type("#link threads");
+      await waitFor(() => expect(optionLabels(menu()!)).toHaveLength(1));
+
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+      expect(sendMessage.mock.calls.at(-1)?.[0]?.content).toBe("#link threads");
+      expect(menu()).toBeNull();
+      expect(editor.querySelector("[data-pull-request-token=composer]")).toBeNull();
+    });
+
+    it("picks the highlighted row once an arrow key moved it", async () => {
+      const { editor, user, type } = await openComposer();
+      await type("#link threads");
+      await waitFor(() => expect(optionLabels(menu()!)).toHaveLength(1));
+
+      await user.keyboard("{ArrowDown}{Enter}");
+
+      await waitFor(() => expect(editor.querySelector("[data-pull-request-token=composer]")).toHaveTextContent("#412"));
+      expect(editor.textContent).not.toContain("link threads");
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  it("bolds the title letters a fuzzy match used, such as a word's initials", async () => {
+    const { type } = await openComposer();
+
+    await type("#lprt");
+
+    const listbox = await findMenu();
+    const option = await waitFor(() => within(listbox).getByRole("option", { name: /#412/ }));
+    expect([...option.querySelectorAll("b")].map((bold) => bold.textContent)).toEqual(["L", "p", "r", "t"]);
+  });
+
   it("shows the linked pull requests and one searching row while the search runs", async () => {
     let finish: (value: Awaited<ReturnType<typeof mockTransport.listPullRequestTargets>>) => void = () => {};
     listPullRequestTargets.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));

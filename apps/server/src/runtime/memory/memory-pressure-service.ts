@@ -6,12 +6,13 @@
  * ceiling, so pressure never blocks new turns.
  */
 
-import { injectable, inject } from "tsyringe";
 import { gc } from "bun";
 import type { Database } from "bun:sqlite";
 import { logger } from "@mcode/shared";
-import { SettingsService } from "../../features/settings/settings-service.js";
-import { ApplicationDatabaseWriter } from "../persistence/sqlite/application-database-writer.js";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import type { SettingsService } from "../../features/settings/settings-service.js";
+import type { ApplicationDatabaseWriter } from "../persistence/sqlite/application-database-writer.js";
 import { sqliteOptimizeWriteOperation } from "../persistence/sqlite/sqlite-maintenance-write-operation.js";
 import {
   applySQLiteCacheBudget,
@@ -65,12 +66,12 @@ const CRITICAL_HEAP_RATIO = 0.9;
 const MIN_FULL_GC_INTERVAL_MS = 5 * 60_000;
 
 /** Manages memory pressure based on application idle state and runtime memory use. */
-@injectable()
 export class MemoryPressureService {
   private state: IdleState = "active";
-  private warmIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  private backgroundIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  private activeMemoryTimer: ReturnType<typeof setInterval> | null = null;
+  private warmIdleTimer: (() => void) | null = null;
+  private backgroundIdleTimer: (() => void) | null = null;
+  private activeMemoryTimer: (() => void) | null = null;
+  private idleCollectionTimer: (() => void) | null = null;
   private isWindowBackground = false;
   private lastFullGcAt = 0;
   private readonly activeTurns = new Set<string>();
@@ -88,10 +89,23 @@ export class MemoryPressureService {
 
   /** Creates the service with a reference to the SQLite database. */
   constructor(
-    @inject("Database") private readonly db: Database,
-    @inject(SettingsService) private readonly settings: Pick<SettingsService, "get">,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
+    private readonly db: Database,
+    private readonly settings: Pick<SettingsService, "get">,
+    private readonly writer: ApplicationDatabaseWriter,
+    private readonly effects?: { context: Context.Context<never>; scope: Scope.Closeable },
   ) {}
+
+  /** Owns memory timers and admitted maintenance in a separately closable runtime scope. */
+  static layer(db: Database, settings: Pick<SettingsService, "get">, writer: ApplicationDatabaseWriter) {
+    return Layer.effect(MemoryPressureEffects)(Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope);
+      const context = yield* Effect.context();
+      return yield* Effect.acquireRelease(
+        Effect.sync(() => new MemoryPressureService(db, settings, writer, { context, scope })),
+        (service) => Effect.promise(() => service.stop()),
+      ).pipe(Effect.provideService(Scope.Scope, scope));
+    }));
+  }
 
   /** Current idle state. Exposed for diagnostics. */
   get currentState(): IdleState {
@@ -150,20 +164,20 @@ export class MemoryPressureService {
     this.stopActiveMemoryPolling();
     if (this.pressure.level !== "normal") {
       // Completion callbacks still hold turn data until their stack unwinds.
-      setImmediate(() => { if (this.activeTurns.size === 0) gc(true); });
+      this.idleCollectionTimer?.();
+      this.idleCollectionTimer = startBoundary(Effect.callback<void>((resume) => {
+        const timer = setImmediate(() => resume(Effect.sync(() => {
+          if (!this.disposed && this.activeTurns.size === 0) gc(true);
+        })));
+        return Effect.sync(() => clearImmediate(timer));
+      }));
     }
     this.setPressure({ level: "normal", source: this.pressure.source, usedBytes: 0, budgetBytes: 0, ratio: 0 });
     this.clearIdleTimers();
     if (this.isWindowBackground) {
-      this.backgroundIdleTimer = setTimeout(
-        () => this.enterBackgroundIdle(),
-        BACKGROUND_IDLE_DELAY_MS,
-      );
+      this.backgroundIdleTimer = this.startTimer(BACKGROUND_IDLE_DELAY_MS, () => this.enterBackgroundIdle());
     } else {
-      this.warmIdleTimer = setTimeout(
-        () => this.enterWarmIdle(),
-        WARM_IDLE_DELAY_MS,
-      );
+      this.warmIdleTimer = this.startTimer(WARM_IDLE_DELAY_MS, () => this.enterWarmIdle());
     }
   }
 
@@ -176,10 +190,7 @@ export class MemoryPressureService {
     this.isWindowBackground = true;
     if (this.activeTurns.size > 0 || this.state === "active") return;
     this.clearIdleTimers();
-    this.backgroundIdleTimer = setTimeout(
-      () => this.enterBackgroundIdle(),
-      BACKGROUND_IDLE_DELAY_MS,
-    );
+    this.backgroundIdleTimer = this.startTimer(BACKGROUND_IDLE_DELAY_MS, () => this.enterBackgroundIdle());
   }
 
   /**
@@ -194,16 +205,22 @@ export class MemoryPressureService {
       this.state = "warm-idle";
     }
     if (this.backgroundIdleTimer) {
-      clearTimeout(this.backgroundIdleTimer);
+      this.backgroundIdleTimer();
       this.backgroundIdleTimer = null;
     }
   }
 
   /** Stop timers and await admitted statistics maintenance before the writer closes. */
   dispose(): Promise<void> {
+    if (this.effects) return runBoundary(Scope.close(this.effects.scope, Exit.void));
+    return this.stop();
+  }
+
+  private stop(): Promise<void> {
     this.disposed = true;
     this.clearIdleTimers();
     this.stopActiveMemoryPolling();
+    this.idleCollectionTimer?.();
     return this.pendingOptimization ?? Promise.resolve();
   }
 
@@ -214,13 +231,27 @@ export class MemoryPressureService {
 
   private startActiveMemoryPolling(): void {
     if (this.activeMemoryTimer) return;
-    this.activeMemoryTimer = setInterval(() => this.sampleActiveMemory(), ACTIVE_MEMORY_POLL_MS);
-    this.activeMemoryTimer.unref?.();
+    this.activeMemoryTimer = this.startTimer(ACTIVE_MEMORY_POLL_MS, () => this.sampleActiveMemory(), true);
+  }
+
+  private startTimer(delayMs: number, callback: () => void, repeat = false): () => void {
+    if (!this.effects) {
+      // Direct callers retain their host clock; the fiber owns its cancellation.
+      return startBoundary(Effect.callback<void>((resume) => {
+        const fire = repeat ? callback : () => resume(Effect.sync(callback));
+        const timer = repeat ? setInterval(fire, delayMs) : setTimeout(fire, delayMs);
+        if (repeat) timer.unref?.();
+        return Effect.sync(() => { if (repeat) clearInterval(timer); else clearTimeout(timer); });
+      }));
+    }
+    const tick = Effect.sleep(delayMs).pipe(Effect.andThen(Effect.sync(callback)));
+    const timer = repeat ? Effect.forever(tick) : tick;
+    return startBoundary(Effect.provideContext(timer, this.effects.context));
   }
 
   private stopActiveMemoryPolling(): void {
     if (!this.activeMemoryTimer) return;
-    clearInterval(this.activeMemoryTimer);
+    this.activeMemoryTimer();
     this.activeMemoryTimer = null;
   }
 
@@ -374,12 +405,15 @@ export class MemoryPressureService {
   /** Cancel any pending warm-idle and background-idle timers. */
   private clearIdleTimers(): void {
     if (this.warmIdleTimer) {
-      clearTimeout(this.warmIdleTimer);
+      this.warmIdleTimer();
       this.warmIdleTimer = null;
     }
     if (this.backgroundIdleTimer) {
-      clearTimeout(this.backgroundIdleTimer);
+      this.backgroundIdleTimer();
       this.backgroundIdleTimer = null;
     }
   }
 }
+
+/** The memory facade shared by Effect and synchronous container consumers. */
+export class MemoryPressureEffects extends Context.Service<MemoryPressureEffects, MemoryPressureService>()("@mcode/server/MemoryPressure") {}

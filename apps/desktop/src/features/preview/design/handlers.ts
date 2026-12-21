@@ -7,7 +7,9 @@
  */
 
 import { BrowserWindow, ipcMain, type WebContents } from "electron";
+import { Clock, Effect } from "effect";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { getSession } from "../state/window-session.js";
 import { resolveActivePreviewWebContents } from "../surfaces/active-web-contents.js";
 
@@ -164,27 +166,40 @@ function revealScript(target: RevealNoteTarget): string {
 }
 
 // A tab just opened or activated has no adopted guest, or only a blank one, until its navigation starts.
-async function waitForLoadedGuest(resolve: () => WebContents | null): Promise<WebContents | null> {
-  const deadline = Date.now() + REVEAL_READY_TIMEOUT_MS;
-  for (;;) {
-    const webContents = resolve();
-    const ready = webContents && !webContents.isDestroyed() && !webContents.isLoading()
-      && !webContents.getURL().startsWith("about:blank");
-    if (ready) return webContents;
-    if (Date.now() >= deadline) return webContents;
-    await new Promise((done) => setTimeout(done, REVEAL_POLL_INTERVAL_MS));
-  }
+function waitForLoadedGuest(win: BrowserWindow, resolve: () => WebContents | null): Effect.Effect<WebContents | null> {
+  const loaded = Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + REVEAL_READY_TIMEOUT_MS;
+    for (;;) {
+      if (win.isDestroyed()) return null;
+      const webContents = resolve();
+      const ready = webContents && !webContents.isDestroyed() && !webContents.isLoading()
+        && !webContents.getURL().startsWith("about:blank");
+      if (ready) return webContents;
+      if ((yield* Clock.currentTimeMillis) >= deadline) return webContents;
+      yield* Effect.sleep(REVEAL_POLL_INTERVAL_MS);
+    }
+  });
+  const closed = Effect.callback<null>((resume) => {
+    if (win.isDestroyed()) {
+      resume(Effect.succeed(null));
+      return;
+    }
+    const onClosed = () => resume(Effect.succeed(null));
+    win.once("closed", onClosed);
+    return Effect.sync(() => { win.removeListener("closed", onClosed); });
+  });
+  return Effect.raceFirst(loaded, closed);
 }
 
 /** Registers the Preview design-mode IPC handlers. */
-export function registerDesignModeHandlers(): void {
+export function registerDesignModeHandlers(runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): void {
   ipcMain.handle("preview:design.reveal-note", async (event, payload: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return { ok: false, error: "no-window" };
     const target = parseRevealTarget(payload);
     if (!target) return { ok: false, error: "invalid-target" };
     const session = getSession(win);
-    const webContents = await waitForLoadedGuest(() => resolveActivePreviewWebContents(session));
+    const webContents = await runner.run(waitForLoadedGuest(win, () => resolveActivePreviewWebContents(session)));
     if (!webContents || webContents.isDestroyed()) return { ok: false, error: "no-view" };
     try {
       await webContents.executeJavaScript(revealScript(target), true);

@@ -19,6 +19,8 @@ import * as NodeBuffer from "node:buffer";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as Bun from "bun";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
 import {
   TerminalDataClientFrameSchema,
@@ -85,8 +87,10 @@ interface HostProcess {
   readonly child: NodeChildProcess.ChildProcess;
   readonly hostGeneration: string;
   lastMessageAt: number;
+  readonly scope: Scope.Closeable;
 }
 
+const workerScope = Scope.makeUnsafe();
 const hosts = new Map<number, HostProcess>();
 const hostIdsByGeneration = new Map<string, number>();
 const commandBytes = new Map<number, number>();
@@ -133,19 +137,31 @@ function errorMessage(error: unknown): string {
 
 function spawnHost(message: Extract<MainToIoMessage, { kind: "spawnHost" }>): void {
   const { hostId } = message;
-  let child: NodeChildProcess.ChildProcess;
-  try {
-    child = NodeChildProcess.spawn(message.executablePath, [message.entryPath], {
-      env: message.env,
-      stdio: ["ignore", "ignore", message.forwardStderr ? "pipe" : "ignore", "ipc"],
-      detached: message.platform !== "win32",
-      windowsHide: true,
-    });
-  } catch (error) {
-    post({ kind: "hostError", hostId, message: errorMessage(error) });
+  const scope = Scope.forkUnsafe(workerScope);
+  let child: NodeChildProcess.ChildProcess | undefined;
+  startBoundary(Effect.acquireRelease(Effect.sync(() => {
+    try {
+      child = NodeChildProcess.spawn(message.executablePath, [message.entryPath], {
+        env: message.env,
+        stdio: ["ignore", "ignore", message.forwardStderr ? "pipe" : "ignore", "ipc"],
+        detached: message.platform !== "win32",
+        windowsHide: true,
+      });
+      return child;
+    } catch (error) {
+      post({ kind: "hostError", hostId, message: errorMessage(error) });
+      return undefined;
+    }
+  }), (owned) => Effect.sync(() => {
+    if (!owned) return;
+    if (owned.exitCode === null && owned.signalCode === null) owned.kill("SIGKILL");
+    if (owned.connected) owned.disconnect();
+  })).pipe(Effect.provideService(Scope.Scope, scope)));
+  if (!child) {
+    startBoundary(Scope.close(scope, Exit.void));
     return;
   }
-  hosts.set(hostId, { child, hostGeneration: message.hostGeneration, lastMessageAt: performance.now() });
+  hosts.set(hostId, { child, scope, hostGeneration: message.hostGeneration, lastMessageAt: performance.now() });
   hostIdsByGeneration.set(message.hostGeneration, hostId);
   child.on("message", (value: unknown) => receiveHostMessage(hostId, message.hostGeneration, value));
   child.on("error", (error) => post({ kind: "hostError", hostId, message: error.message }));
@@ -167,6 +183,7 @@ function finishHost(hostId: number, code: number | null, signal: NodeJS.Signals 
   if (hostIdsByGeneration.get(host.hostGeneration) === hostId) hostIdsByGeneration.delete(host.hostGeneration);
   // A lost disconnect leaves the dead host's IPC channel marked open too.
   if (host.child.connected) host.child.disconnect();
+  startBoundary(Scope.close(host.scope, Exit.void));
   dataPlane.hostExited(host.hostGeneration);
   post({ kind: "hostExit", hostId, code, signal });
 }
@@ -512,32 +529,57 @@ function admits(request: Request, config: TerminalDataChannelConfig): boolean {
   return validateInstanceAttachment(presented, config).ok && matchesAuthToken(extractToken(presented), config.authToken);
 }
 
-function listen(config: TerminalDataChannelConfig): void {
-  const server = Bun.serve({
-    hostname: config.hostname,
-    port: config.port,
-    fetch(request: Request, bunServer: Bun.Server<unknown>) {
-      if (!admits(request, config)) return new Response("Unauthorized", { status: 401 });
-      return bunServer.upgrade(request, { data: undefined }) ? undefined : new Response("Upgrade required", { status: 426 });
-    },
-    websocket: {
-      open: (socket: Bun.ServerWebSocket<unknown>) => {
-        sockets.add(socket);
-        sendFrame(socket, JSON.stringify(dataPlane.lifecycleSnapshot()));
+async function listen(config: TerminalDataChannelConfig): Promise<void> {
+  try {
+    await runBoundary(acquireDataServer(config));
+  } catch (error) {
+    await runBoundary(Scope.close(workerScope, Exit.die(error)));
+    throw error;
+  }
+}
+
+function acquireDataServer(config: TerminalDataChannelConfig): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const server = yield* Effect.acquireRelease(Effect.sync(() => Bun.serve({
+      hostname: config.hostname,
+      port: config.port,
+      fetch(request: Request, bunServer: Bun.Server<unknown>) {
+        if (!admits(request, config)) return new Response("Unauthorized", { status: 401 });
+        return bunServer.upgrade(request, { data: undefined }) ? undefined : new Response("Upgrade required", { status: 426 });
       },
-      message: receiveClientFrame,
-      close: (socket: Bun.ServerWebSocket<unknown>) => {
-        removeReader(socket);
+      websocket: {
+        open: (socket: Bun.ServerWebSocket<unknown>) => {
+          sockets.add(socket);
+          sendFrame(socket, JSON.stringify(dataPlane.lifecycleSnapshot()));
+        },
+        message: receiveClientFrame,
+        close: (socket: Bun.ServerWebSocket<unknown>) => {
+          removeReader(socket);
+        },
       },
-    },
-  });
-  if (server.port === undefined) throw new Error("Terminal data socket has no port");
-  post({ kind: "listening", port: server.port });
-  setInterval(applyBufferedAmount, BUFFERED_AMOUNT_POLL_MS);
+    })), (owned) => Effect.promise(async () => { await owned.stop(true); }));
+    if (server.port === undefined) throw new Error("Terminal data socket has no port");
+    post({ kind: "listening", port: server.port });
+    yield* Effect.acquireRelease(
+      Effect.sync(() => setInterval(applyBufferedAmount, BUFFERED_AMOUNT_POLL_MS)),
+      (timer) => Effect.sync(() => clearInterval(timer)),
+    );
+  }).pipe(Effect.provideService(Scope.Scope, workerScope));
 }
 
 globalThis.onmessage = (event: MessageEvent<unknown>): void => {
   const message = parseMainToIoMessage(event.data);
+  if (message.kind === "shutdown") {
+    startBoundary(Scope.close(workerScope, Exit.void).pipe(Effect.andThen(Effect.sync(() => {
+      post({ kind: "shutdownComplete" });
+      globalThis.close();
+    }))));
+    return;
+  }
+  receiveMainMessage(message);
+};
+
+function receiveMainMessage(message: Exclude<MainToIoMessage, { kind: "shutdown" }>): void {
   switch (message.kind) {
     case "spawnHost":
       spawnHost(message);
@@ -562,7 +604,7 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
     default:
       receiveDataPlaneMessage(message);
   }
-};
+}
 
 function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): void {
   const running = dataPlane.route(message);
@@ -616,5 +658,10 @@ function sendLifecycleNotice(message: Extract<MainToIoMessage, { kind: "exited" 
 const workerData = TerminalIoWorkerDataSchema().parse(NodeWorkerThreads.workerData ?? { dataChannel: null });
 const { dataChannel } = workerData;
 const inputAdmission = workerData.inputAdmission ? new Int32Array(workerData.inputAdmission) : null;
-setInterval(checkHostLiveness, PTY_HOST_HEARTBEAT_INTERVAL_MS).unref();
-if (dataChannel) listen(dataChannel);
+startBoundary(Effect.acquireRelease(
+  Effect.sync(() => setInterval(checkHostLiveness, PTY_HOST_HEARTBEAT_INTERVAL_MS).unref()),
+  (timer) => Effect.sync(() => clearInterval(timer)),
+).pipe(Effect.provideService(Scope.Scope, workerScope)));
+NodeWorkerThreads.parentPort?.once("close", () => { startBoundary(Scope.close(workerScope, Exit.void)); });
+// Startup rejection must reach the worker's error handler after its resources close.
+if (dataChannel) void listen(dataChannel);

@@ -83,9 +83,9 @@ export function getThreadTabSet(
  */
 export interface PreviewSession {
   /** Recurring sweep timer that evicts idle background tabs while the panel is visible. */
-  discardSweepTimer: NodeJS.Timeout | null;
+  discardSweepTimer: (() => void) | null;
   /** One-shot timer scheduled when the panel hides; trims the warm set unless cancelled (hysteresis). */
-  discardHiddenTimer: NodeJS.Timeout | null;
+  discardHiddenTimer: (() => void) | null;
   /** True while a discard sweep is mid-flight; prevents overlapping async sweeps. */
   discardSweepInProgress: boolean;
   /** Last shell-reported bounds used by responsive viewport presentation. */
@@ -108,15 +108,15 @@ export interface PreviewSession {
    *
    * The in-page picker keeps capture bound to the exact adopted guest.
    */
-  elementPickPollTimer: NodeJS.Timeout | null;
+  elementPickPollTimer: (() => void) | null;
   /**
    * Active region-capture poll handle. The drag-marquee runs inside the guest
    * WebContents (same in-guest pattern as element pick); the host polls this
    * shared state via executeJavaScript to detect commit / cancel. Null when no
    * region capture is in flight.
    */
-  regionPollTimer: NodeJS.Timeout | null;
-  /** Removes main-frame navigation listener registered during an overlay capture. */
+  regionPollTimer: (() => void) | null;
+  /** Stops the scope owning the navigation listener and polling for an overlay capture. */
   navigationAbortDisposable: (() => void) | null;
   /** Recent guest console lines for capture v2 diagnostics (cleared when the view is destroyed). */
   consoleBuffer: string[];

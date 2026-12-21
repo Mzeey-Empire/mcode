@@ -48,9 +48,9 @@ describe("the Links settings on the desktop app", () => {
     expect(screen.getByRole("heading", { name: "Pull request links" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Other web links" })).toBeInTheDocument();
     expect(trigger("pullRequest", "click")).toHaveTextContent("Right panel");
-    expect(trigger("pullRequest", "modifiedClick")).toHaveTextContent("In-app Browser");
+    expect(trigger("pullRequest", "modifiedClick")).toHaveTextContent("In-app browser");
     expect(trigger("web", "click")).toHaveTextContent("System browser");
-    expect(trigger("web", "modifiedClick")).toHaveTextContent("In-app Browser");
+    expect(trigger("web", "modifiedClick")).toHaveTextContent("In-app browser");
   });
 
   it("labels each row with the click as keycaps", () => {
@@ -66,16 +66,16 @@ describe("the Links settings on the desktop app", () => {
   it("offers a pull request the right panel, and another web link only the two browsers", async () => {
     render(<GeneralSection />);
 
-    expect(await optionsOf("pullRequest", "click")).toEqual(["Right panel", "In-app Browser", "System browser"]);
+    expect(await optionsOf("pullRequest", "click")).toEqual(["Right panel", "In-app browser", "System browser"]);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-    expect(await optionsOf("web", "click")).toEqual(["In-app Browser", "System browser"]);
+    expect(await optionsOf("web", "click")).toEqual(["In-app browser", "System browser"]);
   });
 
   it.each([
     ["pullRequest", "click", "System browser", { links: { pullRequest: { click: "system" } } }],
     ["pullRequest", "modifiedClick", "Right panel", { links: { pullRequest: { modifiedClick: "panel" } } }],
-    ["web", "click", "In-app Browser", { links: { web: { click: "browser" } } }],
+    ["web", "click", "In-app browser", { links: { web: { click: "browser" } } }],
     ["web", "modifiedClick", "System browser", { links: { web: { modifiedClick: "system" } } }],
   ] as const)("writes a changed %s %s choice to its own setting", async (kind, click, choice, patch) => {
     render(<GeneralSection />);
@@ -93,7 +93,7 @@ describe("the Links settings on the desktop app", () => {
 
     expect(trigger("pullRequest", "click")).toHaveTextContent("System browser");
     expect(trigger("pullRequest", "modifiedClick")).toHaveTextContent("Right panel");
-    expect(trigger("web", "click")).toHaveTextContent("In-app Browser");
+    expect(trigger("web", "click")).toHaveTextContent("In-app browser");
     expect(trigger("web", "modifiedClick")).toHaveTextContent("System browser");
   });
 

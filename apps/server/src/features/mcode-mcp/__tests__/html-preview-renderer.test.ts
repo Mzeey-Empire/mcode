@@ -1,8 +1,11 @@
 import * as NodeCrypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Context, Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import { runBoundary } from "@mcode/shared/effect";
 import type { WebSocket } from "ws";
 import {
-  DesktopHtmlPreviewRenderer, HtmlPreviewUnavailableError, type HtmlPreviewRequest,
+  DesktopHtmlPreviewRenderer, HtmlPreviewEffects, HtmlPreviewUnavailableError, type HtmlPreviewRequest,
 } from "../toolkits/html-preview-renderer.js";
 
 const authorization = { desktopInstanceId: "desktop", worktreeIdentity: "worktree", allowedWorkspaceIds: [] };
@@ -37,6 +40,40 @@ const rendered = {
 afterEach(() => vi.useRealTimers());
 
 describe("desktop HTML previews", () => {
+  it.each(["timeout", "disconnect"] as const)("releases the reply and listener after %s and drops a late reply", async (reason) => {
+    await runBoundary(Effect.scoped(Effect.gen(function* () {
+      const send = vi.fn<ConstructorParameters<typeof DesktopHtmlPreviewRenderer>[0]>(() => true);
+      const context = yield* Layer.build(DesktopHtmlPreviewRenderer.layer(send));
+      const renderer = Context.get(context, HtmlPreviewEffects);
+      const host = fakeSocket();
+      renderer.registerHost(host, authorization);
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, "addEventListener");
+      const remove = vi.spyOn(controller.signal, "removeEventListener");
+      const preview = renderer.render({ ...request, signal: controller.signal });
+      const rejected = expect(preview).rejects.toThrow("The Mcode desktop app stopped responding to html_preview.");
+      const dispatch = send.mock.calls[0]![2];
+      expect(renderer).toHaveProperty("pending.size", 1);
+      if (reason === "timeout") {
+        yield* TestClock.adjust(24_999);
+        expect(renderer).toHaveProperty("pending.size", 1);
+        yield* TestClock.adjust(1);
+      } else renderer.disconnect(host);
+      yield* Effect.promise(() => rejected);
+      yield* Effect.promise(() => expect(preview).rejects.toBeInstanceOf(HtmlPreviewUnavailableError));
+      expect(renderer).toHaveProperty("pending.size", 0);
+      expect(add.mock.calls).toHaveLength(1);
+      expect(remove.mock.calls).toEqual([["abort", add.mock.calls[0]![1]]]);
+      renderer.respond(host, { requestId: dispatch.requestId, outcome: rendered });
+      controller.abort();
+      expect(renderer).toHaveProperty("pending.size", 0);
+      expect(send.mock.calls).toHaveLength(1);
+      expect(remove.mock.calls).toHaveLength(1);
+      const sleeps = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps));
+      expect(sleeps).toEqual([]);
+    })).pipe(Effect.provide(TestClock.layer())));
+  });
+
   it("tells the agent to open desktop when there is no host", async () => {
     const send = vi.fn();
     const renderer = new DesktopHtmlPreviewRenderer(send);

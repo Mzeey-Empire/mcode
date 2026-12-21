@@ -1,21 +1,13 @@
 import { getTransport } from "@/transport";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
 import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
+import { draftSubmissions, type DraftSubmissionsControl, type DraftSubmissionReconciliation } from "@/transport/draftSubmissionsLayer";
 import {
   freezeDraftSubmission,
   type FrozenDraftContent,
   reconcilePendingSubmissions,
   settleDraftSubmission,
 } from "./draft-submission";
-
-/** Sends this window started that have not settled; only these skip reconcile. */
-const inFlightMessageIds = new Set<string>();
-
-/**
- * Delays before asking the server again after a confirmation call failed. A
- * reconnect also retries, but a connection that stays up never reconnects.
- */
-const CONFIRMATION_RETRY_DELAYS_MS = [5_000, 30_000];
 
 /** A Send that froze draft elements, settled once by its dispatch outcome. */
 export interface DraftSubmissionHandle {
@@ -33,8 +25,9 @@ export interface DraftSubmissionHandle {
   released(): void;
 }
 
-function settle(threadId: string, messageId: string, outcome: "success" | "failure"): void {
-  inFlightMessageIds.delete(messageId);
+function settle(owner: DraftSubmissionsControl, threadId: string, messageId: string, outcome: "success" | "failure"): void {
+  if (owner.closed) return;
+  owner.settled(messageId);
   useComposerDraftStore.getState().updateNextMessage(
     threadId,
     (draft) => settleDraftSubmission(draft, messageId, outcome),
@@ -43,23 +36,35 @@ function settle(threadId: string, messageId: string, outcome: "success" | "failu
 }
 
 /**
- * Asks the server which of these messages it admitted, or null when it cannot
- * be reached. The server waits for any admission of the id still running, so
+ * Asks the server which of these messages it admitted. The server waits for
+ * any admission of the id still running, so
  * an absent message is proof the Send failed, never a race with its commit.
  */
 async function confirmServerMessages(
   threadId: string,
   messageIds: readonly string[],
-): Promise<Set<string> | null> {
-  try {
-    const results = await Promise.all(messageIds.map(async (messageId) => {
-      const { admitted } = await getTransport().confirmMessage(threadId, messageId);
-      return admitted ? messageId : null;
-    }));
-    return new Set(results.filter((messageId): messageId is string => messageId !== null));
-  } catch {
-    return null;
-  }
+): Promise<ReadonlySet<string>> {
+  const results = await Promise.all(messageIds.map(async (messageId) => {
+    const { admitted } = await getTransport().confirmMessage(threadId, messageId);
+    return admitted ? messageId : null;
+  }));
+  return new Set(results.filter((messageId): messageId is string => messageId !== null));
+}
+
+function reconciliation(owner: DraftSubmissionsControl, threadId: string): DraftSubmissionReconciliation {
+  return {
+    pending: () => (useComposerDraftStore.getState().drafts[threadId]?.submissions ?? []).map((submission) => submission.messageId),
+    confirm: (ids) => confirmServerMessages(threadId, ids),
+    settle: (id, admitted) => settle(owner, threadId, id, admitted ? "success" : "failure"),
+    reconcile: (ids, found) => {
+      useComposerDraftStore.getState().updateNextMessage(threadId, (draft) => reconcilePendingSubmissions(
+        draft,
+        (id) => !ids.includes(id),
+        (id) => found.has(id),
+      ));
+      flushPendingDraftWrites();
+    },
+  };
 }
 
 /**
@@ -75,7 +80,8 @@ export function beginDraftSubmission(
     && content.fileComments.length === 0
     && content.browserNotePages.length === 0;
   if (!threadId || carriesNothing) return null;
-  inFlightMessageIds.add(messageId);
+  const owner = draftSubmissions();
+  if (!owner.begin(messageId)) return null;
   useComposerDraftStore.getState().updateNextMessage(
     threadId,
     (draft) => freezeDraftSubmission(draft, messageId, content).draft,
@@ -83,17 +89,9 @@ export function beginDraftSubmission(
   flushPendingDraftWrites();
   return {
     messageId,
-    succeeded: () => settle(threadId, messageId, "success"),
-    failed: async () => {
-      const found = await confirmServerMessages(threadId, [messageId]);
-      if (!found) {
-        inFlightMessageIds.delete(messageId);
-        retryReconcileLater(threadId, 0);
-        return;
-      }
-      settle(threadId, messageId, found.has(messageId) ? "success" : "failure");
-    },
-    released: () => settle(threadId, messageId, "failure"),
+    succeeded: () => settle(owner, threadId, messageId, "success"),
+    failed: () => owner.failed(reconciliation(owner, threadId), messageId),
+    released: () => settle(owner, threadId, messageId, "failure"),
   };
 }
 
@@ -102,26 +100,12 @@ export function beginDraftSubmission(
  * the message means it was admitted; otherwise every element returns.
  */
 export async function reconcileOrphanedDraftSubmissions(threadId: string, attempt = 0): Promise<void> {
-  const orphaned = (useComposerDraftStore.getState().drafts[threadId]?.submissions ?? [])
-    .map((submission) => submission.messageId)
-    .filter((messageId) => !inFlightMessageIds.has(messageId));
-  if (orphaned.length === 0) return;
-  const found = await confirmServerMessages(threadId, orphaned);
-  // Unreachable server: keep the submissions pending rather than guess, and look again later.
-  if (!found) {
-    retryReconcileLater(threadId, attempt);
-    return;
-  }
-  useComposerDraftStore.getState().updateNextMessage(threadId, (draft) => reconcilePendingSubmissions(
-    draft,
-    (messageId) => !orphaned.includes(messageId),
-    (messageId) => found.has(messageId),
-  ));
-  flushPendingDraftWrites();
+  const owner = draftSubmissions();
+  return owner.reconcile(reconciliation(owner, threadId), attempt);
 }
 
-function retryReconcileLater(threadId: string, attempt: number): void {
-  const delay = CONFIRMATION_RETRY_DELAYS_MS[attempt];
-  if (delay === undefined) return;
-  setTimeout(() => void reconcileOrphanedDraftSubmissions(threadId, attempt + 1), delay);
+/** Opens a fresh composer scope; cleanup interrupts only this mount's reconciliation. */
+export function watchOrphanedDraftSubmissions(threadId: string): () => void {
+  const owner = draftSubmissions();
+  return owner.watchComposer(reconciliation(owner, threadId));
 }

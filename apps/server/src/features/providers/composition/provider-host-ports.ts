@@ -52,6 +52,7 @@ export interface ProviderEventOwnership {
 
 /** Server services used to compose the narrow Provider host-port boundary. */
 export interface ProviderHostPortDependencies {
+  effect: ProviderHostPorts["effect"];
   occupancy: SessionOccupancyRegistry;
   runtime: HostRuntime;
   envService: EnvService;
@@ -80,6 +81,7 @@ export function createProviderHostPorts(
   dependencies: ProviderHostPortDependencies,
 ): ProviderHostPorts {
   return {
+    effect: dependencies.effect,
     occupancy: dependencies.occupancy,
     runtime: dependencies.runtime,
     environment: {

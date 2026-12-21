@@ -9,6 +9,8 @@
  */
 
 import { BrowserWindow } from "electron";
+import { Clock, Effect } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getMcodeDir, logger } from "@mcode/shared";
@@ -46,6 +48,24 @@ const DEFAULT_CONFIG: DiscardConfig = {
 /** Floor for the visible-panel sweep interval so we never spin too hot. */
 const SWEEP_INTERVAL_FLOOR_MS = 15_000;
 
+const sessionWork = new WeakMap<PreviewSession, Set<() => void>>();
+
+function startSessionWork(s: PreviewSession, runner: BoundaryRunner<never>, effect: Effect.Effect<void>): () => void {
+  const pending = sessionWork.get(s) ?? new Set<() => void>();
+  sessionWork.set(s, pending);
+  const work = { interrupt: () => {} };
+  const stop = () => work.interrupt();
+  work.interrupt = runner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.acquireRelease(Effect.sync(() => pending.add(stop)), () => Effect.sync(() => {
+      pending.delete(stop);
+      if (s.discardSweepTimer === stop) s.discardSweepTimer = null;
+      if (s.discardHiddenTimer === stop) s.discardHiddenTimer = null;
+    }));
+    yield* effect;
+  })));
+  return stop;
+}
+
 /** Reads `preview.memorySaver.*` from settings.json, falling back to defaults. */
 export function readMemorySaverConfig(): DiscardConfig {
   try {
@@ -63,14 +83,9 @@ export function readMemorySaverConfig(): DiscardConfig {
 
 /** Cancels both Memory Saver timers for one Preview session. */
 export function clearDiscardTimers(s: PreviewSession): void {
-  if (s.discardSweepTimer) {
-    clearInterval(s.discardSweepTimer);
-    s.discardSweepTimer = null;
-  }
-  if (s.discardHiddenTimer) {
-    clearTimeout(s.discardHiddenTimer);
-    s.discardHiddenTimer = null;
-  }
+  for (const stop of sessionWork.get(s) ?? []) stop();
+  s.discardSweepTimer = null;
+  s.discardHiddenTimer = null;
 }
 
 /** Enumerates every warm tab across all threads in the session. */
@@ -105,27 +120,37 @@ function locateTab(s: PreviewSession, tabId: string): { set: ThreadTabSet; tab: 
  * Runs the policy once and disposes the selected tabs. Persists each tab's
  * validated live URL before killing its renderer so re-warm reloads the page.
  */
-export async function runDiscardSweep(
+export function runDiscardSweep(
   win: BrowserWindow,
   s: PreviewSession,
   visible: boolean,
   config: DiscardConfig,
+  runner: BoundaryRunner<never>,
 ): Promise<void> {
-  if (win.isDestroyed()) return;
-  if (s.discardSweepInProgress) return;
-  s.discardSweepInProgress = true;
-  try {
+  return runner.run(discardSweep(win, s, visible, config));
+}
+
+function discardSweep(win: BrowserWindow, s: PreviewSession, visible: boolean, config: DiscardConfig): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (win.isDestroyed() || s.discardSweepInProgress) return;
+    yield* Effect.acquireRelease(Effect.sync(() => { s.discardSweepInProgress = true; }), () => Effect.sync(() => { s.discardSweepInProgress = false; }));
     const warm = collectWarmTabs(s);
     setPerf("warmInactiveRuntimeCount", warm.length);
     if (warm.length === 0) return;
-    const ids = tabsToDiscard(warm, s, visible, config);
+    const now = yield* Clock.currentTimeMillis;
+    const ids = tabsToDiscard(warm, s, visible, config, now);
     if (ids.length === 0) return;
-    if (!(await discardTabs(win, s, ids))) return;
+    for (const id of ids) {
+      const located = locateTab(s, id);
+      if (!located) continue;
+      const safe = yield* Effect.promise(() => liveResumeUrl(win, located.tab));
+      if (win.isDestroyed()) return;
+      if (safe) located.tab.resumeUrl = safe;
+      requestRendererSurfaceDiscard(win, s.workspaceId ?? located.tab.threadId, located.tab.threadId, located.tab.id);
+    }
 
     setPerf("warmInactiveRuntimeCount", collectWarmTabs(s).length);
-  } finally {
-    s.discardSweepInProgress = false;
-  }
+  }).pipe(Effect.scoped);
 }
 
 function tabsToDiscard(
@@ -133,48 +158,33 @@ function tabsToDiscard(
   session: PreviewSession,
   visible: boolean,
   config: DiscardConfig,
+  now: number,
 ): string[] {
   return selectTabsToDiscard(
     warm,
     session.lastPreviewThreadId,
     activeTabIdOf(session),
     visible,
-    Date.now(),
+    now,
     config,
   );
 }
 
-async function discardTabs(win: BrowserWindow, session: PreviewSession, ids: string[]): Promise<boolean> {
-  for (const id of ids) {
-    const located = locateTab(session, id);
-    if (!located) continue;
-    await persistLiveResumeUrl(win, located.tab);
-    if (win.isDestroyed()) return false;
-    requestRendererSurfaceDiscard(
-      win,
-      session.workspaceId ?? located.tab.threadId,
-      located.tab.threadId,
-      located.tab.id,
-    );
-  }
-  return true;
-}
-
-async function persistLiveResumeUrl(win: BrowserWindow, tab: TabState): Promise<void> {
-  if (tab.rendererSurfaceGeneration == null) return;
+async function liveResumeUrl(win: BrowserWindow, tab: TabState): Promise<string | null> {
+  if (tab.rendererSurfaceGeneration == null) return null;
   const guest = findAdoptedWebContentsForWindow(
     win.id,
     tab.threadId,
     tab.id,
     tab.rendererSurfaceGeneration,
   );
-  if (!guest) return;
+  if (!guest) return null;
   try {
     const live = guest.getURL();
-    const safe = await validateResumeUrl(isAllowedPreviewUrl(live) ? live : null);
-    if (safe) tab.resumeUrl = safe;
+    return await validateResumeUrl(isAllowedPreviewUrl(live) ? live : null);
   } catch {
     /* guest may be tearing down; keep the last known resumeUrl */
+    return null;
   }
 }
 
@@ -184,18 +194,21 @@ async function persistLiveResumeUrl(win: BrowserWindow, tab: TabState): Promise<
  * interval is fixed at start time, so a `bgIdleMs` settings change only takes
  * effect after the panel is next hidden and reshown.
  */
-export function onPreviewVisible(win: BrowserWindow, s: PreviewSession): void {
+export function onPreviewVisible(win: BrowserWindow, s: PreviewSession, runner: BoundaryRunner<never>): void {
   if (s.discardHiddenTimer) {
-    clearTimeout(s.discardHiddenTimer);
+    s.discardHiddenTimer();
     s.discardHiddenTimer = null;
     bumpPerf("inactiveTabSuspendCancelled");
   }
   if (s.discardSweepTimer) return;
   const cfg = readMemorySaverConfig();
   const interval = Math.max(SWEEP_INTERVAL_FLOOR_MS, Math.floor(cfg.bgIdleMs / 2));
-  s.discardSweepTimer = setInterval(() => {
-    void runDiscardSweep(win, s, true, readMemorySaverConfig());
-  }, interval);
+  s.discardSweepTimer = startSessionWork(s, runner, Effect.gen(function* () {
+    while (true) {
+      yield* Effect.sleep(interval);
+      startSessionWork(s, runner, discardSweep(win, s, true, readMemorySaverConfig()));
+    }
+  }));
   bumpPerf("inactiveTabSuspendScheduled");
 }
 
@@ -205,24 +218,24 @@ export function onPreviewVisible(win: BrowserWindow, s: PreviewSession): void {
  * working set. The timer is cancelled by `onPreviewVisible` if the panel
  * returns within `hiddenIdleMs` (the #454 flap mitigation).
  */
-export function onPreviewHidden(win: BrowserWindow, s: PreviewSession): void {
+export function onPreviewHidden(win: BrowserWindow, s: PreviewSession, runner: BoundaryRunner<never>): void {
   if (s.discardSweepTimer) {
-    clearInterval(s.discardSweepTimer);
+    s.discardSweepTimer();
     s.discardSweepTimer = null;
   }
   if (s.discardHiddenTimer) return;
 
   const activeId = activeTabIdOf(s);
-  if (activeId) {
-    const located = locateTab(s, activeId);
-    if (located) located.tab.lastActiveAt = Date.now();
-  }
-
   const cfg = readMemorySaverConfig();
-  s.discardHiddenTimer = setTimeout(() => {
+  s.discardHiddenTimer = startSessionWork(s, runner, Effect.gen(function* () {
+    if (activeId) {
+      const located = locateTab(s, activeId);
+      if (located) located.tab.lastActiveAt = yield* Clock.currentTimeMillis;
+    }
+    yield* Effect.sleep(cfg.hiddenIdleMs);
     s.discardHiddenTimer = null;
-    void runDiscardSweep(win, s, false, readMemorySaverConfig());
-  }, cfg.hiddenIdleMs);
+    yield* discardSweep(win, s, false, readMemorySaverConfig());
+  }));
   bumpPerf("inactiveTabSuspendScheduled");
   logger.info("Preview: hidden discard scheduled", { hiddenIdleMs: cfg.hiddenIdleMs });
 }

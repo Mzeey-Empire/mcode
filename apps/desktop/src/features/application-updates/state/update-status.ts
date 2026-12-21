@@ -1,3 +1,6 @@
+import { Effect, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+
 /** IPC push channel used to broadcast update status to the renderer. */
 export const UPDATE_STATUS_CHANNEL = "app:update-status";
 
@@ -42,10 +45,16 @@ export interface UpdateStatusState {
 /** Create isolated update status state bound to the supplied window provider. */
 export function createUpdateStatusState(
   windows: ApplicationWindowProvider,
+  lifetime?: Scope.Closeable,
+  runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
 ): UpdateStatusState {
   let lastStatus: UpdateStatus = { state: "idle" };
   let active = true;
   const listeners = new Set<(status: UpdateStatus) => void>();
+  if (lifetime) runner.start(Scope.addFinalizer(lifetime, Effect.sync(() => {
+    active = false;
+    listeners.clear();
+  })));
 
   return {
     get: () => lastStatus,
@@ -72,3 +81,4 @@ export function createUpdateStatusState(
     },
   };
 }
+

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Database } from "bun:sqlite";
 import type { ProviderCatalogSnapshot } from "@mcode/contracts/providers/capability-catalog";

@@ -6,6 +6,7 @@
  * 2. Shutting down because the timer fired after the machine woke from sleep
  *    (clock-jump detection via wall-clock elapsed vs. graceMs * 2).
  */
+import { startTimeout } from "@mcode/shared/effect";
 
 /** Logger subset used by the controller — avoids a hard dependency on a concrete logger. */
 export interface GraceLogger {
@@ -69,38 +70,38 @@ export function createGraceController(deps: GraceDeps): GraceController {
   const shutdownOnIdle = deps.shutdownOnIdle ?? true;
   const now = deps.now ?? Date.now;
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let cancelTimer: (() => void) | null = null;
   /** Wall-clock time at which the current timer was armed. */
   let armedAt: number | null = null;
 
   function arm(): void {
-    if (timer !== null) return; // already armed
+    if (cancelTimer !== null) return; // already armed
     armedAt = now();
-    timer = setTimeout(onFire, graceMs);
+    cancelTimer = startTimeout(graceMs, onFire);
     logger.info("Grace period armed", { graceMs });
   }
 
   function cancel(): void {
-    if (timer === null) return;
-    clearTimeout(timer);
-    timer = null;
+    if (cancelTimer === null) return;
+    cancelTimer();
+    cancelTimer = null;
     armedAt = null;
     logger.info("Grace period cancelled (session reconnected)");
   }
 
   function reArm(reason: string): void {
     // Clear without logging the cancel message — we log the reason instead.
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
+    if (cancelTimer !== null) {
+      cancelTimer();
+      cancelTimer = null;
     }
     armedAt = now();
-    timer = setTimeout(onFire, graceMs);
+    cancelTimer = startTimeout(graceMs, onFire);
     logger.info("Grace period re-armed", { reason, graceMs });
   }
 
   function onFire(): void {
-    timer = null;
+    cancelTimer = null;
 
     // A session reconnected between the arm and the fire.
     if (sessionCount() > 0) {
@@ -131,16 +132,16 @@ export function createGraceController(deps: GraceDeps): GraceController {
   return {
     handleSessionChange(count: number): void {
       if (!shutdownOnIdle) return;
-      if (count === 0 && timer === null) {
+      if (count === 0 && cancelTimer === null) {
         arm();
-      } else if (count > 0 && timer !== null) {
+      } else if (count > 0 && cancelTimer !== null) {
         cancel();
       }
     },
     dispose(): void {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
+      if (cancelTimer !== null) {
+        cancelTimer();
+        cancelTimer = null;
         armedAt = null;
       }
     },

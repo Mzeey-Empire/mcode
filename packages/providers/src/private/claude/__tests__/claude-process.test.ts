@@ -1,4 +1,6 @@
-import { assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -8,9 +10,47 @@ import type { SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { logger } from "@mcode/shared";
 import { ProcessCommandError } from "@mcode/shared/node/process-command-error";
 import { diag, parseDiagLine } from "@mcode/shared/diagnostics";
-import { ClaudeOwnedProcess } from "../claude-process.js";
+import { acquireClaudeProcess, ClaudeOwnedProcess } from "../claude-process.js";
 import { CanonicalLiveEventPublisher } from "../../canonical-live-event-publisher.js";
 import { ProviderRuntimeEventSchema, providerRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
+
+const scopes: Scope.Closeable[] = [];
+afterEach(async () => {
+  await Promise.all(scopes.splice(0).map((scope) => runBoundary(Scope.close(scope, Exit.void))));
+});
+
+async function scopedProcess(create: Parameters<typeof acquireClaudeProcess>[0]) {
+  const scope = Scope.makeUnsafe();
+  scopes.push(scope);
+  return runBoundary(acquireClaudeProcess(create).pipe(Scope.provide(scope)));
+}
+
+it("closing the query scope releases its output signal and joins its captured child", async () => {
+  let child: SpawnedProcess | undefined;
+  let signal: AbortSignal | undefined;
+  const terminated: number[] = [];
+  await runBoundary(Effect.scoped(Effect.gen(function* () {
+    const owned = yield* acquireClaudeProcess((resources) => {
+      signal = resources.outputRelease.signal;
+      return new ClaudeOwnedProcess({
+        attach: () => {},
+        terminateTree: async (pid) => {
+          terminated.push(pid);
+          assert(child);
+          const exited = NodeEvents.once(child, "exit");
+          child.stdin.end();
+          await exited;
+        },
+      }, "scoped process", () => {}, undefined, async () => {}, resources);
+    });
+    child = owned.spawn({ command: process.execPath, args: ["-e", "process.stdin.resume()"], cwd: process.cwd(), env: process.env });
+    expect(signal?.aborted).toBe(false);
+  })));
+  assert(child);
+  expect(terminated).toEqual([child.pid]);
+  expect(child.exitCode).toBe(0);
+  expect(signal?.aborted).toBe(true);
+});
 
 describe("ClaudeOwnedProcess diagnostics", () => {
   it.each([false, true])("logs process command diagnostics on retirement failure (wrapped: %s)", async (wrapped) => {
@@ -24,10 +64,10 @@ describe("ClaudeOwnedProcess diagnostics", () => {
     }));
     const failure = wrapped ? new Error(`termination failed: ${message}`, { cause: commandError }) : commandError;
     const logError = vi.spyOn(logger, "error").mockImplementation(() => logger);
-    const owned = new ClaudeOwnedProcess({
+    const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({
       attach: () => undefined,
       terminateTree: async () => { throw failure; },
-    }, "test process", () => undefined, undefined, async () => {});
+    }, "test process", () => undefined, undefined, async () => {}, resources));
     let child: SpawnedProcess | undefined;
     try {
       child = owned.spawn({
@@ -82,9 +122,9 @@ describe("ClaudeOwnedProcess diagnostics", () => {
         progressPosition: { epoch: route.executionId, sequence: 1 } }, delivery: { ingress: "not-required" } };
     } });
     let pulled = 0;
-    const owned = new ClaudeOwnedProcess({ attach: () => undefined, terminateTree: async () => {} },
+    const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({ attach: () => undefined, terminateTree: async () => {} },
       "fake CLI", (chunk) => { started ||= chunk.includes("started"); finishedWriting ||= chunk.includes("finished"); },
-      undefined, (signal) => publisher.waitForCapacity(route.threadId, signal));
+      undefined, (signal) => publisher.waitForCapacity(route.threadId, signal), resources));
     const script = `const {once}=require('node:events');
       process.stderr.write('started');
       const write=async()=>{ for(let i=0;i<1500;i++) {
@@ -126,7 +166,7 @@ describe("ClaudeOwnedProcess diagnostics", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-process-"));
     diag.configure({ dir, enabled: true });
     let child: SpawnedProcess | undefined;
-    const owned = new ClaudeOwnedProcess({
+    const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({
       attach: () => undefined,
       terminateTree: async () => {
         if (!child) throw new Error("Expected captured process");
@@ -134,7 +174,7 @@ describe("ClaudeOwnedProcess diagnostics", () => {
         child.stdin.end();
         await exited;
       },
-    }, "test process", () => undefined, threadId, async () => {});
+    }, "test process", () => undefined, threadId, async () => {}, resources));
     try {
       child = owned.spawn({
         command: process.execPath,

@@ -1,5 +1,6 @@
 import type { MessageMention } from "@mcode/contracts/models/mention";
 import type { ProviderId, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { Effect } from "effect";
 import type { AcceptedSteerMessage } from "../canonical/canonical-accepted-progress.js";
 
 /** One message for the turn a {@link SteerableTurn} names. The runtime fills in the session and turn. */
@@ -19,7 +20,7 @@ export interface SteerableTurn {
   readonly providerId: ProviderId;
   /** Whether the turn holds the Delegation lease, so a message steered into it can be acted on with task tools. */
   readonly holdsDelegationLease: boolean;
-  readonly steer: ((input: TurnSteerMessage) => Promise<TurnSteerOutcome>) | null;
+  readonly steer: ((input: TurnSteerMessage) => Effect.Effect<TurnSteerOutcome, unknown>) | null;
 }
 
 /** What steering needs from the turn runtime, without exposing the runtime itself. */

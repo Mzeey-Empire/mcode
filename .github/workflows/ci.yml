@@ -234,6 +234,10 @@ jobs:
           scripts/agent/__tests__/server-blocking-universe.test.mjs
       - run: bun run lint
       - run: bun run lint:architecture
+      - name: Install Effect checker prerequisites
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends --yes ripgrep
+      - name: Check Effect resource ownership
+        run: bun run check:effect-coverage
       # Non-blocking until the knip baseline in #2198 shrinks. A red step flags unreachable new code without failing the job.
       - run: bun run lint:deadcode
         continue-on-error: true

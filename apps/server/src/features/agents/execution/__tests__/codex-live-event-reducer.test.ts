@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -461,7 +460,7 @@ describe("CodexLiveEventReducer", () => {
     expect(late.writer).toContainEqual({ kind: "narrative-recovery", items: [], discardedItemIds: [] });
   });
 
-  it("keeps execution nonterminal when native final item materializes a full body", () => {
+  it("keeps execution nonterminal when native final item materializes a full body", async () => {
     const mapper = new CodexEventMapper(execution.threadId);
     const reducer = new CodexLiveEventReducer(execution);
     reduceEvent(reducer, "turnStarted");
@@ -470,12 +469,15 @@ describe("CodexLiveEventReducer", () => {
       { method: "item/agentMessage/delta", params: { itemId: "final", delta: "Answer" } },
       { method: "item/completed", params: { item: { type: "agentMessage", id: "final", text: "Answer", phase: "final_answer" } } },
     ];
-    const reductions = notifications.flatMap((notification) => mapper.mapNotification(notification)
-      .map(({ event: mapped }) => reducer.reduce(boundByProvider(mapped))));
+    const reductions: ReturnType<CodexLiveEventReducer["reduce"]>[] = [];
+    for (const notification of notifications) {
+      const mapped = await mapper.mapNotification(notification);
+      reductions.push(...mapped.map(({ event }) => reducer.reduce(boundByProvider(event))));
+    }
     const intents = reductions.flatMap((result) => result.kind === "reduced" ? result.writer : []);
     expect(intents).toContainEqual(expect.objectContaining({ kind: "assistant-body", content: "Answer" }));
     expect(intents.some((intent) => intent.kind === "terminal-projection")).toBe(false);
-    const terminal = reducer.reduce(boundByProvider(mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } }).at(-1)?.event ?? event("turnComplete", { reason: "end_turn", costUsd: null, tokensIn: 0, tokensOut: 0 })));
+    const terminal = reducer.reduce(boundByProvider((await mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } })).at(-1)?.event ?? event("turnComplete", { reason: "end_turn", costUsd: null, tokensIn: 0, tokensOut: 0 })));
     expect(terminal.kind).toBe("reduced");
     if (terminal.kind !== "reduced") throw new Error(terminal.reason);
     expect(terminal.writer.some((intent) => intent.kind === "terminal-projection")).toBe(true);
@@ -526,7 +528,7 @@ describe("CodexLiveEventReducer", () => {
     });
   });
 
-  it("reduces a Codex notification sequence through tool narration and final answer", () => {
+  it("reduces a Codex notification sequence through tool narration and final answer", async () => {
     const mapper = new CodexEventMapper(execution.threadId);
     const reducer = new CodexLiveEventReducer(execution);
     const reductions = [reducer.reduce(event("turnStarted"))];
@@ -540,7 +542,7 @@ describe("CodexLiveEventReducer", () => {
       { method: "turn/completed", params: { turn: { status: "completed" } } },
     ];
     for (const notification of notifications) {
-      for (const runtimeEvent of mapper.mapNotification({ jsonrpc: "2.0", ...notification })) {
+      for (const runtimeEvent of await mapper.mapNotification({ jsonrpc: "2.0", ...notification })) {
         reductions.push(reducer.reduce(boundByProvider(runtimeEvent.event)));
       }
     }
@@ -617,7 +619,7 @@ describe("CodexLiveEventReducer", () => {
     expect(projection?.narrative.flatMap((item) => item.kind === "narrationSegment" ? [item.record.text] : [])).toEqual(["On it."]);
   });
 
-  it("rejects unbound session events and reduces explicitly bound notices and cursors", () => {
+  it("rejects unbound session events and reduces explicitly bound notices and cursors", async () => {
     const mapper = new CodexEventMapper(execution.threadId);
     const reducer = new CodexLiveEventReducer(execution);
     const session = reducer.reduce(mapper.sessionStartedEvent().event);
@@ -629,7 +631,7 @@ describe("CodexLiveEventReducer", () => {
     expect(boundSession).toMatchObject({ kind: "reduced", writer: [{ kind: "notice-session" }] });
     expect(reducer.reduce(event("turnStarted")).kind).toBe("reduced");
 
-    const notice = mapper.mapNotification({ method: "warning", params: { message: "Heads up" } })[0]?.event;
+    const notice = (await mapper.mapNotification({ method: "warning", params: { message: "Heads up" } }))[0]?.event;
     expect(notice?.type).toBe("system");
     if (!notice) return;
     expect(reducer.reduce(notice)).toEqual({
@@ -649,17 +651,17 @@ describe("CodexLiveEventReducer", () => {
     expect(cursor.writer.map(({ kind }) => kind)).toEqual(["session-cursor"]);
   });
 
-  it("records mapped context outside compaction and leaves an unsupported terminal unchanged", () => {
+  it("records mapped context outside compaction and leaves an unsupported terminal unchanged", async () => {
     const mapper = new CodexEventMapper(execution.threadId, "native-main");
     const reducer = new CodexLiveEventReducer(execution);
     expect(reducer.reduce(event("turnStarted")).kind).toBe("reduced");
     mapper.prepareForTurn();
-    mapper.mapNotification({ method: "turn/started", params: { threadId: "native-main", turn: { id: "native-turn" } } });
+    await mapper.mapNotification({ method: "turn/started", params: { threadId: "native-main", turn: { id: "native-turn" } } });
     const usage = { totalTokens: 120, inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 5 };
-    const mapped = mapper.mapNotification({ method: "thread/tokenUsage/updated", params: {
+    const mapped = (await mapper.mapNotification({ method: "thread/tokenUsage/updated", params: {
       threadId: "native-main", turnId: "native-turn",
       tokenUsage: { total: usage, last: usage, modelContextWindow: 200_000 },
-    } })[0]?.event;
+    } }))[0]?.event;
     expect(mapped?.type).toBe("contextEstimate");
     if (!mapped) return;
     expect(reducer.reduce(mapped)).toEqual({
@@ -698,31 +700,31 @@ describe("CodexLiveEventReducer", () => {
     });
   });
 
-  it("publishes mapper retry and status events and projects a failed turn", () => {
+  it("publishes mapper retry and status events and projects a failed turn", async () => {
     const mapper = new CodexEventMapper(execution.threadId, "native-main");
     const reducer = new CodexLiveEventReducer(execution);
     expect(reducer.reduce(event("turnStarted")).kind).toBe("reduced");
     mapper.prepareForTurn();
-    mapper.mapNotification({ method: "turn/started", params: { threadId: "native-main", turn: { id: "native-turn" } } });
-    const retry = mapper.mapNotification({ method: "error", params: {
+    await mapper.mapNotification({ method: "turn/started", params: { threadId: "native-main", turn: { id: "native-turn" } } });
+    const retry = (await mapper.mapNotification({ method: "error", params: {
       threadId: "native-main", error: { message: "temporary" }, willRetry: true,
-    } })[0]?.event;
+    } }))[0]?.event;
     expect(retry?.type).toBe("apiRetry");
     if (!retry) return;
     expect(reducer.reduce(boundByProvider(retry))).toMatchObject({ kind: "reduced", writer: [], publication: { after: "writer" } });
     const quota = AgentEventSchema().parse({ type: "quotaUpdate", threadId: execution.threadId, providerId: "codex", categories: [] });
     expect(reducer.reduce(quota)).toMatchObject({ kind: "unsupported", eventType: "quotaUpdate" });
     expect(reducer.reduce(boundByProvider(quota))).toMatchObject({ kind: "reduced", writer: [] });
-    const status = mapper.mapNotification({ method: "mcpServer/startupStatus/updated", params: {
+    const status = (await mapper.mapNotification({ method: "mcpServer/startupStatus/updated", params: {
       threadId: "native-main", name: "search", status: "failed", error: "offline",
-    } })[0]?.event;
+    } }))[0]?.event;
     expect(status?.type).toBe("mcpServerStartupStatus");
     if (!status) return;
     expect(reducer.reduce(boundByProvider(status))).toMatchObject({ kind: "reduced", writer: [] });
 
-    const failure = mapper.mapNotification({ method: "turn/completed", params: {
+    const failure = (await mapper.mapNotification({ method: "turn/completed", params: {
       threadId: "native-main", turn: { id: "native-turn", status: "failed", items: [], error: { message: "failed" } },
-    } }).find(({ event: mapped }) => mapped.type === "error")?.event;
+    } })).find(({ event: mapped }) => mapped.type === "error")?.event;
     expect(failure?.type).toBe("error");
     if (!failure) return;
     const terminal = reducer.reduce(boundByProvider(failure));
@@ -746,16 +748,16 @@ describe("CodexLiveEventReducer", () => {
     });
   });
 
-  it("keeps post-turn goal and status publications while rejecting unowned goal receipts", () => {
+  it("keeps post-turn goal and status publications while rejecting unowned goal receipts", async () => {
     const mapper = new CodexEventMapper(execution.threadId, "native-main");
     const reducer = new CodexLiveEventReducer(execution);
     expect(reducer.reduce(event("turnStarted")).kind).toBe("reduced");
     expect(reducer.reduce(event("turnComplete", { reason: "end_turn", costUsd: null, tokensIn: 0, tokensOut: 0 })).kind).toBe("reduced");
-    const goalEvents = mapper.mapNotification({ method: "thread/goal/updated", params: {
+    const goalEvents = (await mapper.mapNotification({ method: "thread/goal/updated", params: {
       threadId: "native-main", turnId: "native-turn",
       goal: { threadId: "native-main", objective: "Ship", status: "complete", tokenBudget: null, tokensUsed: 5,
         timeUsedSeconds: 2, createdAt: 1, updatedAt: 2 },
-    } }).map(({ event: mapped }) => mapped);
+    } })).map(({ event: mapped }) => mapped);
     expect(goalEvents.map(({ type }) => type)).toEqual(["goalUpdated", "message", "goalCleared"]);
     const [goalUpdated, receipt, goalCleared] = goalEvents;
     if (!goalUpdated || !receipt || !goalCleared) return;

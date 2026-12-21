@@ -1,3 +1,4 @@
+import { startInterval } from "@mcode/shared/effect";
 import {
   useCallback,
   useEffect,
@@ -1171,21 +1172,21 @@ function usePullRequestDetailPaneController({
 
   useEffect(() => {
     let active = isDocumentActive();
-    let intervalId: number | null = null;
+    let cancelPolling: (() => void) | null = null;
     const clearPolling = () => {
-      if (intervalId === null) return;
-      window.clearInterval(intervalId);
-      intervalId = null;
+      if (cancelPolling === null) return;
+      cancelPolling();
+      cancelPolling = null;
     };
     const armPolling = () => {
-      if (intervalId !== null) return;
-      intervalId = window.setInterval(() => {
+      if (cancelPolling !== null) return;
+      cancelPolling = startInterval(DETAIL_POLL_INTERVAL_MS, () => {
         if (isDocumentActive()) {
           void usePullRequestDetailStore
             .getState()
             .refreshEntry(identityKey, { transport, includeTimeline: timelineShownRef.current });
         }
-      }, DETAIL_POLL_INTERVAL_MS);
+      });
     };
     const handleActivityChange = () => {
       const nextActive = isDocumentActive();

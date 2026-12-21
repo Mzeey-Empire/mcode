@@ -1,6 +1,7 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { Effect, Exit, Fiber, Layer } from "effect";
+import { runWithLayer } from "../../../../../../../../packages/shared/src/effect/testing.js";
 
 const { execFileMock, spawnMock } = vi.hoisted(() => ({
   execFileMock: vi.fn(),
@@ -22,6 +23,78 @@ describe("RealGitExecutor", () => {
     execFileMock.mockReset();
     spawnMock.mockReset();
     executor = new RealGitExecutor(runProcessStart);
+  });
+
+  it("cancels an interrupted worker run exactly once without returning its late success", async () => {
+    let cancelled = 0;
+    let succeeded = false;
+    const started = Promise.withResolvers<void>();
+    const completed = Promise.withResolvers<{ stdout: string; stderr: string }>();
+    const git = new RealGitExecutor((request) => {
+      request.signal?.addEventListener("abort", () => { cancelled += 1; });
+      started.resolve();
+      return completed.promise;
+    });
+
+    const exit = await runWithLayer(Effect.gen(function* () {
+      const running = yield* Effect.forkChild(git.execEffect(["-C", "/repo", "add", "-A"]).pipe(
+        Effect.tap(() => Effect.sync(() => { succeeded = true; })),
+      ));
+      yield* Effect.promise(() => started.promise);
+      yield* Fiber.interrupt(running);
+      completed.resolve({ stdout: "late success", stderr: "" });
+      return yield* Fiber.await(running);
+    }), Layer.empty);
+
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(cancelled).toBe(1);
+    expect(succeeded).toBe(false);
+    await expect(git.exec(["-C", "/repo", "checkout", "other"])).resolves.toEqual({ stdout: "late success", stderr: "" });
+    expect(cancelled).toBe(1);
+  });
+
+  it("removes an interrupted waiter without starting it or releasing the active mutation", async () => {
+    const started: string[] = [];
+    const firstStarted = Promise.withResolvers<void>();
+    const firstCompleted = Promise.withResolvers<{ stdout: string; stderr: string }>();
+    const git = new RealGitExecutor((request) => {
+      const command = request.args[2]!;
+      started.push(command);
+      if (command === "add") {
+        firstStarted.resolve();
+        return firstCompleted.promise;
+      }
+      return Promise.resolve({ stdout: command, stderr: "" });
+    });
+
+    const result = await runWithLayer(Effect.gen(function* () {
+      const first = yield* Effect.forkChild(git.execEffect(["-C", "/repo", "add", "-A"]));
+      yield* Effect.promise(() => firstStarted.promise);
+      const waiter = yield* Effect.forkChild(git.execEffect(["-C", "/repo", "checkout", "other"]));
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(waiter);
+      const last = yield* Effect.forkChild(git.execEffect(["-C", "/repo", "reset"]));
+      yield* Effect.yieldNow;
+      expect(started).toEqual(["add"]);
+      firstCompleted.resolve({ stdout: "added", stderr: "" });
+      yield* Fiber.join(first);
+      return yield* Fiber.join(last);
+    }), Layer.empty);
+
+    expect(started).toEqual(["add", "reset"]);
+    expect(result).toEqual({ stdout: "reset", stderr: "" });
+  });
+
+  it("preserves the original worker failure at the Promise boundary and releases its queue", async () => {
+    const failure = Object.assign(new Error("Git failed"), { code: 128, killed: true, stderr: "fatal: denied" });
+    let runs = 0;
+    const git = new RealGitExecutor(() => ++runs === 1
+      ? Promise.reject(failure)
+      : Promise.resolve({ stdout: "recovered", stderr: "" }));
+
+    await expect(git.exec(["-C", "/repo", "add", "-A"])).rejects.toBe(failure);
+    await expect(git.exec(["-C", "/repo", "reset"])).resolves.toEqual({ stdout: "recovered", stderr: "" });
+    expect(runs).toBe(2);
   });
 
   it("serialises concurrent mutating calls for the same cwd", async () => {

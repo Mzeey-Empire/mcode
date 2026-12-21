@@ -11,6 +11,7 @@ import {
 import type { CanonicalLiveEventRouting as CursorCanonicalEventRouting } from "../../../canonical-live-event-publisher.js";
 import type { CursorSessionState } from "../../cursor-session-state.js";
 import { CursorTurnExecutor } from "../cursor-turn-executor.js";
+import { runBoundary } from "@mcode/shared/effect";
 
 const ROUTING: CursorCanonicalEventRouting = {
   threadId: "thread-1",
@@ -84,14 +85,14 @@ describe("CursorTurnExecutor", () => {
       replaceAfterTransientFailure: vi.fn(async () => replacement),
     });
 
-    await executor.run(entry, {
+    await runBoundary(executor.run(entry, {
       message: "continue",
       model: "cursor-model",
       resume: false,
       turnId: ROUTING.turnId,
       turnExecutionId: ROUTING.executionId,
       deliveryAttempt: ROUTING.deliveryAttempt,
-    });
+    }));
 
     expect(failedPrompt).toHaveBeenCalledOnce();
     expect(replacementPrompt).toHaveBeenCalledOnce();
@@ -156,14 +157,14 @@ describe("CursorTurnExecutor", () => {
       replaceAfterTransientFailure,
     });
 
-    await executor.run(entry, {
+    await runBoundary(executor.run(entry, {
       message: "first prompt",
       model: "cursor-model",
       resume: false,
       turnId: ROUTING.turnId,
       turnExecutionId: ROUTING.executionId,
       deliveryAttempt: ROUTING.deliveryAttempt,
-    });
+    }));
 
     expect(prompt).toHaveBeenCalledOnce();
     expect(replaceAfterTransientFailure).toHaveBeenCalledOnce();
@@ -204,14 +205,14 @@ describe("CursorTurnExecutor", () => {
       replaceAfterTransientFailure: vi.fn(async () => undefined),
     });
 
-    await executor.run(entry, {
+    await runBoundary(executor.run(entry, {
       message: "continue",
       model: "cursor-model",
       resume: false,
       turnId: ROUTING.turnId,
       turnExecutionId: ROUTING.executionId,
       deliveryAttempt: ROUTING.deliveryAttempt,
-    });
+    }));
 
     const settled = published.filter((event) => event.type !== AgentEventType.TextDelta);
     expect(settled).toEqual([
@@ -259,14 +260,14 @@ describe("CursorTurnExecutor", () => {
       replaceAfterTransientFailure: vi.fn(async () => undefined),
     });
 
-    await executor.run(entry, {
+    await runBoundary(executor.run(entry, {
       message: "continue",
       model: "cursor-model",
       resume: false,
       turnId: ROUTING.turnId,
       turnExecutionId: ROUTING.executionId,
       deliveryAttempt: ROUTING.deliveryAttempt,
-    });
+    }));
 
     const settled = published.filter((event) => event.type !== AgentEventType.TextDelta);
     expect(settled).toEqual([

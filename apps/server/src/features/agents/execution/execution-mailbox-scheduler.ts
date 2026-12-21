@@ -48,6 +48,7 @@ interface Slot<Command, Result> {
   readonly index: number;
   generation: number;
   worker: ExecutionWorkerPort<Command, Result> | undefined;
+  releaseWorker: (() => void) | undefined;
   inFlight: Pending<Command, Result> | undefined;
   readonly queues: Map<string, Pending<Command, Result>[]>;
   readonly readyThreads: string[];
@@ -84,6 +85,10 @@ export interface ExecutionMailboxOptions<Work extends { readonly kind: string },
   readonly limits: ExecutionMailboxLimits;
   readonly createWorker: (workerIndex: number) => ExecutionWorkerPort<ExecutionMailboxCommand<Work>, Result>;
   readonly onWorkerLost: (assignments: readonly ExecutionLostAssignment[], workerIndex: number) => void;
+  readonly acquireWorker?: (
+    create: () => ExecutionWorkerPort<ExecutionMailboxCommand<Work>, Result>,
+    listeners: Pick<ExecutionWorkerPort<ExecutionMailboxCommand<Work>, Result>, "onmessage" | "onerror" | "onclose">,
+  ) => { readonly worker: ExecutionWorkerPort<ExecutionMailboxCommand<Work>, Result>; readonly release: () => void };
 }
 
 /** The result of binding a turn attempt to a worker slot before its start is sent. */
@@ -119,6 +124,7 @@ export class ExecutionMailboxScheduler<Work extends { readonly kind: string }, R
   private readonly limits: ExecutionMailboxLimits;
   private readonly createWorker: ExecutionMailboxOptions<Work, Result>["createWorker"];
   private readonly onWorkerLost: ExecutionMailboxOptions<Work, Result>["onWorkerLost"];
+  private readonly acquireWorker: ExecutionMailboxOptions<Work, Result>["acquireWorker"];
   private pendingCount = 0;
   private pendingBytes = 0;
   private normalCount = 0;
@@ -132,10 +138,12 @@ export class ExecutionMailboxScheduler<Work extends { readonly kind: string }, R
     this.limits = options.limits;
     this.createWorker = options.createWorker;
     this.onWorkerLost = options.onWorkerLost;
+    this.acquireWorker = options.acquireWorker;
     this.slots = Array.from({ length: options.workerCount }, (_, index) => ({
       index,
       generation: 0,
       worker: undefined,
+      releaseWorker: undefined,
       inFlight: undefined,
       queues: new Map(),
       readyThreads: [],
@@ -144,7 +152,7 @@ export class ExecutionMailboxScheduler<Work extends { readonly kind: string }, R
     try {
       for (const slot of this.slots) this.startWorker(slot);
     } catch (error) {
-      for (const slot of this.slots) slot.worker?.terminate();
+      for (const slot of this.slots) slot.releaseWorker?.();
       throw error;
     }
   }
@@ -249,7 +257,8 @@ export class ExecutionMailboxScheduler<Work extends { readonly kind: string }, R
     if (this.stopped) return;
     this.stopped = true;
     for (const slot of this.slots) {
-      slot.worker?.terminate();
+      slot.releaseWorker?.();
+      slot.releaseWorker = undefined;
       slot.worker = undefined;
       this.settleSlot(slot, "shutdown");
     }
@@ -378,11 +387,24 @@ export class ExecutionMailboxScheduler<Work extends { readonly kind: string }, R
   private startWorker(slot: Slot<ExecutionMailboxCommand<Work>, Result>): void {
     if (this.stopped) return;
     const generation = ++slot.generation;
-    const worker = this.createWorker(slot.index);
-    worker.onmessage = (event) => this.receive(slot, generation, event.data);
-    worker.onerror = () => this.workerLost(slot, generation);
-    worker.onclose = () => this.workerLost(slot, generation);
-    slot.worker = worker;
+    const listeners: Pick<ExecutionWorkerPort<ExecutionMailboxCommand<Work>, Result>, "onmessage" | "onerror" | "onclose"> = {
+      onmessage: (event) => this.receive(slot, generation, event.data),
+      onerror: () => this.workerLost(slot, generation),
+      onclose: () => this.workerLost(slot, generation),
+    };
+    if (this.acquireWorker) {
+      const resource = this.acquireWorker(() => this.createWorker(slot.index), listeners);
+      slot.worker = resource.worker;
+      slot.releaseWorker = resource.release;
+    } else {
+      const worker = this.createWorker(slot.index);
+      Object.assign(worker, listeners);
+      slot.worker = worker;
+      slot.releaseWorker = () => {
+        worker.onmessage = worker.onerror = worker.onclose = null;
+        worker.terminate();
+      };
+    }
   }
 
   private receive(slot: Slot<ExecutionMailboxCommand<Work>, Result>, generation: number, reply: ExecutionWorkerReply<Result>): void {
@@ -399,10 +421,10 @@ export class ExecutionMailboxScheduler<Work extends { readonly kind: string }, R
 
   private workerLost(slot: Slot<ExecutionMailboxCommand<Work>, Result>, generation: number): void {
     if (this.stopped || slot.generation !== generation) return;
-    const worker = slot.worker;
     slot.worker = undefined;
     slot.generation += 1;
-    worker?.terminate();
+    slot.releaseWorker?.();
+    slot.releaseWorker = undefined;
     const revokedAssignments = [...this.byThread.values()].filter((assignment) => assignment.slot === slot);
     for (const assignment of revokedAssignments) assignment.revoked = true;
     const revoked = revokedAssignments.map((assignment) => ({ execution: assignment.execution, lease: assignment.lease }));
