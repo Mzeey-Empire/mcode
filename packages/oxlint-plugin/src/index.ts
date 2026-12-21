@@ -1,5 +1,6 @@
 import { definePlugin } from "@oxlint/plugins";
 import { namespaceNodeImports } from "./rules/namespace-node-imports.ts";
+import { noEffectV3Packages } from "./rules/no-effect-v3-packages.ts";
 import { noArbitraryTextSize } from "./rules/no-arbitrary-text-size.ts";
 import { noNumericZIndex } from "./rules/no-numeric-z-index.ts";
 import { noFunctionScopeZodSchema } from "./rules/no-function-scope-zod-schema.ts";
@@ -22,6 +23,7 @@ export const mcodePlugin = definePlugin({
   meta: { name: "mcode" },
   rules: {
     "namespace-node-imports": namespaceNodeImports,
+    "no-effect-v3-packages": noEffectV3Packages,
     "no-arbitrary-text-size": noArbitraryTextSize,
     "no-numeric-z-index": noNumericZIndex,
     "no-function-scope-zod-schema": noFunctionScopeZodSchema,

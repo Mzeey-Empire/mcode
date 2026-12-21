@@ -1,4 +1,6 @@
 import * as NodePerfHooks from "node:perf_hooks";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { z } from "zod";
 import type { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
 import type { DatabaseWriteOperation } from "../../../../../runtime/persistence/sqlite/database-write-operation.js";
@@ -58,7 +60,10 @@ export async function commitNarrativeBatches<T>(
     total.rows += result.rows;
     total.batches += result.batches;
     total.bytes += result.bytes;
-    if (total.rows < items.length) await new Promise<void>((resolve) => setImmediate(resolve));
+    if (total.rows < items.length) await runBoundary(Effect.callback<void>((resume) => {
+      const immediate = setImmediate(() => resume(Effect.void));
+      return Effect.sync(() => clearImmediate(immediate));
+    }));
   }
   return total;
 }

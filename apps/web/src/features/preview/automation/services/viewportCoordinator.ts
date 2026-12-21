@@ -42,7 +42,7 @@ export interface ViewportSize {
 }
 
 /** One viewport operation submitted to the Browser surface. */
-export interface ViewportHostOperation {
+export interface ViewportHostOperation extends ViewportOperationIdentity {
   readonly operationId: string;
   readonly source: ViewportSource;
   readonly targetGeneration: number;
@@ -51,7 +51,7 @@ export interface ViewportHostOperation {
 }
 
 /** One reset submitted to the Browser surface when Regular mode owns the target. */
-export interface ViewportHostResetOperation {
+export interface ViewportHostResetOperation extends ViewportOperationIdentity {
   readonly operationId: string;
   readonly source: ViewportSource;
   readonly targetGeneration: number;
@@ -134,6 +134,7 @@ export interface ViewportCoordinatorState {
 export interface ViewportOperationIdentity {
   readonly operationId?: string;
   readonly targetGeneration?: number;
+  readonly signal?: AbortSignal;
 }
 
 /** Context needed to calculate Fit scale for a viewport canvas. */
@@ -444,6 +445,7 @@ export class ViewportCoordinator {
       : Math.max(0, Math.trunc(identity.targetGeneration));
     const descriptor = { source, targetGeneration, operationGeneration: sequence, requested };
     const operation: ViewportHostOperation = {
+      ...identity,
       ...descriptor,
       operationId: identity.operationId ?? this.operationIdFactory(descriptor, sequence),
     };
@@ -477,6 +479,7 @@ export class ViewportCoordinator {
     const requested = { ...this.userConfirmed };
     const descriptor = { source, targetGeneration, operationGeneration: sequence, requested };
     const operation: ViewportHostResetOperation = {
+      ...identity,
       ...descriptor,
       operationId: identity.operationId ?? this.operationIdFactory(descriptor, sequence),
     };

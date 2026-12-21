@@ -1,8 +1,10 @@
-import { createCopilotProvider, type CopilotProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import { createCopilotProvider, type NativeCopilotProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import type { ProviderResources } from "./provider-resources.js";
 
-/** Registers the exact usable Copilot factory instance with the server registry. */
-export function registerCopilotProvider(registry: { registerInstance(token: "IAgentProvider", provider: CopilotProviderBoundary): unknown }, input: ProviderFactoryInput): CopilotProviderBoundary {
-  const provider = createCopilotProvider(input);
-  registry.registerInstance("IAgentProvider", provider);
-  return provider;
+/** Construct the single native Copilot adapter in the provider lifetime. */
+export function registerCopilotProvider(
+  input: () => ProviderFactoryInput,
+  resources: Pick<typeof ProviderResources.Service, "register">,
+): NativeCopilotProviderBoundary {
+  return resources.register(() => createCopilotProvider(input()));
 }

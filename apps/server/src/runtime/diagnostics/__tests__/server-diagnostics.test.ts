@@ -6,6 +6,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { appendDailyLogSync, recordFatalError } from "../server-diagnostics.js";
 import { readRecordings } from "../reader/recordings.js";
+import { Context, Exit, Layer, ManagedRuntime, Scope } from "effect";
+import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -26,10 +28,64 @@ beforeEach(() => {
   process.env.MCODE_DATA_DIR = dir;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await removeTestDirectory();
   if (originalDataDir === undefined) delete process.env.MCODE_DATA_DIR;
   else process.env.MCODE_DATA_DIR = originalDataDir;
+});
+
+async function removeTestDirectory(): Promise<void> {
+  const { diag } = await import("@mcode/shared/diagnostics");
+  diag.configure({ enabled: false });
+  // Disabling recording starts a background off-marker write that still owns this directory.
+  await diag.drainPendingSinks();
   NodeFS.rmSync(dir, { recursive: true, force: true });
+}
+
+async function resetDiagnosticsModules(): Promise<void> {
+  vi.resetModules();
+  const { logger } = await import("@mcode/shared");
+  // Module resets bypass test-setup.ts, so fresh loggers need the same console-only setup.
+  logger.configure({
+    format: { transform: (info) => info },
+    transports: logger.transports,
+  });
+}
+
+it("keeps reset diagnostic loggers from writing into temporary directories", async () => {
+  await resetDiagnosticsModules();
+  const { logger } = await import("@mcode/shared");
+  logger.warn("diagnostics cleanup probe");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(dailyLogFiles()).toEqual([]);
+});
+
+it("waits for stopped recorder writes before removing the test directory", async () => {
+  const { diag } = await import("@mcode/shared/diagnostics");
+  const appendFile = NodeFS.promises.appendFile.bind(NodeFS.promises);
+  let release!: () => void;
+  const allowed = new Promise<void>((resolve) => { release = resolve; });
+  let notifyStarted!: () => void;
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  const append = vi.spyOn(NodeFS.promises, "appendFile").mockImplementation(async (...args) => {
+    notifyStarted();
+    await allowed;
+    return appendFile(...args);
+  });
+  diag.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
+  diag.configure({ enabled: false });
+  await started;
+  const removing = removeTestDirectory();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(NodeFS.existsSync(dir)).toBe(true);
+  } finally {
+    release();
+    await removing;
+    await diag.drainPendingSinks();
+    append.mockRestore();
+  }
+  expect(NodeFS.existsSync(dir)).toBe(false);
 });
 
 function readJsonl(path: string): Array<Record<string, unknown>> {
@@ -50,14 +106,47 @@ function stallWarnings(): Array<Record<string, unknown>> {
     .filter((record) => record.level === "warn" && record.message === "Event loop stalled");
 }
 
-it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
-  const dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-stall-lifecycle-"));
+it.each([
+  "shutdown", "uncaughtException", "unhandledRejection", "watchdog", "uncaughtException after a failed connection close",
+] as const)("stops real listeners before writing durable %s records", (scenario) => {
+  // A failed stop step must not leave later listeners open and refuse every record.
+  const ending = scenario === "uncaughtException after a failed connection close" ? "uncaughtException" : scenario;
+  NodeFS.mkdirSync(".dev", { recursive: true });
+  const dataDir = NodeFS.mkdtempSync(NodePath.resolve(".dev/mcode-stall-lifecycle-"));
   try {
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
       import { existsSync, readFileSync } from "node:fs";
       import { join } from "node:path";
       import { build } from "esbuild";
       import { transform } from "@swc/core";
+      const fs = require("node:fs");
+      const http = require("node:http");
+      const net = require("node:net");
+      const listeners = [];
+      let checkWrites = false;
+      for (const module of [http, net]) {
+        const create = module.createServer;
+        module.createServer = (...args) => {
+          const server = create(...args);
+          if (module === http && ${JSON.stringify(scenario !== ending)}) {
+            server.closeAllConnections = () => { throw new Error("connection close failed"); };
+          }
+          listeners.push(server);
+          return server;
+        };
+      }
+      for (const name of ["mkdirSync", "appendFileSync", "statSync", "renameSync"]) {
+        const original = fs[name];
+        fs[name] = (...args) => {
+          const path = String(args[0]);
+          const diagnostic = path.includes("diagnostics") || path.includes("server-fatal.log")
+            || path.includes("mcode.log.") || path === join(process.env.MCODE_DATA_DIR, "logs");
+          if (checkWrites && diagnostic && listeners.some(server => server.listening)) {
+            console.error("diagnostics write while listening: " + name);
+          }
+          return original(...args);
+        };
+      }
 
       // Match the runtime's SWC decorator metadata and CJS module ordering.
       const options = JSON.parse(readFileSync(".swcrc", "utf8"));
@@ -72,6 +161,7 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
         ...(entry ? { entryPoints: [entry] } : { stdin: {
           contents: 'export { startServer } from "./src/application/bootstrap/server-bootstrap.ts";'
             + 'export { installServerDiagnostics } from "./src/runtime/diagnostics/server-diagnostics.ts";'
+            + 'export { createShutdownCoordinator } from "./src/runtime/lifecycle/shutdown-coordinator.ts";'
             + 'export { diag } from "@mcode/shared/diagnostics";',
           resolveDir: process.cwd(),
         } }),
@@ -87,7 +177,7 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
           }));
         } }],
       })));
-      const { startServer, installServerDiagnostics, diag } = require(join(process.env.MCODE_DATA_DIR, "lifecycle.cjs"));
+      const { startServer, installServerDiagnostics, diag, createShutdownCoordinator } = require(join(process.env.MCODE_DATA_DIR, "lifecycle.cjs"));
 
       let now = 0;
       Object.defineProperty(performance, "now", { value: () => now });
@@ -111,6 +201,22 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
       observe();
       now = 4000;
       observe();
+      checkWrites = true;
+      if (${JSON.stringify(ending)} === "watchdog") {
+        const coordinator = createShutdownCoordinator({
+          deadlineMs: 25,
+          shutdown: () => new Promise(() => {}),
+        });
+        await coordinator.requestShutdown({ trigger: "signal", signal: "SIGTERM" });
+      }
+      if (${JSON.stringify(ending)} === "uncaughtException") {
+        setImmediate(() => { throw new TypeError("serving fatal probe"); });
+        await new Promise(() => {});
+      }
+      if (${JSON.stringify(ending)} === "unhandledRejection") {
+        Promise.reject(new TypeError("serving fatal probe"));
+        await new Promise(() => {});
+      }
       now = 5000;
       process.emit("SIGTERM");
       now = 5749;
@@ -125,7 +231,25 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
     expect(result.error, result.stderr).toBeUndefined();
     const fatalPath = NodePath.join(dataDir, "server-fatal.log");
     const fatal = NodeFS.existsSync(fatalPath) ? NodeFS.readFileSync(fatalPath, "utf8") : "";
-    expect(result.status, result.stdout + result.stderr + fatal).toBe(0);
+    expect(result.status, result.stdout + result.stderr + fatal).toBe(ending === "shutdown" ? 0 : 1);
+    expect(result.stderr).not.toContain("diagnostics write while listening");
+    expect(result.stderr).not.toContain("Diagnostics exit records skipped");
+    const logs = NodeFS.readdirSync(NodePath.join(dataDir, "logs"))
+      .filter((file) => file.startsWith("mcode.log."))
+      .flatMap((file) => readJsonl(NodePath.join(dataDir, "logs", file)));
+    expect(logs.filter((row) => row.message === "Server process exiting")).toEqual([
+      expect.objectContaining({ exitCode: ending === "shutdown" ? 0 : 1 }),
+    ]);
+    const exits = readRecordings(dataDir, { kind: "threads", threadIds: [] })
+      .filter((row) => row.ch === "app.exit").map((row) => row.d);
+    expect(exits).toEqual([expect.objectContaining({ code: ending === "shutdown" ? 0 : 1 })]);
+    if (ending === "uncaughtException" || ending === "unhandledRejection") {
+      expect(readJsonl(fatalPath)).toEqual([
+        expect.objectContaining({ kind: ending, errorName: "TypeError", error: "serving fatal probe" }),
+      ]);
+      return;
+    }
+    if (ending === "watchdog") return;
     const observations = readRecordings(dataDir, { kind: "threads", threadIds: [] })
       .filter((row) => row.ch === "app.stall").map((row) => row.d);
     expect(observations).toMatchObject([
@@ -138,6 +262,41 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
     NodeFS.rmSync(dataDir, { recursive: true, force: true });
   }
 }, 35_000);
+
+it.each(["uncaughtException", "unhandledRejection", "exit"] as const)("refuses synchronous records but keeps the exit code when a listener stays active on %s", (ending) => {
+  const failure = {
+    uncaughtException: 'setImmediate(() => { throw new TypeError("fatal probe"); });',
+    unhandledRejection: 'Promise.reject(new TypeError("fatal probe"));',
+    exit: "process.exit(0);",
+  }[ending];
+  const result = NodeChildProcess.spawnSync("bun", ["-e", `
+    import { createServer } from "node:http";
+    import { diag } from "@mcode/shared/diagnostics";
+    import { installServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+    import { setDiagnosticsExitListenerStop } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/exit-record-writer.ts"))};
+    diag.configure({ dir: ${JSON.stringify(NodePath.join(dir, "diagnostics"))}, enabled: true });
+    const server = createServer();
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    // A listener owner whose stop leaves the listener open, as a failed close would.
+    setDiagnosticsExitListenerStop(() => {
+      if (server.listening) throw new Error("listener still active");
+    });
+    installServerDiagnostics();
+    ${failure}
+  `], { encoding: "utf8", timeout: 5000, windowsHide: true });
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(ending === "exit" ? 0 : 1);
+  expect(result.stderr.match(/Diagnostics exit records skipped: listener still active/g)).toHaveLength(1);
+  // Installed fatal handlers replace the runtime's crash report, so stderr must still carry the error.
+  const fatalLines = result.stderr.split(/\r?\n/).filter((line) => line.includes('"level":"fatal"'));
+  expect(fatalLines.map((line) => JSON.parse(line) as Record<string, unknown>)).toEqual(ending === "exit" ? [] : [
+    expect.objectContaining({ kind: ending, errorName: "TypeError", error: "fatal probe",
+      stack: expect.stringContaining("fatal probe") }),
+  ]);
+  expect(NodeFS.existsSync(NodePath.join(dir, "server-fatal.log"))).toBe(false);
+  expect(dailyLogFiles()).toEqual([]);
+  expect(readRecordings(dir, { kind: "threads", threadIds: [] }).filter((row) => row.ch === "app.exit")).toEqual([]);
+});
 
 it("lets the process exit naturally while the installed diagnostics watch is active", () => {
   const result = NodeChildProcess.spawnSync("bun", ["-e", `
@@ -234,6 +393,29 @@ describe("recordFatalError", () => {
       expect.objectContaining({ code: 1, errors: [{ name: "TypeError", message: "first" }, { name: "Error", message: "second" }] }),
     ]);
   });
+  it("records the failed release phase and aggregate cause on an explicit failed exit", () => {
+    const result = NodeChildProcess.spawnSync("bun", ["-e", `
+      import { diag } from "@mcode/shared/diagnostics";
+      import { installServerDiagnostics, recordServerExitError } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+      import { ServerShutdownFailed } from ${JSON.stringify(NodePath.resolve("src/application/bootstrap/server-release.ts"))};
+      diag.configure({ dir: ${JSON.stringify(dir)}, enabled: true });
+      installServerDiagnostics();
+      recordServerExitError(new ServerShutdownFailed({ phase: "drain provider catalogs", cause: new AggregateError([new TypeError("discovery denied")], "catalog drain failed") }));
+      process.exit(1);
+    `], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(1);
+    const rows = NodeFS.readdirSync(NodePath.join(dir, "p")).flatMap((file) =>
+      NodeFS.readFileSync(NodePath.join(dir, "p", file), "utf8").split("\n").map(parseDiagLine));
+    expect(rows.filter((row) => row?.ch === "app.exit").map((row) => row?.d)).toEqual([
+      expect.objectContaining({ code: 1, errors: [{
+        name: "ServerShutdownFailed", message: "", phase: "drain provider catalogs",
+        cause: {
+          name: "AggregateError", message: "catalog drain failed", stack: expect.stringContaining("AggregateError: catalog drain failed"),
+        },
+      }] }),
+    ]);
+  });
+
   it("writes the fatal record to today's log and server-fatal.log", () => {
     recordFatalError("uncaughtException", new Error("boom"));
 
@@ -288,7 +470,7 @@ describe("installed event-loop lag watch", () => {
     monotonic = 0;
     clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(0);
-    vi.resetModules();
+    await resetDiagnosticsModules();
     diagnostics = await import("../server-diagnostics.js");
     // The installed watch and the assertions use the same real process recorder.
     ({ diag: recorder } = await import("@mcode/shared/diagnostics"));
@@ -309,8 +491,6 @@ describe("installed event-loop lag watch", () => {
       const observations = await stalls();
       await vi.waitFor(() => expect(stallWarnings()).toHaveLength(observations.length));
     } finally {
-      const { diag: recorder } = await import("@mcode/shared/diagnostics");
-      recorder.configure({ enabled: false });
       for (const [event, listeners] of originalListeners) {
         for (const listener of process.listeners(event)) {
           if (!listeners.includes(listener)) process.removeListener(event, listener);
@@ -445,7 +625,6 @@ describe("installed event-loop lag watch", () => {
     "10000000-0000-4000-8000-000000000001",
     "thread:codex-child:10000000-0000-4000-8000-000000000001",
   ])("attributes real Provider event application for %s with optional tracing off", async (threadId) => {
-    await import("reflect-metadata");
     const originalTrace = process.env.MCODE_SERVER_WORK_TRACE;
     process.env.MCODE_SERVER_WORK_TRACE = "0";
     try {
@@ -485,11 +664,22 @@ describe("installed event-loop lag watch", () => {
   it.each(["provider-callback", "publication"] as const)("records real %s work with optional tracing off", async (operation) => {
     const originalTrace = process.env.MCODE_SERVER_WORK_TRACE;
     process.env.MCODE_SERVER_WORK_TRACE = "0";
-    await import("reflect-metadata");
     const { EventEmitter } = await import("node:events");
     const { ProviderEventIngress } = await import("../../../features/providers/composition/provider-event-ingress.js");
+    const { ProviderResources } = await import("../../../features/providers/composition/provider-resources.js");
     const { AgentEventPublicationService } = await import("../../../features/agents/orchestration/agent-event-publication-service.js");
     const provider = new EventEmitter();
+    const providerScope = Scope.makeUnsafe();
+    const providerContext = await runBoundary(Layer.build(ProviderResources.layer()).pipe(Scope.provide(providerScope)));
+    const resources = Context.get(providerContext, ProviderResources);
+    const nativeProvider = {
+      id: "claude",
+      on(event: string, handler: (...args: unknown[]) => void) {
+        provider.on(event, handler);
+        return () => { provider.off(event, handler); };
+      },
+    } as unknown as ReturnType<typeof resources.nativeRegistry.resolve>;
+    resources.registerNative(nativeProvider);
     const publication = new AgentEventPublicationService({
       runtime: { getCurrentFileEffectTurnId: () => undefined, shouldSuppressTurnEnded: () => false,
         shouldSuppressTurnComplete: () => false },
@@ -497,8 +687,8 @@ describe("installed event-loop lag watch", () => {
       pullRequests: { schedule() {} },
       publishThreadStatus: () => { clock.mockReturnValue(750); },
     });
-    const ingress = new ProviderEventIngress(() => undefined);
-    ingress.start({ resolveAll: () => [provider as unknown as import("@mcode/contracts/providers/interfaces").IAgentProvider] }, {
+    const ingress = new ProviderEventIngress(() => undefined, resources);
+    ingress.start({ resolveAll: () => [nativeProvider] }, {
       handleProjectedCommitted: () => undefined,
       handleProviderTurnDiff: () => undefined,
       handleProviderFileMutation: () => { clock.mockReturnValue(750); },
@@ -519,6 +709,7 @@ describe("installed event-loop lag watch", () => {
       } }]);
     } finally {
       ingress.shutdown();
+      await runBoundary(Scope.close(providerScope, Exit.void));
       await publication.drain();
       if (originalTrace === undefined) delete process.env.MCODE_SERVER_WORK_TRACE;
       else process.env.MCODE_SERVER_WORK_TRACE = originalTrace;
@@ -550,6 +741,7 @@ describe("asynchronous stall warnings", () => {
     clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const { diag } = await import("@mcode/shared/diagnostics");
     diag.configure({ enabled: false });
+    await diag.drainPendingSinks();
     const { startEventLoopLagWatch } = await import("../server-diagnostics.js");
     watch = startEventLoopLagWatch();
     watch.setPhase("serving");
@@ -632,6 +824,66 @@ describe("asynchronous stall warnings", () => {
 });
 
 describe("appendDailyLogSync", () => {
+  it("keeps fatal capture through runtime disposal and releases listeners and flush timers at the late scope", async () => {
+    vi.useFakeTimers();
+    const events = ["uncaughtException", "unhandledRejection", "exit"] as const;
+    const listeners = events.map((event) => process.listeners(event));
+    const scope = Scope.makeUnsafe();
+    await resetDiagnosticsModules();
+    const { serverDiagnosticsLayer, ServerDiagnosticsEffects } = await import("../server-diagnostics.js");
+    const runtime = ManagedRuntime.make(serverDiagnosticsLayer(undefined, scope));
+    const runner = makeBoundaryRunner(runtime);
+    const monotonic = vi.spyOn(performance, "now").mockReturnValue(0);
+    const appendFile = NodeFS.promises.appendFile;
+    let releaseAppend!: () => void;
+    const appendAllowed = new Promise<void>((resolve) => { releaseAppend = resolve; });
+    let notifyAppendStarted!: () => void;
+    const appendStarted = new Promise<void>((resolve) => { notifyAppendStarted = resolve; });
+    const append = vi.spyOn(NodeFS.promises, "appendFile").mockImplementation(async (...args) => {
+      if (String(args[0]).endsWith(".jsonl")) {
+        notifyAppendStarted();
+        await appendAllowed;
+      }
+      return appendFile(...args);
+    });
+    try {
+      await runner.run(ServerDiagnosticsEffects);
+      const { diag } = await import("@mcode/shared/diagnostics");
+      diag.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
+      monotonic.mockReturnValue(1000);
+      vi.advanceTimersByTime(250);
+      await runtime.dispose();
+      expect(events.map((event) => process.listenerCount(event))).toEqual(listeners.map((value) => value.length + 1));
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      let closed = false;
+      const closing = runBoundary(Scope.close(scope, Exit.void)).then(() => { closed = true; });
+      await appendStarted;
+      await vi.waitFor(() => expect(events.map((event) => process.listeners(event))).toEqual(listeners));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closed).toBe(false);
+      releaseAppend();
+      await closing;
+      expect(events.map((event) => process.listeners(event))).toEqual(listeners);
+      expect(vi.getTimerCount()).toBe(0);
+      monotonic.mockClear();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(monotonic).not.toHaveBeenCalled();
+      const rows = readRecordings(dir, { kind: "threads", threadIds: [] });
+      expect(rows.filter((row) => row.ch === "app.stall").map((row) => row.d)).toEqual([
+        expect.objectContaining({ intervalMs: 1000, lateMs: 750, phase: "startup" }),
+      ]);
+      expect(stallWarnings()).toEqual([expect.objectContaining({ intervalMs: 1000, lateMs: 750 })]);
+    } finally {
+      releaseAppend();
+      await runtime.dispose();
+      await runBoundary(Scope.close(scope, Exit.void));
+      append.mockRestore();
+      monotonic.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("appends JSONL records to today's log file", () => {
     appendDailyLogSync({ level: "info", message: "one" });
     appendDailyLogSync({ level: "warn", message: "two" });

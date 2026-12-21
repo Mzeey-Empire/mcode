@@ -145,7 +145,7 @@ export function usePreviewViewport({
           operation.targetGeneration,
         ),
         readViewport: () => useBrowserAutomationStore.getState().viewportByTarget.get(activeBrowserTargetKey) ?? null,
-        waitForLayout: waitForViewportLayout,
+        waitForLayout: (request) => waitForViewportLayout(1, 250, request),
         isCurrent: (operation, coordinator) => {
           const current = useBrowserAutomationStore.getState();
           return current.viewportCoordinators.get(activeBrowserTargetKey) === coordinator &&

@@ -1,3 +1,4 @@
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -12,7 +13,7 @@ import type { ProviderHostPorts } from "../../../host-ports.js";
 import { AcpSessionRuntime, SessionRecoveryFailedError } from "../../protocols/acp/acp-session-runtime.js";
 import type { AcpPermissionOutcome, AcpPermissionRequest } from "../../protocols/acp/acp-session-types.js";
 import { ProviderTurnError } from "../../../provider-turn-error.js";
-import { DevinProvider } from "../devin-provider.js";
+import { createTestDevinProvider } from "./test-provider.js";
 
 vi.mock("which", () => ({ default: vi.fn() }));
 const whichMock = vi.mocked(which as unknown as (cmd: string) => Promise<string | null>);
@@ -41,6 +42,7 @@ function createHost(): ProviderHostPorts {
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: vi.fn(() => ({ WINDSURF_API_KEY: "test-key" })) },
     processes: {
       open: () => { throw new Error("devin-provider.test.ts fixture does not support process sessions"); }, run: async () => { throw new Error("devin-provider.test.ts fixture does not support process runs"); },
@@ -169,7 +171,7 @@ async function textChunk(
 }
 
 describe("DevinProvider", () => {
-  let provider: DevinProvider | undefined;
+  let provider: ReturnType<typeof createTestDevinProvider> | undefined;
   const starts: MockInstance[] = [];
 
   beforeEach(() => {
@@ -187,8 +189,8 @@ describe("DevinProvider", () => {
     host: ProviderHostPorts,
     cancelSettleTimeoutMs?: number,
     stopDrainReuseTimeoutMs?: number,
-  ): DevinProvider {
-    provider = new DevinProvider(host, {
+  ): ReturnType<typeof createTestDevinProvider> {
+    provider = createTestDevinProvider(host, {
       settings: { get: () => getDefaultSettings() },
     }, 60_000, cancelSettleTimeoutMs, stopDrainReuseTimeoutMs);
     return provider;
@@ -239,6 +241,68 @@ describe("DevinProvider", () => {
       methodId: "windsurf-api-key",
       _meta: { headless: true, api_key: "test-key" },
     });
+  });
+
+  it("does not prompt after Stop while an image read is pending", async () => {
+    const root = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "devin-stop-image-"));
+    const image = NodePath.join(root, "image.png");
+    await NodeFS.promises.writeFile(image, Buffer.from([0, 1, 2, 255]));
+    const bytes = await NodeFS.promises.readFile(image);
+    let release!: (value: Buffer) => void;
+    const pending = new Promise<Buffer>((resolve) => { release = resolve; });
+    let reading!: () => void;
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    const read = vi.spyOn(NodeFS.promises, "readFile").mockImplementationOnce(() => {
+      reading();
+      return pending;
+    });
+    const host = createHost();
+    const fake = createFakeRuntime("devin-acp-1", 101);
+    starts.push(mockAcpStart([fake]));
+    const p = createProvider(host);
+    try {
+      const sending = p.sendTurn(turn({ attachments: [
+        { id: "image", name: "image.png", mimeType: "image/png", sizeBytes: 4, sourcePath: image },
+      ] }));
+      await started;
+      const stopping = p.stopSession("mcode-thread-1");
+      release(bytes);
+      await Promise.all([sending, stopping]);
+      expect(fake.runtime.prompt).not.toHaveBeenCalled();
+      expect(submittedRuntimeEvents(host).filter((event) => event.type === "ended"))
+        .toEqual([expect.objectContaining({ outcome: "cancelled" })]);
+    } finally {
+      release(bytes);
+      read.mockRestore();
+      await NodeFS.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("awaits image bytes and preserves attachment order and unreadable-file links", async () => {
+    const root = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "devin-images-"));
+    const image = NodePath.join(root, "image.png");
+    const missing = NodePath.join(root, "missing.png");
+    const document = NodePath.join(root, "notes.txt");
+    await NodeFS.promises.writeFile(image, Buffer.from([0, 1, 2, 255]));
+    const host = createHost();
+    const fake = createFakeRuntime("devin-acp-1", 101);
+    starts.push(mockAcpStart([fake]));
+    createProvider(host);
+    try {
+      await provider!.sendTurn(turn({ attachments: [
+        { id: "image", name: "image.png", mimeType: "image/png", sizeBytes: 4, sourcePath: image },
+        { id: "missing", name: "missing.png", mimeType: "image/png", sizeBytes: 0, sourcePath: missing },
+        { id: "notes", name: "notes.txt", mimeType: "text/plain", sizeBytes: 0, sourcePath: document },
+      ] }));
+      expect(vi.mocked(fake.runtime.prompt).mock.calls[0][0]).toEqual({ prompt: [
+        { type: "text", text: "do the thing" },
+        { type: "image", data: "AAEC/w==", mimeType: "image/png" },
+        { type: "resource_link", uri: `file://${missing}`, name: "missing.png", mimeType: "image/png" },
+        { type: "resource_link", uri: `file://${document}`, name: "notes.txt", mimeType: "text/plain" },
+      ] });
+    } finally {
+      await NodeFS.promises.rm(root, { recursive: true, force: true });
+    }
   });
 
   it("opens a session, prompts, and publishes cursor + terminal events", async () => {

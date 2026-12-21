@@ -1,7 +1,9 @@
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ProviderRateLimit } from "@mcode/contracts/providers/provider-status";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderEventIngressEvent } from "../composition/provider-event-ingress.js";
+import { ProviderResources } from "../composition/provider-resources.js";
 
 /** The fields of a `RateLimited` agent event the store reads. */
 export interface RateLimitSignal {
@@ -19,13 +21,25 @@ const MAX_LIMIT_TYPE_LENGTH = 64;
  */
 export class ProviderRateLimitStore {
   private readonly entries = new Map<ProviderId, { limit: ProviderRateLimit; expiresAtMs: number | null }>();
-  private readonly timers = new Map<ProviderId, ReturnType<typeof setTimeout>>();
+  private readonly timers = new Map<ProviderId, () => void>();
   private readonly listeners = new Set<(providerId: ProviderId) => void>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {
+    resources.onDispose(runner, () => {
+      for (const cancel of this.timers.values()) cancel();
+      this.timers.clear();
+      this.entries.clear();
+      this.listeners.clear();
+    });
+  }
 
   /** Applies one `RateLimited` event for a provider. */
   record(providerId: ProviderId, signal: RateLimitSignal): void {
+    if (this.resources.closed) return;
     this.clearTimer(providerId);
     if (!signal.active) {
       if (this.entries.delete(providerId)) this.emit(providerId);
@@ -53,23 +67,23 @@ export class ProviderRateLimitStore {
 
   /** Subscribes to per-provider changes, including expiry. Returns an unsubscribe function. */
   onChange(listener: (providerId: ProviderId) => void): () => void {
+    if (this.resources.closed) return () => {};
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
   private scheduleExpiry(providerId: ProviderId, expiresAtMs: number): void {
-    const timer = setTimeout(() => {
+    const cancel = this.resources.schedule(this.runner, Math.max(0, expiresAtMs - this.now()), () => {
       this.timers.delete(providerId);
       this.entries.delete(providerId);
       this.emit(providerId);
-    }, Math.max(0, expiresAtMs - this.now()));
-    timer.unref?.();
-    this.timers.set(providerId, timer);
+    });
+    this.timers.set(providerId, cancel);
   }
 
   private clearTimer(providerId: ProviderId): void {
     const timer = this.timers.get(providerId);
-    if (timer) clearTimeout(timer);
+    timer?.();
     this.timers.delete(providerId);
   }
 

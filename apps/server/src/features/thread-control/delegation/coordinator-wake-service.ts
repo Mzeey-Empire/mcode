@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import { Data, Effect, Exit, Fiber, Result, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { PullRequestWakeService } from "../../pull-requests/status/pull-request-wake-service.js";
 import { logger } from "@mcode/shared";
 import { diag, type EventPayload } from "@mcode/shared/diagnostics";
@@ -14,7 +16,7 @@ import type { SendMessageCommand } from "../../agents/turns/turn-admission-dispa
 import { threadContinuationSettings } from "../../agents/recovery/turn-recovery-service.js";
 import type { PlannedRestart } from "../../agents/recovery/planned-restart/index.js";
 
-type WakeTimer = ReturnType<typeof setTimeout> | number;
+type WakeTimer = ReturnType<typeof setTimeout> | number | (() => void);
 
 /** Timer operations used to schedule and cancel Coordinator wakes. */
 export interface CoordinatorWakeClock {
@@ -24,7 +26,8 @@ export interface CoordinatorWakeClock {
 
 /** Task state and delivery ports required by Coordinator wakes. */
 export interface CoordinatorWakeDeps {
-  tasks: DelegatedTaskService;
+  effectRunner?: BoundaryRunner<never>;
+  tasks: Pick<DelegatedTaskService, "noticeTasks" | "coordinatorsWithUncoveredNotices" | "hasUncoveredNotices" | "claimNotices" | "settleNotices" | "returnNotices">;
   pullRequests?: PullRequestWakeService;
   threads: Pick<ThreadRepo, "findById">;
   canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
@@ -40,8 +43,11 @@ export interface CoordinatorWakeDeps {
 }
 
 const systemClock: CoordinatorWakeClock = {
-  setTimeout: (callback, delay) => setTimeout(() => { void callback(); }, delay).unref(),
-  clearTimeout: (timer) => clearTimeout(timer),
+  setTimeout: (callback, delay) => startBoundary(Effect.callback<void>((resume) => {
+    const timer = setTimeout(() => { void callback(); resume(Effect.void); }, delay).unref();
+    return Effect.sync(() => clearTimeout(timer));
+  })),
+  clearTimeout: (timer) => { if (typeof timer === "function") timer(); else clearTimeout(timer); },
 };
 
 type HoldReason = Extract<EventPayload<"delegate.wake">, { outcome: "held" }>["reason"];
@@ -49,16 +55,38 @@ type HoldReason = Extract<EventPayload<"delegate.wake">, { outcome: "held" }>["r
 const SETTLE_DELAY_MS = 1_000;
 const MAX_BACKOFF_MS = 300_000;
 
+class CoordinatorWakeError extends Data.TaggedError("CoordinatorWakeError")<{
+  readonly cause: unknown;
+}> {}
+
 /** Coalesces task changes and delivers one batch when its Coordinator can accept it. */
 export class CoordinatorWakeService {
-  private readonly timers = new Map<string, WakeTimer>();
+  private readonly scope = Scope.makeUnsafe("parallel");
+  private readonly timers = new Map<string, Scope.Closeable>();
   private readonly running = new Map<string, Promise<void>>();
   private readonly dirty = new Set<string>();
   private readonly noSteer = new Map<string, string>();
   private readonly failures = new Map<string, number>();
   private disposed = false;
+  private stopping: Promise<void> | undefined;
+  private readonly effectRunner: BoundaryRunner<never>;
 
-  constructor(private readonly deps: CoordinatorWakeDeps, private readonly clock: CoordinatorWakeClock = systemClock) {}
+  constructor(private readonly deps: CoordinatorWakeDeps, private readonly clock: CoordinatorWakeClock = systemClock) {
+    this.effectRunner = deps.effectRunner ?? { run: runBoundary, start: startBoundary };
+  }
+
+  private async runOwned(operation: () => Promise<void>): Promise<void> {
+    const result = await this.effectRunner.run(Effect.tryPromise({
+      try: operation,
+      catch: (cause) => new CoordinatorWakeError({ cause }),
+    }).pipe(
+      Effect.result,
+      // Claims and admission receipts must settle from persisted evidence before SQLite closes.
+      Effect.forkIn(this.scope, { startImmediately: true, uninterruptible: true }),
+      Effect.flatMap(Fiber.join),
+    ));
+    if (Result.isFailure(result)) throw result.failure.cause;
+  }
 
   /** Keep the first settle timer, or rerun once if a reconcile is already in flight. */
   nudge(coordinatorId: string): void {
@@ -68,9 +96,13 @@ export class CoordinatorWakeService {
       return;
     }
     if (this.timers.has(coordinatorId)) return;
-    this.timers.set(coordinatorId, this.clock.setTimeout(async () => {
+    const timerScope = Scope.forkUnsafe(this.scope);
+    this.timers.set(coordinatorId, timerScope);
+    const reconcile = async () => {
+      if (this.disposed) return;
       this.timers.delete(coordinatorId);
-      const operation = this.reconcile(coordinatorId).catch((error: unknown) => {
+      this.effectRunner.start(Scope.close(timerScope, Exit.void));
+      const operation = this.runOwned(() => this.reconcile(coordinatorId)).catch((error: unknown) => {
         logger.error("Coordinator wake failed", { coordinatorId, error });
       });
       this.running.set(coordinatorId, operation);
@@ -78,7 +110,12 @@ export class CoordinatorWakeService {
         this.running.delete(coordinatorId);
         if (this.dirty.delete(coordinatorId)) this.nudge(coordinatorId);
       }
-    }, this.delayFor(coordinatorId)));
+    };
+    // Existing wake tests drive Node timers or an injected clock; the scope owns their cancellation.
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => this.clock.setTimeout(reconcile, this.delayFor(coordinatorId))),
+      (timer) => Effect.sync(() => this.clock.clearTimeout(timer)),
+    ).pipe(Scope.provide(timerScope)));
   }
 
   /** Settle delay, doubled per consecutive failed delivery after the first, so a broken provider is not retried every second. */
@@ -93,7 +130,12 @@ export class CoordinatorWakeService {
   }
 
   /** Reconcile crash receipts before scheduling any pending task results. */
-  async recoverAtStartup(): Promise<void> {
+  recoverAtStartup(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    return this.runOwned(() => this.recover());
+  }
+
+  private async recover(): Promise<void> {
     const tasks = this.deps.tasks.noticeTasks();
     const claims = new Map(tasks.flatMap((task) => task.noticeClaim
       ? [[task.noticeClaim.wakeId, task.coordinatorThreadId] as const] : []));
@@ -106,14 +148,14 @@ export class CoordinatorWakeService {
   }
 
   /** Stop timers and drain outstanding ledger writes before the database closes. */
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
     this.disposed = true;
-    for (const timer of this.timers.values()) this.clock.clearTimeout(timer);
     this.timers.clear();
     this.dirty.clear();
-    await Promise.all(this.running.values());
-    this.noSteer.clear();
-    this.failures.clear();
+    return this.stopping ??= this.effectRunner.run(Scope.close(this.scope, Exit.void)).then(() => {
+      this.noSteer.clear();
+      this.failures.clear();
+    });
   }
 
   /** Every task change nudges the Coordinator, so a hold is only worth recording while a result is waiting on it. */

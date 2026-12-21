@@ -17,6 +17,8 @@ import { resolveSubagentDisplayName } from "@mcode/contracts/models/tool-call-re
 import { type TurnFailureKind } from "@mcode/contracts/compat/agent-model";
 import { type TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
 import { logger } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Fiber, Result, Scope } from "effect";
 import type { McodeInstructionSection } from "@mcode/thread-orchestration";
 import type { ProviderProcessOpener } from "../../host-ports.js";
 import { SessionResumeUnavailableError } from "../../provider-turn-error.js";
@@ -27,6 +29,7 @@ import { parseCodexNotification } from "./codex-notification-validation.js";
 import { CODEX_MCP_ELICITATION_METHOD, codexMcpToolApproval, mapDecisionToCodexResponse } from "./codex-permission-mapper.js";
 import type { CodexQuestionRequest } from "./codex-plan-questions.js";
 import type {
+  CodexNotification,
   AdditionalContextEntry,
   ThreadInjectItemsParams,
   ThreadInjectItemsResult,
@@ -77,6 +80,14 @@ function flattenProcessEnvironment(environment: NodeJS.ProcessEnv): Record<strin
 }
 
 type CodexAppServerCommand = { cliPath: string; needsShell: boolean };
+
+class AppServerInterruptFailed extends Data.TaggedError("AppServerInterruptFailed")<{
+  readonly cause: unknown;
+}> {}
+
+class AppServerStartFailed extends Data.TaggedError("AppServerStartFailed")<{
+  readonly cause: unknown;
+}> {}
 
 async function resolveCodexAppServerCommand(
   cliPath: string,
@@ -244,6 +255,8 @@ export type CodexApprovalHandler = (request: CodexApprovalRequest) => Promise<un
 /** Process transport used by the app-server, independent of its owning thread. */
 export interface CodexAppServerProcess extends NodeEvents.EventEmitter {
   readonly pid?: number;
+  readonly exitCode?: number | null;
+  readonly signalCode?: NodeJS.Signals | null;
   readonly stdin: NodeStream.Writable;
   readonly stdout: NodeStream.Readable;
   readonly stderr: NodeStream.Readable;
@@ -258,6 +271,8 @@ export type CodexAppServerProcessLauncher = (
 
 /** Options passed to the CodexAppServer constructor. */
 export interface CodexAppServerOptions {
+  /** Parent lifetime supplied by the server-owned Codex lifecycle layer. */
+  scope?: Scope.Scope;
   processLauncher?: CodexAppServerProcessLauncher;
   /** Path to the codex binary, or `"codex"` to rely on PATH resolution. */
   cliPath: string;
@@ -637,7 +652,7 @@ export async function performInitialize(args: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<void> {
   const { rpc, timeoutMs, attempts, backoffMs, getLastStderr } = args;
-  const sleep = args.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = args.sleep ?? ((ms: number) => runBoundary(Effect.sleep(ms)));
 
   let lastErr: unknown;
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -824,6 +839,26 @@ export interface CodexAppServerWarmupResult {
   rateLimitsPayload?: unknown;
 }
 
+async function resolveWarmupCli(cliPath: string, budgetMs: number, signal?: AbortSignal): Promise<string | null> {
+  if (NodePath.isAbsolute(cliPath)) return cliPath;
+  if (budgetMs <= 0) return null;
+  return runBoundary(Effect.scoped(Effect.gen(function* () {
+    const discovery = Promise.resolve().then(() => which(cliPath)).catch(() => null);
+    let cancel!: () => void;
+    const cancelled = new Promise<null>((resolve) => { cancel = () => resolve(null); });
+    yield* Effect.acquireRelease(Effect.sync(() => {
+      const timer = setTimeout(cancel, budgetMs);
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) cancel();
+      return timer;
+    }), (timer) => Effect.sync(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }));
+    return yield* Effect.promise(() => Promise.race([discovery, cancelled]));
+  })));
+}
+
 /** Starts a throwaway app-server process and reads an initial account limit snapshot. */
 export async function warmCodexAppServer(
   cliPath: string,
@@ -831,47 +866,37 @@ export async function warmCodexAppServer(
   open: ProviderProcessOpener,
   timeoutMs = 20_000,
   getSpawnEnv?: () => Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<CodexAppServerWarmupResult> {
+  if (signal?.aborted) return { initialized: false };
   const deadline = performance.now() + Math.max(0, timeoutMs);
   const remainingBudgetMs = (): number => Math.max(0, deadline - performance.now());
-  let resolvedCliPath = cliPath;
-  if (!NodePath.isAbsolute(cliPath)) {
-    const discoveryBudgetMs = remainingBudgetMs();
-    if (discoveryBudgetMs <= 0) return { initialized: false };
-
-    let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
-    const discovery = Promise.resolve()
-      .then(() => which(cliPath))
-      .catch(() => null);
-    const discoveryTimeout = new Promise<null>((resolve) => {
-      discoveryTimer = setTimeout(() => resolve(null), discoveryBudgetMs);
-    });
-
-    let discoveredCliPath: string | null;
-    try {
-      discoveredCliPath = await Promise.race([discovery, discoveryTimeout]);
-    } finally {
-      if (discoveryTimer !== undefined) clearTimeout(discoveryTimer);
-    }
-    if (discoveredCliPath === null || remainingBudgetMs() <= 0) return { initialized: false };
-    resolvedCliPath = discoveredCliPath;
-  }
-  if (remainingBudgetMs() <= 0) return { initialized: false };
+  const resolvedCliPath = await resolveWarmupCli(cliPath, remainingBudgetMs(), signal);
+  if (resolvedCliPath === null) return { initialized: false };
+  if (signal?.aborted || remainingBudgetMs() <= 0) return { initialized: false };
   const needsShell =
     platform === "win32" && resolvedCliPath.toLowerCase().endsWith(".cmd");
 
-  return await new Promise<CodexAppServerWarmupResult>((resolve) => {
+  return runBoundary(Effect.callback<CodexAppServerWarmupResult>((resume) => {
     let settled = false;
     let initialized = false;
     let latestRateLimitsPayload: unknown;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abortWarmup);
+      session.stop();
+    };
     const finish = (result: CodexAppServerWarmupResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      session.stop();
-      resolve(result);
+      release();
+      resume(Effect.succeed(result));
     };
 
+    const abortWarmup = () => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload });
     const timer = setTimeout(
       () => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload }),
       remainingBudgetMs(),
@@ -930,11 +955,13 @@ export async function warmCodexAppServer(
       });
     } catch {
       clearTimeout(timer);
-      resolve({ initialized: false });
+      resume(Effect.succeed({ initialized: false }));
       return;
     }
     void session.exited.then(() => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload }));
-    session.write(
+    signal?.addEventListener("abort", abortWarmup, { once: true });
+    if (signal?.aborted) abortWarmup();
+    else session.write(
       JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -945,7 +972,8 @@ export async function warmCodexAppServer(
         },
       }) + "\n",
     );
-  });
+    return Effect.sync(release);
+  }));
 }
 
 /**
@@ -986,6 +1014,8 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   private outputReleased = false;
   /** Shared in-flight teardown so concurrent `kill()` callers await the same work. */
   private teardownPromise: Promise<void> | null = null;
+  private processScope: Scope.Closeable | undefined;
+  private interruptOnKill = true;
 
   /** Bounded non-benign stderr tail shared by handshake and exit diagnostics. */
   private readonly stderrTail = new StderrTail();
@@ -1037,63 +1067,85 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
    */
   async start(): Promise<void> {
     this._lastTransportBreadcrumb = null;
-    const command = await resolveCodexAppServerCommand(this.options.cliPath, this.options.platform);
-    const child = this.spawnAppServer(command);
-    const spawnError = await waitForCodexAppServerSpawn(child);
-    if (spawnError) {
-      this._isAlive = false;
-      const msg = `Failed to spawn codex app-server: ${spawnError.message}`;
-      this.emitFatal(msg, "fatal");
-      throw new Error(msg);
-    }
-
-    if (this.options.processAttachment && child.pid) {
-      this.options.processAttachment.attach(child.pid, "Mcode Agent: Codex");
-    }
-    this.child = child;
-    this._isAlive = true;
-    this.rpc = new CodexRpcClient(child.stdin!, child.stdout!);
-    if (this.outputPaused) this.rpc.pauseReading();
-    this.wireRpc();
-    this.wireStderr();
-    this.wireExit();
-
-    try {
-      await this.runHandshake();
-    } catch (err) {
-      await this.kill();
-      throw enrichHandshakeError(err, this.stderrTail.latest());
-    }
-  }
-
-  private spawnAppServer(command: CodexAppServerCommand): CodexAppServerProcess {
-    const configArgs = (this.options.configOverrides ?? []).flatMap((override) => ["-c", override]);
-    if (this.options.processLauncher) {
-      return this.options.processLauncher(command.cliPath, ["app-server", ...configArgs], {
-        shell: command.needsShell,
-        cwd: this.options.workingDirectory,
-        env: this.options.getSpawnEnv ? this.options.getSpawnEnv() : flattenProcessEnvironment(process.env),
+    const scope = this.options.scope ? Scope.forkUnsafe(this.options.scope) : Scope.makeUnsafe();
+    this.processScope = scope;
+    let disposeStderr: (() => void) | undefined;
+    const acquisition = Effect.gen({ self: this }, function* () {
+      const command = yield* Effect.tryPromise({
+        try: () => resolveCodexAppServerCommand(this.options.cliPath, this.options.platform),
+        catch: (cause) => new AppServerStartFailed({ cause }),
       });
+      const child = yield* Effect.acquireRelease(
+        Effect.try({
+          try: () => {
+            const configArgs = (this.options.configOverrides ?? []).flatMap((override) => ["-c", override]);
+            const options = {
+              shell: command.needsShell,
+              cwd: this.options.workingDirectory,
+              env: this.options.getSpawnEnv ? this.options.getSpawnEnv() : flattenProcessEnvironment(process.env),
+            };
+            this.child = this.options.processLauncher
+              ? this.options.processLauncher(command.cliPath, ["app-server", ...configArgs], options)
+              : NodeChildProcess.spawn(command.cliPath, ["app-server", ...configArgs], {
+                ...options, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+              });
+            return this.child;
+          },
+          catch: (cause) => new AppServerStartFailed({ cause }),
+        }),
+        () => Effect.promise(async () => {
+          try {
+            await this.performKill(this.interruptOnKill);
+          } finally {
+            disposeStderr?.();
+          }
+        }),
+      );
+      yield* Effect.tryPromise({
+        try: async () => {
+          const spawnError = await waitForCodexAppServerSpawn(child);
+          if (spawnError) {
+            const message = `Failed to spawn codex app-server: ${spawnError.message}`;
+            this.emitFatal(message, "fatal");
+            throw new Error(message);
+          }
+          this._isAlive = true;
+          if (this.options.processAttachment && child.pid) {
+            this.options.processAttachment.attach(child.pid, "Mcode Agent: Codex");
+          }
+          this.rpc = new CodexRpcClient(child.stdin, child.stdout);
+          if (this.outputPaused) this.rpc.pauseReading();
+          this.wireRpc();
+          disposeStderr = this.wireStderr();
+          this.wireExit();
+          try {
+            await this.runHandshake();
+          } catch (error) {
+            throw enrichHandshakeError(error, this.stderrTail.latest());
+          }
+        },
+        catch: (cause) => new AppServerStartFailed({ cause }),
+      });
+    }).pipe(Scope.provide(scope));
+    const result = await runBoundary(Effect.result(acquisition));
+    if (Result.isFailure(result)) {
+      await this.kill();
+      throw result.failure.cause;
     }
-    return NodeChildProcess.spawn(command.cliPath, ["app-server", ...configArgs], {
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: command.needsShell,
-      cwd: this.options.workingDirectory,
-      env: this.options.getSpawnEnv ? this.options.getSpawnEnv() : flattenProcessEnvironment(process.env),
-      windowsHide: true,
-    });
   }
 
   private wireRpc(): void {
-    this.rpc.on("notification", (notification) => this.handleNotification(notification));
+    this.rpc.setNotificationHandler((notification) => this.handleNotification(notification));
+    this.rpc.on("error", (error: unknown) => {
+      this.emitFatal(error instanceof Error ? error.message : String(error), "fatal");
+    });
     this.rpc.on("serverRequest", (request) => this.handleServerRequest(request));
   }
 
-  private handleNotification(notification: unknown): void {
+  private handleNotification(notification: unknown): void | Promise<void> {
     const parsed = parseCodexNotification(notification);
     if (!parsed) {
-      this.emit("invalidNotification");
-      return;
+      return this.publishProjectedNotification(undefined);
     }
     const message = parsed as { method: string; params?: Record<string, unknown> };
     const method = message.method ?? "";
@@ -1101,8 +1153,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     this.lastActivity = { method: diagnosticMethod, timestamp: Date.now() };
     if (method === "account/rateLimits/updated" || method === "account/updated") {
       this.emit("activity");
-      this.emit("notification", parsed);
-      return;
+      return this.publishProjectedNotification(parsed);
     }
     if (this.handleThreadStartedNotification(message.params, method, diagnosticMethod)) return;
     this.trackTurnNotification(message.params, method);
@@ -1116,7 +1167,39 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       logger.debug("Codex notification disposition", { method: diagnosticMethod, kind: "ignored-with-reason", reason: ignoredReason });
       return;
     }
-    this.emit("notification", parsed);
+    return this.publishProjectedNotification(parsed);
+  }
+
+  private notificationProjection: ((notification: CodexNotification | undefined) => void | Promise<void>) | undefined;
+
+  private publishProjectedNotification(notification: CodexNotification | undefined): void | Promise<void> {
+    const publish = () => {
+      if (notification) this.emit("notification", notification);
+      else this.emit("invalidNotification");
+    };
+    const projection = this.notificationProjection?.(notification);
+    if (projection instanceof Promise) {
+      return projection.then(() => {
+        // kill() stops waiting for a projection at the drain deadline, so a write that finishes later belongs to a torn-down server.
+        if (!this.outputEnded) publish();
+      });
+    }
+    publish();
+  }
+
+  /** True once the RPC output drain expired or the client was disposed; a projection that outlives it publishes nothing. */
+  get outputEnded(): boolean {
+    return this.rpc?.outputEnded ?? false;
+  }
+
+  /** Projects artifact-backed events before native lifecycle listeners observe completion. */
+  setNotificationProjection(handler: (notification: CodexNotification | undefined) => void | Promise<void>): void {
+    this.notificationProjection = handler;
+  }
+
+  /** Waits for received notifications before a caller waits for their canonical events. */
+  async waitForNotifications(): Promise<void> {
+    await this.rpc?.waitForNotifications();
   }
 
   private restoreInstructionsAfterCompaction(params: Record<string, unknown> | undefined): void {
@@ -1201,10 +1284,14 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   async kill(options: { interruptActiveTurn?: boolean } = {}): Promise<void> {
     if (this.teardownPromise) return this.teardownPromise;
     this.killRequested = true;
-    this.teardownPromise = this.performKill(options.interruptActiveTurn ?? true);
+    this.interruptOnKill = options.interruptActiveTurn ?? true;
+    this.teardownPromise = this.processScope
+      ? runBoundary(Scope.close(this.processScope, Exit.void))
+      : this.performKill(this.interruptOnKill);
     try {
       await this.teardownPromise;
     } finally {
+      this.processScope = undefined;
       this.teardownPromise = null;
     }
   }
@@ -1260,11 +1347,13 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   private async terminatePosixChild(child: CodexAppServerProcess): Promise<void> {
-    child.kill("SIGTERM");
-    const exited = await Promise.race([
-      new Promise<boolean>((resolve) => child.once("exit", () => resolve(true))),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
-    ]);
+    if (child.exitCode != null || child.signalCode != null) return;
+    const exited = await runBoundary(Effect.callback<boolean>((resume) => {
+      const onExit = () => resume(Effect.succeed(true));
+      child.once("exit", onExit);
+      child.kill("SIGTERM");
+      return Effect.sync(() => { child.off("exit", onExit); });
+    }).pipe(Effect.timeoutOrElse({ duration: 3000, orElse: () => Effect.succeed(false) })));
     if (!exited && this.isAlive) child.kill("SIGKILL");
   }
 
@@ -1305,22 +1394,21 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   async startCompaction(): Promise<string> {
     const threadId = this.threadId;
     if (!threadId) throw new Error("startCompaction called before thread was established");
-    const stopWaiting = new AbortController();
-    try {
+    return this.runScoped(Effect.scoped(Effect.gen({ self: this }, function* () {
+      const stopWaiting = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()));
       // Subscribe before sending because the response and `turn/started` race on the wire.
-      const [turnId] = await Promise.all([
-        this.nextMainTurnStartedId(threadId, stopWaiting.signal),
+      const [turnId] = yield* Effect.tryPromise({ try: () => Promise.all([
+        this.runScoped(this.nextMainTurnStartedId(threadId, stopWaiting.signal)),
         this.rpc.sendRequest<ThreadCompactStartParams, ThreadCompactStartResult>("thread/compact/start", { threadId }, 60000),
-      ]);
+      ]), catch: (cause) => new AppServerStartFailed({ cause }) });
       logger.debug("Codex thread/compact/start acknowledged", { threadId, turnId: boundProtocolIdentifier(turnId) });
       return turnId;
-    } finally {
-      stopWaiting.abort();
-    }
+    })));
   }
 
-  private nextMainTurnStartedId(threadId: string, signal: AbortSignal): Promise<string> {
-    return new Promise((resolve, reject) => {
+  private nextMainTurnStartedId(threadId: string, signal: AbortSignal): Effect.Effect<string, AppServerStartFailed> {
+    return Effect.callback((resume) => {
       const finish = (): void => {
         clearTimeout(timeout);
         this.removeListener("notification", onNotification);
@@ -1331,19 +1419,30 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
         const turnId = (notification.params.turn as { id?: unknown } | undefined)?.id;
         if (typeof turnId !== "string" || turnId.length === 0) return;
         finish();
-        resolve(turnId);
+        resume(Effect.succeed(turnId));
       };
       const onAbort = (): void => {
         finish();
-        reject(new Error("Codex compaction wait stopped"));
+        resume(Effect.fail(new AppServerStartFailed({ cause: new Error("Codex compaction wait stopped") })));
       };
       const timeout = setTimeout(() => {
         finish();
-        reject(new Error("Codex compaction turn did not start"));
+        resume(Effect.fail(new AppServerStartFailed({ cause: new Error("Codex compaction turn did not start") })));
       }, 60000);
       this.on("notification", onNotification);
       signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+      return Effect.sync(finish);
     });
+  }
+
+  private async runScoped<A>(program: Effect.Effect<A, AppServerStartFailed>): Promise<A> {
+    const owned = this.processScope
+      ? program.pipe(Effect.forkIn(this.processScope, { startImmediately: true }), Effect.flatMap(Fiber.join))
+      : program;
+    const result = await runBoundary(Effect.result(owned));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
   private recordStartedTurn(threadId: string, turnId: string | null): void {
@@ -1599,12 +1698,14 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   /** Interrupt one exact native child turn without changing this app-server session. */
-  async interruptChildTurn(nativeThreadId: string, nativeTurnId: string): Promise<void> {
+  async interruptChildTurn(nativeThreadId: string, nativeTurnId: string, signal?: AbortSignal): Promise<void> {
     if (!this.rpc) throw new Error("Child interruption requested before codex app-server was ready");
     await this.interruptExactTurnAndDrain(
       nativeThreadId,
       nativeTurnId,
       CHILD_INTERRUPT_DRAIN_TIMEOUT_ERROR,
+      false,
+      signal,
     );
   }
 
@@ -1613,42 +1714,53 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     nativeTurnId: string,
     timeoutError: string,
     acceptMissingThreadId = false,
+    signal?: AbortSignal,
   ): Promise<void> {
     const rpc = this.rpc;
     if (!rpc) throw new Error("Codex interruption requested before app-server was ready");
-    let finishDrain!: () => void;
-    let failDrain!: (error: Error) => void;
-    let drainTimer: ReturnType<typeof setTimeout> | undefined;
-    const drain = new Promise<void>((resolve, reject) => {
-      finishDrain = resolve;
-      failDrain = reject;
-    });
-    const onNotification = (notification: unknown): void => {
-      const message = notification as {
-        method?: unknown;
-        params?: { threadId?: unknown; turnId?: unknown; turn?: { id?: unknown } };
-      };
-      if (!matchesInterruptedTurn(message, nativeThreadId, nativeTurnId, acceptMissingThreadId)) return;
-      finishDrain();
-    };
-    this.on("notification", onNotification);
-    drainTimer = setTimeout(
-      () => failDrain(new Error(timeoutError)),
-      INTERRUPT_DRAIN_TIMEOUT_MS,
-    );
-    try {
-      await Promise.all([
-        drain,
-        rpc.sendRequest<TurnInterruptParams, TurnInterruptResult>(
-          "turn/interrupt",
-          { threadId: nativeThreadId, turnId: nativeTurnId },
-          5_000,
-        ),
-      ]);
-    } finally {
-      this.off("notification", onNotification);
-      if (drainTimer) clearTimeout(drainTimer);
-    }
+    const program = Effect.scoped(Effect.gen({ self: this }, function* () {
+      let onNotification: (notification: unknown) => void;
+      const drain = yield* Effect.acquireRelease(
+        Effect.sync(() => new Promise<void>((resolve) => {
+          onNotification = (notification: unknown): void => {
+            const message = notification as {
+              method?: unknown;
+              params?: { threadId?: unknown; turnId?: unknown; turn?: { id?: unknown } };
+            };
+            if (matchesInterruptedTurn(message, nativeThreadId, nativeTurnId, acceptMissingThreadId)) resolve();
+          };
+          // Register before the synchronous RPC write, which can immediately deliver completion.
+          this.on("notification", onNotification);
+        })),
+        () => Effect.sync(() => { this.off("notification", onNotification); }),
+      );
+      yield* Effect.tryPromise({
+        try: () => Promise.all([
+          drain,
+          rpc.sendRequest<TurnInterruptParams, TurnInterruptResult>(
+            "turn/interrupt",
+            { threadId: nativeThreadId, turnId: nativeTurnId },
+            5_000,
+          ),
+        ]),
+        catch: (cause) => new AppServerInterruptFailed({ cause }),
+      }).pipe(Effect.timeoutOrElse({
+        duration: INTERRUPT_DRAIN_TIMEOUT_MS,
+        orElse: () => Effect.fail(new AppServerInterruptFailed({ cause: new Error(timeoutError) })),
+      }));
+    }));
+    const owned = this.processScope
+      ? program.pipe(Effect.forkIn(this.processScope, { startImmediately: true }), Effect.flatMap((fiber) =>
+        Fiber.join(fiber).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber)))))
+      : program;
+    const cancellable = signal ? Effect.raceFirst(owned, Effect.callback<never>((resume) => {
+      const abort = () => resume(Effect.interrupt);
+      if (signal.aborted) { abort(); return; }
+      signal.addEventListener("abort", abort, { once: true });
+      return Effect.sync(() => signal.removeEventListener("abort", abort));
+    })) : owned;
+    const result = await runBoundary(Effect.result(cancellable));
+    if (Result.isFailure(result)) throw result.failure.cause;
   }
 
   // ---------------------------------------------------------------------------
@@ -1656,7 +1768,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   // ---------------------------------------------------------------------------
 
   /** Attaches a readline interface to stderr and classifies each line. */
-  private wireStderr(): void {
+  private wireStderr(): () => void {
     const rl = NodeReadline.createInterface({ input: this.child.stderr! });
 
     rl.on("line", (raw: string) => {
@@ -1697,6 +1809,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       this.stderrTail.add(line);
       logger.debug("Codex stderr", { line });
     });
+    return () => rl.close();
   }
 
   private emitFatal(message: string, kind: TurnFailureKind): void {
@@ -1710,7 +1823,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
    * session down and report a failure, which must not overtake the events that preceded it.
    */
   private wireExit(): void {
-    this.child.on("exit", (code, signal) => {
+    this.child.once("exit", (code: number | null, signal: NodeJS.Signals | null) => {
       this._isAlive = false;
       const unexpected = !this.killRequested;
       void this.rpc.readRemainingOutput(EXIT_OUTPUT_DRAIN_TIMEOUT_MS).then(() => {
@@ -1748,6 +1861,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       attempts: INITIALIZE_HANDSHAKE.attempts,
       backoffMs: INITIALIZE_HANDSHAKE.backoffMs,
       getLastStderr: () => this.stderrTail.latest(),
+      sleep: (ms) => this.runScoped(Effect.sleep(ms)),
     });
     this.rpc.sendNotification("initialized", {});
     if (this.options.catalogOnly) return;
@@ -1789,23 +1903,20 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   private async startCodexThread(): Promise<void> {
-    const tracker = this.trackStartedCodexThread();
-    let startResult: ThreadStartResult | null = null;
-    try {
-      startResult = await this.rpc.sendRequest<ThreadStartParams, ThreadStartResult>(
+    await this.runScoped(Effect.scoped(Effect.gen({ self: this }, function* () {
+      const tracker = yield* this.trackStartedCodexThread();
+      const startResult = yield* Effect.tryPromise({ try: () => this.rpc.sendRequest<ThreadStartParams, ThreadStartResult>(
         "thread/start",
         this.startThreadParams(),
         THREAD_HANDSHAKE_TIMEOUT_MS,
-      );
+      ), catch: (cause) => new AppServerStartFailed({ cause }) });
       logger.debug("Codex thread/start response", { result: startResult });
-      this._threadId = codexThreadIdFromResponse(startResult) || await tracker.threadStarted;
+      this._threadId = codexThreadIdFromResponse(startResult) || (yield* Effect.promise(() => tracker.threadStarted));
       if (!this._threadId) {
-        throw new Error("thread/start completed but no threadId received (response: " + JSON.stringify(startResult) + ")");
+        return yield* Effect.fail(new AppServerStartFailed({ cause: new Error("thread/start completed but no threadId received (response: " + JSON.stringify(startResult) + ")") }));
       }
       logger.info("Started Codex thread", { threadId: this.threadId });
-    } finally {
-      tracker.stop();
-    }
+    })));
   }
 
   private startThreadParams(): ThreadStartParams {
@@ -1817,7 +1928,8 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     return params;
   }
 
-  private trackStartedCodexThread(): { threadStarted: Promise<string | null>; stop: () => void } {
+  private trackStartedCodexThread(): Effect.Effect<{ threadStarted: Promise<string | null>; stop: () => void }, never, Scope.Scope> {
+    return Effect.acquireRelease(Effect.sync(() => {
     let resolveThreadStarted!: (threadId: string | null) => void;
     const threadStarted = new Promise<string | null>((resolve) => { resolveThreadStarted = resolve; });
     const timeout = setTimeout(() => resolveThreadStarted(null), 3000);
@@ -1835,6 +1947,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
         this.rpc.off("notification", capture);
       },
     };
+    }), (tracker) => Effect.sync(tracker.stop));
   }
 
 }

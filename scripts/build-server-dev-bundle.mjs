@@ -1,6 +1,6 @@
 /**
- * One-shot dev server bundle: `apps/server` swc emit (decorator metadata for
- * tsyringe) followed by esbuild CJS bundle to `apps/desktop/dist/server/server.cjs`,
+ * One-shot dev server bundle: `apps/server` swc emit followed by esbuild CJS
+ * bundle to `apps/desktop/dist/server/server.cjs`,
  * plus Copilot SDK native CLI binaries beside it. Shared by desktop dev orchestration
  * and `scripts/dev-web.mjs` (no `--import tsx` at runtime). Typechecking is NOT
  * part of this pipeline — it lives in the separate `typecheck` verify gate
@@ -48,10 +48,8 @@ export function resolveServerTscBin(serverRoot = NodePath.resolve(repoRootFromSc
 }
 
 /**
- * Compile apps/server → dist-tsc via swc (`.swcrc` carries `decoratorMetadata`,
- * matching tsc's `emitDecoratorMetadata` for tsyringe DI). ~50x faster than the
- * tsc emit (sub-second vs ~20s cold) because swc strips types without checking
- * them — typechecking remains the job of the separate `typecheck` verify gate.
+ * Compile apps/server → dist-tsc via swc, which strips types without checking
+ * them. Typechecking remains the job of the separate `typecheck` verify gate.
  *
  * The output dir stays `dist-tsc` so esbuild call sites need no path changes.
  * The dir is wiped first: swc is fast enough that incrementality buys nothing,

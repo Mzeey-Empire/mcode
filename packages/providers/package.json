@@ -21,6 +21,7 @@
     "@mcode/contracts": "workspace:*",
     "@mcode/shared": "workspace:*",
     "@mcode/thread-orchestration": "workspace:*",
+    "effect": "catalog:",
     "smol-toml": "^1.7.0",
     "which": "^5.0.0",
     "zod": "^3.24.2"

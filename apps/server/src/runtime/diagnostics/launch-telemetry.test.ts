@@ -11,6 +11,9 @@ import {
 } from "@mcode/contracts/launch-telemetry";
 import { createLaunchTelemetry } from "./launch-telemetry.js";
 import { handleLaunchTelemetryRequest } from "../../application/transport/launch-telemetry-route.js";
+import { Exit, ManagedRuntime, Scope } from "effect";
+import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
+import { serverDiagnosticsLayer, ServerDiagnosticsEffects } from "./server-diagnostics.js";
 
 const id = "d98138cd-a571-49b8-ae76-8ec6507c3201";
 // Built per call so each recorder picks up the fake timers installed in beforeEach.
@@ -28,6 +31,40 @@ beforeEach(() => {
   vi.setSystemTime(1000);
 });
 afterEach(() => vi.useRealTimers());
+
+it.each(["window", "closing"] as const)("scope closure releases telemetry in %s and completes any held response", async (phase) => {
+  const clock = fakeRuntime();
+  const sample = vi.spyOn(clock, "rss");
+  const recorder = createLaunchTelemetry(id, clock);
+  let held: Promise<ServerLaunchTelemetry> | undefined;
+  const scope = Scope.makeUnsafe();
+  const runtime = ManagedRuntime.make(serverDiagnosticsLayer(recorder, scope));
+  try {
+    const diagnostics = await makeBoundaryRunner(runtime).run(ServerDiagnosticsEffects);
+    diagnostics.telemetry.listen();
+    if (phase === "closing") held = diagnostics.telemetry.close(2000);
+    expect(recorder.phase).toBe(phase);
+    expect(vi.getTimerCount()).toBe(phase === "window" ? 4 : 3);
+    await runtime.dispose();
+    expect(recorder.phase).toBe(phase);
+    await diagnostics.closeTelemetry();
+    expect(vi.getTimerCount()).toBe(1);
+  } finally {
+    await runtime.dispose();
+    await runBoundary(Scope.close(scope, Exit.void));
+  }
+
+  expect(vi.getTimerCount()).toBe(0);
+  if (phase === "closing") {
+    expect(await held).toMatchObject({ launchId: id, windowEndAt: 1000 });
+  } else {
+    expect(recorder.phase).toBe("expired");
+  }
+  await vi.advanceTimersByTimeAsync(LAUNCH_RETENTION_MS);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(sample).not.toHaveBeenCalled();
+  sample.mockRestore();
+});
 
 async function closeOnNextTick(recorder: ReturnType<typeof create>): Promise<ServerLaunchTelemetry | undefined> {
   const snapshot = recorder.close();

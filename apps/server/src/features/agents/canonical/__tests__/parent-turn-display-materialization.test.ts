@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";

@@ -7,6 +7,12 @@
  */
 
 import * as NodeNet from "node:net";
+import { Data, Effect } from "effect";
+import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+
+class RelayProtocolError extends Data.TaggedError("RelayProtocolError")<{
+  readonly cause: unknown;
+}> {}
 
 /** Maximum permitted frame body size (8 MiB). Frames larger than this indicate
  *  a corrupt or malicious length prefix; the socket is destroyed immediately. */
@@ -40,77 +46,89 @@ interface RelayWindow {
  * @returns A cleanup function. Call it when the window closes to destroy
  *   the socket and prevent a named-pipe handle leak on Windows.
  */
-export function startIpcRelay(ipcPath: string, window: RelayWindow): () => void {
+export function startIpcRelay(
+  ipcPath: string,
+  window: RelayWindow,
+  runner: Pick<BoundaryRunner<never>, "start"> = { start: startBoundary },
+): () => void {
   if (!ipcPath) return () => { /* no-op: no socket was opened */ };
 
-  let stopped = false;
-  let socket: NodeNet.Socket | null = null;
-  let reconnectTimer: NodeJS.Timeout | null = null;
   let reconnectDelay = MIN_RECONNECT_MS;
 
   const windowAlive = () => !window.isDestroyed() && !window.webContents.isDestroyed();
 
-  const connect = (): void => {
-    if (stopped || !windowAlive()) return;
-    const current = NodeNet.connect(ipcPath);
-    socket = current;
-    const chunks: Buffer[] = [];
-    let totalLen = 0;
+  const connect = Effect.scoped(Effect.gen(function* () {
+    let closed = false;
+    let active = true;
+    const current = yield* Effect.acquireRelease(
+      Effect.sync(() => NodeNet.connect(ipcPath)),
+      (socket) => Effect.sync(() => {
+        active = false;
+        if (!closed) socket.destroy();
+      }),
+    );
+    yield* Effect.callback<void, RelayProtocolError>((resume) => {
+      const chunks: Buffer[] = [];
+      let totalLen = 0;
 
-    current.on("connect", () => {
-      reconnectDelay = MIN_RECONNECT_MS;
-    });
+      current.on("connect", () => {
+        if (active) reconnectDelay = MIN_RECONNECT_MS;
+      });
 
-    current.on("data", (chunk: Buffer) => {
-      chunks.push(chunk);
-      totalLen += chunk.length;
+      current.on("data", (chunk: Buffer) => {
+        if (!active) return;
+        chunks.push(chunk);
+        totalLen += chunk.length;
 
-      // Avoid concat overhead when only one chunk is buffered.
-      let buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalLen);
-      chunks.length = 0;
-      totalLen = 0;
+        // Avoid concat overhead when only one chunk is buffered.
+        let buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalLen);
+        chunks.length = 0;
+        totalLen = 0;
 
-      while (buffer.length >= 4) {
-        const frameLen = buffer.readUInt32BE(0);
-        if (frameLen > MAX_FRAME_SIZE) {
-          current.destroy();
-          return;
-        }
-        if (buffer.length < 4 + frameLen) break;
-
-        const json = buffer.subarray(4, 4 + frameLen).toString("utf-8");
-        buffer = buffer.subarray(4 + frameLen);
-
-        try {
-          const data = JSON.parse(json) as unknown;
-          if (windowAlive()) {
-            window.webContents.send("ipc-push-message", data);
+        while (buffer.length >= 4) {
+          const frameLen = buffer.readUInt32BE(0);
+          if (frameLen > MAX_FRAME_SIZE) {
+            resume(Effect.fail(new RelayProtocolError({ cause: "Frame exceeds 8 MiB" })));
+            return;
           }
-        } catch { /* malformed frame - skip */ }
-      }
+          if (buffer.length < 4 + frameLen) break;
 
-      // Retain leftover bytes for the next data event.
-      if (buffer.length > 0) {
-        chunks.push(buffer);
-        totalLen = buffer.length;
-      }
+          const json = buffer.subarray(4, 4 + frameLen).toString("utf-8");
+          buffer = buffer.subarray(4 + frameLen);
+
+          // Plain parse on the push hot path: a fiber per frame would add an allocation to every streamed event.
+          try {
+            const data = JSON.parse(json) as unknown;
+            if (windowAlive()) window.webContents.send("ipc-push-message", data);
+          } catch { /* malformed frame - skip */ }
+        }
+
+        // Retain leftover bytes for the next data event.
+        if (buffer.length > 0) {
+          chunks.push(buffer);
+          totalLen = buffer.length;
+        }
+      });
+
+      current.on("error", () => { if (active) current.destroy(); });
+      current.on("close", () => {
+        closed = true;
+        if (!active) return;
+        if (windowAlive()) window.webContents.send("ipc-push-disconnect");
+        resume(Effect.void);
+      });
     });
+  })).pipe(Effect.catchTag("RelayProtocolError", () => Effect.sync(() => {
+    if (windowAlive()) window.webContents.send("ipc-push-disconnect");
+  })));
 
-    current.on("error", () => current.destroy());
-    current.on("close", () => {
-      if (socket === current) socket = null;
-      if (stopped || !windowAlive()) return;
-      window.webContents.send("ipc-push-disconnect");
-      reconnectTimer = setTimeout(connect, reconnectDelay);
+  return runner.start(Effect.gen(function* () {
+    while (windowAlive()) {
+      yield* connect;
+      if (!windowAlive()) return;
+      const delay = reconnectDelay;
       reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_MS);
-    });
-  };
-
-  connect();
-
-  return () => {
-    stopped = true;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    socket?.destroy();
-  };
+      yield* Effect.sleep(delay);
+    }
+  }));
 }

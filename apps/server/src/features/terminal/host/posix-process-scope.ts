@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import { sharedContainmentPolling } from "../../../runtime/process/containment/containment-polling.js";
 import * as NodeUtil from "node:util";
 import type { PtyProcessScope } from "./pty-host-runtime.js";
 
@@ -239,6 +240,5 @@ const defaultDependencies: PosixProcessScopeDependencies = {
     process.kill(-processGroupId, signal);
   },
   monotonicNow: () => performance.now(),
-  sleep: (durationMs) =>
-    new Promise<void>((resolve) => setTimeout(resolve, durationMs)),
+  sleep: (durationMs) => sharedContainmentPolling().sleep(durationMs),
 };

@@ -1,4 +1,6 @@
 import { BrowserWindow, ipcMain, session, type NativeImage } from "electron";
+import { Effect, Fiber, Queue } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { HTML_VISUAL_MIN_HEIGHT } from "@mcode/contracts/models/html-visual";
 import {
   VISUAL_PREVIEW_QUEUE_LIMIT_MS,
@@ -27,7 +29,6 @@ const BUSY = {
 const OWNER_CLOSED = {
   kind: "failed", reason: "error", message: "The desktop window closed.",
 } satisfies VisualPreviewOutcome;
-type StoppedPreview = typeof TIMEOUT | typeof BUSY | typeof OWNER_CLOSED;
 const previewWindows = new WeakSet<BrowserWindow>();
 
 /** Identifies offscreen windows that should not count as open desktop windows. */
@@ -131,49 +132,63 @@ function readMeasurement(result: unknown) {
   return { contentHeight: result.contentHeight, heightStillChanging: result.heightStillChanging };
 }
 
-async function capture(win: BrowserWindow, request: VisualPreviewRequest): Promise<VisualPreviewOutcome> {
-  const diagnostics = new VisualPreviewConsole();
-  const contents = win.webContents;
-  contents.setWindowOpenHandler(() => ({ action: "deny" }));
-  contents.on("console-message", ({ level, message, lineNumber, frame }) => {
-    // The blank host page logs Electron's own diagnostics, which say nothing about the agent's page.
-    if (frame === contents.mainFrame) return;
-    diagnostics.add(visualPreviewConsoleEntry(level, message, lineNumber));
+function capture(win: BrowserWindow, request: VisualPreviewRequest) {
+  return Effect.gen(function* () {
+    const diagnostics = new VisualPreviewConsole();
+    const contents = win.webContents;
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const onConsole = ({ level, message, lineNumber, frame }: Electron.Event<Electron.WebContentsConsoleMessageEventParams>) => {
+      // The blank host page logs Electron's own diagnostics, which say nothing about the agent's page.
+      if (frame === contents.mainFrame) return;
+      diagnostics.add(visualPreviewConsoleEntry(level, message, lineNumber));
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => contents.on("console-message", onConsole)),
+      () => Effect.sync(() => contents.removeListener("console-message", onConsole)),
+    );
+    yield* Effect.tryPromise(() => win.loadURL("about:blank"));
+    // Allow the initial srcdoc load while blocking the page's subsequent navigation.
+    let loadingFrame = true;
+    const onNavigate = (event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>) => {
+      if (!event.isMainFrame && event.url === "about:srcdoc" && loadingFrame) {
+        loadingFrame = false;
+        return;
+      }
+      event.preventDefault();
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => contents.on("will-frame-navigate", onNavigate)),
+      () => Effect.sync(() => contents.removeListener("will-frame-navigate", onNavigate)),
+    );
+    return yield* Effect.tryPromise(async (): Promise<VisualPreviewOutcome> => {
+      const { contentHeight, heightStillChanging } = readMeasurement(await contents.executeJavaScript(hostScript(request)));
+      const frameHeight = htmlVisualFrameHeight(contentHeight, request.maxHeight);
+      win.setContentSize(request.width, frameHeight);
+      await contents.executeJavaScript(AFTER_PAINT);
+      const png = encodeScreenshot(await contents.capturePage(), request.width);
+      return {
+        kind: "rendered", contentHeight, heightStillChanging, console: [...diagnostics.entries],
+        droppedConsoleEntries: diagnostics.dropped, ...(png === undefined ? {} : { png }),
+      };
+    });
   });
-  await win.loadURL("about:blank");
-  // Allow the initial srcdoc load while blocking the page's subsequent navigation.
-  let loadingFrame = true;
-  contents.on("will-frame-navigate", (event) => {
-    if (!event.isMainFrame && event.url === "about:srcdoc" && loadingFrame) {
-      loadingFrame = false;
-      return;
-    }
-    event.preventDefault();
-  });
-  const { contentHeight, heightStillChanging } = readMeasurement(await contents.executeJavaScript(hostScript(request)));
-  const frameHeight = htmlVisualFrameHeight(contentHeight, request.maxHeight);
-  win.setContentSize(request.width, frameHeight);
-  await contents.executeJavaScript(AFTER_PAINT);
-  const png = encodeScreenshot(await contents.capturePage(), request.width);
-  return {
-    kind: "rendered", contentHeight, heightStillChanging, console: [...diagnostics.entries],
-    droppedConsoleEntries: diagnostics.dropped, ...(png === undefined ? {} : { png }),
-  };
 }
 
-async function render(
-  request: VisualPreviewRequest, stopped: Promise<StoppedPreview>,
-): Promise<VisualPreviewOutcome> {
-  let win: BrowserWindow | undefined;
-  try {
-    win = createPreviewWindow(request.width);
-    return await Promise.race([capture(win, request), stopped]);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { kind: "failed", reason: "error", message: message.slice(0, 2000) };
-  } finally {
-    if (win) await closePreviewWindow(win);
-  }
+function render(request: VisualPreviewRequest) {
+  return Effect.scoped(Effect.gen(function* () {
+    const win = yield* Effect.acquireRelease(
+      Effect.try(() => createPreviewWindow(request.width)),
+      (window) => Effect.promise(() => closePreviewWindow(window)),
+    );
+    return yield* capture(win, request).pipe(Effect.timeoutOrElse({
+      duration: request.deadlineMs,
+      orElse: () => Effect.succeed(TIMEOUT),
+    }));
+  })).pipe(Effect.catch((error): Effect.Effect<VisualPreviewOutcome> => {
+    const cause = error.cause;
+    const message = cause instanceof Error ? cause.message : String(cause);
+    return Effect.succeed({ kind: "failed", reason: "error", message: message.slice(0, 2000) });
+  }));
 }
 
 // destroy() leaves the partition's offscreen renderer unable to load the next preview window, so close and wait.
@@ -196,47 +211,40 @@ function configurePreviewSession(): void {
 }
 
 /** Registers the isolated desktop renderer and serializes preview windows. */
-export function registerVisualPreviewHandlers(): void {
+export function registerVisualPreviewHandlers(runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }): void {
   configurePreviewSession();
-  const ownerSignals = new WeakMap<BrowserWindow, AbortSignal>();
-  let queue = Promise.resolve();
-  ipcMain.handle("visual-preview:render", async (event, input: unknown) => {
-    const owner = BrowserWindow.fromWebContents(event.sender);
-    if (!owner || owner.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
-      throw new Error("The desktop preview sender is unavailable.");
-    }
+  runner.start(Effect.scoped(Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const queue = yield* Effect.acquireRelease(Queue.make<void>({ capacity: 1 }), Queue.shutdown);
+    yield* Queue.offer(queue, undefined);
+    yield* Effect.acquireRelease(Effect.sync(() => ipcMain.handle("visual-preview:render", async (event, input: unknown) => {
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      if (!owner || owner.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error("The desktop preview sender is unavailable.");
+      }
 
-    const request = parseVisualPreviewRequest(input);
-    let ownerSignal = ownerSignals.get(owner);
-    if (!ownerSignal) {
-      const controller = new AbortController();
-      ownerSignal = controller.signal;
-      ownerSignals.set(owner, ownerSignal);
-      owner.once("closed", () => controller.abort());
-    }
-    let stop: (outcome: StoppedPreview) => void;
-    const stopped = new Promise<StoppedPreview>((resolve) => { stop = resolve; });
-    const onOwnerClosed = () => stop(OWNER_CLOSED);
-    ownerSignal.addEventListener("abort", onOwnerClosed, { once: true });
-    const queueDeadline = performance.now() + VISUAL_PREVIEW_QUEUE_LIMIT_MS;
-    let queueExpired = false;
-    let timer = setTimeout(() => {
-      queueExpired = true;
-      stop(BUSY);
-    }, VISUAL_PREVIEW_QUEUE_LIMIT_MS);
-    const job = queue.then(() => {
-      if (ownerSignal.aborted) return OWNER_CLOSED;
-      if (queueExpired || performance.now() >= queueDeadline) return BUSY;
-      clearTimeout(timer);
-      timer = setTimeout(() => stop(TIMEOUT), request.deadlineMs);
-      return render(request, stopped);
-    });
-    queue = job.then(() => undefined, () => undefined);
-    try {
-      return await Promise.race([job, stopped]);
-    } finally {
-      clearTimeout(timer);
-      ownerSignal.removeEventListener("abort", onOwnerClosed);
-    }
-  });
+      const request = parseVisualPreviewRequest(input);
+      const stopped = Effect.callback<VisualPreviewOutcome>((resume) => {
+        // Preserve the Promise queue's deferred cleanup after Electron finishes owner-close callbacks.
+        const onOwnerClosed = () => queueMicrotask(() => resume(Effect.succeed(OWNER_CLOSED)));
+        owner.once("closed", onOwnerClosed);
+        if (owner.isDestroyed()) onOwnerClosed();
+        return Effect.sync(() => owner.removeListener("closed", onOwnerClosed));
+      });
+      const job = Effect.scoped(Effect.gen(function* () {
+        const admitted = yield* Effect.acquireRelease(
+          Queue.take(queue).pipe(Effect.as(true), Effect.timeoutOrElse({
+            duration: VISUAL_PREVIEW_QUEUE_LIMIT_MS,
+            orElse: () => Effect.succeed(false),
+          })),
+          (acquired) => acquired ? Queue.offer(queue, undefined) : Effect.void,
+          { interruptible: true },
+        );
+        if (!admitted) return BUSY;
+        return yield* render(request);
+      }));
+      return runner.run(Effect.raceFirst(stopped, job).pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.flatMap(Fiber.join)));
+    })), () => Effect.sync(() => ipcMain.removeHandler("visual-preview:render")));
+    yield* Effect.never;
+  })));
 }

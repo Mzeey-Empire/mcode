@@ -20,16 +20,16 @@ describe("Codex notification boundary", () => {
     expect(parseCodexNotification({ jsonrpc: "1.0", method: "warning", params: { message: "not a v2 notification" } })).toBeUndefined();
   });
 
-  it("bounds the aggregate workspace-path sample while accepting extended Windows path lengths", () => {
+  it("bounds the aggregate workspace-path sample while accepting extended Windows path lengths", async () => {
     const mapper = createMapper();
     const params = { samplePaths: ["P".repeat(32_767)], extraCount: 0, failedScan: false };
-    expect(mapper.mapNotificationWithDisposition({ method: "windows/worldWritableWarning", params }).events).toMatchObject([{ event: { type: "system", systemNotice: { kind: "security" } } }]);
-    const oversized = mapper.mapNotificationWithDisposition({ method: "windows/worldWritableWarning", params: { ...params, samplePaths: Array.from({ length: 1_024 }, () => "P".repeat(1_025)) } });
+    expect((await mapper.mapNotificationWithDisposition({ method: "windows/worldWritableWarning", params })).events).toMatchObject([{ event: { type: "system", systemNotice: { kind: "security" } } }]);
+    const oversized = await mapper.mapNotificationWithDisposition({ method: "windows/worldWritableWarning", params: { ...params, samplePaths: Array.from({ length: 1_024 }, () => "P".repeat(1_025)) } });
     expect(oversized.disposition).toEqual({ kind: "diagnostic", reason: "malformed-notification" });
     expect(oversized.events).toEqual([]);
   });
 
-  it("accepts upstream reasoning, command, MCP, goal, and terminal lifecycle payloads", () => {
+  it("accepts upstream reasoning, command, MCP, goal, and terminal lifecycle payloads", async () => {
     const mapper = createMapper();
     const route = { threadId: "native-main", turnId: "turn-1" };
     const command = { id: "cmd-1", type: "commandExecution", command: "echo verified", cwd: "C:/workspace", processId: null, status: "completed", commandActions: [], aggregatedOutput: "verified\n", exitCode: 0, durationMs: 2 };
@@ -44,7 +44,8 @@ describe("Codex notification boundary", () => {
       { method: "item/completed", params: { ...route, item: { id: "answer-1", type: "agentMessage", text: "Verified", phase: "final_answer", memoryCitation: null } } },
       { method: "turn/completed", params: { ...route, turn: { id: "turn-1", items: [], status: "completed", error: null } } },
     ];
-    const results = inputs.map((input) => mapper.mapNotificationWithDisposition(input));
+    const results: Awaited<ReturnType<CodexEventMapper["mapNotificationWithDisposition"]>>[] = [];
+    for (const input of inputs) results.push(await mapper.mapNotificationWithDisposition(input));
     expect(results.map((result) => result.disposition.kind)).toEqual(["state-only", "mapped", "mapped", "mapped", "mapped", "mapped", "mapped", "mapped"]);
     const events = results.flatMap((result) => result.events.map(({ event }) => event));
     expect(events.filter((event) => event.type === "reasoningDelta")).toMatchObject([{ delta: "Check output\n\nRead the result", reasoningItemId: "reason-1", done: true }]);
@@ -72,18 +73,18 @@ describe("Codex notification boundary", () => {
     { method: "item/completed", params: { item: { id: "item-1", type: "agentMessage", text: { private: true } } } },
     { method: "turn/completed", params: {} },
     { method: "turn/completed", params: { turn: { status: "completed", usage: { output_tokens: "private-payload" } } } },
-  ])("contains malformed native input without a success or raw payload", (input) => {
+  ])("contains malformed native input without a success or raw payload", async (input) => {
     const mapper = createMapper();
-    const result = mapper.mapNotificationWithDisposition(input);
+    const result = await mapper.mapNotificationWithDisposition(input);
     expect(result.disposition).toEqual({ kind: "diagnostic", reason: "malformed-notification" });
     expect(result.events).toEqual([]);
     expect(JSON.stringify(result)).not.toContain("private-payload");
     expect(JSON.stringify(Object.values(logger).map((log) => vi.mocked(log).mock.calls))).not.toContain("private-payload");
-    expect(mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } }).map(({ event }) => event.type)).toEqual(["turnComplete"]);
+    expect((await mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } })).map(({ event }) => event.type)).toEqual(["turnComplete"]);
   });
 
-  it("retains the upstream one-based configuration location separately from bounded text", () => {
-    const result = createMapper().mapNotification({ method: "configWarning", params: {
+  it("retains the upstream one-based configuration location separately from bounded text", async () => {
+    const result = await createMapper().mapNotification({ method: "configWarning", params: {
       summary: "S".repeat(2_000), details: "D".repeat(2_000), path: "C:/config.toml",
       range: { start: { line: 2, column: 4 }, end: { line: 2, column: 9 } },
       rawSecret: "private-payload",
@@ -96,20 +97,20 @@ describe("Codex notification boundary", () => {
     expect(JSON.stringify(result)).not.toContain("private-payload");
   });
 
-  it("retains one reroute identity with bounded from, to, and canonical reason", () => {
+  it("retains one reroute identity with bounded from, to, and canonical reason", async () => {
     const mapper = createMapper();
-    const [first] = mapper.mapNotification({ method: "model/rerouted", params: reroute });
-    const [repeated] = mapper.mapNotification({ method: "model/rerouted", params: reroute });
-    const [changed] = mapper.mapNotification({ method: "model/rerouted", params: { ...reroute, toModel: "S".repeat(300) } });
+    const [first] = await mapper.mapNotification({ method: "model/rerouted", params: reroute });
+    const [repeated] = await mapper.mapNotification({ method: "model/rerouted", params: reroute });
+    const [changed] = await mapper.mapNotification({ method: "model/rerouted", params: { ...reroute, toModel: "S".repeat(300) } });
     expect(repeated).toEqual(first);
     expect(changed.event).toMatchObject({ type: "system", systemNotice: { kind: "model-rerouted", fromModel: "requested", toModel: "S".repeat(128), reason: "safety", presentation: "toast" } });
     expect(changed.event.type === "system" ? changed.event.systemNotice?.noticeKey : null).toBe(first.event.type === "system" ? first.event.systemNotice?.noticeKey : null);
   });
 
-  it.each(["future/notice", "item/future/notice", "thread/future/notice", "windows/future/notice"])("keeps unknown %s diagnostic after turn completion", (method) => {
+  it.each(["future/notice", "item/future/notice", "thread/future/notice", "windows/future/notice"])("keeps unknown %s diagnostic after turn completion", async (method) => {
     const mapper = createMapper();
-    mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } });
-    const result = mapper.mapNotificationWithDisposition({ method, params: { rawSecret: "private-payload" } });
+    await mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } });
+    const result = await mapper.mapNotificationWithDisposition({ method, params: { rawSecret: "private-payload" } });
     expect(result.disposition).toEqual({ kind: "diagnostic", reason: "unknown-notification" });
     expect(result.events).toEqual([]);
     expect(JSON.stringify(result)).not.toContain("private-payload");
@@ -117,32 +118,32 @@ describe("Codex notification boundary", () => {
     expect(JSON.stringify(Object.values(logger).map((log) => vi.mocked(log).mock.calls))).not.toContain("private-payload");
   });
 
-  it("reports state-only buffering and emits the buffered command output on completion", () => {
+  it("reports state-only buffering and emits the buffered command output on completion", async () => {
     const mapper = createMapper();
-    expect(mapper.mapNotificationWithDisposition({ method: "turn/started", params: {} })).toEqual({ events: [], disposition: { kind: "state-only", reason: "native-state" } });
-    expect(mapper.mapNotificationWithDisposition({ method: "item/commandExecution/outputDelta", params: { itemId: "command-1", delta: "observed output" } })).toEqual({ events: [], disposition: { kind: "state-only", reason: "native-state" } });
-    const completed = mapper.mapNotificationWithDisposition({ method: "item/completed", params: { item: { id: "command-1", type: "commandExecution", command: "echo output", exitCode: 0 } } });
+    expect(await mapper.mapNotificationWithDisposition({ method: "turn/started", params: {} })).toEqual({ events: [], disposition: { kind: "state-only", reason: "native-state" } });
+    expect(await mapper.mapNotificationWithDisposition({ method: "item/commandExecution/outputDelta", params: { itemId: "command-1", delta: "observed output" } })).toEqual({ events: [], disposition: { kind: "state-only", reason: "native-state" } });
+    const completed = await mapper.mapNotificationWithDisposition({ method: "item/completed", params: { item: { id: "command-1", type: "commandExecution", command: "echo output", exitCode: 0 } } });
     expect(completed.disposition).toEqual({ kind: "mapped" });
     expect(completed.events.find(({ event }) => event.type === "toolResult")?.event).toMatchObject({ type: "toolResult", output: "observed output", isError: false });
   });
 
-  it("records stable ignore reasons from dispatch instead of inventing a mapped notice", () => {
+  it("records stable ignore reasons from dispatch instead of inventing a mapped notice", async () => {
     const mapper = createMapper();
-    expect(mapper.mapNotificationWithDisposition({ method: "turn/diff/updated", params: { diff: "+private-payload" } })).toEqual({ events: [], disposition: { kind: "ignored-with-reason", reason: "native-diff-slice-deferred" } });
-    mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } });
-    expect(mapper.mapNotificationWithDisposition({ method: "item/agentMessage/delta", params: { delta: "late text" } })).toEqual({ events: [], disposition: { kind: "ignored-with-reason", reason: "turn-already-completed" } });
+    expect(await mapper.mapNotificationWithDisposition({ method: "turn/diff/updated", params: { diff: "+private-payload" } })).toEqual({ events: [], disposition: { kind: "ignored-with-reason", reason: "native-diff-slice-deferred" } });
+    await mapper.mapNotification({ method: "turn/completed", params: { turn: { status: "completed" } } });
+    expect(await mapper.mapNotificationWithDisposition({ method: "item/agentMessage/delta", params: { delta: "late text" } })).toEqual({ events: [], disposition: { kind: "ignored-with-reason", reason: "turn-already-completed" } });
   });
 
-  it("keeps an unlinked provider thread's security warning at session scope", () => {
-    const result = createMapper().mapNotificationWithDisposition({ method: "guardianWarning", params: { threadId: "unknown-child", message: "Unsafe action blocked" } });
+  it("keeps an unlinked provider thread's security warning at session scope", async () => {
+    const result = await createMapper().mapNotificationWithDisposition({ method: "guardianWarning", params: { threadId: "unknown-child", message: "Unsafe action blocked" } });
     expect(result.disposition).toEqual({ kind: "mapped" });
     expect(result.events).toHaveLength(1);
     expect(result.events[0]).toMatchObject({ event: { type: "system", message: "Unsafe action blocked", systemNotice: { kind: "security", scope: "session", origin: "unattributed-thread" } } });
     expect(JSON.stringify(result.events)).not.toContain("unknown-child");
   });
 
-  it("keeps an unlinked thread's unknown update out of the parent transcript", () => {
-    const result = createMapper().mapNotificationWithDisposition({ method: "future/update", params: { threadId: "unknown-child", privateText: "private-payload" } });
+  it("keeps an unlinked thread's unknown update out of the parent transcript", async () => {
+    const result = await createMapper().mapNotificationWithDisposition({ method: "future/update", params: { threadId: "unknown-child", privateText: "private-payload" } });
     expect(result.disposition).toEqual({ kind: "diagnostic", reason: "unattributed-thread" });
     expect(result.events).toEqual([]);
     expect(JSON.stringify(result)).not.toContain("private-payload");

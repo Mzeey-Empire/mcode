@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -129,7 +128,7 @@ describe("FileService unicode paths (real git)", () => {
     await expect(service.read("workspace-1", "café.ts")).resolves.toEqual({ kind: "text", path: "café.ts", size: 15, encoding: "utf-8", content: "fixture content" });
     await expect(service.changedLines("workspace-1", "café.ts")).resolves.toBeNull();
     for (const path of listed.paths) {
-      expect(() => service.validateMentionPath("workspace-1", path)).not.toThrow();
+      await expect(service.validateMentionPath("workspace-1", path)).resolves.toBeUndefined();
     }
   });
 

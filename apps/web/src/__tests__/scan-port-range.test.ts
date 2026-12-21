@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { scanPortRange, AUTH_TOKEN_STORAGE_KEY } from "../transport/scan-port-range";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
+import { runWithLayer } from "../../../../packages/shared/src/effect/testing";
+import { scanPortRange, scanPortRangeEffect, AUTH_TOKEN_STORAGE_KEY } from "../transport/scan-port-range";
 
 beforeEach(() => {
   // Clear localStorage before each test
@@ -148,5 +151,47 @@ describe("scanPortRange", () => {
         headers: { Authorization: "Bearer saved-token" },
       }),
     );
+  });
+
+  it("aborts in-flight probes and removes the deadline when interrupted", async () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal("fetch", (_url: string, options: RequestInit) => {
+      if (options.signal) signals.push(options.signal);
+      return new Promise<Response>(() => {});
+    });
+
+    await runWithLayer(Effect.gen(function* () {
+      const scan = yield* Effect.forkChild(scanPortRangeEffect(19400, 19402, "saved-token"), { startImmediately: true });
+      expect(signals).toHaveLength(2);
+      expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+      yield* Fiber.interrupt(scan);
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+      const clockState = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
+      expect(clockState.sleeps).toEqual([]);
+    }), TestClock.layer());
+    expect(localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)).toBeNull();
+  });
+
+  it("times out at five seconds on TestClock and aborts every probe", async () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal("fetch", (_url: string, options: RequestInit) => {
+      if (options.signal) signals.push(options.signal);
+      return new Promise<Response>(() => {});
+    });
+
+    const result = await runWithLayer(Effect.gen(function* () {
+      const scan = yield* Effect.forkChild(scanPortRangeEffect(19400, 19402, "saved-token"), { startImmediately: true });
+      yield* TestClock.adjust(4999);
+      expect(signals).toHaveLength(2);
+      expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+      yield* TestClock.adjust(1);
+      const discovered = yield* Fiber.join(scan);
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+      const clockState = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
+      expect(clockState.sleeps).toEqual([]);
+      return discovered;
+    }), TestClock.layer());
+    expect(result).toBeNull();
+    expect(localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)).toBeNull();
   });
 });

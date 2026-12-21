@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, expect, it, vi } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -38,15 +39,15 @@ async function eventsUntilEnded(result: Record<string, unknown>): Promise<Provid
     }),
   );
   try {
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnId: "turn-ended", turnExecutionId: EXECUTION_ID,
       sessionId: "mcode-thread-ended", threadId: "thread-ended", workspaceId: "workspace-ended", message: "hi", cwd: "/tmp",
       model: "claude-sonnet-4-6", permissionMode: "supervised", approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
-    });
+    }));
     await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 2_000))]);
     return [...events];
   } finally {
-    await provider.shutdown();
+    await runClaudeCommand(provider.shutdown());
   }
 }
 
@@ -82,15 +83,15 @@ describe("ClaudeProvider turn end", () => {
     const endedFor = (executionId: string) => events.some(({ event }) =>
       event.type === AgentEventType.Ended && event.turnExecutionId === executionId);
     try {
-      await provider.sendTurn(turnRequest(EXECUTION_ID));
+      await runClaudeCommand(provider.sendTurn(turnRequest(EXECUTION_ID)));
       await vi.waitFor(() => expect(endedFor(EXECUTION_ID)).toBe(true));
-      await provider.sendTurn(turnRequest(SECOND_EXECUTION_ID));
+      await runClaudeCommand(provider.sendTurn(turnRequest(SECOND_EXECUTION_ID)));
       await vi.waitFor(() => expect(endedFor(SECOND_EXECUTION_ID)).toBe(true));
 
       const statuses = events.filter(({ event }) => event.type === AgentEventType.System && event.subtype === "fixture_notice");
       expect(statuses.map(({ event }) => event.turnExecutionId)).toEqual([EXECUTION_ID, SECOND_EXECUTION_ID]);
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
   });
 
@@ -118,10 +119,10 @@ describe("ClaudeProvider turn end", () => {
       mockShutdownHost((event) => events.push(event)),
     );
     try {
-      await provider.sendTurn(turnRequest(EXECUTION_ID));
+      await runClaudeCommand(provider.sendTurn(turnRequest(EXECUTION_ID)));
       await vi.waitFor(() => expect(events.some(({ event }) => event.type === AgentEventType.Ended)).toBe(true));
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
 
     const ended = events.filter(({ event }) => event.type === AgentEventType.Ended).map(({ event }) => event);

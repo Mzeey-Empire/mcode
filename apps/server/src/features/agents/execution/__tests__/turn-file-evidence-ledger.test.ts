@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "@mcode/shared";
 import type { Database } from "bun:sqlite";

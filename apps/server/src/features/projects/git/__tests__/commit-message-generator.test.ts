@@ -1,18 +1,24 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Exit, Fiber, Scope } from "effect";
 import { ProviderDisabledError } from "../../../providers/availability/provider-availability-errors.js";
 import { NoCompletionProviderError, type UtilityCompletion } from "../../../../shared/completion/utility-completion-service.js";
 import { CommitMessageGenerator } from "../commits/commit-message-generator.js";
 
 const DIFF = { stat: " a.ts | 2 +-", patch: "diff --git a/a.ts b/a.ts\n-old\n+new\n" };
 
-function createGenerator(complete: (prompt: string) => Promise<UtilityCompletion>, patch = DIFF.patch) {
+function createGenerator(
+  complete: (prompt: string) => Promise<UtilityCompletion>,
+  patch = DIFF.patch,
+  runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+) {
   const completion = { complete: vi.fn(complete) };
   const generator = new CommitMessageGenerator(
     { exec: vi.fn().mockResolvedValue({ stdout: "feat: earlier work\nfix: older bug\n", stderr: "" }) },
     { readSelectedPathsDiff: vi.fn().mockResolvedValue({ ...DIFF, patch }) },
     completion,
     { getCached: (provider) => provider === "claude" ? [{ id: "claude-haiku", name: "Claude Haiku" }] : undefined },
+    runner,
   );
   return { generator, completion };
 }
@@ -83,5 +89,48 @@ describe("CommitMessageGenerator", () => {
     const { generator } = createGenerator(() => Promise.reject(new Error("provider crashed")));
 
     await expect(generator.generate("/repo", ["a.ts"])).rejects.toThrow("provider crashed");
+  });
+
+  it.each(["success", "failure"])("releases the deadline timer after completion %s", async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const failure = new Error("provider crashed");
+      const { generator } = createGenerator(() => outcome === "success"
+        ? reply('{"subject": "fix: x", "body": ""}') : Promise.reject(failure));
+      if (outcome === "success") {
+        expect(await generator.generate("/repo", ["a.ts"])).toMatchObject({ status: "ok", subject: "fix: x" });
+      } else {
+        await expect(generator.generate("/repo", ["a.ts"])).rejects.toBe(failure);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases a pending deadline when the owning scope closes", async () => {
+    vi.useFakeTimers();
+    const scope = Scope.makeUnsafe();
+    try {
+      let started!: () => void;
+      const completionStarted = new Promise<void>((resolve) => { started = resolve; });
+      const { generator } = createGenerator(() => {
+        started();
+        return new Promise<UtilityCompletion>(() => {});
+      }, DIFF.patch, {
+        run: (effect) => runBoundary(Effect.flatMap(Effect.forkIn(effect, scope, { startImmediately: true }), Fiber.join)),
+        start: startBoundary,
+      });
+      const generation = generator.generate("/repo", ["a.ts"]);
+      const interrupted = expect(generation).rejects.toThrow();
+      await completionStarted;
+      expect(vi.getTimerCount()).toBe(1);
+      await runBoundary(Scope.close(scope, Exit.void));
+      await interrupted;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await runBoundary(Scope.close(scope, Exit.void));
+      vi.useRealTimers();
+    }
   });
 });

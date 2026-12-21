@@ -67,11 +67,8 @@ console.log("Build complete: main, renderer preload, and fixed preview guest pre
 
 if (!process.argv.includes("--main-only")) {
 // Step 2: Bundle the server into dist/server/server.cjs
-// Phase 2a: swc compiles TypeScript to ESM JS, preserving decorator metadata
-// for tsyringe DI (esbuild cannot emit it; swc's `decoratorMetadata` matches
-// tsc's `emitDecoratorMetadata`). swc does not typecheck — that is the
-// separate `typecheck` verify gate's job — which is what makes this pass
-// sub-second instead of ~20s.
+// Phase 2a: swc compiles TypeScript to ESM JS. Typechecking runs in the
+// separate verify gate.
 console.log("Compiling server TypeScript (swc)...");
 compileServerWithSwc(serverRoot);
 

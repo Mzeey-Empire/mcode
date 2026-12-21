@@ -4,16 +4,18 @@
  * Extracted from apps/desktop/src/main/file-ops.ts with untracked file support.
  */
 
-import { injectable, inject, delay } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import { FILE_LIST_MAX_PATHS, FILE_VIEW_TEXT_MAX_BYTES, FILE_CHANGES_MAX_ENTRIES, WORKSPACE_IMAGE_MAX_BYTES, type WorkspaceFileList, type WorkspaceFileChanges, type FileReadResult, type FileChangedLines } from "@mcode/contracts/models/workspace-file";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { WorkspaceRepo } from "../persistence/workspace-repo.js";
-import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
-import { GitWorktreeService } from "../git/git-worktree-service.js";
+import type { WorkspaceRepo } from "../persistence/workspace-repo.js";
+import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import type { GitWorktreeService } from "../git/git-worktree-service.js";
 import type { GitExecutor } from "../git/execution/index.js";
 import { validateWorkspaceFilePath, workspaceImageMime, readWorkspaceFileBytes } from "./workspace-file-access.js";
+import { fileOperation, filePromise, runFileEffect, type WorkspaceFileError } from "./file-effects.js";
 
 const MAX_CHANGED_PATHS = 100;
 const LIST_WALK_MAX_DEPTH = 8;
@@ -21,16 +23,16 @@ const LIST_WALK_MAX_ENTRIES = 5000;
 const LIST_WALK_SKIPPED_DIRS = new Set([".git", "node_modules"]);
 
 /** Handles file listing and content reading for workspaces and threads. */
-@injectable()
 export class FileService {
   private readonly statusFingerprints = new Map<string, string>();
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(delay(() => GitWorktreeService)) private readonly gitWorktrees: GitWorktreeService,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
+    private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
+    private readonly threadRepo: Pick<ThreadRepo, "findById">,
+    private readonly gitWorktrees: Pick<GitWorktreeService, "resolveWorkingDir">,
+    private readonly gitExecutor: GitExecutor,
+    private readonly hostRuntime: Pick<HostRuntime, "platform">,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /**
@@ -40,22 +42,37 @@ export class FileService {
    * and unquoted, so non-ASCII and whitespace-bearing names arrive verbatim.
    */
   async list(workspaceId: string, threadId?: string): Promise<WorkspaceFileList> {
-    const cwd = this.resolveWorkingDir(workspaceId, threadId);
-    return listWorkspaceFiles(cwd, this.gitExecutor);
+    return runFileEffect(this.listEffect(workspaceId, threadId), this.effectRunner);
+  }
+
+  /** List files in the caller's fiber while retaining the injected Git Promise seam. */
+  listEffect(workspaceId: string, threadId?: string) {
+    return Effect.gen({ self: this }, function* () {
+      const cwd = yield* fileOperation(() => this.resolveWorkingDir(workspaceId, threadId));
+      return yield* filePromise(() => listWorkspaceFiles(cwd, this.gitExecutor));
+    });
   }
 
   /** Returns bounded file marks relative to HEAD for the selected checkout. */
   async changes(workspaceId: string, threadId?: string): Promise<WorkspaceFileChanges> {
-    const status = await this.readStatus(this.resolveWorkingDir(workspaceId, threadId));
-    if (status === null) return { git: false, entries: [], truncated: false };
-    const entries: WorkspaceFileChanges["entries"] = [];
-    for (const { path, status: mark } of status) {
-      // Unmerged UD/DU conflicts keep the file on disk with conflict markers, so only plain deletions drop out.
-      if (mark.includes("D") && !mark.includes("U")) continue;
-      entries.push({ path, mark: /[?ARC]/.test(mark) ? "A" : "M" });
-      if (entries.length > FILE_CHANGES_MAX_ENTRIES) break;
-    }
-    return { git: true, entries: entries.slice(0, FILE_CHANGES_MAX_ENTRIES), truncated: entries.length > FILE_CHANGES_MAX_ENTRIES };
+    return runFileEffect(this.changesEffect(workspaceId, threadId), this.effectRunner);
+  }
+
+  /** Read bounded file marks in the caller's fiber. */
+  changesEffect(workspaceId: string, threadId?: string): Effect.Effect<WorkspaceFileChanges, WorkspaceFileError> {
+    return Effect.gen({ self: this }, function* () {
+      const cwd = yield* fileOperation(() => this.resolveWorkingDir(workspaceId, threadId));
+      const status = yield* filePromise(() => this.readStatus(cwd));
+      if (status === null) return { git: false, entries: [], truncated: false };
+      const entries: WorkspaceFileChanges["entries"] = [];
+      for (const { path, status: mark } of status) {
+        // Unmerged UD/DU conflicts keep the file on disk with conflict markers, so only plain deletions drop out.
+        if (mark.includes("D") && !mark.includes("U")) continue;
+        entries.push({ path, mark: /[?ARC]/.test(mark) ? "A" : "M" });
+        if (entries.length > FILE_CHANGES_MAX_ENTRIES) break;
+      }
+      return { git: true, entries: entries.slice(0, FILE_CHANGES_MAX_ENTRIES), truncated: entries.length > FILE_CHANGES_MAX_ENTRIES };
+    });
   }
 
   private async readStatus(cwd: string): Promise<Array<{ path: string; status: string }> | null> {
@@ -76,7 +93,7 @@ export class FileService {
       );
       return entries;
     } catch (error) {
-      if (NodeFS.existsSync(NodePath.join(cwd, ".git"))) throw error;
+      if (await hasGitMetadata(cwd)) throw error;
       return null;
     }
   }
@@ -95,26 +112,35 @@ export class FileService {
     workspaceId: string,
     threadId?: string,
   ): Promise<{ changedPaths: string[]; wholeWorkspace: boolean } | null> {
-    const cwd = this.resolveWorkingDir(workspaceId, threadId);
-    const scope = `${workspaceId}:${threadId ?? ""}`;
+    return runFileEffect(this.refreshEffect(workspaceId, threadId), this.effectRunner);
+  }
 
-    let paths: string[];
-    try {
-      const status = await this.readStatus(cwd);
-      paths = status === null ? listDirectoryTree(cwd).paths : status.map((entry) => entry.path);
-    } catch {
-      // Non-git folders fingerprint the same bounded listing `list` falls back to.
-      if (NodeFS.existsSync(NodePath.join(cwd, ".git"))) return null;
-      paths = listDirectoryTree(cwd).paths;
-    }
+  /** Refresh the fingerprint only after the current checkout listing settles. */
+  refreshEffect(workspaceId: string, threadId?: string) {
+    return Effect.gen({ self: this }, function* () {
+      const cwd = yield* fileOperation(() => this.resolveWorkingDir(workspaceId, threadId));
+      const scope = `${workspaceId}:${threadId ?? ""}`;
 
-    // Paths may legally contain "\n" on POSIX filesystems, so fingerprints
-    // join on the only separator git `-z` output can never embed in a name.
-    const fingerprint = [...paths].sort().join("\0");
-    const previous = this.statusFingerprints.get(scope);
-    this.statusFingerprints.set(scope, fingerprint);
-    if (previous === undefined || previous === fingerprint) return null;
-    return diffFingerprints(previous, paths);
+      const paths = yield* filePromise(async () => {
+        try {
+          const status = await this.readStatus(cwd);
+          return status === null ? (await listDirectoryTree(cwd)).paths : status.map((entry) => entry.path);
+        } catch {
+          // Non-git folders fingerprint the same bounded listing `list` falls back to.
+          if (await hasGitMetadata(cwd)) return null;
+          return (await listDirectoryTree(cwd)).paths;
+        }
+      });
+      if (paths === null) return null;
+
+      // Paths may legally contain "\n" on POSIX filesystems, so fingerprints
+      // join on the only separator git `-z` output can never embed in a name.
+      const fingerprint = [...paths].sort().join("\0");
+      const previous = this.statusFingerprints.get(scope);
+      this.statusFingerprints.set(scope, fingerprint);
+      if (previous === undefined || previous === fingerprint) return null;
+      return diffFingerprints(previous, paths);
+    });
   }
 
   /**
@@ -127,23 +153,30 @@ export class FileService {
     threadId?: string,
     as?: "text",
   ): Promise<FileReadResult> {
-    const cwd = this.resolveWorkingDir(workspaceId, threadId);
-    const { path, fullPath } = validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform);
-    const size = NodeFS.statSync(fullPath).size;
-    const mime = workspaceImageMime(path);
-    if (mime && as !== "text") {
-      if (size > WORKSPACE_IMAGE_MAX_BYTES.file) return { kind: "too-large", path, size, limit: WORKSPACE_IMAGE_MAX_BYTES.file };
-      const query = new URLSearchParams({ path, use: "file" });
-      if (threadId) query.set("threadId", threadId);
-      return { kind: "image", path, size, mime, url: `/workspace-images/${encodeURIComponent(workspaceId)}?${query}` };
-    }
-    const bytes = await readWorkspaceFileBytes(fullPath, FILE_VIEW_TEXT_MAX_BYTES);
-    const oversized = bytes.length > FILE_VIEW_TEXT_MAX_BYTES;
-    const text = decodeText(bytes, oversized);
-    if (text && oversized) return { kind: "too-large", path, size: Math.max(size, bytes.length), limit: FILE_VIEW_TEXT_MAX_BYTES };
-    return text === null
-      ? { kind: "binary", path, size: Math.max(size, bytes.length) }
-      : { kind: "text", path, size: bytes.length, ...text };
+    return runFileEffect(this.readEffect(workspaceId, relativePath, threadId, as), this.effectRunner);
+  }
+
+  /** Validate containment before reading bytes in the caller's fiber. */
+  readEffect(workspaceId: string, relativePath: string, threadId?: string, as?: "text"): Effect.Effect<FileReadResult, WorkspaceFileError> {
+    return Effect.gen({ self: this }, function* () {
+      const cwd = yield* fileOperation(() => this.resolveWorkingDir(workspaceId, threadId));
+      const { path, fullPath } = yield* filePromise(() => validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform));
+      const { size } = yield* filePromise(() => NodeFS.promises.stat(fullPath));
+      const mime = workspaceImageMime(path);
+      if (mime && as !== "text") {
+        if (size > WORKSPACE_IMAGE_MAX_BYTES.file) return { kind: "too-large", path, size, limit: WORKSPACE_IMAGE_MAX_BYTES.file };
+        const query = new URLSearchParams({ path, use: "file" });
+        if (threadId) query.set("threadId", threadId);
+        return { kind: "image", path, size, mime, url: `/workspace-images/${encodeURIComponent(workspaceId)}?${query}` };
+      }
+      const bytes = yield* filePromise(() => readWorkspaceFileBytes(fullPath, FILE_VIEW_TEXT_MAX_BYTES));
+      const oversized = bytes.length > FILE_VIEW_TEXT_MAX_BYTES;
+      const text = decodeText(bytes, oversized);
+      if (text && oversized) return { kind: "too-large", path, size: Math.max(size, bytes.length), limit: FILE_VIEW_TEXT_MAX_BYTES };
+      return text === null
+        ? { kind: "binary", path, size: Math.max(size, bytes.length) }
+        : { kind: "text", path, size: bytes.length, ...text };
+    });
   }
 
   /**
@@ -152,9 +185,16 @@ export class FileService {
    * file text should never wait for; callers that only need text skip it.
    */
   async changedLines(workspaceId: string, relativePath: string, threadId?: string): Promise<FileChangedLines> {
-    const cwd = this.resolveWorkingDir(workspaceId, threadId);
-    const { path } = validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform);
-    return this.readChangedLines(cwd, path);
+    return runFileEffect(this.changedLinesEffect(workspaceId, relativePath, threadId), this.effectRunner);
+  }
+
+  /** Validate containment before spawning Git for changed line ranges. */
+  changedLinesEffect(workspaceId: string, relativePath: string, threadId?: string) {
+    return Effect.gen({ self: this }, function* () {
+      const cwd = yield* fileOperation(() => this.resolveWorkingDir(workspaceId, threadId));
+      const { path } = yield* filePromise(() => validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform));
+      return yield* filePromise(() => this.readChangedLines(cwd, path));
+    });
   }
 
   private async readChangedLines(cwd: string, path: string): Promise<FileChangedLines> {
@@ -213,19 +253,19 @@ export class FileService {
    * Validate that a relative file mention resolves to an existing file inside
    * the workspace or thread working directory.
    */
-  validateMentionPath(
+  async validateMentionPath(
     workspaceId: string,
     relativePath: string,
     threadId?: string,
-  ): void {
+  ): Promise<void> {
     const rootDir = this.resolveWorkingDir(workspaceId, threadId);
-    const { fullPath } = validateWorkspaceFilePath(rootDir, relativePath, this.hostRuntime.platform);
-    assertFileSize(fullPath, relativePath);
+    const { fullPath } = await validateWorkspaceFilePath(rootDir, relativePath, this.hostRuntime.platform);
+    await assertFileSize(fullPath, relativePath);
   }
 
   /** Resolves a workspace-relative path to a contained real file using the host's path rules. */
-  resolveWorkspaceFile(workspaceId: string, relativePath: string, threadId?: string): { path: string; fullPath: string } {
-    return validateWorkspaceFilePath(this.resolveWorkingDir(workspaceId, threadId), relativePath, this.hostRuntime.platform);
+  async resolveWorkspaceFile(workspaceId: string, relativePath: string, threadId?: string): Promise<{ path: string; fullPath: string }> {
+    return await validateWorkspaceFilePath(this.resolveWorkingDir(workspaceId, threadId), relativePath, this.hostRuntime.platform);
   }
 
   /**
@@ -263,6 +303,10 @@ export class FileService {
 
 /** Shared bounded file index for a checkout, including non-ignored untracked files. */
 export async function listWorkspaceFiles(root: string, gitExecutor: GitExecutor): Promise<WorkspaceFileList> {
+  return runFileEffect(filePromise(() => listWorkspaceFilesFromGit(root, gitExecutor)));
+}
+
+async function listWorkspaceFilesFromGit(root: string, gitExecutor: GitExecutor): Promise<WorkspaceFileList> {
   try {
     const paths = new Set<string>();
     let truncated = false;
@@ -278,12 +322,12 @@ export async function listWorkspaceFiles(root: string, gitExecutor: GitExecutor)
     return { paths: [...paths], truncated };
   } catch (err) {
     // Non-git folders have no ls-files source; a real repo failure still throws.
-    if (NodeFS.existsSync(NodePath.join(root, ".git"))) {
+    if (await hasGitMetadata(root)) {
       throw new Error(
         `Failed to list files: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    return listDirectoryTree(root);
+    return await listDirectoryTree(root);
   }
 }
 
@@ -326,9 +370,9 @@ function textEncoding(bytes: Buffer): "utf-8" | "utf-16le" | "utf-16be" | null {
   return bytes.subarray(0, 8192).includes(0) ? null : "utf-8";
 }
 
-function assertFileSize(fullPath: string, relativePath: string): void {
+async function assertFileSize(fullPath: string, relativePath: string): Promise<void> {
   const maxFileSize = 256 * 1024;
-  const { size } = NodeFS.statSync(fullPath);
+  const { size } = await NodeFS.promises.stat(fullPath);
   if (size > maxFileSize) {
     throw new Error(
       `File too large for injection: ${relativePath} (${size} bytes, max ${maxFileSize})`,
@@ -356,22 +400,33 @@ function diffFingerprints(
  * cannot provide an ignore-aware listing. Skips `.git` and `node_modules`
  * and stops at the depth/entry caps so huge trees stay cheap.
  */
-function listDirectoryTree(root: string): WorkspaceFileList {
+async function listDirectoryTree(root: string): Promise<WorkspaceFileList> {
   const results: string[] = [];
   let truncated = false;
-  const walk = (dir: string, depth: number): void => {
+  const walk = async (dir: string, depth: number): Promise<void> => {
     if (depth > LIST_WALK_MAX_DEPTH) { truncated = true; return; }
-    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of await NodeFS.promises.readdir(dir, { withFileTypes: true })) {
       if (results.length >= LIST_WALK_MAX_ENTRIES) { truncated = true; return; }
       if (entry.isDirectory() && LIST_WALK_SKIPPED_DIRS.has(entry.name)) continue;
       const relative = NodePath.relative(root, NodePath.join(dir, entry.name)).replaceAll(NodePath.sep, "/");
       if (entry.isDirectory()) {
-        walk(NodePath.join(dir, entry.name), depth + 1);
+        await walk(NodePath.join(dir, entry.name), depth + 1);
       } else if (entry.isFile()) {
         results.push(relative);
       }
     }
   };
-  walk(root, 0);
+  await walk(root, 0);
   return { paths: results, truncated };
+}
+
+// Only missing metadata means a plain folder; other disk errors must not hide a Git failure.
+async function hasGitMetadata(cwd: string): Promise<boolean> {
+  try {
+    await NodeFS.promises.stat(NodePath.join(cwd, ".git"));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return false;
+    throw error;
+  }
 }

@@ -77,6 +77,7 @@ export function createTerminalAdapter(
     ...REAL_DEPS,
     commandOnPath: (command) => commandOnPath(command, platform),
   },
+  launch = spawnDetached,
 ): OpenInAdapter {
   // `undefined` = not yet resolved; `null` = resolved as not installed.
   let resolvedCommand: string | null | undefined;
@@ -119,7 +120,7 @@ export function createTerminalAdapter(
 
       const args = buildTerminalArgs(config.id, target.path);
 
-      return spawnDetached(cmd, args, platform, deps.spawn);
+      return launch(cmd, args, platform, deps.spawn);
     },
   };
 }

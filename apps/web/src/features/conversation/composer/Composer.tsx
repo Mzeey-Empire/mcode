@@ -593,6 +593,7 @@ export function Composer({
         handleSlashSelect,
         slashCommand.onDismiss,
         slashCommand.onKeyDown,
+        slashCommand.enterPicks,
       );
     }
     if (key === "Escape" && branchFromMessageId) {

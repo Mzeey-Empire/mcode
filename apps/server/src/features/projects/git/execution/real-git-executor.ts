@@ -6,12 +6,16 @@
  */
 
 import * as NodeWorkerThreads from "node:worker_threads";
+import { Data, Effect, Result, Semaphore } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { runProcessStart, type ProcessStartRunner } from "../../../../runtime/process/process-start.js";
 import { sharedProcessStartWorkerClient } from "../../../../runtime/process/process-start-worker-client.js";
 import type { GitExecutor, GitExecOptions, GitExecResult } from "./types.js";
 
-/** Noop used to suppress unhandled-rejection warnings on queue chains. */
-const noop = () => {};
+/** A Git run failed; the Promise boundary preserves the worker's original error. */
+export class GitExecutionError extends Data.TaggedError("GitExecutionError")<{
+  readonly cause: unknown;
+}> {}
 
 /** Git subcommands that never mutate repository state in any form. */
 const READ_ONLY_COMMANDS = new Set([
@@ -109,8 +113,8 @@ export class RealGitExecutor implements GitExecutor {
   /** Default timeout in milliseconds for all git invocations. */
   static readonly DEFAULT_TIMEOUT = 10_000;
 
-  /** Per-directory promise queues (key = effective cwd). */
-  private readonly queues = new Map<string, Promise<void>>();
+  /** Entries exist only while calls are running or waiting for this directory. */
+  private readonly queues = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
 
   /**
    * Cache for `rev-parse --git-dir` and `rev-parse --show-toplevel` results.
@@ -136,25 +140,31 @@ export class RealGitExecutor implements GitExecutor {
    * cached transparently so repeated probe calls are free.
    */
   async exec(args: string[], opts: GitExecOptions = {}): Promise<GitExecResult> {
-    const cacheKey = this.getCacheKey(args);
-    const readOnly = isReadOnlyGitCommand(args);
+    const result = await runBoundary(Effect.result(this.execEffect(args, opts)));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
+  }
 
-    const invoke = async (): Promise<GitExecResult> => {
+  /** Run one Git command with cancellation owned by its calling fiber. */
+  execEffect(args: string[], opts: GitExecOptions = {}): Effect.Effect<GitExecResult, GitExecutionError> {
+    const readOnly = isReadOnlyGitCommand(args);
+    const invoke = Effect.gen({ self: this }, function* () {
+      const cacheKey = this.getCacheKey(args);
       // Re-check the cache inside the queue turn in case a concurrent queued
       // operation already populated it while we were waiting.
       const cachedNow = cacheKey ? this.revParseCache.get(cacheKey) : undefined;
       if (cachedNow) return cachedNow;
 
-      const result = await this.runGit(args, opts);
+      const result = yield* this.runGit(args, opts);
       if (cacheKey) {
         this.revParseCache.set(cacheKey, result);
       } else if (!readOnly) {
         this.invalidateRevParseCacheForCwd(this.getEffectiveCwd(args, opts));
       }
       return result;
-    };
+    });
 
-    if (readOnly) return invoke();
+    if (readOnly) return invoke;
     return this.enqueue(this.getQueueKey(args, opts), invoke);
   }
 
@@ -163,37 +173,45 @@ export class RealGitExecutor implements GitExecutor {
   // ---------------------------------------------------------------------------
 
   /**
-   * Enqueue an async operation behind any previously queued operation for the
-   * same key. Each operation runs regardless of whether the previous one
-   * succeeded or failed, preventing a single error from stalling the queue.
+   * Own the queue entry for both waiting and running calls. Interruption removes
+   * a waiter without letting later mutations overtake the current command.
    */
-  private enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = (this.queues.get(key) ?? Promise.resolve()) as Promise<void>;
-    // Run fn after prev settles (success or failure).
-    const next = prev.then(fn, fn);
-    // Store a void sentinel so map values are homogeneous and results don't
-    // accumulate in memory.
-    const sentinel = next.then(noop, noop);
-    this.queues.set(key, sentinel);
-    return next;
+  private enqueue<A, E>(key: string, operation: Effect.Effect<A, E>): Effect.Effect<A, E> {
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const queue = this.queues.get(key) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
+        queue.users += 1;
+        this.queues.set(key, queue);
+        return queue;
+      }),
+      (queue) => queue.semaphore.withPermit(operation),
+      (queue) => Effect.sync(() => {
+        queue.users -= 1;
+        if (queue.users === 0) this.queues.delete(key);
+      }),
+    );
   }
 
   /** Invoke git, returning stdout/stderr as UTF-8 strings. */
-  private async runGit(
+  private runGit(
     args: string[],
     opts: GitExecOptions,
-  ): Promise<GitExecResult> {
+  ): Effect.Effect<GitExecResult, GitExecutionError> {
     const { onStdout, onStderr } = opts;
     const observed = onStdout || onStderr;
-    return await this.runProcess({
-      command: "git",
-      args,
-      timeout: opts.timeout ?? RealGitExecutor.DEFAULT_TIMEOUT,
-      ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
-      ...(opts.cwd ? { cwd: opts.cwd } : {}),
-      ...(opts.retainStdout === false ? { retainStdout: false } : {}),
-      ...(opts.input !== undefined ? { input: opts.input } : {}),
-    }, observed ? { ...(onStdout ? { onStdout } : {}), ...(onStderr ? { onStderr } : {}) } : undefined);
+    return Effect.tryPromise({
+      try: (signal) => this.runProcess({
+        command: "git",
+        args,
+        signal,
+        timeout: opts.timeout ?? RealGitExecutor.DEFAULT_TIMEOUT,
+        ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.retainStdout === false ? { retainStdout: false } : {}),
+        ...(opts.input !== undefined ? { input: opts.input } : {}),
+      }, observed ? { ...(onStdout ? { onStdout } : {}), ...(onStderr ? { onStderr } : {}) } : undefined),
+      catch: (cause) => new GitExecutionError({ cause }),
+    });
   }
 
   /**

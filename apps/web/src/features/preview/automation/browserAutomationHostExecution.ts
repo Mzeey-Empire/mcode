@@ -21,6 +21,7 @@ import {
   waitForViewportLayout,
 } from "./services/viewportCoordinatorFactory";
 import type { PreviewAutomationBridge } from "@/transport/desktop-bridge";
+import { waitForBrowserRequest } from "./services/browserAutomationRequestWait";
 
 const viewportCoordinatorDispatches = new WeakMap<object, BrowserAutomationHostDispatch>();
 
@@ -196,13 +197,24 @@ function resizeResponse(dispatch: BrowserAutomationHostDispatch, result: Viewpor
 export async function completeViewportControlRun(
   dispatch: BrowserAutomationHostDispatch,
   response: BrowserAutomationResponse,
+  signal?: AbortSignal,
 ): Promise<BrowserAutomationResponse> {
   if (!isCompletedAgentAct(dispatch, response)) return response;
   const coordinator = useBrowserAutomationStore.getState().viewportCoordinators.get(
     browserAutomationTargetKey(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId),
   );
   if (!coordinator?.snapshot().agentActive) return response;
-  const result = await coordinator.completeAgent({ targetGeneration: dispatch.target.targetGeneration });
+  const result = await waitForBrowserRequest<ViewportApplyResult | null | "deadline">({
+    signal,
+    deadline: dispatch.request.deadline,
+    cancelled: null,
+    expired: "deadline",
+    acquire: (complete) => {
+      void coordinator.completeAgent({ targetGeneration: dispatch.target.targetGeneration, signal }).then(complete);
+      return () => {};
+    },
+  });
+  if (result === "deadline") return failureResponse(dispatch.request, "DEADLINE_EXCEEDED", "Browser viewport restore timed out");
   useBrowserAutomationStore.getState().setViewportState(
     dispatch.scope.workspaceId,
     dispatch.target.threadId,
@@ -258,7 +270,7 @@ function ensureViewportCoordinator(dispatch: BrowserAutomationHostDispatch): Ret
       setViewport: (size, operation, current) => useBrowserAutomationStore.getState().applyViewportIfCurrent(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId, current, operation.targetGeneration, size),
       resetViewport: (operation, current) => useBrowserAutomationStore.getState().resetViewportIfCurrent(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId, current, operation.targetGeneration),
       readViewport: () => useBrowserAutomationStore.getState().viewportByTarget.get(key) ?? null,
-      waitForLayout: () => waitForViewportLayout(2),
+      waitForLayout: (request) => waitForViewportLayout(2, 250, request),
       isCurrent: (operation, current) => {
         const latest = useBrowserAutomationStore.getState();
         return latest.viewportCoordinators.get(key) === current && latest.liveTargets.get(key)?.revision === operation.targetGeneration;
@@ -317,12 +329,14 @@ function mountedWebIframe(dispatch: BrowserAutomationHostDispatch): HTMLIFrameEl
   return document.querySelector<HTMLIFrameElement>(webIframeSelector(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId));
 }
 
-async function requestViewportResize(dispatch: BrowserAutomationHostDispatch): Promise<BrowserAutomationResponse> {
+async function requestViewportResize(dispatch: BrowserAutomationHostDispatch, signal: AbortSignal): Promise<BrowserAutomationResponse> {
   const coordinator = ensureViewportCoordinator(dispatch);
   const result = await coordinator.requestAgentResize(dispatch.request.args, {
     operationId: browserAutomationRequestKey(dispatch.request.requestId, dispatch.request.sequence),
     targetGeneration: dispatch.target.targetGeneration,
+    signal,
   });
+  if (signal.aborted) return failureResponse(dispatch.request, "OPERATION_CANCELLED", "Browser viewport resize cancelled");
   useBrowserAutomationStore.getState().setViewportState(dispatch.scope.workspaceId, dispatch.target.threadId, dispatch.target.tabId, coordinator.snapshot(), coordinator);
   return resizeResponse(dispatch, result);
 }
@@ -351,7 +365,6 @@ async function executeWebRuntimeDispatch(
   signal: AbortSignal,
   operations: readonly BrowserAutomationOperation[],
 ): Promise<BrowserAutomationResponse> {
-  if (dispatch.request.operation === "resize") return requestViewportResize(dispatch);
   const response = await executeWebBrowserDispatch(dispatch, signal);
   return dispatch.request.operation === "status" ? visibleWebStatusResponse(dispatch, response, operations) : response;
 }
@@ -364,22 +377,26 @@ async function executeRendererOwnedOperation(
   recorder: BrowserAutomationRecorder,
   dispatch: BrowserAutomationHostDispatch,
   bridge: PreviewAutomationBridge,
+  signal: AbortSignal,
 ): Promise<BrowserAutomationResponse> {
-  if (dispatch.request.operation === "resize") return requestViewportResize(dispatch);
-  if (dispatch.request.operation === "recordingStart") return recorder.start(dispatch, bridge);
-  return recorder.stop(dispatch);
+  if (dispatch.request.operation === "resize") return requestViewportResize(dispatch, signal);
+  if (dispatch.request.operation === "recordingStart") return recorder.start(dispatch, bridge, signal);
+  return recorder.stop(dispatch, signal);
 }
 
 async function executeRendererOperation(
   recorder: BrowserAutomationRecorder,
   dispatch: BrowserAutomationHostDispatch,
   bridge: PreviewAutomationBridge,
+  signal: AbortSignal,
 ): Promise<BrowserAutomationResponse> {
   const lease = await bridge.beginRendererOperation(dispatch);
   if (!lease.ok) return lease.response;
   let response: BrowserAutomationResponse;
   try {
-    response = await executeRendererOwnedOperation(recorder, dispatch, bridge);
+    response = dispatch.request.operation === "resize" && signal.aborted
+      ? failureResponse(dispatch.request, "OPERATION_CANCELLED", "Browser operation cancelled")
+      : await executeRendererOwnedOperation(recorder, dispatch, bridge, signal);
   } catch (cause) {
     response = failureResponse(dispatch.request, "INTERNAL_ERROR", cause instanceof Error ? cause.message : "Renderer browser operation failed");
   }
@@ -400,8 +417,25 @@ export async function executeBrowserDispatch(
     bridge ? "electron" : "web",
     { recordingAvailable: bridge ? recordingAvailable() : false },
   );
+  if (dispatch.request.operation === "resize") {
+    const result = await waitForBrowserRequest<BrowserAutomationResponse | { readonly cause: unknown }>({
+      signal,
+      deadline: dispatch.request.deadline,
+      cancelled: failureResponse(dispatch.request, "OPERATION_CANCELLED", "Browser viewport resize cancelled"),
+      expired: failureResponse(dispatch.request, "DEADLINE_EXCEEDED", "Browser viewport resize timed out"),
+      acquire: (complete) => {
+        const operation = bridge
+          ? executeRendererOperation(recorder, dispatch, bridge, signal)
+          : requestViewportResize(dispatch, signal);
+        void operation.then(complete, (cause: unknown) => complete({ cause }));
+        return () => {};
+      },
+    });
+    if ("cause" in result) throw result.cause;
+    return result;
+  }
   if (!bridge) return executeWebRuntimeDispatch(dispatch, signal, operations);
-  if (isRendererOwnedOperation(dispatch.request.operation)) return executeRendererOperation(recorder, dispatch, bridge);
+  if (isRendererOwnedOperation(dispatch.request.operation)) return executeRendererOperation(recorder, dispatch, bridge, signal);
   const response = await bridge.execute(dispatch);
   if (!response.ok || response.result.operation !== "status") return response;
   return { ...response, result: { ...response.result, capabilities: [...operations] } };
