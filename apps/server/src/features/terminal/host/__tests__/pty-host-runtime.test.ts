@@ -66,6 +66,40 @@ function createScope(established = true): PtyProcessScope {
 }
 
 describe("PtyHostProcessRuntime", () => {
+  it.each([0, 1024 * 1024])("releases heartbeat and pending output timers on disposal with %i queued IPC bytes", async (queueBytes) => {
+    vi.useFakeTimers();
+    const pty = new FakePty();
+    const events: PtyHostEvent[] = [];
+    const runtime = new PtyHostProcessRuntime({
+      platform: "windows",
+      hostRuntime: TEST_HOST_RUNTIME,
+      nativeAbi: "fake-v1",
+      publish: (event) => events.push(event),
+      queueBytes: () => queueBytes,
+      spawnPty: () => pty,
+      createScope: () => createScope(),
+    });
+    try {
+      await runtime.receive({ contractVersion: 1, kind: "handshake", requestedGeneration: "7", platform: "windows" });
+      await runtime.receive({
+        contractVersion: 1, kind: "create", sessionId: SESSION_ID, hostGeneration: "7",
+        scope: { kind: "workspace", workspaceId: SESSION_ID }, executable: "pwsh.exe",
+        arguments: [], cwd: "C:\\repo", cols: 80, rows: 24, env: [],
+      });
+      pty.emitData("pending output");
+      if (queueBytes > 0) await vi.advanceTimersByTimeAsync(2);
+      pty.emitExit(0);
+      await runtime.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      const published = [...events];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(events).toEqual(published);
+    } finally {
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("runs a contained PTY through create, I/O, resize, inspection, and close", async () => {
     vi.useFakeTimers();
     const pty = new FakePty();

@@ -1,4 +1,6 @@
-import "reflect-metadata";
+import { createAgentFacade, createAgentRuntime } from "../../composition/agent-runtime-services.js";
+import { TurnSteerRuntimePort } from "../../steering/turn-steer-runtime-port.js";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { SessionOccupancyRegistry } from "../../../session-occupancy/session-occupancy-registry.js";
 import { observeWorkerPublications } from "./worker-publication-observer.js";
 import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary.js";
@@ -14,7 +16,6 @@ import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlit
 import { agentStorageTestWriter, registerAgentStorageTestProducer } from "../../__tests__/agent-storage-fixture.js";
 import { TurnDiffService } from "../../turns/turn-diff-service.js";
 import { TurnDiffRepo } from "../../turns/persistence/turn-diff-repo.js";
-import { container, Lifecycle } from "tsyringe";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -24,7 +25,8 @@ import { ToolCallRecordRepo } from "../../tools/persistence/tool-call-record-rep
 import { ProviderSwitchService } from "../../turns/provider-switch-service.js";
 import type { TurnRecoveryService } from "../../recovery/turn-recovery-service.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IProviderRegistry, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProviderRegistry } from "./scripted-provider.js";
 import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import * as NodeEvents from "node:events";
 
@@ -49,13 +51,10 @@ import { ScopedPreGrantService } from "../../permissions/scoped-pre-grant.js";
 import { SubagentRosterService } from "../../collaboration/subagent-roster-service.js";
 import { ParentAssistantTextCheckpointService } from "../../turns/parent-assistant-text-checkpoint-service.js";
 import { ParentTurnDurability } from "../../turns/parent-turn-durability.js";
-import { PARENT_TURN_DURABILITY } from "../../turns/parent-turn-durability.js";
 import { ThreadCreationCoordinator } from "../../turns/thread-creation-coordinator.js";
 import { TurnAdmissionDispatchCoordinator } from "../../turns/turn-admission-dispatch-coordinator.js";
 import { TurnFileTracker } from "../../turns/turn-file-tracker.js";
-import { ThreadRuntimePersistence, TURN_RUNTIME_PERSISTENCE } from "../../turns/turn-runtime-persistence.js";
-import { TURN_ADMISSION_DISPATCH_COORDINATOR } from "../../turns/turn-admission-dispatch-coordinator.js";
-import { TURN_FEATURE_EFFECTS } from "../../turns/turn-feature-effects.js";
+import { ThreadRuntimePersistence } from "../../turns/turn-runtime-persistence.js";
 import { McodeSessionAuthority } from "../../../mcode-mcp/index.js";
 import { ThreadControlMutationReservationService } from "../../../thread-control/index.js";
 import { ProviderEventIngress } from "../../../providers/composition/provider-event-ingress.js";
@@ -69,7 +68,6 @@ import { AgentEventPublicationRegistry } from "../agent-event-publication-regist
 import { TurnFeatureEffects } from "../../turns/turn-feature-effects.js";
 import { AgentEventPublicationRuntimePort } from "../agent-runtime-internal-ports.js";
 import { TurnRuntimeController } from "../turn-runtime-controller.js";
-import { TURN_RUNTIME_EVENT_CONTROL, type TurnRuntimeEventControl } from "../turn-runtime-event-control.js";
 
 const testPublicationObservers = new WeakMap<AgentService, (event: AgentEvent) => void>();
 const testPublicationCleanup = new WeakMap<AgentService, () => void>();
@@ -217,7 +215,7 @@ export function createAgentServiceForTest(
   messageRepo: MessageRepo,
   gitWorktrees: GitWorktreeService,
   attachmentService: AttachmentService,
-  providerRegistry: IProviderRegistry,
+  providerRegistry: ScriptedProviderRegistry,
   threadService: ThreadService,
   turnSnapshotRepo: Pick<TurnSnapshotRepo, "create" | "getByMessage">,
   snapshotService: SnapshotService,
@@ -264,7 +262,7 @@ export function createAgentServiceForTest(
     new TurnRevertStore(db),
     gitWorktrees,
     attachmentService,
-    providerRegistry,
+    nativeProviderFixture(providerRegistry),
     availability,
     parentDurability,
     settingsService,
@@ -286,16 +284,8 @@ export function createAgentServiceForTest(
     activate: () => undefined,
     revoke: () => undefined,
   } as unknown as McodeSessionAuthority;
-  const testContainer = container.createChildContainer();
   const gitRepository = new GitRepositoryService(workspaceRepo, new FakeGitExecutor());
-  testContainer.registerInstance(TURN_RUNTIME_PERSISTENCE, runtimePersistence);
-  testContainer.registerInstance(SessionOccupancyRegistry, new SessionOccupancyRegistry({ now: Date.now }));
-  testContainer.registerInstance("TurnFileTracker", tracker);
-  testContainer.registerInstance("WorkerOwnedTurnRuntime", workers);
-  testContainer.registerInstance("ExecutionFileEvidenceCoordinator", new ExecutionFileEvidenceCoordinator(tracker, turnDiffs));
-  testContainer.registerInstance("WorkerTurnSnapshotService", snapshotService);
-  testContainer.registerInstance(TURN_ADMISSION_DISPATCH_COORDINATOR, admissions);
-  testContainer.registerInstance(ThreadCreationCoordinator, new ThreadCreationCoordinator(
+  const threadCreation = new ThreadCreationCoordinator(
     threadRepo,
     () => threadService,
     admissions,
@@ -305,38 +295,21 @@ export function createAgentServiceForTest(
     () => threadBranching,
     () => planTurns,
     () => threadStartups,
-  ));
-  testContainer.registerInstance("IProviderRegistry", providerRegistry);
-  testContainer.registerInstance(MemoryPressureService, memoryPressureService);
-  testContainer.registerInstance(ScopedPreGrantService, scopedPreGrant);
-  testContainer.registerInstance(McodeSessionAuthority, testThreadControl);
-  testContainer.registerInstance(
-    ThreadControlMutationReservationService,
-    mutationReservations ?? new ThreadControlMutationReservationService(),
   );
-  testContainer.registerInstance(ProviderSwitchService, providerSwitch);
-  testContainer.registerInstance(ProviderEventIngress, eventIngress);
-  testContainer.registerInstance(TURN_FEATURE_EFFECTS, featureEffects);
-  testContainer.registerInstance(AgentRuntimeCommandPort, runtimeCommands);
-  testContainer.registerInstance(AgentEventPublicationRuntimePort, new AgentEventPublicationRuntimePort());
-  testContainer.registerInstance(AgentEventPublicationRegistry, publication);
-  testContainer.registerInstance(PARENT_TURN_DURABILITY, parentDurability);
-  testContainer.registerInstance(NarrativeStore, narrativeStore);
-  testContainer.registerInstance(ParentAssistantTextCheckpointService, parentAssistantTextCheckpoints);
-  testContainer.registerInstance("Database", db);
-  testContainer.registerInstance(ApplicationDatabaseWriter, writer);
-  testContainer.registerInstance(TurnDiffService, turnDiffs);
-  testContainer.register<TurnRuntimeEventControl>(TURN_RUNTIME_EVENT_CONTROL, {
-    useFactory: (c) => c.resolve(TurnRuntimeController),
-  });
-  testContainer.register(TurnRuntimeController, { useClass: TurnRuntimeController }, { lifecycle: Lifecycle.Singleton });
-  testContainer.register(AgentService, { useClass: AgentService }, { lifecycle: Lifecycle.Singleton });
-  const service = testContainer.resolve(AgentService);
+  const runtimeController = createAgentRuntime(
+    new SessionOccupancyRegistry({ now: Date.now }), runtimePersistence, tracker, admissions,
+    threadCreation, nativeProviderFixture(providerRegistry),
+    memoryPressureService, scopedPreGrant, testThreadControl,
+    mutationReservations ?? new ThreadControlMutationReservationService(), eventIngress, featureEffects,
+    runtimeCommands, new AgentEventPublicationRuntimePort(), publication, turnDiffs,
+    new TurnSteerRuntimePort(), providerSwitch, workers,
+    new ExecutionFileEvidenceCoordinator(tracker, turnDiffs), snapshotService,
+  );
+  const service = createAgentFacade(runtimeController);
   testPublicationCleanup.set(service, observeWorkerPublications(
     (event) => testPublicationObservers.get(service)?.(event),
     () => db.query<{ id: string }, []>("SELECT id FROM threads").all().map((thread) => thread.id),
   ));
-  const runtimeController = testContainer.resolve(TurnRuntimeController);
   testRuntimeControllers.set(service, runtimeController);
   testMessageRepos.set(service, messageRepo);
   testEventPublications.set(service, publication);
@@ -424,7 +397,7 @@ export function createAgentServiceForTest(
 /** A switch service over the test database whose audit copies land in a throwaway directory. */
 export function createTestProviderSwitch({ db, writer, threadRepo, messageRepo, providerRegistry, recovery }: {
   db: Database; writer: ApplicationDatabaseWriter; threadRepo: ThreadRepo; messageRepo: MessageRepo;
-  providerRegistry: IProviderRegistry; recovery?: Pick<TurnRecoveryService, "retryErroredTurn">;
+  providerRegistry: ScriptedProviderRegistry; recovery?: Pick<TurnRecoveryService, "retryErroredTurn">;
 }): ProviderSwitchService {
   const mcodeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-switch-"));
   return new ProviderSwitchService(
@@ -441,16 +414,16 @@ export function createTestProviderSwitch({ db, writer, threadRepo, messageRepo, 
 
 function createTestFeatureEffects({ db, messageRepo, threadRepo, providerRegistry, writer, runtimeCommands, parentDurability, planTurns, goals, subagents }: {
   db: Database; messageRepo: MessageRepo;
-  threadRepo: ThreadRepo; providerRegistry: IProviderRegistry; writer: ApplicationDatabaseWriter;
+  threadRepo: ThreadRepo; providerRegistry: ScriptedProviderRegistry; writer: ApplicationDatabaseWriter;
   runtimeCommands: AgentRuntimeCommandPort; parentDurability: ParentTurnDurability;
   planTurns?: PlanTurnService; goals?: GoalLifecycleService; subagents?: SubagentRosterService;
 }) {
-  const resolvedPlans = planTurns ?? new PlanTurnService(threadRepo, providerRegistry,
+  const resolvedPlans = planTurns ?? new PlanTurnService(threadRepo, nativeProviderFixture(providerRegistry),
     new PlanQuestionService(messageRepo, new PlanQuestionAnswersRepo(db, writer)), new PlanRepo(db, writer),
     new AgentTurnCommandPort(runtimeCommands));
   const resolvedGoals = goals ?? new GoalLifecycleService(
     threadRepo,
-    providerRegistry,
+    nativeProviderFixture(providerRegistry),
     writer,
     runtimeCommands,
     parentDurability,
@@ -468,7 +441,7 @@ function createFixtureWorkers(
   writer: ApplicationDatabaseWriter,
   publication: AgentEventPublicationRegistry,
   parentDurability: ParentTurnDurability,
-  providerRegistry: IProviderRegistry,
+  providerRegistry: ScriptedProviderRegistry,
 ): WorkerOwnedTurnRuntime {
   const canonical = parentDurability instanceof CanonicalAgentBoundary
     ? parentDurability

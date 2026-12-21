@@ -1,4 +1,4 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import { startupEnvironmentFixture } from "../../../projects/environment/testing/startup-environment-fixture.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -9,7 +9,8 @@ import * as NodePath from "node:path";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { AttachmentMeta } from "@mcode/contracts/models/attachment";
-import type { IAgentProvider, IProviderRegistry, ProviderId, ProviderTurnDiffUpdate } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId, ProviderTurnDiffUpdate } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "./scripted-provider.js";
 import type { PreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
 import type { NativePlanQuestionBatch, PlanQuestionHandler } from "@mcode/contracts/models/plan-questions";
 import type { Database } from "bun:sqlite";
@@ -123,7 +124,7 @@ async function setupEnvironmentForTest(enabled: boolean, db: Database, cwd: stri
 async function buildService(
   cwd = createTurnWorkingDirForTest(roots),
   mutationReservations = new ThreadControlMutationReservationService(),
-  providers?: IAgentProvider[],
+  providers?: ScriptedProvider[],
   canonicalTurns = false,
   setup = false,
 ): Promise<{
@@ -139,7 +140,7 @@ async function buildService(
   canonicalSink: CanonicalAgentBoundary;
   threadRepo: RealThreadRepo;
   db: Database;
-  providerRegistry: IProviderRegistry;
+  providerRegistry: ScriptedProviderRegistry;
   environment: WorkspaceEnvironmentService | undefined;
   threadService: ThreadService;
 }> {
@@ -180,14 +181,14 @@ async function buildService(
 
   // The provider must be an EventEmitter so init() can subscribe via
   // provider.on("event", ...) and tests can fire events via providerEmitter.emit()
-  const registeredProviders = providers ?? [providerEmitter as unknown as IAgentProvider];
+  const registeredProviders = providers ?? [providerEmitter as unknown as ScriptedProvider];
   const providerRegistry = {
     resolve: vi.fn((providerId: ProviderId) => (
       registeredProviders.find((provider) => provider.id === providerId) ?? providerEmitter
     )),
     resolveAll: vi.fn(() => registeredProviders),
     shutdown: vi.fn(),
-  } as unknown as IProviderRegistry;
+  } as unknown as ScriptedProviderRegistry;
 
   const threadService = {
     create: vi.fn(),
@@ -468,6 +469,34 @@ describe("AgentService turn cleanup through the production execution worker", { 
 
     expect(service.runtimeAccess().activeThreadIds()).not.toContain(THREAD_ID);
     expect(memoryPressureService.markActive).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["discardSession", "waitForSessionExit"] as const)("preserves a %s teardown failure and admits the next turn", async (operation) => {
+    const { service, providerEmitter } = await buildService();
+    const lifecycle = {
+      discardSession: vi.fn(async () => {}),
+      waitForSessionExit: vi.fn(async () => {}),
+    };
+    const failure = new Error("Provider teardown failed");
+    lifecycle[operation].mockRejectedValue(failure);
+    Object.assign(providerEmitter, lifecycle);
+    startAgentServiceIngressForTest(service);
+    const command = {
+      threadId: THREAD_ID,
+      content: "hello",
+      permissionMode: "default",
+      model: "claude-sonnet-4-6",
+      attachments: [],
+      provider: "claude",
+    } satisfies Parameters<AgentService["sendMessage"]>[0];
+    await service.sendMessage(command);
+
+    await expect(service.teardownSession(THREAD_ID)).rejects.toBe(failure);
+    expect(service.runtimeAccess().activeThreadIds()).not.toContain(THREAD_ID);
+
+    lifecycle[operation].mockResolvedValue(undefined);
+    await service.sendMessage({ ...command, content: "again" });
+    expect(service.runtimeAccess().activeThreadIds()).toContain(THREAD_ID);
   });
 
   it("cancels the turn and evicts the session when provider stop fails", async () => {
@@ -1014,7 +1043,7 @@ describe("AgentService Ended finalization through the production execution worke
       resolve: vi.fn(() => providerEmitter),
       resolveAll: vi.fn(() => [providerEmitter]),
       shutdown: vi.fn(),
-    } as unknown as IProviderRegistry;
+    } as unknown as ScriptedProviderRegistry;
     const gitService = {
       resolveWorkingDir: vi.fn(() => createTurnWorkingDirForTest(roots)),
       listWorktrees: vi.fn(() => []),
@@ -1042,7 +1071,7 @@ describe("AgentService Ended finalization through the production execution worke
     canonicalSink = new CanonicalAgentBoundary(db, agentStorageTestWriter(db), canonicalWriter, () => undefined);
     const progress = new CanonicalAcceptedProgress(canonicalSink, canonicalWriter);
     canonicalSink.bindAcceptedSynthesizedPublications((threadId, events) => progress.acceptSynthesizedPublications(threadId, events));
-    const planTurns = new PlanTurnService(threadRepo, providerRegistry,
+    const planTurns = new PlanTurnService(threadRepo, nativeProviderFixture(providerRegistry),
       new PlanQuestionService(messageRepo, new PlanQuestionAnswersRepo(db, agentStorageTestWriter(db))),
       new PlanRepo(db, agentStorageTestWriter(db)), new AgentTurnCommandPort(new AgentRuntimeCommandPort()));
     service = createAgentServiceForTest(
@@ -1070,7 +1099,7 @@ describe("AgentService Ended finalization through the production execution worke
       undefined,
       planTurns,
       undefined,
-      new SubagentRosterService(canonicalSink, providerRegistry, narrative, db),
+      new SubagentRosterService(canonicalSink, nativeProviderFixture(providerRegistry), narrative, db),
     );
     await waitForAgentServiceWorkersForTest(service);
     const fixtureService = service;
@@ -1091,16 +1120,16 @@ describe("AgentService Ended finalization through the production execution worke
     const thread = await threadRepo.create(workspace.id, "Question stop", "direct", "main", true, "codex");
     await threadRepo.updateSettings(thread.id, { interaction_mode: "plan" });
     let handler: PlanQuestionHandler | undefined;
-    const provider: IAgentProvider = Object.assign(providerEmitter, {
+    const provider: ScriptedProvider = Object.assign(providerEmitter, {
       id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
       supportsCompletion: false,  maxInputCharactersPerTurn: 100_000,
        listModels: async () => [],
       bindPlanQuestions: (bound: PlanQuestionHandler) => { handler = bound; },
       supportsNativePlanQuestions: async () => true,
     });
-    const registry: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+    const registry: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
     const records = new PlanQuestionAnswersRepo(db, agentStorageTestWriter(db));
-    const plans = new PlanTurnService(threadRepo, registry, new PlanQuestionService(messageRepo, records),
+    const plans = new PlanTurnService(threadRepo, nativeProviderFixture(registry), new PlanQuestionService(messageRepo, records),
       new PlanRepo(db, agentStorageTestWriter(db)), new AgentTurnCommandPort(new AgentRuntimeCommandPort()));
     plans.bindNativeQuestions(() => {});
     await service.sendMessage({ threadId: thread.id, content: "Plan", permissionMode: "default",

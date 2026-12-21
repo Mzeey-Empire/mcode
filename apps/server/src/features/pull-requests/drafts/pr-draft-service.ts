@@ -4,10 +4,11 @@
  * history, diff stats, and conversation context.
  */
 
-import { injectable, inject } from "tsyringe";
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { logger } from "@mcode/shared";
+import { Effect } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import { GitComparisonService } from "../../projects/git/git-comparison-service.js";
 import { GitRepositoryService } from "../../projects/git/git-repository-service.js";
 import { GitWorktreeService } from "../../projects/git/git-worktree-service.js";
@@ -17,6 +18,7 @@ import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js
 import type { PrDraft } from "@mcode/contracts/github";
 import { UtilityCompletionService } from "../../../shared/completion/utility-completion-service.js";
 import { parseCompletionDraft } from "./pr-draft-parser.js";
+import { PullRequestWorkflowFailure, runPullRequestWorkflow, workflowStep, type PullRequestWorkflowScope } from "../pull-request-workflow-scope.js";
 
 /** Candidate paths for a repo-level PR template, checked in order. */
 const PR_TEMPLATE_PATHS = [
@@ -60,18 +62,18 @@ function isNonRecoverableDraftError(message: string): boolean {
 }
 
 /** Generates AI-powered PR titles and bodies from commit history and conversation context. */
-@injectable()
 export class PrDraftService {
   private readonly templateCache = new Map<string, string | null>();
 
   constructor(
-    @inject(GitComparisonService) private readonly gitComparison: GitComparisonService,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(GitWorktreeService) private readonly gitWorktrees: GitWorktreeService,
-    @inject("MessageRepo") private readonly messageRepo: MessageRepo,
-    @inject("WorkspaceRepo") private readonly workspaceRepo: WorkspaceRepo,
-    @inject("ThreadRepo") private readonly threadRepo: ThreadRepo,
-    @inject(UtilityCompletionService) private readonly utilityCompletion: UtilityCompletionService,
+    private readonly gitComparison: GitComparisonService,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly gitWorktrees: GitWorktreeService,
+    private readonly messageRepo: MessageRepo,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly threadRepo: ThreadRepo,
+    private readonly utilityCompletion: Pick<UtilityCompletionService, "complete">,
+    private readonly effectRunner?: BoundaryRunner<PullRequestWorkflowScope>,
   ) {}
 
   /**
@@ -83,87 +85,95 @@ export class PrDraftService {
     threadId: string,
     baseBranch: string,
   ): Promise<PrDraft> {
-    const context = await this.loadDraftContext(workspaceId, threadId, baseBranch);
-    if (context.commits.length === 0) {
-      return this.buildFallbackDraft(context.commits, context.diffStat);
-    }
-
-    try {
-      return await this.generateWithAI(context);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (isNonRecoverableDraftError(message)) {
-        logger.error("PR draft generation failed with a non-recoverable error", { error: message });
-        throw error;
+    return runPullRequestWorkflow(Effect.gen({ self: this }, function* () {
+      const context = yield* this.loadDraftContext(workspaceId, threadId, baseBranch);
+      if (context.commits.length === 0) {
+        return this.buildFallbackDraft(context.commits, context.diffStat);
       }
-      logger.warn("AI PR draft generation failed, using commit-only fallback", { error: message });
-      return this.buildFallbackDraft(context.commits, context.diffStat);
-    }
+      return yield* workflowStep(() => this.generateWithAI(context)).pipe(
+        Effect.catchTag("PullRequestWorkflowFailure", (failure) => {
+          const error = failure.cause;
+          const message = error instanceof Error ? error.message : String(error);
+          if (isNonRecoverableDraftError(message)) {
+            logger.error("PR draft generation failed with a non-recoverable error", { error: message });
+            return Effect.fail(failure);
+          }
+          logger.warn("AI PR draft generation failed, using commit-only fallback", { error: message });
+          return Effect.succeed(this.buildFallbackDraft(context.commits, context.diffStat));
+        }),
+      );
+    }), this.effectRunner);
   }
 
-  private async loadDraftContext(
+  private loadDraftContext(
     workspaceId: string,
     threadId: string,
     baseBranch: string,
-  ): Promise<DraftContext> {
-    const thread = this.threadRepo.findById(threadId);
-    if (!thread) throw new Error(`Thread ${threadId} not found`);
-    if (thread.workspace_id !== workspaceId) {
-      throw new Error(`Thread ${threadId} does not belong to workspace ${workspaceId}`);
-    }
+  ): Effect.Effect<DraftContext, PullRequestWorkflowFailure> {
+    return Effect.gen({ self: this }, function* () {
+      const repoPath = yield* workflowStep(() => {
+        const thread = this.threadRepo.findById(threadId);
+        if (!thread) throw new Error(`Thread ${threadId} not found`);
+        if (thread.workspace_id !== workspaceId) {
+          throw new Error(`Thread ${threadId} does not belong to workspace ${workspaceId}`);
+        }
 
-    const workspace = this.workspaceRepo.findById(workspaceId);
-    if (!workspace) throw new Error(`Workspace ${workspaceId} not found`);
+        const workspace = this.workspaceRepo.findById(workspaceId);
+        if (!workspace) throw new Error(`Workspace ${workspaceId} not found`);
 
-    const repoPath = this.gitWorktrees.resolveWorkingDir(
-      workspace.path,
-      thread.mode,
-      thread.worktree_path,
-    );
-    const headBranch = await this.gitRepository.getCurrentBranchAt(repoPath);
-    if (!headBranch || headBranch === "HEAD") {
-      throw new Error("Cannot generate PR draft: repository is in detached HEAD state or not a git repo");
-    }
+        return this.gitWorktrees.resolveWorkingDir(
+          workspace.path,
+          thread.mode,
+          thread.worktree_path,
+        );
+      });
+      const headBranch = yield* workflowStep(() => this.gitRepository.getCurrentBranchAt(repoPath));
+      if (!headBranch || headBranch === "HEAD") {
+        return yield* Effect.fail(new PullRequestWorkflowFailure({
+          cause: new Error("Cannot generate PR draft: repository is in detached HEAD state or not a git repo"),
+        }));
+      }
 
-    const [commits, diffStat, messagesResult] = await Promise.all([
-      this.gitComparison.listCommits(workspaceId, headBranch, 50, baseBranch, repoPath).catch(
-        (err: unknown) => {
-          logger.warn("git log with base branch failed, retrying without range", {
-            baseBranch,
-            headBranch,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return this.gitComparison.listCommits(workspaceId, headBranch, 50, undefined, repoPath);
-        },
-      ),
-      this.gitComparison.readBranchComparisonDiffStat(repoPath, baseBranch, headBranch).catch(
-        (err: unknown) => {
-          logger.warn("git diff --stat failed, skipping diff context", {
-            baseBranch,
-            headBranch,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return "";
-        },
-      ),
-      Promise.resolve(this.messageRepo.listByThread(threadId, 100)),
-    ]);
+      const [commits, diffStat, messagesResult] = yield* Effect.all([
+        workflowStep(() => this.gitComparison.listCommits(workspaceId, headBranch, 50, baseBranch, repoPath)).pipe(
+          Effect.catchTag("PullRequestWorkflowFailure", ({ cause: err }) => {
+            logger.warn("git log with base branch failed, retrying without range", {
+              baseBranch,
+              headBranch,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            return workflowStep(() => this.gitComparison.listCommits(workspaceId, headBranch, 50, undefined, repoPath));
+          }),
+        ),
+        workflowStep(() => this.gitComparison.readBranchComparisonDiffStat(repoPath, baseBranch, headBranch)).pipe(
+          Effect.catchTag("PullRequestWorkflowFailure", ({ cause: err }) => {
+            logger.warn("git diff --stat failed, skipping diff context", {
+              baseBranch,
+              headBranch,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            return Effect.succeed("");
+          }),
+        ),
+        workflowStep(() => this.messageRepo.listByThread(threadId, 100)),
+      ], { concurrency: "unbounded" });
 
-    const repoTemplate = this.detectPrTemplate(repoPath);
-    const conversationSummary = this.buildConversationSummary(messagesResult.messages);
-    const commitLog = commits
-      .map((c: { message: string }) => `- ${c.message}`)
-      .join("\n");
-    return {
-      commits,
-      diffStat,
-      conversationSummary,
-      repoTemplate,
-      headBranch,
-      baseBranch,
-      repoPath,
-      commitLog,
-    };
+      const repoTemplate = yield* workflowStep(() => this.detectPrTemplate(repoPath));
+      const conversationSummary = this.buildConversationSummary(messagesResult.messages);
+      const commitLog = commits
+        .map((c: { message: string }) => `- ${c.message}`)
+        .join("\n");
+      return {
+        commits,
+        diffStat,
+        conversationSummary,
+        repoTemplate,
+        headBranch,
+        baseBranch,
+        repoPath,
+        commitLog,
+      };
+    });
   }
 
   /** Call the configured provider's one-shot completion and parse the structured result. */
@@ -195,25 +205,27 @@ export class PrDraftService {
   }
 
   /** Scan common template paths and return the first one found, or null. Results are cached per repoPath. */
-  private detectPrTemplate(repoPath: string): string | null {
+  private async detectPrTemplate(repoPath: string): Promise<string | null> {
     if (this.templateCache.has(repoPath)) {
       return this.templateCache.get(repoPath) ?? null;
     }
     for (const templatePath of PR_TEMPLATE_PATHS) {
       const fullPath = NodePath.join(repoPath, templatePath);
-      if (NodeFS.existsSync(fullPath)) {
-        try {
-          const { size } = NodeFS.statSync(fullPath);
-          if (size > MAX_TEMPLATE_BYTES) {
-            logger.warn("PR template file exceeds size limit, skipped", { fullPath, size });
-            continue;
-          }
-          const content = NodeFS.readFileSync(fullPath, "utf-8");
-          this.templateCache.set(repoPath, content);
-          return content;
-        } catch {
+      try {
+        const { size } = await NodeFSPromises.stat(fullPath);
+        if (size > MAX_TEMPLATE_BYTES) {
+          logger.warn("PR template file exceeds size limit, skipped", { fullPath, size });
           continue;
         }
+        const content = await NodeFSPromises.readFile(fullPath, "utf-8");
+        this.templateCache.set(repoPath, content);
+        return content;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EISDIR") {
+          logger.warn("PR template file unreadable, skipped", { fullPath, code });
+        }
+        continue;
       }
     }
     this.templateCache.set(repoPath, null);

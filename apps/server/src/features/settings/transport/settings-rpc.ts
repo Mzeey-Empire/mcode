@@ -1,12 +1,16 @@
 import type { z } from "zod";
 import type { WS_METHODS, WsMethodName } from "@mcode/contracts/ws/methods";
-import type { SettingsService } from "../settings-service.js";
+import { SettingsSchema, type Settings } from "@mcode/contracts/models/settings";
+import { type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect } from "effect";
+import type { SettingsService, SettingsUpdateError } from "../settings-service.js";
 
 type SettingsMethod = "settings.get" | "settings.update";
 
 /** Defines dependencies required to route validated Settings RPC calls. */
 export interface SettingsRouterDeps {
   settingsService: SettingsService;
+  effectRunner: BoundaryRunner<never>;
 }
 
 type SettingsParamsByMethod = {
@@ -18,9 +22,31 @@ type SettingsHandlerMap = {
 };
 
 const settingsHandlers: SettingsHandlerMap = {
-  "settings.get": (deps) => deps.settingsService.get(),
-  "settings.update": (deps, params) => deps.settingsService.update(params),
+  "settings.get": (deps) => runSettings(deps, deps.settingsService.getEffect),
+  "settings.update": (deps, params) => runSettings(deps, deps.settingsService.updateEffect(params)),
 };
+
+function internalError(error: SettingsUpdateError) {
+  return Effect.succeed({ error: new Error(error.message) });
+}
+
+async function runSettings(deps: SettingsRouterDeps, program: Effect.Effect<Settings, SettingsUpdateError>) {
+  const reply = await deps.effectRunner.run(program.pipe(
+    Effect.map((value) => {
+      const result = SettingsSchema().safeParse(value);
+      return result.success ? { result: result.data } : { error: new Error(result.error.message) };
+    }),
+    Effect.catchTags({
+      InvalidSettings: internalError,
+      EveryProviderDisabled: internalError,
+      SettingsWriteFailed: internalError,
+      SettingsWritesBlocked: internalError,
+    }),
+    Effect.catchDefect((cause) => Effect.succeed({ error: cause instanceof Error ? cause : new Error(String(cause)) })),
+  ));
+  if ("error" in reply) throw reply.error;
+  return reply.result;
+}
 
 /** Checks whether a method belongs to the Settings RPC family. */
 export function isSettingsRpcMethod(method: WsMethodName): method is SettingsMethod {

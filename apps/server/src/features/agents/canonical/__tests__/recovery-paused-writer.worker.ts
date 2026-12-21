@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { CanonicalAgentStore } from "../canonical-agent-store.js";
 import "../canonical-agent-writer.worker.js";
 

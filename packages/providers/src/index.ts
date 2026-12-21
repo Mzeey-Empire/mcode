@@ -6,12 +6,39 @@ export {
   createDevinProvider,
   createOpenCodeProvider,
 } from "./factories.js";
+export {
+  isNativeApprovalReviewCapable,
+  isNativeChildTurnCancellable,
+  isNativeTurnSteerCapable,
+  isNativeTurnDiffSource,
+  isNativeCompletionCapable,
+  isNativeGoalCapable,
+  isNativeSessionEvictable,
+  type NativeAgentProvider,
+  type NativeProviderEvents,
+  type NativeApprovalReviewCapable,
+  type NativeChildTurnCancellable,
+  type NativeTurnSteerCapable,
+  type NativeTurnDiffSource,
+  type NativeCompletionCapable,
+  type NativeGoalCapable,
+  type NativeSessionEvictable,
+  type NativeProviderRegistry,
+} from "./native-provider.js";
+export {
+  ProviderUnavailable,
+  ProviderOperationFailed,
+  ProviderDeadlineExceeded,
+  ProviderDeliveryFailed,
+  type ProviderErrorContext,
+  type ProviderFailure,
+} from "./provider-errors.js";
 export type {
   ProviderBoundary,
-  ClaudeProviderBoundary,
+  NativeClaudeProviderBoundary,
   ClaudeProviderPorts,
   ClaudeCanonicalEventRouting,
-  CodexProviderBoundary,
+  NativeCodexProviderBoundary,
   CodexProviderPorts,
   CursorProviderBoundary,
   CursorProviderPorts,
@@ -20,11 +47,18 @@ export type {
   OpenCodeProviderBoundary,
   OpenCodeProviderPorts,
   CopilotProviderPorts,
-  CopilotProviderBoundary,
+  NativeCopilotProviderBoundary,
   ProviderFactoryConfiguration,
   ProviderFactoryInput,
 } from "./factory-types.js";
+export { ClaudeQueryFailed } from "./private/claude/claude-process.js";
 export type { CodexCanonicalEventRouting } from "./private/codex/codex-canonical-event-publisher.js";
+export { CodexLifecycle, makeCodexLifecycleLayer, type CodexLifecyclePort } from "./codex-lifecycle.js";
+export { ClaudeLifecycle, makeClaudeLifecycleLayer, type ClaudeLifecyclePort } from "./claude-lifecycle.js";
+export { AcpLifecycle, makeAcpLifecycleLayer, type AcpLifecyclePort } from "./acp-lifecycle.js";
+export { CopilotLifecycle, makeCopilotLifecycleLayer, type CopilotLifecyclePort } from "./copilot-lifecycle.js";
+export { CopilotSdkFailed, CopilotDeadlineExceeded, type CopilotFailure } from "./private/copilot/copilot-provider.js";
+export { OpenCodeLifecycle, makeOpenCodeLifecycleLayer, type OpenCodeLifecyclePort } from "./opencode-lifecycle.js";
 export type {
   ProviderBrowserLeaseHandle,
   ProviderBrowserLeaseGrant,

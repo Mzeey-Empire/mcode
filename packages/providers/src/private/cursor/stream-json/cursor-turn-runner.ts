@@ -2,7 +2,9 @@
 
 import * as NodeChildProcess from "node:child_process";
 import { logger } from "@mcode/shared";
+import { Data, Deferred, Effect } from "effect";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
+import type { ProviderHostPorts } from "../../../host-ports.js";
 import { CursorStreamJsonParser } from "./cursor-stream-json-parser.js";
 import {
   createCursorStreamAccumulator,
@@ -35,6 +37,18 @@ export interface CursorTurnRunnerOptions {
   chatId: string | null;
   platform: NodeJS.Platform;
   env?: Record<string, string>;
+  effect?: ProviderHostPorts["effect"];
+}
+
+// Match the shortest provider graceful stop: codex-app-server.ts terminatePosixChild.
+const CURSOR_TURN_STOP_GRACE_MS = 3_000;
+
+/** Failure of the native Cursor stream-json command. */
+export class CursorProcessFailure extends Data.TaggedError("CursorProcessFailure")<{
+  readonly cause: unknown;
+}> {
+  readonly provider = "cursor" as const;
+  readonly operation = "sendTurn";
 }
 
 /** Describes the result of one completed Cursor CLI turn. */
@@ -79,13 +93,13 @@ export function buildCursorTurnArgs(opts: {
 }
 
 /** Runs one Cursor CLI turn and maps its stream events. */
-export async function runCursorTurn(
+export function runCursorTurn(
   options: CursorTurnRunnerOptions,
   onEvent: (event: AgentEvent) => void,
   todoSnapshot: CursorTodoSnapshot,
   abortSignal?: AbortSignal,
   deps: CursorTurnRunnerDeps = { spawn: NodeChildProcess.spawn },
-): Promise<CursorTurnResult> {
+): Effect.Effect<CursorTurnResult, CursorProcessFailure> {
   const args = buildCursorTurnArgs({
     model: options.model,
     permissionMode: options.permissionMode,
@@ -93,110 +107,151 @@ export async function runCursorTurn(
     platform: options.platform,
   });
 
-  const child = deps.spawn(options.cliPath, args, {
-    stdio: ["pipe", "pipe", "pipe"],
-    shell: options.platform === "win32",
-    windowsHide: true,
-    cwd: options.cwd,
-    env: options.env ?? processEnvironmentSnapshot(),
-  });
-
-  return new Promise<CursorTurnResult>((resolve, reject) => {
-    const acc = createCursorStreamAccumulator();
-    const parser = new CursorStreamJsonParser();
-    let resultSubtype: string | null = null;
-    let stderrBuffer = "";
-    let aborted = false;
-    let settled = false;
-
-    const settle = (fn: () => void): void => {
-      if (settled) return;
-      settled = true;
-      fn();
-    };
-
-    const processEvents = (events: CursorStreamEvent[]): void => {
-      for (const event of events) {
-        if (
-          event.type === "result" &&
-          typeof (event as { subtype?: unknown }).subtype === "string"
-        ) {
-          resultSubtype = (event as { subtype: string }).subtype;
-        }
-        const mapped = mapCursorStreamEvent(event, options.threadId, acc, todoSnapshot);
-        for (const m of mapped) onEvent(m);
-      }
-    };
-
-    child.once("error", (err) => {
-      settle(() =>
-        reject(new Error(`Failed to spawn cursor-agent: ${(err as Error).message}`)),
-      );
-    });
-
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      processEvents(parser.feed(text));
-    });
-
-    child.stdout?.on("end", () => {
-      processEvents(parser.flush());
-    });
-
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      stderrBuffer += text;
-      // Bound the buffer so a chatty stderr can't OOM us.
-      if (stderrBuffer.length > 8192) stderrBuffer = stderrBuffer.slice(-8192);
-    });
-
-    child.once("exit", (code, signal) => {
-      if (aborted) {
-        settle(() => reject(new Error("Cursor turn aborted")));
-        return;
-      }
-      if (resultSubtype != null) {
-        settle(() =>
-          resolve({
-            chatId: acc.chatId,
-            assistantText: acc.assistantText,
-            assistantMessageContent: resolveCursorAssistantMessageContent(acc),
-            resultSubtype: resultSubtype as string,
-          }),
-        );
-        return;
-      }
-      const codeStr = code != null ? `exit code ${code}` : `signal ${signal}`;
-      const stderrTrim = stderrBuffer.trim();
-      const message = stderrTrim
-        ? `cursor-agent ${codeStr}: ${stderrTrim}`
-        : `cursor-agent ${codeStr}`;
-      settle(() => reject(new Error(message)));
-    });
-
-    if (abortSignal) {
-      const onAbort = (): void => {
-        aborted = true;
-        try {
-          child.kill("SIGTERM");
-        } catch (e) {
-          logger.warn("Cursor runner kill failed", { error: String(e) });
-        }
-      };
-      if (abortSignal.aborted) onAbort();
-      else abortSignal.addEventListener("abort", onAbort, { once: true });
+  const program = Effect.gen(function* () {
+    if (abortSignal?.aborted) {
+      return yield* Effect.fail(new CursorProcessFailure({ cause: new Error("Cursor turn aborted") }));
     }
+    const result = yield* Deferred.make<CursorTurnResult, CursorProcessFailure>();
+    const exited = yield* Deferred.make<void>();
+    const resource = yield* Effect.acquireRelease(
+      Effect.try({
+        try: () => {
+          const child = deps.spawn(options.cliPath, args, {
+            stdio: ["pipe", "pipe", "pipe"],
+            shell: options.platform === "win32",
+            windowsHide: true,
+            cwd: options.cwd,
+            env: options.env ?? processEnvironmentSnapshot(),
+          });
+
+          const acc = createCursorStreamAccumulator();
+          const parser = new CursorStreamJsonParser();
+          let resultSubtype: string | null = null;
+          let stderrBuffer = "";
+          let hasExited = false;
+          const fail = (cause: unknown): void => {
+            Deferred.doneUnsafe(result, Effect.fail(new CursorProcessFailure({ cause })));
+          };
+
+          const processEvents = (events: CursorStreamEvent[]): void => {
+            for (const event of events) {
+              if (
+                event.type === "result" &&
+                typeof (event as { subtype?: unknown }).subtype === "string"
+              ) {
+                resultSubtype = (event as { subtype: string }).subtype;
+              }
+              const mapped = mapCursorStreamEvent(event, options.threadId, acc, todoSnapshot);
+              for (const m of mapped) onEvent(m);
+            }
+          };
+
+          const onError = (err: Error): void => {
+            // A failed spawn has no process to stop, so release must not wait out the stop grace.
+            if (child.pid === undefined) {
+              hasExited = true;
+              Deferred.doneUnsafe(exited, Effect.void);
+            }
+            fail(new Error(`Failed to spawn cursor-agent: ${err.message}`));
+          };
+
+          const onStdout = (chunk: Buffer | string): void => {
+            const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+            processEvents(parser.feed(text));
+          };
+
+          const onStdoutEnd = (): void => {
+            processEvents(parser.flush());
+          };
+
+          const onStderr = (chunk: Buffer | string): void => {
+            const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+            stderrBuffer += text;
+            // Bound the buffer so a chatty stderr can't OOM us.
+            if (stderrBuffer.length > 8192) stderrBuffer = stderrBuffer.slice(-8192);
+          };
+
+          const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+            hasExited = true;
+            Deferred.doneUnsafe(exited, Effect.void);
+            processEvents(parser.flush());
+            if (resultSubtype != null) {
+              Deferred.doneUnsafe(result, Effect.succeed({
+                chatId: acc.chatId,
+                assistantText: acc.assistantText,
+                assistantMessageContent: resolveCursorAssistantMessageContent(acc),
+                resultSubtype,
+              }));
+              return;
+            }
+            const codeStr = code != null ? `exit code ${code}` : `signal ${signal}`;
+            const stderrTrim = stderrBuffer.trim();
+            const message = stderrTrim
+              ? `cursor-agent ${codeStr}: ${stderrTrim}`
+              : `cursor-agent ${codeStr}`;
+            fail(new Error(message));
+          };
+
+          const kill = (signal: NodeJS.Signals): void => {
+            try {
+              child.kill(signal);
+            } catch (e) {
+              logger.warn("Cursor runner kill failed", { error: String(e) });
+            }
+          };
+          const onAbort = (): void => fail(new Error("Cursor turn aborted"));
+          // An early CLI exit can close stdin first; ignore EPIPE while the child is owned.
+          const onStdinError = (): void => {};
+          child.once("error", onError);
+          child.once("exit", onExit);
+          child.stdout?.on("data", onStdout);
+          child.stdout?.on("end", onStdoutEnd);
+          child.stderr?.on("data", onStderr);
+          child.stdin?.on("error", onStdinError);
+          abortSignal?.addEventListener("abort", onAbort, { once: true });
+          if (abortSignal?.aborted) onAbort();
+
+          return {
+            child,
+            release: Effect.gen(function* () {
+              if (!hasExited) {
+                yield* Effect.sync(() => kill("SIGTERM"));
+                yield* Deferred.await(exited).pipe(Effect.timeoutOrElse({
+                  duration: CURSOR_TURN_STOP_GRACE_MS,
+                  orElse: () => Effect.sync(() => kill("SIGKILL")),
+                }));
+              }
+              yield* Effect.sync(() => {
+                child.off("error", onError);
+                child.off("exit", onExit);
+                child.stdout?.off("data", onStdout);
+                child.stdout?.off("end", onStdoutEnd);
+                child.stderr?.off("data", onStderr);
+                child.stdin?.off("error", onStdinError);
+                abortSignal?.removeEventListener("abort", onAbort);
+              });
+            }),
+          };
+        },
+        catch: (cause) => new CursorProcessFailure({ cause }),
+      }),
+      (resource) => resource.release,
+    );
 
     // Use stdin so prompt text does not cross shell parsing on Windows.
-    const stdin = child.stdin;
-    if (stdin) {
-      // An early CLI exit can close stdin first; an unhandled stream 'error'
-      // (EPIPE) would take the whole server down.
-      stdin.on("error", () => undefined);
-      stdin.write(options.prompt);
-      stdin.end();
-    }
+    yield* Effect.try({
+      try: () => {
+        const stdin = resource.child.stdin;
+        if (stdin) {
+          stdin.write(options.prompt);
+          stdin.end();
+        }
+      },
+      catch: (cause) => new CursorProcessFailure({ cause }),
+    });
+    return yield* Deferred.await(result);
   });
+  return Effect.scoped(program);
 }
 
 function processEnvironmentSnapshot(): Record<string, string> {

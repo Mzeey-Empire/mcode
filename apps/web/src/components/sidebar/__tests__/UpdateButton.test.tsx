@@ -185,6 +185,54 @@ describe("Install", () => {
   });
 });
 
+describe("UpdateButton in the Settings sidebar", () => {
+  it("names the check action instead of leaving a lone icon", async () => {
+    render(<UpdateButton presentation="settings" />);
+    const button = screen.getByRole("button", { name: "Check for updates" });
+    expect(button).toHaveTextContent("Check for updates");
+    await userEvent.click(button);
+    expect(app.checkForUpdates).toHaveBeenCalledOnce();
+  });
+
+  it("reads an offered nightly as one plain label, and still downloads on click", async () => {
+    showStatus({ state: "available", version: "0.13.0-nightly.20260812.1" });
+    render(<UpdateButton presentation="settings" />);
+    const button = screen.getByRole("button", { name: "Download nightly" });
+    // One type style: no separate monospace span for the version word.
+    expect(button.querySelector(".font-mono")).toBeNull();
+    await userEvent.click(button);
+    expect(app.downloadUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("keeps progress and install on the same row", () => {
+    const version = "0.13.0-nightly.20260812.1";
+    showStatus({ state: "available", version }, { state: "downloading", percent: 7 });
+    const { unmount } = render(<UpdateButton presentation="settings" />);
+    expect(screen.getByRole("status", { name: "Downloading update, 7%" })).toHaveTextContent("nightly · 7%");
+    showStatus({ state: "downloaded", version, installWhenIdle: false });
+    expect(screen.getByRole("button", { name: "Install nightly" })).toBeInTheDocument();
+    unmount();
+  });
+
+  it.each([
+    ["check", "checkForUpdates"],
+    ["download", "downloadUpdate"],
+  ] as const)("repeats a failed %s from Retry update", async (failedOperation, method) => {
+    showStatus({ state: "error", message: "boom", failedOperation });
+    render(<UpdateButton presentation="settings" />);
+    await userEvent.click(screen.getByRole("button", { name: "Retry update" }));
+    expect(app[method]).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a scheduled install from its menu", async () => {
+    showStatus({ state: "downloaded", version: "0.10.0", installWhenIdle: true });
+    render(<UpdateButton presentation="settings" />);
+    await userEvent.click(screen.getByRole("button", { name: "Installs when idle" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Cancel scheduled install" }));
+    expect(app.cancelInstallWhenIdle).toHaveBeenCalledOnce();
+  });
+});
+
 describe("Install on a nightly build", () => {
   const nightly = "0.15.0-nightly.20261020.300";
   const installBlocked: UpdateStatus = {

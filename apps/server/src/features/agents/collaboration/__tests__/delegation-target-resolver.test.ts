@@ -1,11 +1,11 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
-import { type IAgentProvider, type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import { type ScriptedProvider, type ScriptedProviderRegistry } from "../../orchestration/__tests__/scripted-provider.js";
 import { DelegationTargetResolver } from "../delegation-target-resolver.js";
 
-function provider(id: "claude" | "codex"): IAgentProvider {
-  return { id, listModels: vi.fn(), supportsCompletion: false } as unknown as IAgentProvider;
+function provider(id: "claude" | "codex"): ScriptedProvider {
+  return { id, listModels: vi.fn(), supportsCompletion: false } as unknown as ScriptedProvider;
 }
 
 describe("DelegationTargetResolver", () => {
@@ -16,16 +16,17 @@ describe("DelegationTargetResolver", () => {
     settings.model.defaults.provider = "codex";
     settings.model.defaults.id = "gpt-5.6-sol";
     const codex = provider("codex");
-    const registry: IProviderRegistry = {
-      resolve: vi.fn((id) => id === "codex" ? codex : (() => { throw new Error("missing"); })()),
-      resolveAll: () => [codex, provider("claude")],
+    const claude = provider("claude");
+    const registry: ScriptedProviderRegistry = {
+      resolve: vi.fn((id) => id === "codex" ? codex : id === "claude" ? claude : (() => { throw new Error("missing"); })()),
+      resolveAll: () => [codex, claude],
       shutdown: vi.fn(),
     };
     const models = { listModels: vi.fn().mockResolvedValue([
       { id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
       { id: "blocked", name: "Blocked", policy: { state: "disabled" } },
     ]) };
-    const resolver = new DelegationTargetResolver(registry, models as never, { get: () => settings } as never);
+    const resolver = new DelegationTargetResolver(nativeProviderFixture(registry), models as never, { get: () => settings } as never);
     await expect(resolver.listTargets()).resolves.toEqual({ providers: [{
       providerId: "codex", name: "Codex", models: [{ id: "gpt-5.6-sol", name: "GPT-5.6 Sol" }], defaultModelId: "gpt-5.6-sol",
     }] });
@@ -36,9 +37,9 @@ describe("DelegationTargetResolver", () => {
     const codex = provider("codex");
     settings.model.defaults.provider = "claude";
     settings.model.defaults.id = "claude-model";
-    const registry: IProviderRegistry = { resolve: () => codex, resolveAll: () => [codex], shutdown: vi.fn() };
+    const registry: ScriptedProviderRegistry = { resolve: () => codex, resolveAll: () => [codex], shutdown: vi.fn() };
     const models = { listModels: vi.fn().mockResolvedValue([{ id: "gpt", name: "GPT" }]) };
-    const resolver = new DelegationTargetResolver(registry, models as never, { get: () => settings } as never);
+    const resolver = new DelegationTargetResolver(nativeProviderFixture(registry), models as never, { get: () => settings } as never);
     await expect(resolver.resolve({ providerId: "codex" })).resolves.toEqual({ status: "model_required" });
     await expect(resolver.resolve({ providerId: "codex", modelId: "missing" })).resolves.toEqual({ status: "invalid_model" });
     await expect(resolver.resolve({ providerId: "codex", modelId: "gpt" })).resolves.toEqual({ status: "resolved", providerId: "codex", modelId: "gpt" });
@@ -49,9 +50,9 @@ describe("DelegationTargetResolver", () => {
     settings.model.defaults.provider = "codex";
     settings.model.defaults.id = " gpt ";
     const codex = provider("codex");
-    const registry: IProviderRegistry = { resolve: () => codex, resolveAll: () => [codex], shutdown: vi.fn() };
+    const registry: ScriptedProviderRegistry = { resolve: () => codex, resolveAll: () => [codex], shutdown: vi.fn() };
     const models = { listModels: vi.fn().mockResolvedValue([{ id: "gpt", name: "GPT" }]) };
-    const resolver = new DelegationTargetResolver(registry, models as never, { get: () => settings } as never);
+    const resolver = new DelegationTargetResolver(nativeProviderFixture(registry), models as never, { get: () => settings } as never);
     await expect(resolver.listTargets()).resolves.toEqual({
       providers: [{ providerId: "codex", name: "Codex", models: [{ id: "gpt", name: "GPT" }], defaultModelId: "gpt" }],
     });
@@ -72,9 +73,9 @@ describe("DelegationTargetResolver", () => {
       settings.model.defaults.provider = "codex";
       settings.model.defaults.id = "tiered";
       const codex = provider("codex");
-      const registry: IProviderRegistry = { resolve: () => codex, resolveAll: () => [codex], shutdown: vi.fn() };
+      const registry: ScriptedProviderRegistry = { resolve: () => codex, resolveAll: () => [codex], shutdown: vi.fn() };
       const models = { listModels: vi.fn().mockResolvedValue(catalog) };
-      const resolver = new DelegationTargetResolver(registry, models as never, { get: () => settings } as never);
+      const resolver = new DelegationTargetResolver(nativeProviderFixture(registry), models as never, { get: () => settings } as never);
       return { resolver, settings };
     }
 

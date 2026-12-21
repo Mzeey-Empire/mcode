@@ -4,6 +4,7 @@ import {
   providerCatalogCacheKey,
   useProviderCatalogStore,
 } from "@/stores/providerCatalogStore";
+import { useRecentPicksStore } from "@/stores/recentPicksStore";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { type ProviderCapabilityEntry, type ProviderCapabilityKind, type ProviderCapabilityIdentity } from "@mcode/contracts/providers/capability-catalog";
 import { type SkillSource } from "@mcode/contracts/skills";
@@ -23,6 +24,7 @@ export type ComposerCommandAction = ComposerCapabilityAction;
 export interface Command {
   id: string;
   name: string;
+  /** What the entry says it does; empty when it says nothing, so the menu searches only what its author wrote. */
   description: string;
   namespace: SlashCommandNamespace;
   capabilityKind: ProviderCapabilityKind | "mcode";
@@ -35,6 +37,8 @@ export interface Command {
   source?: SkillSource;
   /** For mcode-namespace commands, the action string dispatched on selection. */
   action?: ComposerCommandAction;
+  /** Set on the rows an empty menu lists first because they were picked lately; the tray sets that block off. */
+  recent?: true;
 }
 
 /**
@@ -103,7 +107,7 @@ function toCommand(entry: ProviderCapabilityEntry): Command | null {
   const base = {
     id: `${entry.identity.providerId}:${entry.identity.kind}:${entry.identity.nativeId}`,
     name: entry.name,
-    description: entry.description || `Run /${entry.name}`,
+    description: entry.description,
     capabilityKind: entry.kind,
     nativeId: entry.identity.nativeId,
     identity: entry.identity,
@@ -111,7 +115,6 @@ function toCommand(entry: ProviderCapabilityEntry): Command | null {
   if (entry.kind === "plugin") {
     return {
       ...base,
-      description: entry.description || `Use @${entry.name}`,
       namespace: "plugin",
       mentionPath: entry.mentionPath,
     };
@@ -231,6 +234,11 @@ export interface UseSlashCommandReturn {
   /** Notify the hook that the caret no longer sits on a trigger. */
   onTriggerLost: () => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
+  /**
+   * Whether Enter picks the highlighted row. A one-word query always does. Once the query holds a space, the user
+   * must first have moved the highlight with an arrow key for it, so Enter at the end of a typed sentence is not a pick.
+   */
+  enterPicks: () => boolean;
   /** Moves the selection to a row, for pointer movement over the list. */
   onHighlight: (index: number) => void;
   onSelect: (cmd: Command, replaceText: (v: string) => void) => void;
@@ -263,7 +271,11 @@ function slashMenuAria(state: PopupState, listboxId: string, selectedIndex: numb
   };
 }
 
-/** Routes a Lexical navigation key to an open slash-command picker. */
+/**
+ * Routes a Lexical navigation key to an open slash-command picker. Tab picks the highlighted row. Enter does only
+ * while `enterPicks` says so; otherwise it closes the menu and is left for the composer, so a sentence that ran on
+ * past the menu is sent, not swallowed by whichever row sits first.
+ */
 export function handleSlashCommandTrayKey(
   key: string,
   items: readonly Command[],
@@ -271,7 +283,12 @@ export function handleSlashCommandTrayKey(
   onSelect: (command: Command) => void,
   onDismiss: () => void,
   onKeyDown: (event: React.KeyboardEvent) => void,
+  enterPicks: () => boolean,
 ): boolean {
+  if (key === "Enter" && !enterPicks()) {
+    onDismiss();
+    return false;
+  }
   if (key === "Enter" || key === "Tab") {
     const command = items[selectedIndex];
     if (command) {
@@ -322,6 +339,7 @@ export function useSlashCommand({
   // so onSelect can splice the replacement at the correct offset rather than
   // always appending to the end (which breaks mid-text trigger detection).
   const lastCursorRef = useRef<number | undefined>(undefined);
+  const highlightMovedByKeyRef = useRef(false);
 
   const catalogRequest = useMemo<ProviderCatalogRequest | null>(() => {
     const parsedProvider = ProviderIdSchema.safeParse(providerId ?? "claude");
@@ -380,9 +398,11 @@ export function useSlashCommand({
     [allCommands, openCommands],
   );
 
+  const recentCommands = useRecentPicksStore((state) => state.commands);
   const filtered = useMemo(
-    () => filterMenuCommands(reconciledOpenCommands, { query: filter, scope }).slice(0, MAX_SLASH_COMMAND_ITEMS),
-    [filter, reconciledOpenCommands, scope],
+    () => filterMenuCommands(reconciledOpenCommands, { query: filter, scope }, recentCommands)
+      .slice(0, MAX_SLASH_COMMAND_ITEMS),
+    [filter, reconciledOpenCommands, recentCommands, scope],
   );
 
   const displayedSelectedIndex = useMemo(() => {
@@ -456,8 +476,19 @@ export function useSlashCommand({
       }
       setSelectedIndex(0);
       selectedCommandIdentityRef.current = null;
+      highlightMovedByKeyRef.current = false;
     },
     [anchorRef, allCommands, catalogRequest, load, providerId, snapshot],
+  );
+
+  const queryListsNothing = useCallback(
+    (trigger: MenuTrigger | null): boolean => (
+      trigger !== null &&
+      /\s$/.test(trigger.query) &&
+      snapshot !== null && !isLoading && !error &&
+      filterMenuCommands(reconciledOpenCommands, trigger, recentCommands).length === 0
+    ),
+    [error, isLoading, reconciledOpenCommands, recentCommands, snapshot],
   );
 
   const onInputChange = useCallback(
@@ -467,18 +498,20 @@ export function useSlashCommand({
       // the Composer's Lexical path which always notifies with the full text.
       const cursor = cursorPos ?? value.length;
       lastCursorRef.current = cursor;
-      applyMenuEvent({ type: "caretMoved", trigger: readMenuTrigger(PLAIN_INPUT_NODE_KEY, value.slice(0, cursor)) });
+      const trigger = readMenuTrigger(PLAIN_INPUT_NODE_KEY, value.slice(0, cursor));
+      applyMenuEvent({ type: "caretMoved", trigger, listsNothing: queryListsNothing(trigger) });
     },
-    [applyMenuEvent],
+    [applyMenuEvent, queryListsNothing],
   );
 
   const onEditorTrigger = useCallback(
     (textBeforeCaret: string, nodeKey: string) => {
       lastInputRef.current = textBeforeCaret;
       lastCursorRef.current = undefined;
-      applyMenuEvent({ type: "caretMoved", trigger: readMenuTrigger(nodeKey, textBeforeCaret) });
+      const trigger = readMenuTrigger(nodeKey, textBeforeCaret);
+      applyMenuEvent({ type: "caretMoved", trigger, listsNothing: queryListsNothing(trigger) });
     },
-    [applyMenuEvent],
+    [applyMenuEvent, queryListsNothing],
   );
 
   const onTriggerLost = useCallback(
@@ -501,6 +534,7 @@ export function useSlashCommand({
           selectedCommandIdentityRef.current = filtered[nextIndex]
             ? commandIdentity(filtered[nextIndex])
             : null;
+          highlightMovedByKeyRef.current = true;
           setSelectedIndex(nextIndex);
           break;
         }
@@ -511,6 +545,7 @@ export function useSlashCommand({
           selectedCommandIdentityRef.current = filtered[previousIndex]
             ? commandIdentity(filtered[previousIndex])
             : null;
+          highlightMovedByKeyRef.current = true;
           setSelectedIndex(previousIndex);
           break;
         }
@@ -522,6 +557,11 @@ export function useSlashCommand({
       }
     },
     [applyMenuEvent, displayedSelectedIndex, filtered, isOpen],
+  );
+
+  const enterPicks = useCallback(
+    () => !/\s/.test(menuFilter(latestMenuRef.current).query) || highlightMovedByKeyRef.current,
+    [],
   );
 
   const onHighlight = useCallback(
@@ -556,6 +596,7 @@ export function useSlashCommand({
         );
       }
       if (cmd.action && onMcodeCommand) onMcodeCommand(cmd.action);
+      useRecentPicksStore.getState().recordCommand(cmd.name);
       applyMenuEvent({ type: "picked" });
     },
     [applyMenuEvent, onMcodeCommand],
@@ -584,6 +625,7 @@ export function useSlashCommand({
     onEditorTrigger,
     onTriggerLost,
     onKeyDown,
+    enterPicks,
     onHighlight,
     onSelect,
     onDismiss,

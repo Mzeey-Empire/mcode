@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { HOME_TERMINAL_SCOPE_ID } from "@mcode/contracts/models/terminal";
 import { type LegacyTerminalRecord, type LegacyTerminalCreateResult } from "@mcode/contracts/ws/terminal-legacy";
 import { type TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
@@ -24,7 +23,6 @@ const LEGACY_CAPABILITIES = Object.freeze({
 } as const satisfies TerminalBackendCapabilities);
 
 /** Adapts the frozen version 0 Terminal service to the boot-selected backend seam. */
-@injectable()
 export class LegacyTerminalBackend extends TerminalBackend {
   /** Closes the worker's input admission at the main transport boundary. */
   override stopInputAdmission(): void {
@@ -32,9 +30,9 @@ export class LegacyTerminalBackend extends TerminalBackend {
   }
   constructor(
     private readonly terminalService: TerminalService,
-    @inject("ThreadRepo") private readonly threads: ThreadRepo,
-    @inject(TerminalProfileService) private readonly profiles: Pick<TerminalProfileService, "resolveLaunchProfile">,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
+    private readonly threads: ThreadRepo,
+    private readonly profiles: Pick<TerminalProfileService, "resolveLaunchProfile">,
+    private readonly hostRuntime: HostRuntime,
   ) {
     super();
   }

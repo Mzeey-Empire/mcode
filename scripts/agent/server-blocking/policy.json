@@ -59,86 +59,46 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/application/transport/ws-server.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/agents/recovery/planned-restart/planned-restart-store.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "unlinkSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "writeFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "renameSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/agents/skills/catalog/skill-watcher-service.ts": {
-        "existsSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/agents/turns/parent-assistant-text-checkpoint-store.ts": {
+      "apps/server/src/features/agents/turns/parent-assistant-text-worker-recovery-journal.ts": {
         "mkdirSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "openSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "writeSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "fsyncSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "closeSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Tooling and test-only recovery journal append: it has no production caller, only apps/server/scripts/prepare-startup-cutoff-turn.ts and tests. It is placed with the worker journal because its fsync is the synchronous durability barrier a serving conversion must not touch. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "existsSync": {
-          "count": 5,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "count": 3,
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "unlinkSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "count": 1,
+          "reason": "Worker-owned recovery journal discard after canonical projection or a committed reset or reclassification. Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "readdirSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "count": 1,
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "statSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         },
         "readFileSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/agents/turns/turn-admission-dispatch-coordinator.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Worker-owned recovery journal operations (drain, drainAll, discard). Runtime imports from apps/server/src/index.ts through the checkpoint service row reader, and from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
       "apps/server/src/features/agents/turns/turn-file-tracker.ts": {
@@ -157,8 +117,8 @@
       },
       "apps/server/src/features/attachments/storage/attachment-service.ts": {
         "existsSync": {
-          "count": 8,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "count": 4,
+          "reason": "Retained and counted: draft pruning (#3010), Codex generated-image notification ordering (attachments/Codex owner), and Thread deletion (spec 05 cleanup ticket 05). See the #2983 ledger update; no execution exemption subtracted."
         },
         "readdirSync": {
           "count": 2,
@@ -169,8 +129,8 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         },
         "statSync": {
-          "count": 4,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "count": 2,
+          "reason": "Retained and counted: draft pruning (#3010) and Codex generated-image notification ordering (attachments/Codex owner). See the #2983 ledger update; no execution exemption subtracted."
         },
         "unlinkSync": {
           "count": 1,
@@ -189,118 +149,18 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/features/handoff/persistence/handoff-storage.ts": {
-        "existsSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/diffs/snapshots/snapshot-store-identity.ts": {
-        "realpathSync.native": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/files/file-service.ts": {
-        "existsSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readdirSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/files/workspace-file-access.ts": {
-        "realpathSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/git/git-ref-targets.ts": {
-        "realpathSync.native": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/git/git-watcher-service.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/git/git-worktree-service.ts": {
-        "existsSync": {
-          "count": 5,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "realpathSync.native": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/git/managed-worktree-paths.ts": {
+      "apps/server/src/features/projects/composition/project-root-test-support.ts": {
         "mkdirSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/git/pull-request-review-git-service.ts": {
-        "existsSync": {
-          "count": 4,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Vitest-only projectRootTestFixture creates .dev before allocating its isolated database directory; it is not a serving request path."
         },
-        "realpathSync": {
+        "mkdtempSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Vitest-only projectRootTestFixture allocates one isolated project-root directory under .dev for each fixture."
         },
-        "mkdirSync": {
+        "rmSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/git/review-comparison-errors.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/git/worktree-safety-service.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/icons/project-icon-service.ts": {
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/lifecycle/filesystem-browser.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/lifecycle/workspace-move-gate.ts": {
-        "realpathSync.native": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/lifecycle/workspace-service.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "The Vitest afterEach hook removes only directories recorded by projectRootTestFixture, after closing their composition roots."
         }
       },
       "apps/server/src/features/projects/testing/owned-test-database.ts": {
@@ -313,119 +173,7 @@
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
         }
       },
-      "apps/server/src/features/projects/worktrees/sandbox-worktree-cleanup-policy.ts": {
-        "lstatSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/worktrees/worktree-directory-remover.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/providers/adapters/copilot/copilot-cli-resolver.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/providers/composition/copilot-launch.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/providers/configuration/config-service.ts": {
-        "existsSync": {
-          "count": 5,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/pull-requests/drafts/pr-draft-service.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/settings/settings-service.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "existsSync": {
-          "count": 5,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "copyFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "mkdirSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "writeFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "renameSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "unlinkSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/terminal/backends/legacy/terminal-service.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/terminal/host/pty-pid-registry.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "unlinkSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "writeFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "renameSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/terminal/profiles/terminal-profile-service.ts": {
-        "statSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/terminal/sessions/terminal-scope.ts": {
         "existsSync": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
@@ -473,16 +221,6 @@
         "readFileSync": {
           "count": 1,
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
-        }
-      },
-      "apps/server/src/runtime/diagnostics/server-diagnostics.ts": {
-        "mkdirSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "appendFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
       "apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts": {
@@ -633,116 +371,22 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/shared/filesystem/path-identity.ts": {
-        "realpathSync.native": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "packages/providers/src/bounded-tool-output.ts": {
-        "writeFileSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
         "rmSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "mkdirSync": {
           "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "appendFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         },
         "existsSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         },
         "readdirSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         },
         "statSync": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/claude/claude-executable.ts": {
-        "existsSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/copilot/copilot-helpers.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/cursor/acp/cursor-acp-client-bridge.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "mkdirSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "writeFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/cursor/instructions/cursor-acp-prompt.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/cursor/instructions/cursor-agent-guidance.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/cursor/instructions/cursor-prompt.ts": {
-        "existsSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/devin/devin-credentials.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/devin/devin-provider.ts": {
-        "readFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Serving stale-output pruning in pruneStaleToolOutputArtifacts; owner #3010. Retained and counted, outside #2996 artifact writes; no execution exemption subtracted."
         }
       },
       "packages/shared/src/diagnostics/internal/sink.ts": {
@@ -787,12 +431,6 @@
       }
     },
     "process": {
-      "apps/server/src/features/agents/recovery/planned-restart/planned-restart-store.ts": {
-        "Atomics.wait": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/projects/worktrees/worktree-directory-remover.ts": {
         "process.kill": {
           "count": 1,
@@ -833,18 +471,6 @@
         "process.kill": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/runtime/process/process-start-worker-client.ts": {
-        "process.kill": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "packages/providers/src/private/codex/codex-version.ts": {
-        "spawnSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
       "packages/providers/src/private/session-runtime.ts": {
@@ -894,67 +520,45 @@
         }
       },
       "apps/server/src/runtime/diagnostics/server-diagnostics.ts": {
-        "apps/server/src/runtime/diagnostics/server-diagnostics.ts#appendJsonlSync": {
-          "count": 3,
-          "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
-        },
         "apps/server/src/runtime/diagnostics/server-diagnostics.ts#appendDailyLogSync": {
           "count": 1,
-          "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+          "reason": "server-diagnostics.ts holds no filesystem call; appendDailyLogSync:40-45 and recordFatalError:67-81 call appendExitRecordSync in exit-record-writer.ts, which writes only after stopServingForDiagnosticsExit stops request listeners and skips the write when stopping is refused. Callers are the uncaughtException and unhandledRejection handlers and the exit hook (server-diagnostics.ts:227-260). Owner: #2922."
         },
         "apps/server/src/runtime/diagnostics/server-diagnostics.ts#recordFatalError": {
           "count": 2,
-          "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+          "reason": "server-diagnostics.ts holds no filesystem call; appendDailyLogSync:40-45 and recordFatalError:67-81 call appendExitRecordSync in exit-record-writer.ts, which writes only after stopServingForDiagnosticsExit stops request listeners and skips the write when stopping is refused. Callers are the uncaughtException and unhandledRejection handlers and the exit hook (server-diagnostics.ts:227-260). Owner: #2922."
         },
         "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
           "count": 1,
-          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
-        }
-      },
-      "apps/server/src/runtime/reliability-harness/control.ts": {
-        "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
-          "count": 1,
-          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+          "reason": "recorder.ts:150-152 directly calls Sink.flushSync; its only production caller is the server-diagnostics exit hook, which flushes only after stopServingForDiagnosticsExit stops request listeners. Owner: #2922. Turning recording off no longer flushes synchronously; the off marker leaves with the sink's background flush."
         }
       },
       "packages/shared/src/diagnostics/internal/sink.ts": {
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.rewriteUnconfirmedSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.writeQueuedSync": {
           "count": 2,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-        },
-        "packages/shared/src/diagnostics/internal/sink.ts#Sink.markFailed": {
-          "count": 3,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.appendLinesSync": {
-          "count": 3,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-        },
-        "packages/shared/src/diagnostics/internal/sink.ts#Sink.writeLastMarkersSync": {
-          "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "count": 2,
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.sizeOfSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#rotateIfPresentSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         }
       },
       "packages/shared/src/diagnostics/recorder.ts": {
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.flushSync": {
           "count": 1,
-          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-        },
-        "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
-          "count": 1,
-          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         }
       },
       "packages/shared/src/logging/index.ts": {
@@ -965,16 +569,10 @@
       }
     },
     "sqliteImport": {
-      "apps/server/src/application/bootstrap/server-bootstrap.ts": {
+      "apps/server/src/application/bootstrap/server-services.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/application/composition/container.ts": {
-        "bun:sqlite:type-only": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Database is a type-only annotation for the read handle in acquireServerDatabase, moved from server-bootstrap.ts; opening remains delegated to openReadOnlyDatabase in the persistence boundary."
         }
       },
       "apps/server/src/features/agents/agent-storage-write-handlers.ts": {
@@ -1147,6 +745,18 @@
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/composition/agent-projections.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createAgentProjections annotates its injected read database with Database; this import is erased and the factory does not open a connection."
+        }
+      },
+      "apps/server/src/features/agents/composition/register-agent-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createAgentRepositories, createAgentPlanningRepositories and createAgentTurnStores annotate their injected read database; repository construction does not acquire a database connection."
         }
       },
       "apps/server/src/features/agents/conversation/migrations/conversation-conversion-write-handlers.ts": {
@@ -1447,6 +1057,24 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/projects/composition/create-worktree-repository.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createWorktreeRepository uses Database only to type its injected read handle; it constructs a repository without opening a connection."
+        }
+      },
+      "apps/server/src/features/projects/composition/project-persistence.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createProjectRepositories types its injected read database; actual acquisition remains with the server database owner."
+        }
+      },
+      "apps/server/src/features/projects/composition/project-snapshots.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createProjectSnapshots types the injected database used to construct snapshot readers; this erased import does not acquire a connection."
+        }
+      },
       "apps/server/src/features/projects/diffs/revert/turn-revert-context.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -1653,6 +1281,12 @@
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
         }
       },
+      "apps/server/src/features/providers/composition/register-provider-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createProviderRepositories types its injected read database while constructing provider repositories; the factory does not open a connection."
+        }
+      },
       "apps/server/src/features/providers/catalog/persistence/provider-catalog-snapshot-repo.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -1717,6 +1351,12 @@
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/composition/register-pull-request-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createPullRequestRepositories types its injected read database; repository construction reuses the server-owned connection."
         }
       },
       "apps/server/src/features/pull-requests/links/pull-request-link-funnel.ts": {
@@ -1805,6 +1445,12 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/terminal/composition/create-terminal-preferences.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createTerminalPreferences types the injected database used by terminal preference readers; no connection is opened by this factory."
+        }
+      },
       "apps/server/src/features/terminal/cleanup/terminal-cleanup-ledger-write-operations.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -1837,6 +1483,18 @@
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/composition/register-thread-control.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createThreadControlValues types its injected database for the thread-control graph; the import is erased and connection acquisition stays with the server owner."
+        }
+      },
+      "apps/server/src/features/thread-control/composition/register-thread-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createThreadRepositories types its injected read database and constructs repositories without opening a connection."
         }
       },
       "apps/server/src/features/thread-control/attention/plan-waiting-source.ts": {
@@ -2011,6 +1669,12 @@
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
         }
       },
+      "apps/server/src/features/thread-startup/composition/create-thread-startup-services.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createThreadStartupServices types its injected read database; it builds startup services over the existing server-owned connection."
+        }
+      },
       "apps/server/src/features/thread-startup/persistence/thread-startup-repo.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -2155,62 +1819,47 @@
     {
       "file": "packages/shared/src/diagnostics/recorder.ts",
       "symbol": "DiagRecorder.flushSync",
-      "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+      "reason": "recorder.ts:150-152 directly calls Sink.flushSync; its only production caller is the server-diagnostics exit hook, which flushes only after stopServingForDiagnosticsExit stops request listeners. Owner: #2922. Turning recording off no longer flushes synchronously; the off marker leaves with the sink's background flush."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.flushSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.rewriteUnconfirmedSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.writeQueuedSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-    },
-    {
-      "file": "packages/shared/src/diagnostics/internal/sink.ts",
-      "symbol": "Sink.markFailed",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
-    },
-    {
-      "file": "packages/shared/src/diagnostics/internal/sink.ts",
-      "symbol": "Sink.writeLastMarkersSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.appendLinesSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.sizeOfSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "rotateIfPresentSync",
-      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: the server-diagnostics exit hook, after stopServingForDiagnosticsExit stops request listeners; fatal handlers reach it through that hook. Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
       "symbol": "appendDailyLogSync",
-      "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
-    },
-    {
-      "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
-      "symbol": "appendJsonlSync",
-      "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+      "reason": "server-diagnostics.ts holds no filesystem call; appendDailyLogSync:40-45 and recordFatalError:67-81 call appendExitRecordSync in exit-record-writer.ts, which writes only after stopServingForDiagnosticsExit stops request listeners and skips the write when stopping is refused. Callers are the uncaughtException and unhandledRejection handlers and the exit hook (server-diagnostics.ts:227-260). Owner: #2922."
     },
     {
       "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
       "symbol": "recordFatalError",
-      "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+      "reason": "server-diagnostics.ts holds no filesystem call; appendDailyLogSync:40-45 and recordFatalError:67-81 call appendExitRecordSync in exit-record-writer.ts, which writes only after stopServingForDiagnosticsExit stops request listeners and skips the write when stopping is refused. Callers are the uncaughtException and unhandledRejection handlers and the exit hook (server-diagnostics.ts:227-260). Owner: #2922."
     },
     {
       "file": "apps/server/src/runtime/persistence/sqlite/bounded-write-batches.ts",
@@ -2310,6 +1959,12 @@
     }
   ],
   "exemptions": [
+    {
+      "path": "apps/server/src/runtime/diagnostics/exit-record-writer.ts",
+      "class": "shutdown",
+      "reason": "Only terminal diagnostics mkdirSync and appendFileSync, after request listeners stop; owned by #2922.",
+      "evidence": "appendExitRecordSync calls stopServingForDiagnosticsExit before either filesystem call. server-bootstrap registers the boundary before listen: it terminates WebSockets, closes HTTP connections/listening and stops IPC, then refuses persistence if a listener remains active; a refusal goes to stderr and skips every synchronous write and flush while the handlers keep their exit code. The exit hook crosses the same boundary before DiagRecorder.flushSync. Child-process tests in server-diagnostics.test.ts observe real HTTP/IPC listener state at each synchronous diagnostics filesystem call for fatal and normal exits."
+    },
     {
       "path": "apps/server/src/features/pull-requests/links/pull-request-link-repair.ts",
       "class": "worker",

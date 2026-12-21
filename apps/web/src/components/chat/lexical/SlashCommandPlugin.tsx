@@ -37,7 +37,6 @@ interface SlashCommandPluginProps {
   readonly onInlineCommand?: (commandName: string) => boolean;
 }
 
-/** A command name typed and closed by a space, e.g. `/plan ` before the cursor. */
 const INLINE_COMMAND_RE = /(^|\s)\/(\S+) $/;
 
 interface InlineCommandMatch {
@@ -143,20 +142,26 @@ export function SlashCommandPlugin({
 
   useEffect(() => {
     return editor.registerUpdateListener(({ editorState, prevEditorState, dirtyLeaves, tags }) => {
-      const inlineCommand = editorState.read(() => {
+      const { inlineCommand, trigger } = editorState.read(() => {
         const caret = $getCollapsedTextCaret();
         const textBeforeCursor = caret?.node.getTextContent().slice(0, caret.offset);
-        if (caret && textBeforeCursor !== undefined && readMenuTrigger(caret.node.getKey(), textBeforeCursor)) {
-          onTriggerRef.current(textBeforeCursor, caret.node.getKey());
-          return null;
-        }
-        onDismissRef.current();
-        // Undo and redo replay history, so they must not re-run a command.
-        if (!caret || dirtyLeaves.size === 0 || tags.has("historic")) return null;
-        return $matchInlineCommand(prevEditorState, caret);
+        return {
+          // Undo and redo replay history, so they must not re-run a command.
+          inlineCommand: !caret || dirtyLeaves.size === 0 || tags.has("historic")
+            ? null
+            : $matchInlineCommand(prevEditorState, caret),
+          trigger: caret && textBeforeCursor !== undefined && readMenuTrigger(caret.node.getKey(), textBeforeCursor)
+            ? { textBeforeCursor, nodeKey: caret.node.getKey() }
+            : null,
+        };
       });
       if (inlineCommand && onInlineCommandRef.current?.(inlineCommand.name)) {
+        onDismissRef.current();
         removeInlineCommand(editor, inlineCommand);
+      } else if (trigger) {
+        onTriggerRef.current(trigger.textBeforeCursor, trigger.nodeKey);
+      } else {
+        onDismissRef.current();
       }
     });
   }, [editor]);

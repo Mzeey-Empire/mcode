@@ -1,4 +1,6 @@
 import * as NodeFSPromises from "node:fs/promises";
+import { Effect } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
 import { actionSchedule } from "@mcode/contracts/models/workspace-environment";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
@@ -43,11 +45,11 @@ export interface SettleActionObserverOptions {
   readonly delayMs?: number;
 }
 
-const systemTimers: SettleTimers = (callback, delayMs) => {
-  const handle = setTimeout(callback, delayMs);
+const systemTimers: SettleTimers = (callback, delayMs) => startBoundary(Effect.callback<void>((resume) => {
+  const handle = setTimeout(() => { callback(); resume(Effect.void); }, delayMs);
   handle.unref();
-  return () => { clearTimeout(handle); };
-};
+  return Effect.sync(() => clearTimeout(handle));
+}));
 
 /**
  * Runs every `runOnSettle` Project Action after a Turn completes and the thread stays quiet.

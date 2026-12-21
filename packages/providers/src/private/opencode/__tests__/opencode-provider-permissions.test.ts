@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as NodeFS from "node:fs";
 import { z } from "zod";
 import { ApprovalRequestBodySchema } from "@mcode/contracts/models/approval";
-import { OpenCodeProvider } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
+import { Effect } from "effect";
 import { OpenCodeServerPool } from "../opencode-server-pool.js";
 import { OpenCodeReplySessionNotFoundError } from "../opencode-http-client.js";
 import { logger } from "@mcode/shared";
@@ -81,7 +82,7 @@ function testProvider(http: FakeHttp) {
     submitted.push(batch);
     return submit(batch);
   };
-  const provider = new OpenCodeProvider(host, {
+  const provider = createTestOpenCodeProvider(host, {
     settings: { get: getDefaultSettings },
     processScope: { create: () => null },
   });
@@ -621,7 +622,7 @@ describe("OpenCodeProvider notice dedup", () => {
     const http = fakeHttp([{ type: "permission.v2.asked", properties: { sessionID: "ses_1" } }]);
     const { provider } = testProvider(http);
     const stopping = Promise.withResolvers<void>();
-    const stop = vi.spyOn(provider, "stopSession").mockReturnValueOnce(stopping.promise);
+    const stop = vi.spyOn(provider.native, "stopSession").mockReturnValueOnce(Effect.promise(() => stopping.promise));
     const log = vi.spyOn(logger, "error").mockImplementation(() => {});
     const resolved = vi.fn();
     provider.on("approval_resolved", resolved);

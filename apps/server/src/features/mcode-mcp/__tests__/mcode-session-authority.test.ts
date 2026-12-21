@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import {
   constantTimeCredentialEqual,
   McodeSessionAuthority,
+  McodeSessionAuthorityEffects,
   McodeThreadControlDeniedError,
 } from "../mcode-session-authority.js";
 
@@ -25,6 +28,21 @@ const turn = (overrides: Partial<Parameters<McodeSessionAuthority["activate"]>[0
 const session = { providerId: "claude", sessionId: "mcode-source", threadId: "source", threadControl: true };
 
 describe("McodeSessionAuthority", () => {
+  it("invalidates credentials and interrupts leases when its Effect scope closes", async () => {
+    const { authority, token, signal } = await runBoundary(Effect.gen(function* () {
+      const authority = yield* McodeSessionAuthorityEffects;
+      const { token } = authority.attach(attachRequest());
+      authority.activate(turn());
+      return { authority, token, signal: authority.signal("mcode-source") };
+    }).pipe(Effect.provide(McodeSessionAuthority.layer)));
+
+    expect(authority.resolve(token)).toBeNull();
+    expect(signal?.aborted).toBe(true);
+    authority.shutdown();
+    expect(() => authority.authorizeThreadControl(session, "call"))
+      .toThrow(expect.objectContaining({ reason: "no_active_turn" }));
+  });
+
   it("keeps one opaque credential per session while rotating its active turn lease", () => {
     const authority = new McodeSessionAuthority();
 

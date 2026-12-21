@@ -11,8 +11,8 @@ export interface SettingsGroupProps {
   description?: string;
   /** Muted caption at the heading's right end, such as where else the group's values are set. */
   aside?: ReactNode;
-  /** Setting rows rendered inside the group surface. */
-  children: ReactNode;
+  /** Setting rows rendered inside the group surface. A group with none is only its heading and description. */
+  children?: ReactNode;
 }
 
 function GroupHeading({ id, title, aside }: { readonly id: string; readonly title: string; readonly aside: ReactNode }) {
@@ -27,9 +27,27 @@ function GroupHeading({ id, title, aside }: { readonly id: string; readonly titl
   );
 }
 
+/** The heading and description over a group, spaced from its panel only when there is one. */
+function GroupIntro({ headingId, title, description, aside, spaced }: {
+  readonly headingId: string;
+  readonly title: string | undefined;
+  readonly description: string | undefined;
+  readonly aside: ReactNode;
+  readonly spaced: boolean;
+}) {
+  if (!title && !description) return null;
+  return (
+    <div className={spaced ? "mb-3" : undefined}>
+      {title && <GroupHeading id={headingId} title={title} aside={aside} />}
+      {description && <p className="mt-0.5 max-w-[56rem] text-caption text-muted">{description}</p>}
+    </div>
+  );
+}
+
 /**
  * Renders a settings group: an optional heading over a panel whose rows are split by hairlines.
  * The first and last rows take the panel's corners so a row's hover fill never squares them off.
+ * A group given no rows is just its heading and description.
  */
 export function SettingsGroup({
   group,
@@ -42,19 +60,12 @@ export function SettingsGroup({
 
   return (
     <section aria-labelledby={title ? headingId : undefined}>
-      {(title || description) && (
-        <div className="mb-3">
-          {title && <GroupHeading id={headingId} title={title} aside={aside} />}
-          {description && (
-            <p className="mt-0.5 max-w-[56rem] text-caption text-muted">
-              {description}
-            </p>
-          )}
+      <GroupIntro headingId={headingId} title={title} description={description} aside={aside} spaced={Boolean(children)} />
+      {children ? (
+        <div className="divide-y divide-border rounded-lg bg-panel inset-ring inset-ring-border [&>:first-child]:rounded-t-lg [&>:last-child]:rounded-b-lg">
+          {children}
         </div>
-      )}
-      <div className="divide-y divide-border rounded-lg bg-panel inset-ring inset-ring-border [&>:first-child]:rounded-t-lg [&>:last-child]:rounded-b-lg">
-        {children}
-      </div>
+      ) : null}
     </section>
   );
 }

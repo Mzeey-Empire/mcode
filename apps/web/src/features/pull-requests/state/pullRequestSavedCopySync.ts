@@ -2,6 +2,7 @@ import type { PullRequestSavedCopy } from "@mcode/contracts/pull-request-saved-c
 import type { PullRequestIdentity } from "@mcode/contracts/pull-requests";
 import { getAttachmentTransportWsUrl } from "@/lib/attachment-url";
 import type { PullRequestTransport } from "@/transport/pull-requests";
+import { pullRequestSavedCopySync, type SavedCopyWrite } from "@/transport/pullRequestSavedCopySyncLayer";
 import {
   usePullRequestCodeStore,
   type PullRequestCodeEntry,
@@ -18,12 +19,9 @@ import {
   type PullRequestDetailLane,
   type PullRequestSurfaceId,
 } from "./pullRequestDetailStore";
-import { getSavedCopyStore, savedCopyKey, type SavedCopyKeyParts, type SavedCopyStore } from "./pullRequestSavedCopies";
+import { getSavedCopyStore, savedCopyKey, type SavedCopyKeyParts } from "./pullRequestSavedCopies";
 import { usePullRequestStore } from "./pullRequestStore";
 import { usePullRequestViewedStore } from "./pullRequestViewedStore";
-
-/** How long after a live read lands the copy is written, so reads that land together cost one write. */
-const WRITE_DELAY_MS = 1_000;
 
 /** Most raw patch text one saved copy carries, so a pull request with enormous diffs cannot crowd out the others. */
 const SAVED_PATCH_RAW_BYTE_BUDGET = 8 * 1024 * 1024;
@@ -83,13 +81,7 @@ function keyPartsFor(session: SavedCopySession, identity: PullRequestIdentity): 
 let epoch = 0;
 const hydrationGenerations = new Map<string, number>();
 let confirmedSession: SavedCopySession | null = null;
-const writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const writtenSignatures = new Map<string, string>();
-let unsubscribers: (() => void)[] = [];
-
-function warnStorageFailure(action: string, error: unknown): void {
-  console.warn(`Pull request saved copies: could not ${action}`, error);
-}
 
 /**
  * Show the copy saved for one pull request, if there is one, then read the live data that replaces it.
@@ -98,10 +90,10 @@ function warnStorageFailure(action: string, error: unknown): void {
  * waited on: it runs beside this, and a lane it already answered is never overwritten (the store enforces that).
  * A read that outlives a viewer change, or a newer call for the same pull request, is dropped.
  */
-export async function hydrateFromSavedCopy(identityKey: string, transport?: PullRequestTransport): Promise<void> {
+export function hydrateFromSavedCopy(identityKey: string, transport?: PullRequestTransport): Promise<void> {
   const session = currentSession();
   const entry = usePullRequestDetailStore.getState().entries[identityKey];
-  if (!session || !entry) return;
+  if (!session || !entry) return Promise.resolve();
   const generation = (hydrationGenerations.get(identityKey) ?? 0) + 1;
   hydrationGenerations.set(identityKey, generation);
   const startedEpoch = epoch;
@@ -111,18 +103,12 @@ export async function hydrateFromSavedCopy(identityKey: string, transport?: Pull
     sameSession(currentSession(), session) &&
     isPullRequestKeyShown(usePullRequestDetailStore.getState().surfaces, identityKey);
 
-  const store = await getSavedCopyStore();
-  if (!store || !stillCurrent()) return;
   const key = savedCopyKey(keyPartsFor(session, entry.identity));
-  let copy: PullRequestSavedCopy | null;
-  try {
-    copy = await store.load(key);
-  } catch (error) {
-    warnStorageFailure("read a copy", error);
-    return;
-  }
-  if (!copy || !stillCurrent()) return;
-  applySavedCopy(identityKey, session, key, copy, store, transport);
+  return pullRequestSavedCopySync().hydrate(getSavedCopyStore, {
+    key,
+    isCurrent: stillCurrent,
+    apply: (copy) => applySavedCopy(identityKey, session, key, copy, transport),
+  });
 }
 
 function applySavedCopy(
@@ -130,7 +116,6 @@ function applySavedCopy(
   session: SavedCopySession,
   key: string,
   copy: PullRequestSavedCopy,
-  store: SavedCopyStore,
   transport: PullRequestTransport | undefined,
 ): void {
   const detailStore = usePullRequestDetailStore.getState();
@@ -142,7 +127,7 @@ function applySavedCopy(
     timeline: copy.timelineFirstPage,
   });
   if (outcome.denied) {
-    void store.remove(key).catch((error: unknown) => warnStorageFailure("delete a copy", error));
+    pullRequestSavedCopySync().remove(getSavedCopyStore, key);
     return;
   }
   hydrateCodeSnapshots(identityKey, session, copy);
@@ -313,33 +298,22 @@ function writeSignature(entry: PullRequestDetailEntry, codeSnapshots: PullReques
 }
 
 function scheduleWrite(identityKey: string): void {
-  if (writeTimers.has(identityKey)) return;
-  writeTimers.set(
-    identityKey,
-    setTimeout(() => {
-      writeTimers.delete(identityKey);
-      void writeSavedCopy(identityKey);
-    }, WRITE_DELAY_MS),
-  );
+  pullRequestSavedCopySync().scheduleWrite(identityKey, getSavedCopyStore, () => prepareSavedCopyWrite(identityKey));
 }
 
-async function writeSavedCopy(identityKey: string): Promise<void> {
+function prepareSavedCopyWrite(identityKey: string): SavedCopyWrite | null {
   const session = currentSession();
   const entry = usePullRequestDetailStore.getState().entries[identityKey];
-  if (!session || !entry) return;
+  if (!session || !entry) return null;
   const copy = buildSavedCopy(session, entry);
-  if (!copy) return;
+  if (!copy) return null;
   const signature = writeSignature(entry, copy.codeSnapshots);
-  if (writtenSignatures.get(copy.key) === signature) return;
-  const store = await getSavedCopyStore();
-  // The viewer may have changed while the storage opened; a copy built for the former viewer is dropped.
-  if (!store || !sameSession(currentSession(), session)) return;
-  try {
-    await store.save(copy);
-    writtenSignatures.set(copy.key, signature);
-  } catch (error) {
-    warnStorageFailure("save a copy", error);
-  }
+  if (writtenSignatures.get(copy.key) === signature) return null;
+  return {
+    copy,
+    isCurrent: () => sameSession(currentSession(), session),
+    saved: () => { writtenSignatures.set(copy.key, signature); },
+  };
 }
 
 function liveLaneLanded(entry: PullRequestDetailEntry, before: PullRequestDetailEntry | undefined): boolean {
@@ -353,14 +327,12 @@ function liveLaneLanded(entry: PullRequestDetailEntry, before: PullRequestDetail
 function dropDeniedCopy(identityKey: string, entry: PullRequestDetailEntry): void {
   const error = entry.lanes.detail.error;
   if (!error) return;
-  const timer = writeTimers.get(identityKey);
-  if (timer) clearTimeout(timer);
-  writeTimers.delete(identityKey);
+  pullRequestSavedCopySync().cancelWrite(identityKey);
   const session = currentSession();
   if (session) {
     const key = savedCopyKey(keyPartsFor(session, entry.identity));
     writtenSignatures.delete(key);
-    void getSavedCopyStore().then((store) => store?.remove(key)).catch((cause: unknown) => warnStorageFailure("delete a copy", cause));
+    pullRequestSavedCopySync().remove(getSavedCopyStore, key);
   }
   if (entry.lanes.detail.status === "saved-error") {
     usePullRequestDetailStore.getState().discardSaved(identityKey, error);
@@ -403,8 +375,7 @@ function clearForViewerChange(): void {
     if (key === undefined) return [];
     return identity ? [{ surface: surface as PullRequestSurfaceId, identity, key }] : [];
   });
-  for (const timer of writeTimers.values()) clearTimeout(timer);
-  writeTimers.clear();
+  pullRequestSavedCopySync().invalidate();
   writtenSignatures.clear();
   hydrationGenerations.clear();
   detailStore.reset();
@@ -425,9 +396,7 @@ function onViewerStoreChange(): void {
     clearForViewerChange();
   }
   // Copies of any other account on this server and host go, whether or not this page saw that account sign in.
-  void getSavedCopyStore()
-    .then((store) => store?.retainOnlyViewer(session))
-    .catch((error: unknown) => warnStorageFailure("delete another account's copies", error));
+  pullRequestSavedCopySync().retainOnlyViewer(getSavedCopyStore, session);
 }
 
 /**
@@ -435,23 +404,29 @@ function onViewerStoreChange(): void {
  * to call from every pane: the subscriptions are made once.
  */
 export function installPullRequestSavedCopySync(): void {
-  if (unsubscribers.length > 0) return;
-  unsubscribers = [
-    usePullRequestDetailStore.subscribe(onDetailStoreChange),
-    usePullRequestCodeStore.subscribe(onCodeStoreChange),
-    usePullRequestStore.subscribe(onViewerStoreChange),
-  ];
-  onViewerStoreChange();
+  pullRequestSavedCopySync().install({
+    detail: () => usePullRequestDetailStore.subscribe(onDetailStoreChange),
+    code: () => usePullRequestCodeStore.subscribe(onCodeStoreChange),
+    viewer: () => usePullRequestStore.subscribe(onViewerStoreChange),
+    initialize: onViewerStoreChange,
+    reset: resetSyncState,
+  });
 }
 
-/** Remove the subscriptions and forget every session, write and hydration, so the next test starts from nothing. */
-export function resetPullRequestSavedCopySyncForTests(): void {
-  for (const unsubscribe of unsubscribers) unsubscribe();
-  unsubscribers = [];
-  for (const timer of writeTimers.values()) clearTimeout(timer);
-  writeTimers.clear();
+function resetSyncState(): void {
   writtenSignatures.clear();
   hydrationGenerations.clear();
   confirmedSession = null;
   epoch = 0;
+}
+
+/** Stop subscriptions and pending work; a later installation gets a fresh scope. */
+export function stopPullRequestSavedCopySync(): void {
+  pullRequestSavedCopySync().stop();
+  resetSyncState();
+}
+
+/** Remove the subscriptions and forget every session, write and hydration, so the next test starts from nothing. */
+export function resetPullRequestSavedCopySyncForTests(): void {
+  stopPullRequestSavedCopySync();
 }

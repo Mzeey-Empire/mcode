@@ -1,37 +1,20 @@
-import { Lifecycle, type DependencyContainer } from "tsyringe";
-
+import type { Database } from "bun:sqlite";
+import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { CleanupJobRepo } from "../cleanup/persistence/cleanup-job-repo.js";
 import { ThreadProviderSessionRepo } from "../persistence/thread-provider-session-repo.js";
 import { ThreadRepo } from "../persistence/thread-repo.js";
+import { DelegatedTaskRepo } from "../delegation/delegated-task-repo.js";
+import { ThreadControlApprovalRepo } from "../authority/persistence/thread-control-approval-repo.js";
+import { ThreadControlAuditRepo } from "../authority/persistence/thread-control-audit-repo.js";
 
-/** Register thread-control repositories and their string-keyed aliases. */
-export function registerThreadRepositories(container: DependencyContainer): void {
-  container.register(
-    ThreadRepo,
-    { useClass: ThreadRepo },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register("ThreadRepo", {
-    useFactory: (c) => c.resolve(ThreadRepo),
-  });
-  container.register(
-    ThreadProviderSessionRepo,
-    { useClass: ThreadProviderSessionRepo },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register("ThreadProviderSessionRepo", {
-    useFactory: (c) => c.resolve(ThreadProviderSessionRepo),
-  });
-}
-
-/** Register cleanup persistence after agent task persistence. */
-export function registerCleanupRepository(container: DependencyContainer): void {
-  container.register(
-    CleanupJobRepo,
-    { useClass: CleanupJobRepo },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register("CleanupJobRepo", {
-    useFactory: (c) => c.resolve(CleanupJobRepo),
-  });
+/** Build thread persistence from the ready database and its shared writer. */
+export function createThreadRepositories({ db, writer }: { db: Database; writer: ApplicationDatabaseWriter }) {
+  return {
+    threads: new ThreadRepo(db, writer),
+    providerSessions: new ThreadProviderSessionRepo(db, writer),
+    cleanup: new CleanupJobRepo(db, writer),
+    delegatedTasks: new DelegatedTaskRepo(db, writer),
+    approvals: new ThreadControlApprovalRepo(db, writer),
+    audit: new ThreadControlAuditRepo(writer),
+  };
 }

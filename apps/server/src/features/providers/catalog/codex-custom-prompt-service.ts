@@ -18,12 +18,14 @@
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
 import { parseDocument } from "yaml";
 import type { ProviderCatalogSourceDiagnostic } from "@mcode/contracts/providers/capability-catalog";
 import type { SkillInfo } from "@mcode/contracts/skills";
 import { PROVIDER_CATALOG_PATH_MAX_CHARS } from "@mcode/contracts/providers/capability-catalog";
 import { EnvService } from "../../../runtime/environment/env-service.js";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { ProviderResources } from "../composition/provider-resources.js";
 
 /** Environment variable whose value is Codex's effective configuration root. */
 export const CODEX_HOME_ENVIRONMENT_VARIABLE = "CODEX_HOME";
@@ -73,29 +75,58 @@ const DEFAULT_DISCOVERY_OPTIONS: CodexCustomPromptDiscoveryLimits = {
   maxFileBytes: CODEX_CUSTOM_PROMPT_MAX_FILE_BYTES,
 };
 
-const NODE_FILE_SYSTEM: CodexCustomPromptFileSystem = {
-  async *entries(directory) {
-    const handle = await NodeFSPromises.opendir(directory);
-    for await (const entry of handle) {
-      yield { name: entry.name, isFile: entry.isFile() };
-    }
-  },
-  async readFile(path, maxBytes) {
-    const handle = await NodeFSPromises.open(path, "r");
-    try {
-      const buffer = Buffer.allocUnsafe(maxBytes + 1);
-      let offset = 0;
-      while (offset < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-        if (bytesRead === 0) break;
-        offset += bytesRead;
+/** Open-handle boundary for bounded custom prompt discovery. */
+export interface CodexCustomPromptFileHost {
+  opendir(path: string): Promise<{ read(): Promise<{ readonly name: string; isFile(): boolean } | null>; close(): Promise<void> }>;
+  open(path: string, flags: "r"): Promise<{
+    read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }>;
+    close(): Promise<void>;
+  }>;
+}
+
+function nodeFileSystem(
+  resources: typeof ProviderResources.Service,
+  runner: BoundaryRunner<never>,
+  host: CodexCustomPromptFileHost = NodeFSPromises,
+): CodexCustomPromptFileSystem {
+  return {
+    async *entries(directory) {
+      const owned = await resources.acquire(runner,
+        Effect.tryPromise({ try: () => host.opendir(directory), catch: (error) => error }),
+        (handle) => Effect.promise(() => handle.close()),
+      );
+      try {
+        while (!resources.closed) {
+          const entry = await owned.value.read();
+          if (!entry) break;
+          yield { name: entry.name, isFile: entry.isFile() };
+        }
+      } finally {
+        await owned.close();
       }
-      return buffer.subarray(0, offset);
-    } finally {
-      await handle.close().catch(() => undefined);
-    }
-  },
-};
+    },
+    async readFile(path, maxBytes) {
+      const owned = await resources.acquire(runner,
+        Effect.tryPromise({ try: () => host.open(path, "r"), catch: (error) => error }),
+        (handle) => Effect.promise(() => handle.close().catch(() => undefined)),
+      );
+      try {
+        const buffer = Buffer.allocUnsafe(maxBytes + 1);
+        let offset = 0;
+        while (!resources.closed && offset < buffer.length) {
+          const { bytesRead } = await owned.value.read(buffer, offset, buffer.length - offset, offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        return buffer.subarray(0, offset);
+      } finally {
+        await owned.close();
+      }
+    },
+  };
+}
+
+const NODE_FILE_SYSTEM = nodeFileSystem(ProviderResources.make(), { run: runBoundary, start: startBoundary });
 
 function environmentValue(environment: Readonly<Record<string, string>>, key: string): string | undefined {
   const value = environment[key]?.trim();
@@ -320,7 +351,6 @@ export async function discoverCodexCustomPrompts(
 }
 
 /** Owns the cached result of bounded, picker-triggered custom prompt refreshes. */
-@injectable()
 export class CodexCustomPromptService {
   private current: CodexCustomPromptDiscoveryResult = {
     prompts: [],
@@ -330,19 +360,25 @@ export class CodexCustomPromptService {
   private refreshInFlight: Promise<CodexCustomPromptDiscoveryResult> | null = null;
 
   constructor(
-    @inject(EnvService) private readonly envService: EnvService,
+    private readonly envService: EnvService,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly fileHost: CodexCustomPromptFileHost = NodeFSPromises,
   ) {}
 
   /** Refreshes custom prompts once, coalescing concurrent picker requests. */
   refresh(): Promise<CodexCustomPromptDiscoveryResult> {
     if (this.refreshInFlight) return this.refreshInFlight;
     const codexHome = resolveEffectiveCodexHome(this.envService.getEnv());
-    const refresh = discoverCodexCustomPrompts(codexHome).then((result) => {
+    const refresh = this.resources.run(this.runner, Effect.promise(() => discoverCodexCustomPrompts(codexHome, {
+      ...DEFAULT_DISCOVERY_OPTIONS,
+      fileSystem: nodeFileSystem(this.resources, this.runner, this.fileHost),
+    })).pipe(Effect.map((result) => {
       this.current = result.available
         ? result
         : { ...result, prompts: this.current.prompts };
       return this.current;
-    });
+    })));
     this.refreshInFlight = refresh;
     const clearRefresh = () => {
       if (this.refreshInFlight === refresh) this.refreshInFlight = null;

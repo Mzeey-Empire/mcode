@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, expect, it, vi } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -59,11 +60,11 @@ describe("ClaudeProvider shutdown", () => {
     const provider = new ClaudeProvider(stubEnvService(), stubJobObject(), undefined, undefined, undefined, host);
     const spawned = vi.spyOn(provider, "spawn");
     try {
-      await provider.sendTurn({
+      await runClaudeCommand(provider.sendTurn({
         turnId: "turn-flood", turnExecutionId: "11111111-1111-4111-8111-111111111111",
         sessionId: "mcode-thread-flood", threadId: "thread-flood", workspaceId: "workspace", message: "hi", cwd: process.cwd(),
         model: "claude-sonnet-4-6", permissionMode: "supervised", approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
-      });
+      }));
       // The first save is the CLI's init event, which needs a real child process to start and answer the SDK
       // handshake. Await it rather than poll it, because under full-suite load that start can exceed a poll budget.
       await savesStarted.promise;
@@ -85,7 +86,7 @@ describe("ClaudeProvider shutdown", () => {
       await vi.waitFor(() => expect(saved).toBe(20000), { timeout: 15000 });
     } finally {
       held.resolve();
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
   }, 25000);
 
@@ -116,26 +117,26 @@ describe("ClaudeProvider shutdown", () => {
     host.events = { submit: async (batch) => { await held.promise; return submit(batch); } };
     const provider = new ClaudeProvider(stubEnvService(), stubJobObject(), undefined, undefined, undefined, host);
     try {
-      await provider.sendTurn({
+      await runClaudeCommand(provider.sendTurn({
         turnId: "turn-paused", turnExecutionId: "11111111-1111-4111-8111-111111111111",
         sessionId: "mcode-thread-paused", threadId: "thread-paused", workspaceId: "workspace-paused", message: "hi", cwd: "/tmp",
         model: "claude-sonnet-4-6", permissionMode: "supervised", approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
-      });
+      }));
       await vi.waitFor(() => expect(pulled).toBeGreaterThan(100));
       expect(pulled).toBeLessThan(1_500);
-      const stopping = action === "shutdown" ? provider.shutdown() : provider.stopSession("mcode-thread-paused");
+      const stopping = action === "shutdown" ? runClaudeCommand(provider.shutdown()) : runClaudeCommand(provider.stopSession("mcode-thread-paused"));
       await closed.promise;
       if (action === "stop") await stopping;
       await vi.waitFor(() => expect(tailRead).toBe(true));
       held.resolve();
       await stopping;
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
       expect(events.filter(({ event }) => event.type === "textDelta").map(({ event }) =>
         event.type === "textDelta" ? event.delta : "")).toEqual(Array.from({ length: 1_500 }, (_, index) => String(index)));
       expect(events.filter(({ event }) => event.type === "turnComplete")).toHaveLength(1);
     } finally {
       held.resolve();
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
     }
   });
 
@@ -173,22 +174,22 @@ describe("ClaudeProvider shutdown", () => {
       approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
     } satisfies Parameters<ClaudeProvider["sendTurn"]>[0];
     try {
-      await provider.sendTurn(turn);
-      await expect(provider.stopSession(turn.sessionId)).rejects.toBeInstanceOf(AggregateError);
+      await runClaudeCommand(provider.sendTurn(turn));
+      await expect(runClaudeCommand(provider.stopSession(turn.sessionId))).rejects.toBeInstanceOf(AggregateError);
 
-      await provider.waitForSessionExit(turn.sessionId);
+      await runClaudeCommand(provider.waitForSessionExit(turn.sessionId));
       expect(close).toHaveBeenCalledTimes(2);
       await closed.promise;
 
-      await provider.sendTurn({
+      await runClaudeCommand(provider.sendTurn({
         ...turn, turnId: "turn-replacement", turnExecutionId: "22222222-2222-4222-8222-222222222222",
         message: "Replacement prompt",
-      });
+      }));
       await expect(replacementPrompt.promise).resolves.toMatchObject({
         type: "user", message: { content: "Replacement prompt" },
       });
     } finally {
-      await provider.shutdown();
+      await runClaudeCommand(provider.shutdown());
       mockQuery.mockReset();
     }
   });
@@ -217,14 +218,14 @@ describe("ClaudeProvider shutdown", () => {
     );
     let stopping: Promise<void> | undefined;
     try {
-      await provider.sendTurn({
+      await runClaudeCommand(provider.sendTurn({
         turnId: "turn-shutdown", turnExecutionId: "11111111-1111-4111-8111-111111111111",
         sessionId: "mcode-thread-shutdown", threadId: "thread-shutdown", workspaceId: "workspace-shutdown", message: "hi", cwd: "/tmp",
         model: "claude-sonnet-4-6", permissionMode: "supervised", approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
-      });
+      }));
       await billingEntered.promise;
       let completed = false;
-      stopping = provider.shutdown().then(() => { completed = true; });
+      stopping = runClaudeCommand(provider.shutdown()).then(() => { completed = true; });
       await queryClosed.promise;
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(completed).toBe(false);
@@ -236,7 +237,7 @@ describe("ClaudeProvider shutdown", () => {
       ]));
     } finally {
       billingReleased.resolve();
-      await (stopping ?? provider.shutdown());
+      await (stopping ?? runClaudeCommand(provider.shutdown()));
       availability.mockRestore();
     }
   });

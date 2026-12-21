@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { TurnDiffStore } from "./turn-diff-store.js";
@@ -6,11 +5,10 @@ import { turnDiffWriteOperations } from "./turn-diff-write-operations.js";
 export type { StoredTurnDiff } from "./turn-diff-store.js";
 
 /** Read-only queries and committed mutations for TurnDiffRepo. */
-@injectable()
 export class TurnDiffRepo {
   private readonly reader: TurnDiffStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new TurnDiffStore(db);
   }
 

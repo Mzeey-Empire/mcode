@@ -2,6 +2,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeHTTP from "node:http";
+import { Effect } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import { diag } from "@mcode/shared/diagnostics";
 import { attributeExitToControl } from "../diagnostics/server-diagnostics.js";
 import { requestClient } from "../diagnostics/request-client.js";
@@ -163,11 +165,10 @@ async function executeReliabilityControl(
   switch (command.control) {
     case "server-exit":
       attributeExitToControl(id);
-      diag.flushSync();
-      setImmediate(() => process.exit(137));
+      deferReliabilityControl(() => process.exit(137));
       return persistenceFailure;
     case "server-hang":
-      setImmediate(() => recordHang(id, block, command.durationMs ?? 1_000));
+      deferReliabilityControl(() => recordHang(id, block, command.durationMs ?? 1_000));
       return persistenceFailure;
     case "transport-loss":
       closeSockets(sockets);
@@ -176,6 +177,15 @@ async function executeReliabilityControl(
       if (!persistenceFailure) await writer.setQueryOnlyForReliability(true);
       return true;
   }
+}
+
+function deferReliabilityControl(control: () => void): void {
+  startBoundary(Effect.callback<void>((resume) => {
+    const immediate = setImmediate(() => {
+      try { control(); } finally { resume(Effect.void); }
+    });
+    return Effect.sync(() => clearImmediate(immediate));
+  }));
 }
 
 function recordHang(controlId: string, block: (durationMs: number) => void, durationMs: number): void {

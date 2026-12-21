@@ -1,11 +1,11 @@
-import "reflect-metadata";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import { startupEnvironmentFixture } from "../../../projects/environment/testing/startup-environment-fixture.js";
 import { ThreadStartupFetchDecisions } from "../../../thread-startup/thread-startup-fetch-decisions.js";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { agentStorageTestWriter, closeAgentStorageTestDatabases, openAgentStorageTestDatabase } from "../../__tests__/agent-storage-fixture.js";
 import type { Database } from "bun:sqlite";
 import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 let persistenceRuntime: ReturnType<typeof createThreadPersistenceTestRuntime>;
@@ -15,7 +15,8 @@ import { MessageRepo } from "../../conversation/persistence/message-repo.js";
 import { createAgentServiceForTest, drainAgentServicePersistenceForTest, goalLifecycleForAgentServiceTest, waitForAgentServiceWorkersForTest } from "./agent-service-test-harness.js";
 import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
 import { createCanonicalAgentBoundaryStub } from "../../canonical/__tests__/canonical-agent-boundary-stub.js";
-import type { IAgentProvider, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "./scripted-provider.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { GitWorktreeService } from "../../../projects/git/git-worktree-service.js";
 import { FakeGitExecutor } from "../../../projects/git/execution/fake-git-executor.js";
@@ -37,6 +38,12 @@ const heldStartups: {
   readonly release?: () => void;
   readonly disposeBackgroundWork?: () => Promise<void>;
 }[] = [];
+
+beforeAll(async () => {
+  const db = openAgentStorageTestDatabase();
+  try { await agentStorageTestWriter(db).whenReady(); }
+  finally { await closeAgentStorageTestDatabases(); }
+});
 
 afterEach(async () => {
   const held = heldStartups.splice(0);
@@ -99,8 +106,10 @@ async function createAgentServiceHarness(automaticSetup?:
   useGoalLifecycle = false,
   threadBranching?: { create: ReturnType<typeof vi.fn> },
   providerId: ProviderId = "claude",
+  startWorkers = true,
 ) {
   const db: Database = (persistenceRuntime = createThreadPersistenceTestRuntime()).reader;
+  await persistenceRuntime.writer.whenReady();
   const threadRepo = new ThreadRepo(db, persistenceRuntime.writer);
   const workspaceRepo = new WorkspaceRepo(db, persistenceRuntime.writer);
   const messageRepo = new MessageRepo(db, persistenceRuntime.writer);
@@ -114,12 +123,12 @@ async function createAgentServiceHarness(automaticSetup?:
   const availability = { assertUsable: vi.fn() };
   const provider = {
     id: providerId,
-    listModels: vi.fn<IAgentProvider["listModels"]>(async () => [
+    listModels: vi.fn<ScriptedProvider["listModels"]>(async () => [
       { id: "provider-default", name: "Provider default" },
       { id: "provider-alternative", name: "Provider alternative" },
     ]),
-    sendTurn: vi.fn<IAgentProvider["sendTurn"]>(async () => undefined),
-    stopSession: vi.fn<IAgentProvider["stopSession"]>(async () => undefined),
+    sendTurn: vi.fn<ScriptedProvider["sendTurn"]>(async () => undefined),
+    stopSession: vi.fn<ScriptedProvider["stopSession"]>(async () => undefined),
     setGoal: vi.fn(),
     clearGoal: vi.fn(),
     getGoal: vi.fn(),
@@ -185,7 +194,7 @@ async function createAgentServiceHarness(automaticSetup?:
     threadStartups,
     persistenceRuntime.writer,
   );
-  await waitForAgentServiceWorkersForTest(service);
+  if (startWorkers) await waitForAgentServiceWorkersForTest(service);
   services.push(service);
   return {
     db,
@@ -844,6 +853,7 @@ describe("AgentService.createAndSend defaults", () => {
         terminalCommands: { prepare: async () => { throw new Error("setup unavailable"); } },
         platform: "linux",
       }),
+      false, undefined, "claude", false,
     );
     const workspace = (await workspaceRepo.create("Repo", "/repo"));
     const managed = (await threadRepo.create(workspace.id, "Managed", "worktree", "feature/managed", true, "claude"));
@@ -907,6 +917,7 @@ describe("AgentService.createAndSend defaults", () => {
         terminalCommands: { prepare: vi.fn() },
         platform: "linux",
       }),
+      false, undefined, "claude", false,
     );
     const workspace = (await workspaceRepo.create("Repo", "/repo"));
     const managed = (await threadRepo.create(workspace.id, "Managed", "worktree", "feature/managed", true, "claude"));

@@ -1,5 +1,6 @@
 import { ProviderRuntimeEventSchema } from "@mcode/contracts/events/provider-runtime-event";
 import { canDeliverLive } from "../canonical/accepted-live-delivery.js";
+import { startTimeout } from "@mcode/shared/effect";
 import { type AgentEvent } from "@mcode/contracts/events/agent-event";
 import { resolveBrowserNarrativeTool } from "@mcode/contracts/models/browser-narrative";
 import { type AgentProgressPosition } from "@mcode/contracts/compat/agent-model";
@@ -277,7 +278,7 @@ export class ExecutionWorkerHandler {
     if (this.isBlockedPhase(request.command, state)) {
       return { kind: "rejected", reason: "invalid-transition" };
     }
-    if (this.isOptionalEvent(request.command, state)) return this.applyObservation(request, state);
+    if (this.isOptionalEvent(request.command, state)) return await this.applyObservation(request, state);
     const prepared = await this.prepareOwnedRequest(request, state);
     if (!prepared) return { kind: "rejected", reason: "invalid-event-routing" };
     const mutation = mutationFor(prepared.request, state);
@@ -290,12 +291,12 @@ export class ExecutionWorkerHandler {
 
   private async collectFiles(state: ExecutionState): Promise<ExecutionWorkerResult> {
     if (state.phase !== "finalized") return { kind: "rejected", reason: "invalid-transition" };
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelTimeout: (() => void) | undefined;
     try {
       const fileEvidence = await Promise.race([state.fileCollection ?? Promise.resolve(null),
-        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 10_000); })]);
+        new Promise<null>((resolve) => { cancelTimeout = startTimeout(10_000, () => resolve(null)); })]);
       return { kind: "files-collected", fileEvidence };
-    } finally { clearTimeout(timer); }
+    } finally { cancelTimeout?.(); }
   }
 
   private isOptionalEvent(command: WorkerCommand, state: ExecutionState): boolean {
@@ -314,7 +315,7 @@ export class ExecutionWorkerHandler {
     }
     let prepared: PreparedExecutionRequest | undefined;
     try {
-      const candidate = this.prepareRequest(request, state);
+      const candidate = await this.prepareRequest(request, state);
       prepared = candidate ? await this.prepareFileEffects(candidate, state) : undefined;
     } catch {
       return this.dropObservation(request, state, "projection-failed");
@@ -341,7 +342,7 @@ export class ExecutionWorkerHandler {
 
   private async prepareOwnedRequest(request: ExecutionWorkerRequest<WorkerCommand>, state: ExecutionState): Promise<PreparedExecutionRequest | undefined> {
     try {
-      const prepared = this.prepareRequest(request, state);
+      const prepared = await this.prepareRequest(request, state);
       if (!prepared) return undefined;
       const withFiles = await this.prepareFileEffects(prepared, state);
       if (!withFiles && prepared.parentEvent) state.phase = "poisoned";
@@ -385,8 +386,8 @@ export class ExecutionWorkerHandler {
     }
   }
 
-  private prepareRequest(raw: ExecutionWorkerRequest<WorkerCommand>, state: ExecutionState): PreparedExecutionRequest | undefined {
-    const request = this.sanitizeRequest(raw, state);
+  private async prepareRequest(raw: ExecutionWorkerRequest<WorkerCommand>, state: ExecutionState): Promise<PreparedExecutionRequest | undefined> {
+    const request = await this.sanitizeRequest(raw, state);
     const command = request.command;
     if (command.kind === "finish-from-state") return this.prepareSyntheticFinish(request, command, state);
     if (!state.parentEvents || command.kind !== "event") return { request };
@@ -406,23 +407,31 @@ export class ExecutionWorkerHandler {
       parentLive: effects, livePublication: [parentEvent.publication] } }, parentEvent, candidate };
   }
 
-  private sanitizeRequest(
+  private async sanitizeRequest(
     request: ExecutionWorkerRequest<WorkerCommand>,
     state: ExecutionState,
-  ): ExecutionWorkerRequest<WorkerCommand> {
+  ): Promise<ExecutionWorkerRequest<WorkerCommand>> {
     const command = request.command;
     if (command.kind === "event") {
-      const events = command.events.map((draft) => this.sanitizeProviderDraft(draft, state));
+      const events: ProviderEventDraft[] = [];
+      for (const draft of command.events) {
+        const sanitized = this.sanitizeProviderDraft(draft, state);
+        events.push(sanitized instanceof Promise ? await sanitized : sanitized);
+      }
       return { ...request, command: { ...command, events } };
     }
     if ((command.kind === "finish-live-event" || command.kind === "post-terminal-event") && command.providerEvent) {
-      const events = command.providerEvent.events.map((draft) => this.sanitizeProviderDraft(draft, state));
+      const events: ProviderEventDraft[] = [];
+      for (const draft of command.providerEvent.events) {
+        const sanitized = this.sanitizeProviderDraft(draft, state);
+        events.push(sanitized instanceof Promise ? await sanitized : sanitized);
+      }
       return { ...request, command: { ...command, providerEvent: { ...command.providerEvent, events } } };
     }
     return request;
   }
 
-  private sanitizeProviderDraft(draft: ProviderEventDraft, state: ExecutionState): ProviderEventDraft {
+  private sanitizeProviderDraft(draft: ProviderEventDraft, state: ExecutionState): ProviderEventDraft | Promise<ProviderEventDraft> {
     const payload = draft.payload;
     if (payload.type !== "item.recorded" || payload.item.payload.projection !== "providerRuntimeEvent") return draft;
     const runtime = ProviderRuntimeEventSchema().safeParse(payload.item.payload.runtimeEvent);
@@ -433,9 +442,12 @@ export class ExecutionWorkerHandler {
     }
     const sanitized = boundProviderToolResult(this.browserNarrativeEvents.sanitize(event));
     if (sanitized === event) return draft;
-    return { ...draft, payload: { ...payload, item: { ...payload.item,
-      payload: { ...payload.item.payload, runtimeEvent: { ...runtime.data, event: sanitized } },
-    } } };
+    const withSanitizedEvent = (sanitizedEvent: AgentEvent): ProviderEventDraft => ({
+      ...draft, payload: { ...payload, item: { ...payload.item,
+        payload: { ...payload.item.payload, runtimeEvent: { ...runtime.data, event: sanitizedEvent } },
+      } },
+    });
+    return sanitized instanceof Promise ? sanitized.then(withSanitizedEvent) : withSanitizedEvent(sanitized);
   }
 
   private prepareSyntheticFinish(
@@ -945,12 +957,12 @@ function livePublicationFor(command: WorkerCommand): readonly ExecutionLivePubli
   }
 }
 
-function boundProviderToolResult(event: AgentEvent): AgentEvent {
+function boundProviderToolResult(event: AgentEvent): AgentEvent | Promise<AgentEvent> {
   if (event.type !== "toolResult" || event.outputArtifactPath
     || toolOutputWireBytes(event.output) <= TOOL_OUTPUT_PREVIEW_BYTES) return event;
-  return { ...event, ...boundToolOutput({
+  return boundToolOutput({
     threadId: event.threadId, toolCallId: event.toolCallId, output: event.output,
-  }) };
+  }).then((bounded) => ({ ...event, ...bounded }));
 }
 
 function operationId(request: ExecutionWorkerRequest<WorkerCommand>): string {

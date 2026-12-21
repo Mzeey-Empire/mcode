@@ -7,11 +7,14 @@ import type {
 import { GithubPullRequestClientError } from "../github/github-pull-request-client.js";
 import type { PullRequestRemoteCandidateClient } from "../github/pull-request-remote.js";
 import { resolvePullRequestCapabilities } from "./pull-request-service.js";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import { runPullRequestQuery, type PullRequestQueryScope } from "./pull-request-query-scope.js";
 
 const CANDIDATE_TTL_MS = 5 * 60_000;
 const CANDIDATE_CACHE_MAX_ENTRIES = 64;
 
 interface CandidateServiceOptions {
+  runner?: BoundaryRunner<PullRequestQueryScope>;
   now?: () => number;
   ttlMs?: number;
   maxEntries?: number;
@@ -49,7 +52,7 @@ export class PullRequestCandidateService {
 
   constructor(
     private readonly client: PullRequestRemoteCandidateClient,
-    options: CandidateServiceOptions = {},
+    private readonly options: CandidateServiceOptions = {},
   ) {
     this.now = options.now ?? Date.now;
     this.ttlMs = Math.max(1, options.ttlMs ?? CANDIDATE_TTL_MS);
@@ -58,37 +61,41 @@ export class PullRequestCandidateService {
 
   /** The users and teams the viewer can ask to review a pull request of this repository. */
   async reviewerCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestReviewerCandidatesResult> {
-    const signal = new AbortController().signal;
-    try {
-      const viewer = await this.client.getViewer(signal);
-      const key = cacheKey(viewer.actor.providerNodeId, request.identity.repositoryNodeId);
-      const cached = this.fresh(this.reviewerCache, key);
-      if (cached) return cached;
-      const includeTeams = resolvePullRequestCapabilities(viewer).teamRequests.allowed;
-      const candidates = await this.client.listReviewerCandidates({ identity: request.identity, includeTeams, signal });
-      const value = { ok: true as const, candidates, teamsOmitted: !includeTeams, fetchedAt: new Date(this.now()).toISOString() };
-      this.store(this.reviewerCache, key, value);
-      return value;
-    } catch (error) {
-      return { ok: false, error: safeError(error) };
-    }
+    return runPullRequestQuery(undefined, async (signal) => {
+      try {
+        const viewer = await this.client.getViewer(signal);
+        const key = cacheKey(viewer.actor.providerNodeId, request.identity.repositoryNodeId);
+        const cached = this.fresh(this.reviewerCache, key);
+        if (cached) return cached;
+        const includeTeams = resolvePullRequestCapabilities(viewer).teamRequests.allowed;
+        const candidates = await this.client.listReviewerCandidates({ identity: request.identity, includeTeams, signal });
+        if (signal.aborted) throw new GithubPullRequestClientError("cancelled", "The pull request request was cancelled.");
+        const value = { ok: true as const, candidates, teamsOmitted: !includeTeams, fetchedAt: new Date(this.now()).toISOString() };
+        this.store(this.reviewerCache, key, value);
+        return value;
+      } catch (error) {
+        return { ok: false, error: safeError(error) };
+      }
+    }, this.options.runner);
   }
 
   /** The labels of this pull request's repository. */
   async labelCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestLabelCandidatesResult> {
-    const signal = new AbortController().signal;
-    try {
-      const viewer = await this.client.getViewer(signal);
-      const key = cacheKey(viewer.actor.providerNodeId, request.identity.repositoryNodeId);
-      const cached = this.fresh(this.labelCache, key);
-      if (cached) return cached;
-      const labels = await this.client.listLabelCandidates({ identity: request.identity, signal });
-      const value = { ok: true as const, labels, fetchedAt: new Date(this.now()).toISOString() };
-      this.store(this.labelCache, key, value);
-      return value;
-    } catch (error) {
-      return { ok: false, error: safeError(error) };
-    }
+    return runPullRequestQuery(undefined, async (signal) => {
+      try {
+        const viewer = await this.client.getViewer(signal);
+        const key = cacheKey(viewer.actor.providerNodeId, request.identity.repositoryNodeId);
+        const cached = this.fresh(this.labelCache, key);
+        if (cached) return cached;
+        const labels = await this.client.listLabelCandidates({ identity: request.identity, signal });
+        if (signal.aborted) throw new GithubPullRequestClientError("cancelled", "The pull request request was cancelled.");
+        const value = { ok: true as const, labels, fetchedAt: new Date(this.now()).toISOString() };
+        this.store(this.labelCache, key, value);
+        return value;
+      } catch (error) {
+        return { ok: false, error: safeError(error) };
+      }
+    }, this.options.runner);
   }
 
   private fresh<T>(cache: Map<string, CachedCandidates<T>>, key: string): T | null {
