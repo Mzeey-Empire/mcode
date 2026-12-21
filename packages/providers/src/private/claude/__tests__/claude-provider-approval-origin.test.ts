@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanUseTool, query } from "@anthropic-ai/claude-agent-sdk";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
@@ -22,7 +23,7 @@ describe("Claude approval origin", () => {
     provider.on("approval_request", (request) => requests.push(request));
   });
 
-  afterEach(async () => { await provider.shutdown(); });
+  afterEach(async () => { await runClaudeCommand(provider.shutdown()); });
 
   async function startTurn(threadId: string, messages: Record<string, unknown>[], queuedMessages?: AsyncIterable<Record<string, unknown>>): Promise<CanUseTool> {
     let ready: (callback: CanUseTool) => void = () => {};
@@ -43,11 +44,11 @@ describe("Claude approval origin", () => {
       }
       return Object.assign(stream(), queryMethodStubs(), { close: finish });
     });
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: `execution-${threadId}`, sessionId: `mcode-${threadId}`, threadId,
       message: "Print the date", cwd: process.cwd(), model: "claude-sonnet-4-6",
       permissionMode: "supervised", interactionMode: "build", providerOptions: {},
-    });
+    }));
     return callback;
   }
 
@@ -66,11 +67,11 @@ describe("Claude approval origin", () => {
     const options = { signal: new AbortController().signal, toolUseID: "first", requestId: "native-first" };
     const first = canUseTool("Bash", { command: "echo alpha" }, options);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
-    await provider.resolveApproval(requests[0].requestId, { choiceId: "allow" });
+    await runClaudeCommand(provider.resolveApproval(requests[0].requestId, { choiceId: "allow" }));
     expect(await first).toMatchObject({ behavior: "allow" });
     const second = canUseTool("Bash", { command: "echo beta" }, { ...options, toolUseID: "second" });
     await vi.waitFor(() => expect(requests).toHaveLength(2));
-    await provider.resolveApproval(requests[1].requestId, { choiceId: "deny" });
+    await runClaudeCommand(provider.resolveApproval(requests[1].requestId, { choiceId: "deny" }));
     expect(await second).toMatchObject({ behavior: "deny" });
     expect(events.map(({ event }) => event).filter((event) => event.type === "toolUse")).toMatchObject([
       { toolCallId: "first", status: "running", phase: "queued" }, { toolCallId: "second", status: "running", phase: "queued" },
@@ -90,7 +91,7 @@ describe("Claude approval origin", () => {
     await vi.waitFor(() => expect(requests).toHaveLength(count + 1));
     const request = requests[count];
     const body = ApprovalRequestBodySchema().parse(request.body);
-    expect(await provider.resolveApproval(request.requestId, { choiceId: "deny" })).toEqual({ status: "resolved" });
+    expect(await runClaudeCommand(provider.resolveApproval(request.requestId, { choiceId: "deny" }))).toEqual({ status: "resolved" });
     expect(await decision).toMatchObject({ behavior: "deny" });
     return body.origin;
   }
@@ -156,7 +157,7 @@ describe("Claude approval origin", () => {
       ...request, body: { ...request.body, origin },
     })));
     for (const [index, request] of originals.entries()) {
-      expect(await provider.resolveApproval(request.requestId, { choiceId: "deny" })).toEqual({ status: "resolved" });
+      expect(await runClaudeCommand(provider.resolveApproval(request.requestId, { choiceId: "deny" }))).toEqual({ status: "resolved" });
       expect(await decisions[index]).toMatchObject({ behavior: "deny" });
     }
     await vi.waitFor(() => expect(events.filter(({ event }) => event.type === AgentEventType.ApprovalDecided)).toMatchObject([
@@ -201,7 +202,7 @@ describe("Claude approval origin", () => {
     expect(ApprovalRequestBodySchema().parse(requests[0].body).origin).toEqual({
       kind: "subagent", label: "Print date", parentToolCallId: "toolu_016k",
     });
-    expect(await provider.resolveApproval(requests[0].requestId, { choiceId: "deny" })).toEqual({ status: "resolved" });
+    expect(await runClaudeCommand(provider.resolveApproval(requests[0].requestId, { choiceId: "deny" }))).toEqual({ status: "resolved" });
     expect(await decision).toMatchObject({ behavior: "deny" });
   });
 });

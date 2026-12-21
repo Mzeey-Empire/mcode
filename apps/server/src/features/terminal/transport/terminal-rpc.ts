@@ -91,14 +91,14 @@ const terminalManagementHandlers: TerminalManagementHandlers = {
     if (params.workspaceId) {
       deps.workspaceTerminalPreferencesService.get(params.workspaceId);
     }
-    deps.settingsService.resetTerminalPreferences();
+    await deps.settingsService.resetTerminalPreferences();
     if (params.workspaceId) {
       await deps.terminalProfileService.resetWorkspaceDefault(params.workspaceId);
     }
     return { reset: true };
   },
-  "terminal.preferences.update": (deps, params) => {
-    const terminal = deps.settingsService.updateTerminalPreferences(params);
+  "terminal.preferences.update": async (deps, params) => {
+    const terminal = await deps.settingsService.updateTerminalPreferences(params);
     return {
       terminal: {
         presentation: terminal.presentation,

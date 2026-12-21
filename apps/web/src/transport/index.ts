@@ -1,10 +1,23 @@
 import type { McodeTransport } from "./types";
+import { makeBoundaryRunner, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Layer, ManagedRuntime } from "effect";
+import { DesktopPower, makeDesktopPowerLayer, type DesktopPowerControl } from "@/lib/desktop-power";
+import { PreviewNoteSnapshots, makePreviewNoteSnapshotsLayer, type PreviewNoteSnapshotsControl } from "@/features/preview/notes/previewNoteSnapshotsService";
+import { ThreadSubscriptions, makeThreadSubscriptionsLayer, type ThreadSubscriptionsControl } from "./threadSubscriptionsLayer";
+import { ConversationHydration, makeConversationHydrationLayer, type ConversationHydrationControl } from "./conversationHydrationLayer";
+import { DraftSubmissions, makeDraftSubmissionsLayer, type DraftSubmissionsControl } from "./draftSubmissionsLayer";
+import { PullRequestSavedCopySync, makePullRequestSavedCopySyncLayer, type PullRequestSavedCopySyncControl } from "./pullRequestSavedCopySyncLayer";
+import { ShikiWorkers, makeShikiWorkerLayer, type ShikiWorkersControl } from "./shikiWorkerLayer";
+import { MaterialIcons, makeMaterialIconsLayer, type MaterialIconsControl } from "./materialIconsLayer";
+import { PlanDraftSessions, makePlanDraftSessionsLayer, type PlanDraftSessionsControl } from "./planDraftSessionsLayer";
+import { TerminalClients, type TerminalClientControl } from "./terminalClientLayer";
+import { BrowserAutomationHosts, makeBrowserAutomationHostLayer, type BrowserAutomationHostsControl } from "./browserAutomationHostLayer";
+import { BrowserSurfaceWaitOwners, makeBrowserSurfaceHostLayer } from "./browserSurfaceHostLayer";
 import { reportLaunchMark } from "./launch-marks";
-import { createWsTransport } from "./ws-transport";
-import { ipcPushClient } from "./ipc-push-client";
+import { makeWsTransportLayer, WsTransportService, type WsTransportFacade } from "./ws-transport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { scanPortRange, AUTH_TOKEN_STORAGE_KEY } from "./scan-port-range";
+import { scanPortRangeEffect, AUTH_TOKEN_STORAGE_KEY } from "./scan-port-range";
 import { useProviderModelsStore } from "@/stores/providerModelsStore";
 import { useProviderAvailabilityStore } from "@/stores/providerAvailabilityStore";
 import { useProviderStatusStore } from "@/stores/providerStatusStore";
@@ -134,8 +147,8 @@ export function buildSingleInstanceServerUrl(contract: unknown): string {
   return url.toString();
 }
 
-async function readSingleInstanceServerUrl(): Promise<string> {
-  const response = await fetch(RUNTIME_CONTRACT_ENDPOINT, { cache: "no-store" });
+async function readSingleInstanceServerUrl(signal?: AbortSignal): Promise<string> {
+  const response = await fetch(RUNTIME_CONTRACT_ENDPOINT, { cache: "no-store", signal });
   if (!response.ok) {
     throw new Error(`Runtime contract unavailable: ${response.status}`);
   }
@@ -145,7 +158,44 @@ async function readSingleInstanceServerUrl(): Promise<string> {
 /** How long to wait for the WebSocket to connect before giving up. */
 const CONNECT_TIMEOUT_MS = 5000;
 
-let transport: (McodeTransport & { close(): void; waitForConnection(timeoutMs: number): Promise<void> }) | null = null;
+let transport: WsTransportFacade | null = null;
+let transportRuntime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | ConversationHydration | PlanDraftSessions | DraftSubmissions | PullRequestSavedCopySync | ShikiWorkers | MaterialIcons | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> | null = null;
+let desktopPower: DesktopPowerControl | null = null;
+let previewNoteSnapshots: PreviewNoteSnapshotsControl | null = null;
+let threadSubscriptions: ThreadSubscriptionsControl | null = null;
+let hydration: ConversationHydrationControl | null = null;
+let planSessions: PlanDraftSessionsControl | null = null;
+let submissions: DraftSubmissionsControl | null = null;
+let savedCopySync: PullRequestSavedCopySyncControl | null = null;
+let shiki: ShikiWorkersControl | null = null;
+let icons: MaterialIconsControl | null = null;
+let terminalClients: TerminalClientControl | null = null;
+let browserAutomationHosts: BrowserAutomationHostsControl | null = null;
+let disposal: Promise<void> | null = null;
+let generation = 0;
+
+class ServerDiscoveryFailed extends Data.TaggedError("ServerDiscoveryFailed") {}
+
+function discoverServerUrl(): Effect.Effect<string | null> {
+  return Effect.suspend(() => {
+    if (window.desktopBridge?.getServerUrl) {
+      const getServerUrl = window.desktopBridge.getServerUrl;
+      return Effect.tryPromise({
+        try: () => getServerUrl().then((info) => info.url),
+        catch: () => new ServerDiscoveryFailed(),
+      }).pipe(Effect.catchTag("ServerDiscoveryFailed", () => Effect.succeed(null)));
+    }
+    if (isSingleInstanceDev()) {
+      return Effect.tryPromise({
+        try: (signal) => readSingleInstanceServerUrl(signal),
+        catch: () => new ServerDiscoveryFailed(),
+      }).pipe(Effect.catchTag("ServerDiscoveryFailed", () => Effect.succeed(null)));
+    }
+    const savedToken = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) ?? "";
+    const { min, max } = getReconnectScanRange(getPinnedServerPort());
+    return scanPortRangeEffect(min, max, savedToken);
+  });
+}
 
 /**
  * Resolve the WebSocket server URL and IPC path.
@@ -177,16 +227,38 @@ async function resolveServerUrl(): Promise<{ url: string; ipcPath: string }> {
 }
 
 let initPromise: Promise<McodeTransport> | null = null;
+const transportCleanups = new Set<() => void>();
+
+/** Retain a renderer resource until initialization fails or the transport is disposed. */
+export function onTransportDispose(cleanup: () => void): void {
+  transportCleanups.add(cleanup);
+}
+
+function releaseTransportResources(): void {
+  for (const cleanup of transportCleanups) cleanup();
+  transportCleanups.clear();
+}
 
 /**
  * Initialize the WebSocket transport. Resolves the server URL once and
  * creates a persistent connection. Subsequent calls return the same instance.
  */
 export async function initTransport(): Promise<McodeTransport> {
+  if (disposal) {
+    await disposal;
+    return initTransport();
+  }
   if (transport) return transport;
   if (initPromise) return initPromise;
 
+  const initializingGeneration = generation;
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) void disposeTransport();
+  };
+  window.addEventListener("pagehide", onPageHide);
+  onTransportDispose(() => window.removeEventListener("pagehide", onPageHide));
   initPromise = resolveServerUrl().then(async ({ url, ipcPath }) => {
+    if (initializingGeneration !== generation) throw new Error("Renderer is shutting down");
     // Persist the auth token from the initial URL so browser-mode reconnects
     // can re-discover the server with a valid token after a restart.
     try {
@@ -196,8 +268,12 @@ export async function initTransport(): Promise<McodeTransport> {
     } catch { /* ignore parse errors */ }
 
     // Users install or upgrade a CLI in another window; returning to Mcode is the moment to look for it again.
-    window.addEventListener("focus", () => void useProviderAvailabilityStore.getState().recheckCliProblems());
-    transport = createWsTransport(url, {
+    const recheckCliProblems = () => void useProviderAvailabilityStore.getState().recheckCliProblems();
+    window.addEventListener("focus", recheckCliProblems);
+    onTransportDispose(() => window.removeEventListener("focus", recheckCliProblems));
+    const runtime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | ConversationHydration | PlanDraftSessions | DraftSubmissions | PullRequestSavedCopySync | ShikiWorkers | MaterialIcons | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> = ManagedRuntime.make(Layer.mergeAll(makeMaterialIconsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeShikiWorkerLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makePullRequestSavedCopySyncLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeBrowserSurfaceHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeDraftSubmissionsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makePlanDraftSessionsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeConversationHydrationLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeBrowserAutomationHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeDesktopPowerLayer({
+      start: (program) => runner.start(program),
+    }), makePreviewNoteSnapshotsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeThreadSubscriptionsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) })).pipe(Layer.provideMerge(makeWsTransportLayer(url, {
       onStatusChange: (status) => {
         useConnectionStore.getState().setStatus(status);
         // Re-fetch settings on reconnect so stale state from a server restart
@@ -209,49 +285,86 @@ export async function initTransport(): Promise<McodeTransport> {
           void useProviderStatusStore.getState().fetch();
         }
       },
-      discoverServerUrl: async () => {
-        // In Electron, ask the desktop bridge for the current server URL
-        if (window.desktopBridge?.getServerUrl) {
-          const info = await window.desktopBridge.getServerUrl();
-          return info.url;
-        }
-        if (isSingleInstanceDev()) {
-          return readSingleInstanceServerUrl();
-        }
-        // In browser, reconnect using the last-known token from localStorage so
-        // the URL carries valid auth.
-        const savedToken = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) ?? "";
-        // When a backend is pinned (dev / demo), only ever reattach to that one
-        // port. Never fall back to a range scan that could latch onto a
-        // different (production) server and write to the wrong database.
-        const pinnedPort = getPinnedServerPort();
-        const { min, max } = getReconnectScanRange(pinnedPort);
-        const found = await scanPortRange(min, max, savedToken);
-        if (found) return found;
-        throw new Error(
-          pinnedPort !== null ? `Pinned server on port ${pinnedPort} not reachable` : "Server not found",
-        );
-      },
-    });
+      discoverServerUrlEffect: discoverServerUrl(),
+      ipcPush: Boolean(ipcPath),
+      onDispose: releaseTransportResources,
+    }, {
+      runner: { run: (program) => runner.run(program) },
+      dispose: disposeTransport,
+    }))));
+    const runner: BoundaryRunner<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | ConversationHydration | PlanDraftSessions | DraftSubmissions | PullRequestSavedCopySync | ShikiWorkers | MaterialIcons | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners> = makeBoundaryRunner(runtime);
+    transportRuntime = runtime;
+    transport = { ...runtime.runSync(WsTransportService), dispose: disposeTransport };
+    desktopPower = runtime.runSync(DesktopPower);
+    previewNoteSnapshots = runtime.runSync(PreviewNoteSnapshots);
+    threadSubscriptions = runtime.runSync(ThreadSubscriptions);
+    hydration = runtime.runSync(ConversationHydration);
+    planSessions = runtime.runSync(PlanDraftSessions);
+    submissions = runtime.runSync(DraftSubmissions);
+    savedCopySync = runtime.runSync(PullRequestSavedCopySync);
+    shiki = runtime.runSync(ShikiWorkers);
+    icons = runtime.runSync(MaterialIcons);
+    terminalClients = runtime.runSync(TerminalClients);
+    browserAutomationHosts = runtime.runSync(BrowserAutomationHosts);
+    const initializedTransport = transport;
 
-    // Connect IPC fast path if available
-    if (ipcPath) {
-      ipcPushClient.connect();
-    }
-
-    try {
-      await transport.waitForConnection(CONNECT_TIMEOUT_MS);
-      await transport.terminalCapabilities();
-    } catch (err) {
-      transport.close();
-      transport = null;
-      initPromise = null;
-      throw err;
-    }
-    return transport;
+    await initializedTransport.waitForConnection(CONNECT_TIMEOUT_MS);
+    await initializedTransport.terminalCapabilities();
+    if (initializingGeneration !== generation) throw new Error("Renderer is shutting down");
+    return initializedTransport;
+  }).catch(async (error: unknown) => {
+    if (initializingGeneration === generation) await disposeTransport();
+    throw error;
   });
 
   return initPromise;
+}
+
+/** Releases the transport runtime and allows a later initialization. */
+export function disposeTransport(): Promise<void> {
+  if (disposal) return disposal;
+  generation++;
+  const runtime = transportRuntime;
+  const power = desktopPower;
+  const snapshots = previewNoteSnapshots;
+  const subscriptions = threadSubscriptions;
+  const conversation = hydration;
+  const plans = planSessions;
+  const drafts = submissions;
+  const savedCopies = savedCopySync;
+  const highlights = shiki;
+  const material = icons;
+  const terminals = terminalClients;
+  const browserHosts = browserAutomationHosts;
+  const closingTransport = transport;
+  const features = [power, snapshots, subscriptions, conversation, plans, drafts, savedCopies, highlights, material, terminals, browserHosts];
+  for (const feature of features) feature?.closeAdmission();
+  transport = null;
+  transportRuntime = null;
+  desktopPower = null;
+  previewNoteSnapshots = null;
+  threadSubscriptions = null;
+  hydration = null;
+  planSessions = null;
+  submissions = null;
+  savedCopySync = null;
+  shiki = null;
+  icons = null;
+  terminalClients = null;
+  browserAutomationHosts = null;
+  initPromise = null;
+  releaseTransportResources();
+  disposal = (async () => {
+    // Feature finalizers may still need the connection for their last RPCs.
+    if (runtime) {
+      for (const feature of features) {
+        if (feature) await makeBoundaryRunner(runtime).run(feature.dispose);
+      }
+    }
+    closingTransport?.close();
+    await runtime?.dispose();
+  })().finally(() => { disposal = null; });
+  return disposal;
 }
 
 /**

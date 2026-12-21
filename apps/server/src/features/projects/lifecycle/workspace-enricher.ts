@@ -4,7 +4,6 @@
  * batch call so the frontend can populate the project list without multiple RPCs.
  */
 
-import { injectable, inject } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { GitRepositoryService } from "../git/git-repository-service.js";
 import { WorktreeSafetyService } from "../git/worktree-safety-service.js";
@@ -12,12 +11,11 @@ import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import type { WorkspaceEnrichment } from "@mcode/contracts/models/workspace";
 
 /** Enriches workspace records with git + thread metadata for the project selector. */
-@injectable()
 export class WorkspaceEnricher {
   constructor(
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(WorktreeSafetyService) private readonly worktreeSafety: WorktreeSafetyService,
-    @inject(ThreadRepo) private threads: ThreadRepo,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly worktreeSafety: WorktreeSafetyService,
+    private threads: ThreadRepo,
   ) {}
 
   /**

@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeChildProcess from "node:child_process";
-import { killOrphanedServer, type OrphanCleanupDeps } from "../orphan-cleanup.js";
+import { PtyPidRegistry } from "../../../features/terminal/host/pty-pid-registry.js";
+import { killOrphanedServer, type OrphanCleanupDeps, reapOrphanedPtys } from "../orphan-cleanup.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -32,6 +34,60 @@ function writeTempLock(dir: string, content: object): string {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+describe("reapOrphanedPtys", () => {
+  let tmpDir: string;
+  let registryPath: string;
+
+  beforeEach(async () => {
+    tmpDir = await NodeFSPromises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "orphan-pty-"));
+    registryPath = NodePath.join(tmpDir, "pty-pids.json");
+  });
+
+  afterEach(async () => {
+    await NodeFSPromises.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("warns and lets startup continue without signalling processes when the registry is unreadable", async () => {
+    await NodeFSPromises.mkdir(registryPath);
+    const deps = makeDeps();
+
+    await reapOrphanedPtys(new PtyPidRegistry(tmpDir), deps.logger, deps);
+
+    expect(deps.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("PTY registry"),
+      expect.objectContaining({ error: expect.stringMatching(/.+/) }),
+    );
+    expect(deps.processKill).not.toHaveBeenCalled();
+  });
+
+  it("treats corrupt JSON as an empty registry at startup", async () => {
+    await NodeFSPromises.writeFile(registryPath, '[{"pid":4210');
+    const deps = makeDeps();
+
+    await reapOrphanedPtys(new PtyPidRegistry(tmpDir), deps.logger, deps);
+
+    expect(deps.logger.warn).not.toHaveBeenCalled();
+    expect(deps.processKill).not.toHaveBeenCalled();
+  });
+
+  it("consumes the stale registry and reaps only processes that still match the recorded shell", async () => {
+    const previous = new PtyPidRegistry(tmpDir);
+    await previous.register("pty-1", 4210, "bash");
+    await previous.register("pty-2", 4211, "zsh");
+    const processKill = vi.fn();
+    const deps = makeDeps({ processKill, getProcessName: () => "bash" });
+
+    await reapOrphanedPtys(new PtyPidRegistry(tmpDir), deps.logger, deps);
+
+    expect(await NodeFSPromises.readdir(tmpDir)).toEqual([]);
+    expect(processKill.mock.calls).toEqual([
+      [4210, 0],
+      [-4210, "SIGKILL"],
+      [4211, 0],
+    ]);
+  });
+});
 
 describe("killOrphanedServer", () => {
   let tmpDir: string;

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { expect, it } from "vitest";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
 import type { Message } from "@mcode/contracts/models/message";

@@ -1,5 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import { Effect } from "effect";
 import { DESKTOP_SHUTDOWN_DEADLINE_MS } from "@mcode/shared/node/shutdown-deadlines";
 import {
   isPortInRange,
@@ -9,10 +10,11 @@ import {
   isNoSuchProcessError,
   removeServerLockIfUnchanged,
   sameOwnedServerIdentity,
-  delay,
+  sameServerLockIdentity,
   type OwnedServerIdentity,
   type ServerLock,
 } from "./lock.js";
+import { runServerOperation, ServerShutdownFailed } from "./supervision-errors.js";
 
 /** Inputs for stopping the server described by the current lock file. */
 export interface StopServerOptions {
@@ -23,6 +25,8 @@ export interface StopServerOptions {
   ownedProcess: NodeChildProcess.ChildProcess | null;
   /** Platform selected by the Electron composition root. */
   platform: NodeJS.Platform;
+  /** Revalidate the manager generation after waiting and rereading the lock. */
+  isCurrentOwner?: () => boolean;
 }
 
 /** Outcome details that let the manager update its owned-server state. */
@@ -34,23 +38,29 @@ export interface StopServerResult {
 export async function stopServerHeldByLock(
   options: StopServerOptions,
 ): Promise<StopServerResult> {
-  const lockResult = readLockForShutdown(options);
-  if (lockResult.kind !== "lock") return lockResult;
-  if (doesNotOwnExpectedLock(lockResult.lock, options.ownedIdentity)) {
-    return { clearOwnedIdentity: true };
-  }
-  await requestGracefulShutdown(lockResult.lock);
-  const processAlive = await waitForProcessTreeExit(
-    lockResult.lock.pid,
-    options.platform,
-  );
-  const forceResult = await forceStopOwnedProcessIfNeeded(
-    lockResult.lock,
-    processAlive,
-    options,
-  );
-  if (forceResult.lostOwnership) return { clearOwnedIdentity: true };
-  return removeUnchangedLock(lockResult.lock, options.lockPath);
+  return runServerOperation(stopServerHeldByLockEffect(options));
+}
+
+/** Stop a captured lock holder with interruptible waits and an atomic lock release. */
+export function stopServerHeldByLockEffect(options: StopServerOptions) {
+  return Effect.gen(function* () {
+    const lockResult = yield* Effect.try({
+      try: () => readLockForShutdown(options),
+      catch: (cause) => new ServerShutdownFailed({ cause }),
+    });
+    if (lockResult.kind !== "lock") return lockResult;
+    if (doesNotOwnExpectedLock(lockResult.lock, options.ownedIdentity)) {
+      return { clearOwnedIdentity: true };
+    }
+    yield* requestGracefulShutdown(lockResult.lock);
+    const processAlive = yield* waitForProcessTreeExit(lockResult.lock.pid, options.platform);
+    const forceResult = yield* forceStopOwnedProcessIfNeeded(lockResult.lock, processAlive, options);
+    if (forceResult.lostOwnership) return { clearOwnedIdentity: true };
+    return yield* Effect.uninterruptible(Effect.try({
+      try: () => removeUnchangedLock(lockResult.lock, options.lockPath),
+      catch: (cause) => new ServerShutdownFailed({ cause }),
+    }));
+  });
 }
 
 /** Lock parsing result for an updater shutdown request. */
@@ -115,32 +125,36 @@ function doesNotOwnExpectedLock(
 }
 
 /** Request authenticated graceful server shutdown before process-tree fallback. */
-async function requestGracefulShutdown(lock: ServerLock): Promise<void> {
-  try {
-    await fetch(`http://127.0.0.1:${lock.port}/shutdown`, {
-      method: "POST",
-      signal: AbortSignal.timeout(5_000),
-      headers: {
-        Authorization: `Bearer ${lock.authToken}`,
-        "X-Mcode-Shutdown-Reason": "desktop-update-exit",
-      },
-    });
-  } catch {
-    // A hung or already-exited server reaches the process-tree fallback.
-  }
+function requestGracefulShutdown(lock: ServerLock) {
+  return Effect.promise(async (signal) => {
+    try {
+      await fetch(`http://127.0.0.1:${lock.port}/shutdown`, {
+        method: "POST",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+        headers: {
+          Authorization: `Bearer ${lock.authToken}`,
+          "X-Mcode-Shutdown-Reason": "desktop-update-exit",
+        },
+      });
+    } catch {
+      // A hung or already-exited server reaches the process-tree fallback.
+    }
+  });
 }
 
 /** Wait beyond the server watchdog for its process leader and POSIX group to exit. */
-async function waitForProcessTreeExit(
+function waitForProcessTreeExit(
   pid: number,
   platform: NodeJS.Platform,
-): Promise<boolean> {
-  const deadline = Date.now() + DESKTOP_SHUTDOWN_DEADLINE_MS;
-  while (Date.now() < deadline) {
-    if (!isProcessAlive(pid) && !isProcessGroupAlive(pid, platform)) return false;
-    await delay(200);
-  }
-  return isProcessAlive(pid) || isProcessGroupAlive(pid, platform);
+) {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + DESKTOP_SHUTDOWN_DEADLINE_MS;
+    while (Date.now() < deadline) {
+      if (!isProcessAlive(pid) && !isProcessGroupAlive(pid, platform)) return false;
+      yield* Effect.sleep(200);
+    }
+    return isProcessAlive(pid) || isProcessGroupAlive(pid, platform);
+  });
 }
 
 /** Result of an owned-process force-stop operation. */
@@ -149,20 +163,28 @@ interface ForceStopResult {
 }
 
 /** Force-kill a remaining process only when this manager owns its lock identity. */
-async function forceStopOwnedProcessIfNeeded(
+function forceStopOwnedProcessIfNeeded(
   lock: ServerLock,
   processAlive: boolean,
   options: StopServerOptions,
-): Promise<ForceStopResult> {
-  if (!processAlive) return { lostOwnership: false };
-  if (!options.ownedIdentity) throwUnownedProcessError(lock.pid);
-  if (!isLiveOwnedProcess(options.ownedProcess, lock.pid)) {
-    throwUnownedProcessError(lock.pid);
-  }
-  if (!hasCurrentOwnedLock(lock, options)) return { lostOwnership: true };
-  forceKillServerProcessTree(lock.pid, options.platform);
-  await confirmPosixProcessGroupExit(lock.pid, options.platform);
-  return { lostOwnership: false };
+) {
+  return Effect.gen(function* () {
+    const result = yield* Effect.try({
+      try: (): ForceStopResult => {
+        if (!processAlive) return { lostOwnership: false };
+        if (!options.ownedIdentity) throwUnownedProcessError(lock.pid);
+        if (!isLiveOwnedProcess(options.ownedProcess, lock.pid)) throwUnownedProcessError(lock.pid);
+        if (!hasCurrentOwnedLock(lock, options) || options.isCurrentOwner?.() === false) {
+          return { lostOwnership: true };
+        }
+        forceKillServerProcessTree(lock.pid, options.platform);
+        return { lostOwnership: false };
+      },
+      catch: (cause) => new ServerShutdownFailed({ cause }),
+    });
+    if (processAlive && !result.lostOwnership) yield* confirmPosixProcessGroupExit(lock.pid, options.platform);
+    return result;
+  });
 }
 
 /** Return whether the original owned child still proves the PID is safe to stop. */
@@ -195,11 +217,7 @@ function hasCurrentOwnedLock(
     currentLock !== null &&
     options.ownedIdentity !== null &&
     sameOwnedServerIdentity(currentLock, options.ownedIdentity) &&
-    sameOwnedServerIdentity(currentLock, {
-      pid: lock.pid,
-      startedAt: lock.startedAt,
-      authToken: lock.authToken,
-    })
+    sameServerLockIdentity(currentLock, lock)
   );
 }
 
@@ -234,20 +252,22 @@ export function forceKillServerProcessTree(pid: number, platform: NodeJS.Platfor
 }
 
 /** Recheck that a forced POSIX process group no longer exists. */
-async function confirmPosixProcessGroupExit(
+function confirmPosixProcessGroupExit(
   pid: number,
   platform: NodeJS.Platform,
-): Promise<void> {
-  if (platform === "win32") return;
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && isProcessGroupAlive(pid, platform)) {
-    await delay(200);
-  }
-  if (isProcessGroupAlive(pid, platform)) {
-    throw new Error(
-      `Server process tree ${pid} still running after termination`,
-    );
-  }
+) {
+  return Effect.gen(function* () {
+    if (platform === "win32") return;
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && isProcessGroupAlive(pid, platform)) {
+      yield* Effect.sleep(200);
+    }
+    if (isProcessGroupAlive(pid, platform)) {
+      return yield* Effect.fail(new ServerShutdownFailed({ cause: new Error(
+        `Server process tree ${pid} still running after termination`,
+      ) }));
+    }
+  });
 }
 
 /** Unlink the lock only when the exact stopped server still owns it. */

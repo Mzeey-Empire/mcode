@@ -8,8 +8,7 @@ export const gitCommandFailureSchema = z.object({
 });
 
 /**
- * Classify failures shared by ref and commit picker listings. Lives outside `GitRepositoryService` so transport
- * code can import it without loading tsyringe decorators, which need the reflect polyfill first.
+ * Classify failures shared by ref and commit picker listings without loading `GitRepositoryService`.
  */
 export function gitListError(error: unknown): GitListError {
   const parsed = gitCommandFailureSchema.safeParse(error);

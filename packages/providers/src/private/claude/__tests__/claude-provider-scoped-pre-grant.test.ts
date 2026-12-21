@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, it, expect, vi, beforeEach, afterEach, assert } from "vitest";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -95,10 +96,10 @@ describe("ClaudeProvider scoped pre-grant (plan-file Read)", () => {
     provider = new ClaudeProvider(stubEnvService(), stubJobObject(), scopedPreGrant);
   });
 
-  afterEach(async () => { await provider.shutdown(); });
+  afterEach(async () => { await runClaudeCommand(provider.shutdown()); });
 
   async function startTurn(threadId: string, cwd = process.cwd()): Promise<void> {
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: `mcode-${threadId}`,
       threadId,
@@ -109,7 +110,7 @@ describe("ClaudeProvider scoped pre-grant (plan-file Read)", () => {
       permissionMode: "supervised",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
   }
 
   it("auto-allows a pre-granted Read without emitting a approval_request", async () => {
@@ -170,7 +171,7 @@ describe("ClaudeProvider scoped pre-grant (plan-file Read)", () => {
           : "diff --git a/fixture.txt b/fixture.txt\n--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n",
       }] } });
       assert(events[0]);
-      expect(await provider.resolveApproval(events[0].requestId, { choiceId: "deny" })).toEqual({ status: "resolved" });
+      expect(await runClaudeCommand(provider.resolveApproval(events[0].requestId, { choiceId: "deny" }))).toEqual({ status: "resolved" });
       expect(await decision).toMatchObject({ behavior: "deny" });
     } finally { await NodeFSPromises.rm(cwd, { recursive: true, force: true }); }
   });
@@ -201,7 +202,7 @@ describe("ClaudeProvider scoped pre-grant (plan-file Read)", () => {
             : "diff --git a/nested/new.txt b/nested/new.txt\n--- /dev/null\n+++ b/nested/new.txt\n@@ -0,0 +1,1 @@\n+new\n",
         } : { path: file, change: "edited", additions: 0, deletions: 0, patchTruncated: true }] } });
         expect(JSON.stringify(request.body)).not.toContain("private");
-        expect(await provider.resolveApproval(request.requestId, { choiceId: "deny" })).toEqual({ status: "resolved" });
+        expect(await runClaudeCommand(provider.resolveApproval(request.requestId, { choiceId: "deny" }))).toEqual({ status: "resolved" });
         expect(await decision).toMatchObject({ behavior: "deny" });
       }
       const signal = new AbortController();

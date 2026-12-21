@@ -3,7 +3,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import { afterEach, expect, it } from "vitest";
-import "reflect-metadata";
 import { FileService } from "../file-service.js";
 import { RealGitExecutor } from "../../git/execution/real-git-executor.js";
 

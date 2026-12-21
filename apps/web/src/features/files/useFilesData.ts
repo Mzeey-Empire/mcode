@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { startTimeout } from "@mcode/shared/effect";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import { type FileChangedLines, type FileReadResult, type WorkspaceFileChanges, type WorkspaceFileList } from "@mcode/contracts/models/workspace-file";
 import { getTransport, pushEmitter } from "@/transport";
@@ -169,16 +170,16 @@ function useDiffChangedRefresh(scope: FilesScope): void {
   useEffect(() => {
     if (!scope.threadId) return;
     const threadId = scope.threadId;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelTimer: (() => void) | null = null;
     const unsubscribe = pushEmitter.on("turn.diffChanged", (data) => {
       const parsed = WS_CHANNELS["turn.diffChanged"].safeParse(data);
       if (!parsed.success || parsed.data.threadId !== threadId) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => refreshWorkspaceFiles(scope.workspaceId, threadId), DIFF_CHANGED_REFRESH_DEBOUNCE_MS);
+      cancelTimer?.();
+      cancelTimer = startTimeout(DIFF_CHANGED_REFRESH_DEBOUNCE_MS, () => refreshWorkspaceFiles(scope.workspaceId, threadId));
     });
     return () => {
       unsubscribe();
-      if (timer) clearTimeout(timer);
+      cancelTimer?.();
     };
   }, [scope.workspaceId, scope.threadId]);
 }

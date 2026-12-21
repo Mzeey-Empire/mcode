@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import { Cause, Effect, Exit } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 
 import type { CanonicalExecutionWriterPort } from "../canonical/canonical-execution-writer-port.js";
 import {
@@ -30,16 +32,24 @@ interface LostSlot {
 export class ExecutionWorkerLossCoordinator {
   readonly scheduler: Scheduler;
   private readonly slots = new Map<number, LostSlot>();
+  private stopped = false;
 
   constructor(
     private readonly writer: Pick<CanonicalExecutionWriterPort, "interruptWorkerLoss" | "released">,
     options: SchedulerOptions,
     private readonly onRecovered?: (assignment: ExecutionLostAssignment) => void,
+    private readonly runRecovery: (task: Effect.Effect<WorkerLossResolution, unknown>) => Promise<Exit.Exit<WorkerLossResolution, unknown>> = (task) => runBoundary(Effect.exit(task)),
   ) {
     this.scheduler = new ExecutionMailboxScheduler({
       ...options,
       onWorkerLost: (assignments, workerIndex) => this.workerLost(assignments, workerIndex),
     });
+  }
+
+  /** Fence new recoveries before the mailbox's owned tasks are interrupted. */
+  shutdown(): void {
+    this.stopped = true;
+    this.scheduler.shutdown();
   }
 
   /** Wait for the current recovery attempt without starting another attempt. */
@@ -72,22 +82,37 @@ export class ExecutionWorkerLossCoordinator {
   }
 
   private schedule(slot: LostSlot): void {
+    if (this.stopped) {
+      slot.task = Promise.resolve({ kind: "failed", workerIndex: slot.workerIndex,
+        error: new Error("Execution mailbox is shut down"), unresolved: [...slot.unresolved] });
+      return;
+    }
     slot.result = null;
-    slot.task = Promise.resolve().then(() => this.reconcile(slot)).then((result) => {
+    slot.task = this.runRecovery(Effect.promise(() => Promise.resolve()).pipe(
+      Effect.andThen(this.reconcile(slot)),
+    )).then((exit) => {
+      const cause = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+      const result: WorkerLossResolution = Exit.isSuccess(exit) ? exit.value : {
+        kind: "failed", workerIndex: slot.workerIndex,
+        error: cause instanceof Error ? cause : new Error(String(cause)), unresolved: [...slot.unresolved],
+      };
       slot.result = result;
       return result;
     });
   }
 
-  private async reconcile(slot: LostSlot): Promise<WorkerLossResolution> {
-    try {
+  private reconcile(slot: LostSlot): Effect.Effect<WorkerLossResolution, unknown> {
+    return Effect.gen({ self: this }, function* () {
       while (slot.unresolved.length > 0) {
         const assignment = slot.unresolved[0];
         if (!assignment) break;
-        const receipt = await this.writer.interruptWorkerLoss({
-          ...assignment,
-          reason: WORKER_LOSS_REASON,
-          recoveryIncidentId: workerLossIncidentId(assignment),
+        const receipt = yield* Effect.tryPromise({
+          try: () => this.writer.interruptWorkerLoss({
+            ...assignment,
+            reason: WORKER_LOSS_REASON,
+            recoveryIncidentId: workerLossIncidentId(assignment),
+          }),
+          catch: (error) => error,
         });
         const evidence = recoveryEvidence(receipt);
         if (!evidence || !this.scheduler.reconcileLost(assignment.execution, assignment.lease, evidence)) {
@@ -101,12 +126,8 @@ export class ExecutionWorkerLossCoordinator {
       if (!this.scheduler.replaceWorker(slot.workerIndex)) {
         throw new Error(`Lost execution worker slot ${slot.workerIndex} could not be replaced`);
       }
-      return { kind: "recovered", workerIndex: slot.workerIndex };
-    } catch (error) {
-      return { kind: "failed", workerIndex: slot.workerIndex,
-        error: error instanceof Error ? error : new Error(String(error)),
-        unresolved: [...slot.unresolved] };
-    }
+      return { kind: "recovered", workerIndex: slot.workerIndex } satisfies WorkerLossResolution;
+    });
   }
 }
 

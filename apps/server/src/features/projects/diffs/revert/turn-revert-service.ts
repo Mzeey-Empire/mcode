@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import { Effect } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import type { TurnRevertResult, TurnRevertPreview } from "@mcode/contracts/models/turn-revert";
 import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { TurnRevertStore, type StoredRevert } from "../../../agents/turns/persistence/turn-revert-store.js";
@@ -9,6 +11,7 @@ import type { StoreId } from "../snapshots/snapshot-store-identity.js";
 import { removeRawTemps, samePathState, type RawPathState } from "../snapshots/snapshot-raw-state.js";
 import { classifyRecovery, TurnRevertValidationError, type RecoveryDecision, type RecoveryPath } from "./turn-revert-model.js";
 import { preparePreview, revertRange, type RevertPreviewDeps, type RevertPreviewInput } from "./turn-revert-preview.js";
+import { diffPromise, runDiffEffect } from "../diff-effects.js";
 
 /** Test-only failure points cover prepare, individual writes, and the atomic commit. */
 export type RevertFaultPoint = "captureRaw" | "planCheckout" | "pinRecovery" | "afterPrepare" | "afterWrite" | "commit";
@@ -20,6 +23,7 @@ export interface TurnRevertDeps extends RevertPreviewDeps {
   writer: Pick<ApplicationDatabaseWriter, "execute">;
   lock: RepositoryGitMutationLock;
   storeId: StoreId;
+  effectRunner?: BoundaryRunner<never>;
   publish(result: Extract<TurnRevertResult, { status: "reverted" }>): void;
 }
 /** One user click has an identity independent of its worktree precondition. */
@@ -35,62 +39,90 @@ export class TurnRevertService {
 
   /** Preview without changing files, refs, or journal rows. */
   async preview(input: RevertPreviewInput): Promise<TurnRevertPreview> {
-    const cwd = this.lockLocation(input);
-    if (cwd === null) return { status: "unavailable", reason: "worktree_missing" };
-    if (this.inFlight.has(cwd)) return { status: "busy", reason: "revert_running" };
-    return (await preparePreview(this.deps, input)).preview;
+    return runDiffEffect(this.previewEffect(input), this.deps.effectRunner);
+  }
+
+  /** Read preview evidence in the caller's fiber without changing files or journal rows. */
+  previewEffect(input: RevertPreviewInput) {
+    return diffPromise<TurnRevertPreview>(async () => {
+      const cwd = this.lockLocation(input);
+      if (cwd === null) return { status: "unavailable", reason: "worktree_missing" };
+      if (this.inFlight.has(cwd)) return { status: "busy", reason: "revert_running" };
+      return (await preparePreview(this.deps, input)).preview;
+    });
   }
 
   /** Apply once per request id and reject stale raw evidence under the repository lock. */
   async apply(input: RevertApplyInput): Promise<TurnRevertResult> {
-    const recorded = this.deps.store.byRequest(input.requestId);
-    const cwd = recorded ? this.recordedLockLocation(recorded) : this.lockLocation(input);
-    if (cwd === null) return { status: "unavailable", reason: "worktree_missing" };
-    return this.run(cwd, input.requestId, async () => {
-      const request = applyRequestKey(input);
-      const replay = await this.replay(input.requestId, request);
-      if (replay) return replay;
-      const evidence = await preparePreview(this.deps, input);
-      const { preview, range } = evidence;
-      if (preview.status === "busy" || preview.status === "unavailable") return preview;
-      if (preview.status !== "ready" || preview.previewToken !== input.previewToken || !range) return { status: "stale", preview };
-      const files = preview.files.filter((file) => file.state !== "already_reverted");
-      if (!files.length) return { status: "stale", preview: { status: "nothing_to_revert" } };
-      return this.prepareAndWrite({ input, cwd: evidence.cwd, lockCwd: cwd, request, files, refBefore: range.refBefore, snapshotIds: range.rows.map((row) => row.id) });
-    });
+    return runDiffEffect(this.applyEffect(input), this.deps.effectRunner);
+  }
+
+  /** Finish the recovery pin, journal, file writes and recorded outcome before interruption. */
+  applyEffect(input: RevertApplyInput) {
+    return diffPromise<TurnRevertResult>(async () => {
+      const recorded = this.deps.store.byRequest(input.requestId);
+      const cwd = recorded ? this.recordedLockLocation(recorded) : this.lockLocation(input);
+      if (cwd === null) return { status: "unavailable", reason: "worktree_missing" };
+      return this.run(cwd, input.requestId, async () => {
+        const request = applyRequestKey(input);
+        const replay = await this.replay(input.requestId, request);
+        if (replay) return replay;
+        const evidence = await preparePreview(this.deps, input);
+        const { preview, range } = evidence;
+        if (preview.status === "busy" || preview.status === "unavailable") return preview;
+        if (preview.status !== "ready" || preview.previewToken !== input.previewToken || !range) return { status: "stale", preview };
+        const files = preview.files.filter((file) => file.state !== "already_reverted");
+        if (!files.length) return { status: "stale", preview: { status: "nothing_to_revert" } };
+        return this.prepareAndWrite({ input, cwd: evidence.cwd, lockCwd: cwd, request, files, refBefore: range.refBefore, snapshotIds: range.rows.map((row) => row.id) });
+      });
+    }).pipe(Effect.uninterruptible);
   }
 
   /** Undo writes the original pre-state exactly, only while the forward state is still present. */
   async undo(input: RevertUndoInput): Promise<TurnRevertResult> {
-    const target = this.deps.store.get(input.revertId);
-    if (!target || target.threadId !== input.threadId) throw new TurnRevertValidationError("Revert not found in thread");
-    return this.run(this.recordedLockLocation(target), input.requestId, async () => {
-      const request = JSON.stringify(["undo", input.threadId, input.revertId]);
-      const replay = await this.replay(input.requestId, request);
-      if (replay) return replay;
-      const row = this.deps.store.get(input.revertId);
-      if (!row || !await this.canUndo(row)) return { status: "unavailable", reason: "recovery_expired" };
-      if (await this.deps.busy(row.context.cwd)) return { status: "busy", reason: "turn_running" };
-      const current = await this.deps.snapshots.workingTreeState(row.context.cwd, row.files.map((file) => file.path));
-      if (row.files.some((file) => !file.planned || !samePathState(requiredState(current, file.path), file.planned))) {
-        return { status: "stale", preview: (await preparePreview(this.deps, targetInput(row))).preview };
-      }
-      const id: string = NodeCrypto.randomUUID();
-      try {
-        await this.fault?.("pinRecovery", 0);
-        const files = row.files.map((file) => ({ ...file, pre: requiredPlanned(file), planned: file.pre }));
-        const recoveryRef = await this.deps.snapshots.pinRecovery(row.context.cwd, this.deps.storeId, id, files.flatMap((file) => [file.pre, file.planned]));
-        await this.deps.writer.execute(prepareTurnRevert, { id, requestId: input.requestId, threadId: row.threadId,
-          targetMessageId: row.targetMessageId, fromMessageId: row.fromMessageId, kind: "undo", path: row.path, undoesRevertId: row.id,
-          context: { ...row.context, request }, files, recoveryRef });
-      } catch (error) { return unchanged(error); }
-      return this.write(id);
-    });
+    return runDiffEffect(this.undoEffect(input), this.deps.effectRunner);
+  }
+
+  /** Finish Undo's prepared journal, file writes and recorded outcome before interruption. */
+  undoEffect(input: RevertUndoInput) {
+    return diffPromise<TurnRevertResult>(async () => {
+      const target = this.deps.store.get(input.revertId);
+      if (!target || target.threadId !== input.threadId) throw new TurnRevertValidationError("Revert not found in thread");
+      return this.run(this.recordedLockLocation(target), input.requestId, async () => {
+        const request = JSON.stringify(["undo", input.threadId, input.revertId]);
+        const replay = await this.replay(input.requestId, request);
+        if (replay) return replay;
+        const row = this.deps.store.get(input.revertId);
+        if (!row || !await this.canUndo(row)) return { status: "unavailable", reason: "recovery_expired" };
+        if (await this.deps.busy(row.context.cwd)) return { status: "busy", reason: "turn_running" };
+        const current = await this.deps.snapshots.workingTreeState(row.context.cwd, row.files.map((file) => file.path));
+        if (row.files.some((file) => !file.planned || !samePathState(requiredState(current, file.path), file.planned))) {
+          return { status: "stale", preview: (await preparePreview(this.deps, targetInput(row))).preview };
+        }
+        const id: string = NodeCrypto.randomUUID();
+        try {
+          await this.fault?.("pinRecovery", 0);
+          const files = row.files.map((file) => ({ ...file, pre: requiredPlanned(file), planned: file.pre }));
+          const recoveryRef = await this.deps.snapshots.pinRecovery(row.context.cwd, this.deps.storeId, id, files.flatMap((file) => [file.pre, file.planned]));
+          await this.deps.writer.execute(prepareTurnRevert, { id, requestId: input.requestId, threadId: row.threadId,
+            targetMessageId: row.targetMessageId, fromMessageId: row.fromMessageId, kind: "undo", path: row.path, undoesRevertId: row.id,
+            context: { ...row.context, request }, files, recoveryRef });
+        } catch (error) { return unchanged(error); }
+        return this.write(id);
+      });
+    }).pipe(Effect.uninterruptible);
   }
 
   /** Settle every unfinished journal before RPC admission. */
   async recoverUnfinished(): Promise<void> {
-    for (const row of this.deps.store.unfinished()) await this.deps.lock.run(this.recordedLockLocation(row), () => this.recover(row));
+    return runDiffEffect(this.recoverUnfinishedEffect(), this.deps.effectRunner);
+  }
+
+  /** Settle crash recovery writes and their journal outcomes before interruption. */
+  recoverUnfinishedEffect() {
+    return diffPromise(async () => {
+      for (const row of this.deps.store.unfinished()) await this.deps.lock.run(this.recordedLockLocation(row), () => this.recover(row));
+    }).pipe(Effect.uninterruptible);
   }
 
   private async canUndo(row: StoredRevert): Promise<boolean> {

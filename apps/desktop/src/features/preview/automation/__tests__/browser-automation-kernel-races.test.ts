@@ -980,6 +980,23 @@ describe("BrowserAutomationKernel race conformance", () => {
     )))).toMatchObject({ ok: true, result: { controller: { controller: "none", controlEpoch: 0 } } });
   });
 
+  it.each(["wait", "waitFor"] as const)("cancels active %s work and releases its timers as cancellation unwinds", async (operation) => {
+    vi.useFakeTimers();
+    const args = operation === "wait" ? { durationMs: 1_000 } : { text: "never-observed", timeoutMs: 5_000 };
+    const waiting = request(operation, args, { requestId: "cancel-wait-timers" });
+    const pending = kernel.execute(event(), dispatch(waiting));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(kernel.cancel(waiting.requestId)).toBe(true);
+    expect(parseResponse(await pending)).toMatchObject({
+      ok: false,
+      error: { code: "OPERATION_CANCELLED" },
+    });
+    // The scheduler rejects on interruption before the operation's Promise finally blocks unwind.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("disposes active work and ignores late debugger, event, and timer activity", async () => {
     vi.useFakeTimers();
     const target = currentWebContents;

@@ -1,4 +1,5 @@
 import { useQueueStore, type QueuedMessage } from "@/stores/queueStore";
+import { draftSubmissions } from "@/transport/draftSubmissionsLayer";
 import type { FrozenDraftContent } from "../draft/draft-submission";
 import { beginDraftSubmission, type DraftSubmissionHandle } from "../draft/draft-submission-lifecycle";
 
@@ -54,7 +55,14 @@ function trackConfirmation(confirmation: Promise<void>): void {
 }
 
 function startWatching(): void {
-  unsubscribe ??= useQueueStore.subscribe(releaseDroppedHolds);
+  unsubscribe ??= draftSubmissions().watchHolds(() => {
+    const stop = useQueueStore.subscribe(releaseDroppedHolds);
+    return () => {
+      stop();
+      holds.clear();
+      unsubscribe = null;
+    };
+  });
 }
 
 function stopWatching(): void {

@@ -13,6 +13,7 @@ import { settingsValue } from "../setting-value";
 import { SettingsGroup } from "../SettingsGroup";
 import { SettingsSelectPicker, type SettingsPickOption } from "../SettingsSelectPicker";
 import { hasInAppBrowser } from "@/features/links/link-destinations";
+import { isMac } from "@/lib/platform";
 import { linkChoiceRow } from "./LinkChoiceRow";
 import { ThemeTiles } from "./ThemeTiles";
 
@@ -86,11 +87,25 @@ function NotificationsControl() {
   return <Switch aria-label="Notifications" checked={enabled} onCheckedChange={(v) => update({ notifications: { enabled: v } })} />;
 }
 
+/** Spelled out in search results, where the row's key chips are not drawn. */
+const MODIFIER_NAME = isMac ? "Cmd" : "Ctrl";
+
 function DefaultOpenInAppControl() {
   const defaultEditor = useSettingsStore((s) => s.settings.externalApps.defaultEditor);
   const update = useSettingsStore((s) => s.update);
   const apps = useOpenInApps();
   const options = useMemo(() => buildOpenInAppOptions(apps, defaultEditor), [apps, defaultEditor]);
+
+  // Auto alone is no choice: show what it resolves to as plain text instead of a picker with one item.
+  const [only] = options;
+  if (options.length === 1 && only) {
+    return (
+      <span data-testid="settings-default-open-in-trigger" className="px-3 text-body-small text-muted">
+        {only.label}
+        {only.detail ? ` · ${only.detail}` : null}
+      </span>
+    );
+  }
 
   return (
     <SettingsSelectPicker
@@ -137,7 +152,7 @@ export const GENERAL = settingsPage("general", {
   },
   pullRequestModifiedClick: {
     group: PULL_REQUEST_LINKS,
-    label: "Pull request link Ctrl/Cmd+click",
+    label: `Pull request link ${MODIFIER_NAME}+click`,
     synonyms: "links pull request pr ctrl cmd command modifier click open right panel browser github tab",
     value: settingsValue((s) => s.links.pullRequest.modifiedClick, (modifiedClick) => ({ links: { pullRequest: { modifiedClick } } })),
     Row: linkChoiceRow("pullRequest", "modifiedClick"),
@@ -153,7 +168,7 @@ export const GENERAL = settingsPage("general", {
   },
   webModifiedClick: {
     group: WEB_LINKS,
-    label: "Web link Ctrl/Cmd+click",
+    label: `Web link ${MODIFIER_NAME}+click`,
     synonyms: "links web url http ctrl cmd command modifier click open browser system external tab",
     value: settingsValue((s) => s.links.web.modifiedClick, (modifiedClick) => ({ links: { web: { modifiedClick } } })),
     exists: hasInAppBrowser,
@@ -186,13 +201,15 @@ export function GeneralSection() {
         <Setting def={GENERAL.pullRequestClick} />
         <Setting def={GENERAL.pullRequestModifiedClick} />
       </SettingsGroup>
-      <SettingsGroup group={WEB_LINKS}>
-        <Setting def={GENERAL.webClick} />
-        <Setting def={GENERAL.webModifiedClick} />
-        {hasInAppBrowser() ? null : (
-          <p className="flex min-h-18 items-center pt-3 pr-4 pb-2.5 pl-4 text-body-small text-muted">Other web links open in a new browser tab.</p>
-        )}
-      </SettingsGroup>
+      {hasInAppBrowser() ? (
+        <SettingsGroup group={WEB_LINKS}>
+          <Setting def={GENERAL.webClick} />
+          <Setting def={GENERAL.webModifiedClick} />
+        </SettingsGroup>
+      ) : (
+        // A sentence is not a setting, so it sits under the heading without a row's panel around it.
+        <SettingsGroup group={WEB_LINKS} description="Other web links open in a new browser tab." />
+      )}
     </div>
   );
 }

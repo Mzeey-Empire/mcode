@@ -1,8 +1,8 @@
 import {
-  getWorker,
+  getWorkerGeneration,
   nextRequestId,
-  pending,
-  workerGeneration,
+  ownHighlightCoordinator,
+  requestShiki,
   type WorkerResponse,
 } from "./shiki-worker-client";
 import { resolveShikiLanguage } from "./shiki-language";
@@ -110,7 +110,7 @@ interface InFlightJob {
   measurePerformance: boolean;
   started: boolean;
   epoch: number;
-  requestId: string | null;
+  cancelRequest: (() => void) | null;
 }
 
 interface Delivery {
@@ -140,10 +140,8 @@ const DEFAULT_SCHEDULER: ChatHighlightScheduler = {
   },
 };
 
-const DEFAULT_DEPENDENCIES: CoordinatorDependencies = {
-  getWorker: () => getWorker(),
-  workerGeneration: () => workerGeneration,
-  pending,
+const DEFAULT_DEPENDENCIES = {
+  workerGeneration: getWorkerGeneration,
   nextRequestId,
   scheduler: DEFAULT_SCHEDULER,
 };
@@ -193,10 +191,13 @@ export function createChatHighlightCoordinator(
   let epoch = 0;
   let frameHandle: number | null = null;
   let idleHandle: number | null = null;
+  let releaseOwner: (() => void) | null = null;
 
   const scheduleDelivery = (): void => {
     if (frameHandle !== null || deliveries.length === 0) return;
+    const scheduledEpoch = epoch;
     frameHandle = dependencies.scheduler.requestAnimationFrame(() => {
+      if (scheduledEpoch !== epoch) return;
       frameHandle = null;
       const delivery = deliveries.shift();
       if (delivery) {
@@ -268,7 +269,9 @@ export function createChatHighlightCoordinator(
 
   const scheduleIdlePump = (): void => {
     if (idleHandle !== null || offscreenQueue.length === 0) return;
+    const scheduledEpoch = epoch;
     idleHandle = dependencies.scheduler.requestIdleCallback(() => {
+      if (scheduledEpoch !== epoch) return;
       idleHandle = null;
       if (activeJobs > 0 || visibleQueue.length > 0) {
         pump();
@@ -309,26 +312,31 @@ export function createChatHighlightCoordinator(
     pump();
   };
 
-  const registerWorkerResponse = (job: InFlightJob, id: string): void => {
-    dependencies.pending.set(id, (response) => {
-      if (job.epoch !== epoch) return;
-      dependencies.pending.delete(id);
-      finishJob(job, parseWorkerResponse(response, id));
-    });
-  };
-
   const postHighlightRequest = (job: InFlightJob, id: string): void => {
+    const message: ChatHighlightWorkerRequest = {
+      id,
+      type: "highlight",
+      code: job.code,
+      language: job.language,
+      theme: job.theme,
+      ...(job.measurePerformance ? { measurePerformance: true } : {}),
+    };
+    const receive = (response: WorkerResponse | null) => finishJob(job, parseWorkerResponse(response, id));
+    // Keep the explicit worker boundary used by the coordinator's policy tests.
+    if (!dependencies.getWorker || !dependencies.pending) {
+      job.cancelRequest = requestShiki({ ...message }, receive);
+      return;
+    }
+    const callbacks = dependencies.pending;
+    callbacks.set(id, (response) => {
+      callbacks.delete(id);
+      receive(response);
+    });
+    job.cancelRequest = () => { callbacks.delete(id); };
     try {
-      dependencies.getWorker().postMessage({
-        id,
-        type: "highlight",
-        code: job.code,
-        language: job.language,
-        theme: job.theme,
-        ...(job.measurePerformance ? { measurePerformance: true } : {}),
-      });
+      dependencies.getWorker().postMessage(message);
     } catch {
-      dependencies.pending.delete(id);
+      callbacks.delete(id);
       finishJob(job, null);
     }
   };
@@ -338,8 +346,6 @@ export function createChatHighlightCoordinator(
     job.started = true;
     activeJobs += 1;
     const id = dependencies.nextRequestId("chat-highlight");
-    job.requestId = id;
-    registerWorkerResponse(job, id);
     postHighlightRequest(job, id);
   };
 
@@ -379,15 +385,15 @@ export function createChatHighlightCoordinator(
     Array.from(job.subscribers).some((subscriber) => subscriber.active && subscriber.visible);
 
   const reset = (): void => {
+    const previousOwner = releaseOwner;
+    releaseOwner = null;
     epoch += 1;
     for (const job of inFlight.values()) {
       for (const subscriber of job.subscribers) {
         subscriber.active = false;
         releaseSubscriber(subscriber);
       }
-      if (job.requestId && dependencies.pending.get(job.requestId)) {
-        dependencies.pending.delete(job.requestId);
-      }
+      job.cancelRequest?.();
     }
     for (const delivery of deliveries) releaseSubscriber(delivery.subscriber);
     cache.clear();
@@ -402,6 +408,7 @@ export function createChatHighlightCoordinator(
     if (idleHandle !== null) dependencies.scheduler.cancelIdleCallback(idleHandle);
     frameHandle = null;
     idleHandle = null;
+    previousOwner?.();
   };
 
   function releaseSubscriber(subscriber: Subscriber): void {
@@ -453,12 +460,19 @@ export function createChatHighlightCoordinator(
     },
   });
 
+  const admitRequest = (request: ChatHighlightRequest): boolean => {
+    releaseOwner ??= ownHighlightCoordinator(reset);
+    if (!releaseOwner) return false;
+    if (byteLength(request.code) > CHAT_HIGHLIGHT_MAX_SOURCE_BYTES) {
+      request.onResult(null);
+      return false;
+    }
+    return true;
+  };
+
   return {
     request(request): ChatHighlightRequestHandle {
-      if (byteLength(request.code) > CHAT_HIGHLIGHT_MAX_SOURCE_BYTES) {
-        request.onResult(null);
-        return { cancel(): void {}, setVisible(): void {} };
-      }
+      if (!admitRequest(request)) return { cancel(): void {}, setVisible(): void {} };
       const language = resolveShikiLanguage(request.language);
       const key = keyFor(request.code, language, request.theme);
       const subscriber: Subscriber = {
@@ -491,7 +505,7 @@ export function createChatHighlightCoordinator(
             measurePerformance: request.measurePerformance === true,
             started: false,
             epoch,
-            requestId: null,
+            cancelRequest: null,
           };
           inFlight.set(key, job);
           (request.visible ? visibleQueue : offscreenQueue).push(job);

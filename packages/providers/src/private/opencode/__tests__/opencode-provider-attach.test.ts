@@ -3,7 +3,7 @@ import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js"
 import { describe, expect, it, vi } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { type TurnRequest } from "@mcode/contracts/providers/interfaces";
-import { OpenCodeProvider } from "../opencode-provider.js";
+import { createTestOpenCodeProvider } from "./test-provider.js";
 import { OpenCodeServerPool } from "../opencode-server-pool.js";
 import type { OpenCodeEndpoint } from "../opencode-http-client.js";
 
@@ -49,7 +49,7 @@ function setup(serveUrl: string, http: ReturnType<typeof fakeHttp>) {
   const events: string[] = [];
   const host = mockShutdownHost(({ event }) => events.push(event.type));
   host.processes.terminateTree = terminateTree;
-  const provider = new OpenCodeProvider(host, {
+  const provider = createTestOpenCodeProvider(host, {
     settings: { get: () => settings },
     processScope: { create: () => null },
   });

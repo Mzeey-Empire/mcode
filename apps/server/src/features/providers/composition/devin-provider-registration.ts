@@ -1,11 +1,10 @@
 import { createDevinProvider, type DevinProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import type { ProviderResources } from "./provider-resources.js";
 
-/** Registers the exact usable Devin factory instance as the server Provider. */
+/** Construct the single native Devin adapter in the provider lifetime. */
 export function registerDevinProvider(
-  registry: { registerInstance(token: "IAgentProvider", provider: DevinProviderBoundary): unknown },
-  input: ProviderFactoryInput,
+  input: () => ProviderFactoryInput,
+  resources: Pick<typeof ProviderResources.Service, "register">,
 ): DevinProviderBoundary {
-  const provider = createDevinProvider(input);
-  registry.registerInstance("IAgentProvider", provider);
-  return provider;
+  return resources.register(() => createDevinProvider(input()));
 }

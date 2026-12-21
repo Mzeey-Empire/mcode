@@ -1,3 +1,5 @@
+import { Cause, Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { sameExecution, sameLease } from "./execution-mailbox-protocol.js";
 import type {
   ExecutionWorkerPort,
@@ -41,12 +43,12 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   onerror: ((event: ErrorEvent) => void) | null = null;
   onclose: (() => void) | null = null;
 
-  private readonly worker: Worker;
+  private worker!: Worker;
   private readonly readyPromise: Promise<boolean>;
   private resolveReady: (ready: boolean) => void = () => {};
   private closePromise: Promise<boolean> | undefined;
   private resolveClose: ((graceful: boolean) => void) | undefined;
-  private closeTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly scope = Scope.makeUnsafe();
   private state: "starting" | "ready" | "closing" | "closed" = "starting";
   private queuedBeforeReady: Request | undefined;
   private inFlight: Request | undefined;
@@ -56,25 +58,50 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
 
   constructor(
     private readonly writer: ExecutionSemanticWriter,
-    workerUrl: URL = defaultWorkerUrl(),
+    private readonly workerUrl: URL = defaultWorkerUrl(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
+    // Composition allocates scheduler slots before boot readiness or any turn needs a worker.
     this.readyPromise = new Promise((resolve) => { this.resolveReady = resolve; });
+  }
+
+  private start(): void {
+    if (this.worker) return;
     const workerOptions = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
-    this.worker = new Worker(workerUrl, workerOptions);
-    this.worker.onmessage = (event: MessageEvent<ExecutionWorkerOutbound>) => this.receive(event.data);
-    this.worker.onerror = (event) => this.fail(event);
-    this.worker.onmessageerror = () => this.fail(new ErrorEvent("error"));
-    this.worker.addEventListener("close", () => this.closed());
+    const onClose = () => this.closed();
+    let result: Exit.Exit<void> | undefined;
+    this.runner.start(Effect.gen({ self: this }, function* () {
+      result = yield* Effect.exit(Effect.provideService(Effect.gen({ self: this }, function* () {
+        this.worker = yield* Effect.acquireRelease(Effect.sync(() => new Worker(this.workerUrl, workerOptions)), (worker) => Effect.sync(() => {
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          worker.removeEventListener("close", onClose);
+          worker.terminate();
+        }));
+        this.worker.onmessage = (event: MessageEvent<ExecutionWorkerOutbound>) => this.receive(event.data);
+        this.worker.onerror = (event) => this.fail(event);
+        this.worker.onmessageerror = () => this.fail(new ErrorEvent("error"));
+        this.worker.addEventListener("close", onClose);
+      }), Scope.Scope, this.scope));
+    }));
+    if (!result) throw new Error("Execution worker acquisition did not run synchronously");
+    if (Exit.isFailure(result)) {
+      this.state = "closed";
+      this.resolveReady(false);
+      this.runner.start(Scope.close(this.scope, result));
+      throw Cause.squash(result.cause);
+    }
   }
 
   /** Startup resolves false if the Worker exits before it can accept commands. */
   whenReady(): Promise<boolean> {
+    if (this.state === "starting") this.start();
     return this.readyPromise;
   }
 
   postMessage(request: Request): void {
     if (this.state === "closed" || this.state === "closing") throw new Error("Execution worker is closed");
     if (this.inFlight) throw new Error("Execution worker already has an in-flight command");
+    this.start();
     this.inFlight = request;
     this.writerCalled = false;
     this.rejectedObservationCheckpointAllowed = false;
@@ -86,9 +113,18 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   close(): Promise<boolean> {
     if (this.state === "closed") return Promise.resolve(true);
     if (this.closePromise) return this.closePromise;
+    if (!this.worker) {
+      this.state = "closed";
+      this.finishClose(true);
+      return Promise.resolve(true);
+    }
     this.state = "closing";
     this.closePromise = new Promise((resolve) => { this.resolveClose = resolve; });
-    this.closeTimer = setTimeout(() => this.terminate(), 2_000);
+    // Keep the Node timer: existing worker-close tests advance fake Node timers.
+    this.runner.start(Effect.provideService(Effect.acquireRelease(
+      Effect.sync(() => setTimeout(() => this.terminate(), 2_000)),
+      (timer) => Effect.sync(() => clearTimeout(timer)),
+    ), Scope.Scope, this.scope));
     this.send({ kind: "close" });
     return this.closePromise;
   }
@@ -96,7 +132,6 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   terminate(): void {
     if (this.state === "closed") return;
     this.state = "closed";
-    this.worker.terminate();
     this.finishClose(false);
   }
 
@@ -203,14 +238,12 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
     if (this.state === "closed") return;
     const graceful = this.state === "closing";
     this.state = "closed";
-    this.worker.terminate();
     this.finishClose(graceful);
     this.onclose?.();
   }
 
   private finishClose(graceful: boolean): void {
-    if (this.closeTimer) clearTimeout(this.closeTimer);
-    this.closeTimer = undefined;
+    this.runner.start(Scope.close(this.scope, Exit.void));
     this.resolveReady(false);
     this.resolveClose?.(graceful);
     this.resolveClose = undefined;

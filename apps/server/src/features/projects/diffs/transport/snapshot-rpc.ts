@@ -87,7 +87,7 @@ export async function validateSnapshotRange(deps: SnapshotRouterDeps, range: Rea
   if (!range.refBefore || !range.refAfter) return { status: "unavailable", reason: "snapshot-expired" };
   try {
     const cwd = resolveSnapshotCwd(deps, range.rows[0]);
-    assertReviewWorktree(cwd);
+    await assertReviewWorktree(cwd);
     const valid = await Promise.all([deps.snapshotService.validateRef(cwd, range.refBefore), deps.snapshotService.validateRef(cwd, range.refAfter)]);
     return valid.every(Boolean) ? cwd : { status: "unavailable", reason: "snapshot-pruned" };
   } catch (error) {

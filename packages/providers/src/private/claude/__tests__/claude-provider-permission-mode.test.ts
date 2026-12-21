@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Options, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 
@@ -112,11 +113,11 @@ describe("ClaudeProvider permission mode changes", () => {
   async function askWithSuggestions(suggestions?: PermissionUpdate[]) {
     const turnFinished = Promise.withResolvers<void>();
     mockQuery.mockImplementation(makeFakeSdkQuery(sdkCalls, flagSettingsCalls, turnFinished.promise));
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution", sessionId: "mcode-scope", threadId: "scope",
       message: "run npm test", cwd: process.cwd(), model: "claude-sonnet-4-6",
       permissionMode: "supervised", interactionMode: "build", providerOptions: {},
-    });
+    }));
     const canUseTool = sdkCalls[0]?.options.canUseTool;
     if (!canUseTool) throw new Error("Missing native permission callback");
     const result = canUseTool("Bash", { command: "npm test" }, {
@@ -141,7 +142,7 @@ describe("ClaudeProvider permission mode changes", () => {
       { id: "allow-session", intent: "allow_scoped", label: "Allow for this session", description: "Add session allow rules for: npm test commands; Replace all session ask rules with: Read(src/**); Remove session deny rules for: all Write uses; Add accessible directories: /fixture/src; Remove accessible directories: /fixture/tmp" },
       { id: "deny", intent: "deny", label: "Deny" },
     ]);
-    expect(await provider.resolveApproval(pending.requestId, { choiceId: "allow-session" })).toEqual({ status: "resolved" });
+    expect(await runClaudeCommand(provider.resolveApproval(pending.requestId, { choiceId: "allow-session" }))).toEqual({ status: "resolved" });
     expect(await result).toEqual({ behavior: "allow", updatedInput: { command: "npm test" }, updatedPermissions: [
       { type: "addRules", behavior: "allow", rules: [{ toolName: "Bash", ruleContent: "npm test:*" }], destination: "session" },
       { type: "replaceRules", behavior: "ask", rules: [{ toolName: "Read", ruleContent: "src/**" }], destination: "session" },
@@ -150,7 +151,7 @@ describe("ClaudeProvider permission mode changes", () => {
       { type: "removeDirectories", directories: ["/fixture/tmp"], destination: "session" },
     ] });
     finishTurn();
-    await provider.stopSession("mcode-scope");
+    await runClaudeCommand(provider.stopSession("mcode-scope"));
   });
 
   it.each<{ name: string; suggestions?: PermissionUpdate[] }>([
@@ -184,11 +185,11 @@ describe("ClaudeProvider permission mode changes", () => {
       { id: "allow", intent: "allow_once", label: "Allow once" },
       { id: "deny", intent: "deny", label: "Deny" },
     ]);
-    expect(await provider.resolveApproval(pending.requestId, { choiceId: "allow-session" })).toMatchObject({ status: "failed" });
-    await provider.resolveApproval(pending.requestId, { choiceId: "deny" });
+    expect(await runClaudeCommand(provider.resolveApproval(pending.requestId, { choiceId: "allow-session" }))).toMatchObject({ status: "failed" });
+    await runClaudeCommand(provider.resolveApproval(pending.requestId, { choiceId: "deny" }));
     expect(await result).toMatchObject({ behavior: "deny" });
     finishTurn();
-    await provider.stopSession("mcode-scope");
+    await runClaudeCommand(provider.stopSession("mcode-scope"));
   });
 
   it.each([472, 473])("never truncates a directory scope of length %s", async (length) => {
@@ -199,10 +200,10 @@ describe("ClaudeProvider permission mode changes", () => {
     if (length === 472) expect(scoped?.description).toBe("Add accessible directories: " + "x".repeat(472));
     else expect(scoped).toBeUndefined();
     expect(pending.body.choices.at(-1)).toEqual({ id: "deny", intent: "deny", label: "Deny" });
-    await provider.resolveApproval(pending.requestId, { choiceId: "allow" });
+    await runClaudeCommand(provider.resolveApproval(pending.requestId, { choiceId: "allow" }));
     expect(await result).toEqual({ behavior: "allow", updatedInput: { command: "npm test" } });
     finishTurn();
-    await provider.stopSession("mcode-scope");
+    await runClaudeCommand(provider.stopSession("mcode-scope"));
   });
 
   it("passes the one mcode server through query options without touching process.env", async () => {
@@ -227,7 +228,7 @@ describe("ClaudeProvider permission mode changes", () => {
     );
 
     try {
-      await provider.sendTurn({
+      await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
         sessionId: "mcode-browser-claude",
         workspaceId: "workspace-test",
@@ -238,7 +239,7 @@ describe("ClaudeProvider permission mode changes", () => {
         permissionMode: "supervised",
         interactionMode: "build",
         providerOptions: {},
-      });
+      }));
 
       expect(sdkCalls[0]!.options.mcpServers).toEqual({
         mcode: {
@@ -248,7 +249,7 @@ describe("ClaudeProvider permission mode changes", () => {
         },
       });
       expect(process.env.MCODE_MCP_TOKEN).toBeUndefined();
-      await provider.stopSession("mcode-browser-claude");
+      await runClaudeCommand(provider.stopSession("mcode-browser-claude"));
     } finally {
       lease.shutdown();
     }
@@ -256,7 +257,7 @@ describe("ClaudeProvider permission mode changes", () => {
   });
 
   it("asks the CLI to report startup failures as classifiable results", async () => {
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-startup-results",
       threadId: "startup-results",
@@ -266,14 +267,14 @@ describe("ClaudeProvider permission mode changes", () => {
       permissionMode: "supervised",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     expect(sdkCalls[0]!.options.env).toMatchObject({ CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" });
-    await provider.stopSession("mcode-startup-results");
+    await runClaudeCommand(provider.stopSession("mcode-startup-results"));
   });
 
   it("reuses the session when permissionMode is unchanged", async () => {
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-a",
       threadId: "thread-a",
@@ -283,8 +284,8 @@ describe("ClaudeProvider permission mode changes", () => {
       permissionMode: "supervised",
       interactionMode: "build",
       providerOptions: {},
-    });
-    await provider.sendTurn({
+    }));
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-a",
       threadId: "thread-a",
@@ -294,14 +295,14 @@ describe("ClaudeProvider permission mode changes", () => {
       permissionMode: "supervised",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     // One underlying sdk subprocess for both messages.
     expect(sdkCalls.length).toBe(1);
   });
 
   it("tears down and respawns the session when permissionMode changes", async () => {
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-b",
       threadId: "thread-b",
@@ -311,8 +312,8 @@ describe("ClaudeProvider permission mode changes", () => {
       permissionMode: "supervised",
       interactionMode: "build",
       providerOptions: {},
-    });
-    await provider.sendTurn({
+    }));
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-thread-b",
       threadId: "thread-b",
@@ -322,7 +323,7 @@ describe("ClaudeProvider permission mode changes", () => {
       permissionMode: "full",
       interactionMode: "build",
       providerOptions: {},
-    });
+    }));
 
     // The SDK subprocess is respawned because permissionMode is fixed at spawn.
     expect(sdkCalls.length).toBe(2);
@@ -337,7 +338,7 @@ describe("ClaudeProvider permission mode changes", () => {
   });
 
   it("starts proactive sessions with Ultracode enabled", async () => {
-    await provider.sendTurn({
+    await runClaudeCommand(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-ultracode-new",
       threadId: "ultracode-new",
@@ -348,7 +349,7 @@ describe("ClaudeProvider permission mode changes", () => {
       interactionMode: "build",
       orchestrationMode: "proactive",
       providerOptions: {},
-    });
+    }));
 
     expect(sdkCalls).toHaveLength(1);
     expect(sdkCalls[0]!.options.settings).toMatchObject({ ultracode: true });
@@ -364,10 +365,10 @@ describe("ClaudeProvider permission mode changes", () => {
       interactionMode: "build" as const,
       providerOptions: {},
     };
-    await provider.sendTurn({
-      turnExecutionId: "test-execution", ...baseRequest, message: "first", orchestrationMode: "standard" });
-    await provider.sendTurn({
-      turnExecutionId: "test-execution", ...baseRequest, message: "second", orchestrationMode: "proactive" });
+    await runClaudeCommand(provider.sendTurn({
+      turnExecutionId: "test-execution", ...baseRequest, message: "first", orchestrationMode: "standard" }));
+    await runClaudeCommand(provider.sendTurn({
+      turnExecutionId: "test-execution", ...baseRequest, message: "second", orchestrationMode: "proactive" }));
 
     expect(sdkCalls).toHaveLength(1);
     expect(flagSettingsCalls).toEqual([{ ultracode: true }]);
@@ -403,15 +404,15 @@ describe("ClaudeProvider permission mode changes", () => {
       resumeFrom,
     };
     try {
-      await provider.sendTurn({ ...baseRequest, turnExecutionId: "first-execution", message: "first" });
-      await provider.sendTurn({
+      await runClaudeCommand(provider.sendTurn({ ...baseRequest, turnExecutionId: "first-execution", message: "first" }));
+      await runClaudeCommand(provider.sendTurn({
         ...baseRequest,
         turnExecutionId: "second-execution",
         message: "second",
         ...(method === "setModel" && { model: "claude-sonnet-4-6" }),
         ...(method === "applyFlagSettings" && { orchestrationMode: "proactive" as const }),
         ...(method === "setPermissionMode" && { planTurn: { kind: "planning" as const, planFilePath: null } }),
-      });
+      }));
 
       expect(methods[method]).toHaveBeenCalledTimes(1);
       expect(sdkCalls).toHaveLength(2);
@@ -419,7 +420,7 @@ describe("ClaudeProvider permission mode changes", () => {
       expect(sdkCalls[1]?.options.sessionId).toBeUndefined();
       expect(sdkCalls[1]?.options.model).toBe(method === "setModel" ? "claude-sonnet-4-6" : "claude-opus-4-8");
     } finally {
-      await provider.stopSession(baseRequest.sessionId);
+      await runClaudeCommand(provider.stopSession(baseRequest.sessionId));
     }
   });
 });

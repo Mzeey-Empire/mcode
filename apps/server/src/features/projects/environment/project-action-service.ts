@@ -1,11 +1,9 @@
 import * as NodeCrypto from "node:crypto";
-import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { actionSchedule, terminalCapMessage } from "@mcode/contracts/models/workspace-environment";
 import type { WorkspaceEnvironmentActionRun, WorkspaceEnvironmentActionPort, WorkspaceEnvironmentActionLaunchSnapshot, WorkspaceEnvironmentActionSlotInput, WorkspaceEnvironmentActionStartInput } from "@mcode/contracts/models/workspace-environment";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import {
-  TERMINAL_BACKEND_TOKEN,
   PreparedTerminalCommandApprovalMismatchError,
   PreparedTerminalCommandStartError,
   ActionTerminalClosedError,
@@ -33,6 +31,8 @@ import { WorkspaceEnvironmentService } from "./workspace-environment-service.js"
 import { WorkspaceEnvironmentServiceError } from "./workspace-environment-errors.js";
 import { ProjectActionRunRepo } from "./persistence/project-action-run-repo.js";
 import { ActionPortMonitor } from "./action-port-monitor.js";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Result, Scope } from "effect";
 import { candidateFromConfiguredUrl } from "./action-port-detector.js";
 
 /** Clock used to timestamp Project Action lifecycle transitions. */
@@ -80,6 +80,25 @@ export function previewDue(
 
 class UnapprovedLaunchSkipped extends Error {}
 
+/** Action operation failure retaining the error exposed to Promise callers. */
+export class ProjectActionError extends Data.TaggedError("ProjectActionError")<{
+  readonly cause: unknown;
+}> {}
+
+async function runProjectActionEffect<A>(operation: Effect.Effect<A, ProjectActionError>, runner: BoundaryRunner<never>): Promise<A> {
+  const result = await runner.run(Effect.result(operation));
+  if (Result.isFailure(result)) throw result.failure.cause;
+  return result.success;
+}
+
+function actionOperation<A>(operation: () => A) {
+  return Effect.try({ try: operation, catch: (cause) => new ProjectActionError({ cause }) });
+}
+
+function actionPromise<A>(operation: () => Promise<A>) {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new ProjectActionError({ cause }) });
+}
+
 interface ProjectActionStartContext {
   readonly expectedRunId?: string;
   readonly slot: string;
@@ -91,12 +110,16 @@ interface ProjectActionStartContext {
   readonly skipUnapproved?: boolean;
 }
 
+interface TrackedActionTerminal {
+  threadId: string;
+  terminal: ActionTerminal;
+  closed: Promise<void>;
+  command: { scope: Scope.Closeable; running: boolean } | null;
+}
+
 /** Owns Project Action slot exclusion, latest-run retention, and backend process lifecycle. */
-@injectable()
 export class ProjectActionService {
-  private readonly terminals = new Map<string, {
-    threadId: string; terminal: ActionTerminal; unsubscribe: (() => void)[]; closed: Promise<void>;
-  }>();
+  private readonly terminals = new Map<string, TrackedActionTerminal>();
   private readonly outputListeners = new Set<(run: WorkspaceEnvironmentActionRun, bytes: Uint8Array) => void>();
   private readonly active = new Map<string, ProjectActionSlotState>();
   private readonly restarts = new Map<string, Promise<void>>();
@@ -108,14 +131,14 @@ export class ProjectActionService {
   private disposePromise: Promise<void> | null = null;
 
   constructor(
-    @inject(ProjectActionRunRepo) private readonly runs: ProjectActionRunRepo,
-    @inject(WorkspaceEnvironmentService) private readonly environment: WorkspaceEnvironmentService,
-    @inject("ThreadRepo") private readonly threads: ThreadRepo,
-    @inject(TERMINAL_BACKEND_TOKEN) private readonly terminal: TerminalBackend,
-    @inject(PROJECT_ACTION_CLOCK_TOKEN)
+    private readonly runs: ProjectActionRunRepo,
+    private readonly environment: WorkspaceEnvironmentService,
+    private readonly threads: ThreadRepo,
+    private readonly terminal: TerminalBackend,
     now: ProjectActionClock = () => new Date(),
-    @inject(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN)
     createRunId: ProjectActionRunIdFactory = NodeCrypto.randomUUID,
+    private readonly monitorScope?: Scope.Scope,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.publisher = new ProjectActionRunPublisher(this.runs);
     this.runFactory = new ProjectActionRunFactory(now, createRunId, () => this.environment.platform());
@@ -155,17 +178,26 @@ export class ProjectActionService {
    * terminal fails with `WORKSPACE_ENVIRONMENT_RUN_CLOSED` instead of opening a new one.
    */
   async start(input: WorkspaceEnvironmentActionStartInput, options: ProjectActionStartOptions = { trigger: "manual" }): Promise<WorkspaceEnvironmentActionRun> {
-    const thread = this.threads.findById(input.threadId);
-    if (!thread) throw threadNotFoundError();
-    this.admission.assertThreadCanStart(thread, thread);
-    const slot = slotKey(input.threadId, input.actionId);
-    const retained = this.runs.get(input.threadId, input.actionId);
-    this.assertApprovalStillOpen(slot, retained, input.expectedRunId);
-    if (this.terminals.has(slot) && retained?.status !== "awaiting-approval") {
-      if (this.active.get(slot)?.state === "pending-finalization") throw actionAlreadyRunningError();
-      if (retained) return retained;
-    }
-    return this.startNewRun(input, approvalStartOptions(retained, options));
+    return runProjectActionEffect(this.startEffect(input, options), this.effectRunner);
+  }
+
+  /** Starts an action in the caller's fiber while retaining the existing admission and wire errors. */
+  startEffect(input: WorkspaceEnvironmentActionStartInput, options: ProjectActionStartOptions = { trigger: "manual" }) {
+    return Effect.gen({ self: this }, function* () {
+      const { retained, open } = yield* actionOperation(() => {
+        const thread = this.threads.findById(input.threadId);
+        if (!thread) throw threadNotFoundError();
+        this.admission.assertThreadCanStart(thread, thread);
+        const slot = slotKey(input.threadId, input.actionId);
+        const retained = this.runs.get(input.threadId, input.actionId);
+        this.assertApprovalStillOpen(slot, retained, input.expectedRunId);
+        const open = this.terminals.has(slot) && retained?.status !== "awaiting-approval";
+        if (open && this.active.get(slot)?.state === "pending-finalization") throw actionAlreadyRunningError();
+        return { retained, open };
+      });
+      if (open && retained) return retained;
+      return yield* this.startNewRunEffect(input, approvalStartOptions(retained, options));
+    });
   }
 
   /**
@@ -207,16 +239,18 @@ export class ProjectActionService {
     if (!open) throw runClosedError();
   }
 
-  private async startNewRun(input: WorkspaceEnvironmentActionStartInput, options: ProjectActionStartOptions): Promise<WorkspaceEnvironmentActionRun> {
-    const context = { ...this.createStartContext(input), ...options };
-    let releaseAdmission: (() => void) | null = null;
-    try {
-      releaseAdmission = this.admission.reserveStart(context.thread.id, context.thread.workspace_id);
-      return await this.startAdmittedAction(context);
-    } finally {
-      this.releaseStartingReservation(context);
-      releaseAdmission?.();
-    }
+  private startNewRunEffect(input: WorkspaceEnvironmentActionStartInput, options: ProjectActionStartOptions) {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      const context = yield* actionOperation(() => ({ ...this.createStartContext(input), ...options }));
+      let releaseAdmission: (() => void) | null = null;
+      yield* Effect.addFinalizer(() => Effect.sync(() => {
+        this.releaseStartingReservation(context);
+        releaseAdmission?.();
+      }));
+      releaseAdmission = yield* actionOperation(() => this.admission.reserveStart(context.thread.id, context.thread.workspace_id));
+      // A launched command must reach retention or compensation before admission is released.
+      return yield* actionPromise(() => this.startAdmittedAction(context)).pipe(Effect.uninterruptible);
+    }));
   }
 
   /** Stops one running Action and waits for its backend close barrier. */
@@ -254,7 +288,7 @@ export class ProjectActionService {
       }
       if (active?.state === "pending-finalization") await this.retryFinalization(input, active);
       else if (active) await this.stopRunningAction(input, active, "replace");
-      return await this.startNewRun(input, options);
+      return await runProjectActionEffect(this.startNewRunEffect(input, options), this.effectRunner);
     } finally {
       if (this.restarts.get(slot) === settled) this.restarts.delete(slot);
       release();
@@ -401,10 +435,12 @@ export class ProjectActionService {
   }
 
   private trackTerminal(context: ProjectActionStartContext, terminal: ActionTerminal): void {
-    const unsubscribe: (() => void)[] = [];
-    const tracked = { threadId: context.thread.id, terminal, unsubscribe, closed: Promise.resolve() };
+    const tracked: TrackedActionTerminal = {
+      threadId: context.thread.id, terminal, command: null, closed: Promise.resolve(),
+    };
     this.terminals.set(context.slot, tracked);
     terminal.onClosed(() => {
+      if (tracked.command) tracked.command.running = false;
       this.clearRunListeners(context.slot);
       this.terminals.delete(context.slot);
       tracked.closed = this.clearClosedTerminal(context, terminal.terminalSessionId);
@@ -416,8 +452,9 @@ export class ProjectActionService {
 
   private clearRunListeners(slot: string): void {
     const tracked = this.terminals.get(slot);
-    for (const unsubscribe of tracked?.unsubscribe ?? []) unsubscribe();
-    if (tracked) tracked.unsubscribe = [];
+    const command = tracked?.command;
+    if (tracked) tracked.command = null;
+    if (command) this.effectRunner.start(Scope.close(command.scope, Exit.void));
   }
 
   private async clearClosedTerminal(context: ProjectActionStartContext, terminalSessionId: string): Promise<void> {
@@ -460,6 +497,26 @@ export class ProjectActionService {
     };
     this.active.set(context.slot, active);
     await this.publisher.persistAndPublish(active.run);
+    const command = {
+      scope: this.monitorScope ? Scope.forkUnsafe(this.monitorScope) : Scope.makeUnsafe(),
+      running: true,
+    };
+    const tracked = this.terminals.get(context.slot);
+    if (tracked) tracked.command = command;
+    const unsubscribe: (() => void)[] = [];
+    await this.effectRunner.run(Effect.acquireRelease(
+      Effect.succeed(unsubscribe),
+      (listeners) => Effect.promise(async () => {
+        try {
+          if (command.running) {
+            active.stopping = true;
+            await session.stopCommand();
+          }
+        } finally {
+          for (const remove of listeners.splice(0)) remove();
+        }
+      }),
+    ).pipe(Scope.provide(command.scope)));
     const runId = active.run.runId;
     const preview = actionSchedule(resolved.action).preview;
     if (preview) this.previews.set(runId, { emitted: false });
@@ -467,18 +524,18 @@ export class ProjectActionService {
       void this.publishPort(context.slot, active, port).catch((error: unknown) => {
         logger.error("Project Action port publication failed", { runId, error: String(error) });
       });
-    });
+    }, { scope: command.scope, runner: this.effectRunner });
     const configured = preview?.url ? candidateFromConfiguredUrl(preview.url) : null;
     if (configured) monitor.pin(configured);
-    const unsubscribe = [() => monitor.stop()];
-    const tracked = this.terminals.get(context.slot);
-    if (tracked) tracked.unsubscribe = unsubscribe;
     unsubscribe.push(session.onCommandOutput((bytes) => {
       monitor.write(bytes);
       for (const listener of this.outputListeners) listener(active.run, bytes);
     }));
-    unsubscribe.push(session.onCommandExit((exit) => this.finishAction(context.slot, runId, exit.exitCode)));
-    if (active.state !== "running") for (const remove of unsubscribe) remove();
+    unsubscribe.push(session.onCommandExit((exit) => {
+      command.running = false;
+      this.finishAction(context.slot, runId, exit.exitCode);
+    }));
+    if (active.state !== "running") for (const remove of unsubscribe.splice(0)) remove();
     this.settleStartingReservation(context);
     return active.run;
   }

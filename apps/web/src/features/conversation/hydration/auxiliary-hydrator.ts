@@ -13,6 +13,7 @@ import type {
   HydratorWorkspaceThread,
 } from "./types";
 import { SnapshotBuilder } from "./snapshot-builder";
+import { conversationHydration, type ConversationHydratorOwner } from "@/transport/conversationHydrationLayer";
 
 /** Options for an auxiliary hydration pass. */
 export interface AuxiliaryHydratorOptions {
@@ -60,13 +61,19 @@ export interface AuxiliaryHydratorDeps {
  * Owns the freshness TTL gate and diff-before-set discipline.
  */
 export class AuxiliaryHydrator {
-  constructor(private readonly deps: AuxiliaryHydratorDeps) {}
+  private hydrationOwner: ConversationHydratorOwner | undefined;
+
+  constructor(
+    private readonly deps: AuxiliaryHydratorDeps,
+    private readonly getOwner = () => this.hydrationOwner ??= conversationHydration().openHydratorOwner(),
+  ) {}
 
   /**
    * Run the auxiliary fanout for a thread when the TTL gate allows (or force is set).
    * Individual RPC failures are non-fatal and logged at debug level.
    */
   hydrate(threadId: string, opts: AuxiliaryHydratorOptions): void {
+    if (this.getOwner().closed) return;
     const { getState, setState } = this.deps;
     const record = getThreadRecord(getState().records, threadId);
     const lastHydrated = record.lastHydratedAt ?? 0;
@@ -96,9 +103,7 @@ export class AuxiliaryHydrator {
   private hydrateTasks(threadId: string): void {
     const { shallowEqualBy, coerceTaskStatus } = this.deps;
 
-    this.transport()
-      .getThreadTasks(threadId)
-      .then((tasks) => {
+    void this.getOwner().run(() => this.transport().getThreadTasks(threadId), (tasks) => {
         const items = (tasks ?? []).map((t, i) => ({
           id: t.id ?? String(i),
           harnessTaskId: t.id,
@@ -130,8 +135,7 @@ export class AuxiliaryHydrator {
         ) {
           this.deps.setTasksForThread(threadId, merged);
         }
-      })
-      .catch((err) => {
+      }, (err) => {
         console.debug("[taskHydration] Failed to load tasks for thread %s:", threadId, err);
       });
   }
@@ -139,15 +143,12 @@ export class AuxiliaryHydrator {
   private hydratePlans(threadId: string): void {
     const questionsRevision = this.deps.getPlanQuestionsRevision(threadId);
     const applyPendingImplement = this.deps.beginPendingImplementRead(threadId);
-    this.transport()
-      .getPlanSnapshot(threadId)
-      .then((snapshot) => {
+    void this.getOwner().run(() => this.transport().getPlanSnapshot(threadId), (snapshot) => {
         for (const plan of snapshot.versions) this.deps.addPlanForThread(threadId, plan);
         this.deps.setPlanCommentsForThread(threadId, snapshot.comments);
         applyPendingImplement(snapshot.pendingImplement);
         this.deps.reconcilePlanQuestions(threadId, questionsRevision, snapshot.pendingQuestions);
-      })
-      .catch((err: unknown) => {
+      }, (err) => {
         console.debug("[planHydration] Failed to load plans for thread %s:", threadId, err);
       });
   }
@@ -168,12 +169,10 @@ export class AuxiliaryHydrator {
     // Only backfill thin prefetched entries; cache-miss callers build a canonical record first.
     if (!cached || cached.latestTurnWithChanges) return;
 
-    void this.transport()
-      .listSnapshots(threadId)
-      .then((snapshots) => this.applyFileChangeSnapshots(threadId, snapshots, commitToStore, expectedLoadEpoch))
-      .catch(() => {
-        /* non-critical */
-      });
+    void this.getOwner().run(
+      () => this.transport().listSnapshots(threadId),
+      (snapshots) => this.applyFileChangeSnapshots(threadId, snapshots, commitToStore, expectedLoadEpoch),
+    );
   }
 
   private applyFileChangeSnapshots(

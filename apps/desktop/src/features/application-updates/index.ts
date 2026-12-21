@@ -1,3 +1,5 @@
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Scope } from "effect";
 import type { UpdaterSettingsReader } from "./configuration/settings.js";
 import {
   registerApplicationUpdateHandlers,
@@ -65,8 +67,10 @@ export interface ApplicationUpdates {
 /** Create an isolated Application Updates feature instance for one process lifetime. */
 export function createApplicationUpdates(
   dependencies: ApplicationUpdatesDependencies,
+  lifetime?: Scope.Closeable,
+  runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
 ): ApplicationUpdates {
-  const status = createUpdateStatusState(dependencies.windows);
+  const status = createUpdateStatusState(dependencies.windows, lifetime, runner);
   const installation = createInstallationLifecycle({
     updater: dependencies.updater,
     application: dependencies.application,
@@ -74,7 +78,7 @@ export function createApplicationUpdates(
     settings: dependencies.settings,
     getActiveAgentCount: dependencies.getActiveAgentCount,
     status,
-  });
+  }, lifetime, runner);
   const updater = createUpdaterLifecycle({
     updater: dependencies.updater,
     application: dependencies.application,
@@ -83,12 +87,13 @@ export function createApplicationUpdates(
     settings: dependencies.settings,
     status,
     installation,
-  });
+  }, lifetime, runner);
   let initialized = false;
   let removeIpcHandlers: (() => void) | null = null;
 
   const api: ApplicationUpdates = {
     initialize: () => {
+      if (lifetime?.state._tag === "Closed") throw new Error("Application updates are disposed");
       if (initialized) return;
       initialized = true;
       installation.setBeforeInstallHook(
@@ -106,6 +111,7 @@ export function createApplicationUpdates(
       removeIpcHandlers?.();
       removeIpcHandlers = null;
       updater.cleanup();
+      if (lifetime) installation.cleanup();
     },
     getVersion: () => dependencies.application.getVersion(),
     getUpdateStatus: () => status.get(),
@@ -119,6 +125,11 @@ export function createApplicationUpdates(
       updater.applyReleaseLineSwitch(releaseLine, options),
   };
 
+  if (lifetime) runner.start(Scope.addFinalizer(lifetime, Effect.sync(() => {
+    removeIpcHandlers?.();
+    removeIpcHandlers = null;
+    updater.cleanup();
+  })));
   return api;
 }
 

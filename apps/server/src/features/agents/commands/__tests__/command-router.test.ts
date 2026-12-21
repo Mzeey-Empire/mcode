@@ -1,16 +1,16 @@
 import { describe, it, expect, vi } from "vitest";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
 import * as NodeEvents from "node:events";
 import { CommandRouter } from "../command-router.js";
 import type { CommandContext, CommandOutcome, McodeCommand } from "../command-router.js";
 
 /** A bare provider stub; capability is decided by each command's probe. */
-function fakeProvider(id = "claude"): IAgentProvider {
-  return Object.assign(new NodeEvents.EventEmitter(), { id }) as unknown as IAgentProvider;
+function fakeProvider(id = "claude"): NativeAgentProvider {
+  return Object.assign(new NodeEvents.EventEmitter(), { id }) as unknown as NativeAgentProvider;
 }
 
 /** Build a routing context for the given content and provider. */
-function ctx(content: string, provider: IAgentProvider = fakeProvider()): CommandContext {
+function ctx(content: string, provider: NativeAgentProvider = fakeProvider()): CommandContext {
   return { threadId: "thread-1", content, provider };
 }
 
@@ -22,7 +22,7 @@ function ctx(content: string, provider: IAgentProvider = fakeProvider()): Comman
 function fakeCommand(opts: {
   pattern: RegExp;
   outcome: CommandOutcome;
-  capability?: (provider: IAgentProvider) => boolean;
+  capability?: (provider: NativeAgentProvider) => boolean;
 }): McodeCommand & { handle: ReturnType<typeof vi.fn> } {
   const handle = vi.fn<(c: CommandContext) => CommandOutcome>(() => opts.outcome);
   return {

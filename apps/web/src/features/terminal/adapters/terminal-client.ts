@@ -3,8 +3,7 @@ import type { TerminalDiagnosticsBundle } from "@mcode/contracts/models/terminal
 import type { TerminalExitMetadata, TerminalGap } from "@mcode/contracts/models/terminal";
 import type { TerminalCheckpointSize, TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
 
-/** Upper bound for renderer-side Terminal cleanup RPCs. */
-export const TERMINAL_CLEANUP_TIMEOUT_MS = 2_000;
+export { TERMINAL_CLEANUP_TIMEOUT_MS, withTerminalDeadline as withTerminalTimeout } from "@/transport/terminalClientLayer";
 
 /** Reattachment result returned by the legacy Terminal transport. */
 export type TerminalClientReattachResult = TerminalReattachResult;
@@ -14,25 +13,6 @@ export type TerminalRpcCall = (
   method: string,
   params: Record<string, unknown>,
 ) => Promise<unknown>;
-
-/** Resolves or rejects one Terminal operation within the cleanup deadline. */
-export function withTerminalTimeout<T>(promise: Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error("Terminal operation timed out"));
-    }, TERMINAL_CLEANUP_TIMEOUT_MS);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
-}
 
 /** Data delivered to a Terminal renderer controller. */
 export interface TerminalDataEvent {

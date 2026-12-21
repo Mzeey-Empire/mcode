@@ -4,6 +4,7 @@ import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { McodeSessionAuthority, type McodeSession } from "../mcode-session-authority.js";
 import { createThreadControlToolkit, type ThreadControlToolService } from "../toolkits/thread-control-toolkit.js";
+import { createPullRequestsToolkit } from "../toolkits/pull-requests-toolkit.js";
 
 const session: McodeSession = {
   providerId: "claude",
@@ -319,6 +320,7 @@ describe("thread-control toolkit", () => {
     });
 
     const pending = call("thread_wait", { threadIds: ["destination-thread"], timeoutSeconds: 10 });
+    await vi.waitFor(() => expect(service.threadWait).toHaveBeenCalledOnce());
     authority.revoke(session.sessionId);
 
     await expect(pending).resolves.toMatchObject({ structuredContent: { status: "success", timedOut: true } });
@@ -338,6 +340,7 @@ describe("thread-control toolkit", () => {
       { threadIds: ["destination-thread"], timeoutSeconds: 10 },
       { signal: disconnect.signal },
     );
+    await vi.waitFor(() => expect(service.threadWait).toHaveBeenCalledOnce());
     disconnect.abort();
 
     await expect(pending).resolves.toMatchObject({ structuredContent: { status: "success", timedOut: true } });
@@ -352,5 +355,26 @@ describe("thread-control toolkit", () => {
       isError: true,
       content: [{ type: "text", text: "Thread store unavailable" }],
     });
+  });
+
+  it("stops linking PRs when the lease is revoked during an item", async () => {
+    const { authority } = setup();
+    const service: ReturnType<Parameters<typeof createPullRequestsToolkit>[0]["service"]> = {
+      link: vi.fn(async () => {
+        authority.revoke(session.sessionId);
+        return { outcome: "invalid", reason: "Invalid fixture URL" };
+      }),
+      list: vi.fn(() => []),
+      unlink: vi.fn(),
+      watch: vi.fn(),
+      unwatch: vi.fn(),
+    };
+    const tool = createPullRequestsToolkit({ authority, service: () => service }).bind(session)?.tools.find(({ name }) => name === "link_pull_request");
+    if (!tool) throw new Error("Missing PR link tool");
+    const signal = new AbortController().signal;
+    const result = await tool.call({ urls: ["https://github.com/owner/repo/pull/1", "https://github.com/owner/repo/pull/2", "https://github.com/owner/repo/pull/3"] }, { toolCallId: "links", signal });
+    expect(result.isError).toBe(true);
+    expect(service.link).toHaveBeenCalledTimes(1);
+    expect(service.link).toHaveBeenCalledWith(session.threadId, "https://github.com/owner/repo/pull/1", "agent", expect.any(AbortSignal));
   });
 });
