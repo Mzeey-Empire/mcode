@@ -6,18 +6,19 @@
  */
 
 import * as NodeCrypto from "node:crypto";
-import { injectable, inject, delay } from "tsyringe";
+import { Cause, Effect, Exit, Fiber, Result } from "effect";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentResources } from "../composition/agent-resources.js";
 import { diag } from "@mcode/shared/diagnostics";
 import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { ProviderRuntimeEventSchema, isChildRoutedRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
-import { isSessionEvictable, isTurnSteerCapable } from "@mcode/contracts/providers/interfaces";
 import { providerFailureOutcome } from "@mcode/contracts/models/turn-failure";
-import type { ClaudeCanonicalEventRouting, ClaudeProviderBoundary, CodexProviderBoundary, CopilotProviderBoundary, ProviderTurnOpening } from "@mcode/providers";
-import { ProviderTurnError } from "@mcode/providers";
+import type { ClaudeCanonicalEventRouting, NativeCodexProviderBoundary, NativeCopilotProviderBoundary, NativeAgentProvider, NativeClaudeProviderBoundary, ProviderTurnOpening } from "@mcode/providers";
+import { isNativeSessionEvictable, ProviderTurnError } from "@mcode/providers";
 import type { Thread } from "@mcode/contracts/models/thread";
-import type { IProviderRegistry, IAgentProvider, TurnRequest, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest, ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { TurnRuntimeSnapshot, AgentStopResult } from "@mcode/contracts/models/turn-runtime";
 import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -28,12 +29,13 @@ import type { WorkspaceEnvironmentAutomaticSetupDispatch } from "../../projects/
 import { MemoryPressureService, type MemoryPressureSnapshot } from "../../../runtime/memory/memory-pressure-service.js";
 import { broadcast } from "../../../application/transport/push.js";
 import { publishTurnPersisted } from "../execution/turn-persisted-publication.js";
-import { ThreadControlMutationReservationService } from "../../thread-control/index.js";
-import { McodeSessionAuthority } from "../../mcode-mcp/index.js";
+import type { ThreadControlMutationReservationService } from "../../thread-control/index.js";
+import type { McodeSessionAuthority } from "../../mcode-mcp/index.js";
 import { ScopedPreGrantService } from "../permissions/scoped-pre-grant.js";
 import { TurnRuntimeRegistry } from "../turns/turn-runtime.js";
 import type { TurnOutcome } from "../turns/turn-outcome.js";
 import { ProviderEventIngress } from "../../providers/composition/provider-event-ingress.js";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { ExecutionFileEvidenceCoordinator } from "../execution/execution-file-evidence-coordinator.js";
 import { sameExecution, type ExecutionIdentity } from "../execution/execution-mailbox-protocol.js";
 import { ExecutionReleaseUnderWay } from "../execution/execution-mailbox-owner.js";
@@ -48,8 +50,8 @@ import { observedProviderRetries, persistTurnFailure, providerFailureTerminal, t
 import { TurnEventPipeline, type TurnLifecycleControl } from "../turns/turn-event-pipeline.js";
 import { TurnDiffService } from "../turns/turn-diff-service.js";
 import { ProviderSwitchService } from "../turns/provider-switch-service.js";
-import { TURN_FEATURE_EFFECTS, TurnFeatureEffects } from "../turns/turn-feature-effects.js";
-import { TURN_RUNTIME_PERSISTENCE, type TurnRuntimePersistence } from "../turns/turn-runtime-persistence.js";
+import { TurnFeatureEffects } from "../turns/turn-feature-effects.js";
+import type { TurnRuntimePersistence } from "../turns/turn-runtime-persistence.js";
 import {
   ThreadCreationCoordinator,
   type CreateAndSendCommand,
@@ -59,7 +61,6 @@ import {
 import {
   TurnAdmissionDispatchCoordinator,
   isUserSentTurn,
-  TURN_ADMISSION_DISPATCH_COORDINATOR,
   type CommandEffectReceipt,
   type PreparedTurnDispatch,
   type RuntimeReleaseCause,
@@ -123,7 +124,6 @@ export type { SendMessageCommand } from "../turns/turn-admission-dispatch-coordi
 export type { CreateAndSendCommand } from "../turns/thread-creation-coordinator.js";
 
 /** Orchestrates agent sessions, message sending, and event forwarding. */
-@injectable()
 export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeEventControl {
   private startupFixGuard?: (threadId: string, reserve: () => TurnRuntimeLease) => Promise<TurnRuntimeLease>;
 
@@ -151,7 +151,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       /** True once the provider's sendTurn invocation has begun. */
       dispatchStarted: boolean;
       sessionName: string;
-      resolvedProvider: IAgentProvider;
+      resolvedProvider: PreparedTurnDispatch["provider"];
       effectiveProvider: ProviderId;
       /** Provider-neutral thread-control activation selected during admission. */
       threadControl: ThreadControlLeaseDirective | null;
@@ -176,47 +176,30 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   /** Bind the application-owned evidence ledger before work admission. */
   bindFileEvidence(ledger: TurnFileEvidenceLedger): void { this.fileEvidence = ledger; }
   constructor(
-    @inject(SessionOccupancyRegistry) private readonly occupancy: SessionOccupancyRegistry,
-    @inject(TURN_RUNTIME_PERSISTENCE)
+    private readonly occupancy: SessionOccupancyRegistry,
     private readonly runtimePersistence: TurnRuntimePersistence,
-    @inject("TurnFileTracker")
     private readonly turnFileTracker: TurnFileTracker,
-    @inject(TURN_ADMISSION_DISPATCH_COORDINATOR)
     private readonly turnAdmissions: TurnAdmissionDispatchCoordinator,
-    @inject(ThreadCreationCoordinator)
     private readonly threadCreation: ThreadCreationCoordinator,
-    @inject("IProviderRegistry")
-    private readonly providerRegistry: IProviderRegistry,
-    @inject(MemoryPressureService)
+    private readonly nativeProviders: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
     private readonly memoryPressureService: MemoryPressureService,
-    @inject(ScopedPreGrantService)
     private readonly scopedPreGrant: ScopedPreGrantService,
-    @inject(delay(() => McodeSessionAuthority))
-    private readonly threadControlMcp: McodeSessionAuthority | undefined,
-    @inject(delay(() => ThreadControlMutationReservationService))
-    private readonly mutationReservations: ThreadControlMutationReservationService,
-    @inject(ProviderEventIngress)
+    private readonly threadControlMcp: Pick<McodeSessionAuthority, "activate" | "revoke"> | undefined,
+    private readonly mutationReservations: Pick<ThreadControlMutationReservationService, "get" | "reserve" | "owns" | "release" | "runIfOwned" | "transition">,
     private readonly providerEventIngress: ProviderEventIngress,
-    @inject(TURN_FEATURE_EFFECTS)
     private readonly featureEffects: TurnFeatureEffects,
-    @inject(AgentRuntimeCommandPort)
     runtimeCommands: AgentRuntimeCommandPort,
-    @inject(AgentEventPublicationRuntimePort)
     publicationRuntime: AgentEventPublicationRuntimePort,
-    @inject(AgentEventPublicationRegistry)
     private readonly eventPublication: AgentEventPublicationRegistry,
-    @inject(TurnDiffService) turnDiffs: TurnDiffService,
-    @inject(TurnSteerRuntimePort) steering: TurnSteerRuntimePort,
-    @inject(ProviderSwitchService) providerSwitch: ProviderSwitchService,
-    @inject("WorkerOwnedTurnRuntime", { isOptional: true })
+    turnDiffs: TurnDiffService,
+    steering: TurnSteerRuntimePort,
+    providerSwitch: ProviderSwitchService,
     private readonly workerRuntime?: WorkerOwnedTurnRuntime,
-    @inject("ExecutionFileEvidenceCoordinator", { isOptional: true })
     private readonly workerFiles?: ExecutionFileEvidenceCoordinator,
-    @inject("WorkerTurnSnapshotService", { isOptional: true })
     private readonly snapshots?: SnapshotService,
-    // A class token is always constructible, so `isOptional` only takes effect on a string alias.
-    @inject("TurnRuntimeSnapshotRefPins", { isOptional: true })
     private readonly pins?: SnapshotRefPins,
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.turnEventPipeline = new TurnEventPipeline(this, {
       publishCommitted: (event) => this.eventPublication.publish(event),
@@ -259,7 +242,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     if (runtime?.turnExecutionId !== execution.executionId) return;
     const providerId = this.activeProviderId(threadId);
     const provider = this.lifecycles.workerFor(execution)?.provider
-      ?? (providerId ? this.providerRegistry.resolve(providerId) : undefined);
+      ?? (providerId ? this.nativeProviders.resolve(providerId) : undefined);
     if (!provider) return;
     await this.stopWorkerProvider({ threadId, sessionId: `mcode-${threadId}`, ...(providerId ? { providerId } : {}), runtime },
       provider);
@@ -275,13 +258,17 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     const owned = this.lifecycles.worker(threadId);
     if (!owned || !this.acceptsNewInput(threadId, owned)) return null;
     const provider = owned.provider;
+    const steerTurn = provider.steerTurn?.bind(provider);
     const turn = { sessionId: owned.prepared.request.sessionId, threadId, turnExecutionId: owned.execution.executionId };
     return {
       turnExecutionId: turn.turnExecutionId,
       workspaceId: owned.prepared.request.workspaceId,
       providerId: provider.id,
       holdsDelegationLease: owned.prepared.threadControl !== null,
-      steer: isTurnSteerCapable(provider) ? (input) => provider.steerTurn({ ...turn, ...input }) : null,
+      steer: steerTurn && provider.descriptor.capabilities.some((capability) => capability.name === "turn-steer"
+        && capability.support === "supported") ? (input) => steerTurn({ ...turn, ...input }).pipe(
+        Effect.mapError((error: { readonly cause: unknown }) => error.cause),
+      ) : null,
     };
   }
 
@@ -347,7 +334,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     }
     if (providerId) {
       try {
-        void Promise.resolve(this.providerRegistry.resolve(providerId).stopSession(`mcode-${event.threadId}`)).catch((error) => {
+        void this.resources.run(this.effectRunner, this.nativeProviders.resolve(providerId).stopSession(`mcode-${event.threadId}`).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause))).catch((error: unknown) => {
           logger.warn("Provider stop failed after event application failure", {
             threadId: event.threadId,
             turnExecutionId: executionId,
@@ -370,7 +357,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     logger.warn("Ignoring TurnStarted that the runtime did not admit", { threadId, providerId, reason });
     if (!providerId) return;
     try {
-      void Promise.resolve(this.providerRegistry.resolve(providerId).stopSession(`mcode-${threadId}`)).catch((error) => {
+      void this.resources.run(this.effectRunner, this.nativeProviders.resolve(providerId).stopSession(`mcode-${threadId}`).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause))).catch((error: unknown) => {
         logger.warn("Failed to stop unadmitted provider turn", {
           threadId,
           error: error instanceof Error ? error.message : String(error),
@@ -501,7 +488,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     const snapshots = this.snapshots;
     if (!snapshots) throw new Error("Worker-owned turn requires snapshot service");
     const execution = this.executionFor(prepared);
-    const provider = prepared.provider;
+    const provider = this.nativeProviders.resolve(prepared.provider.id);
     let baselineRef: string | null = null;
     try {
       baselineRef = this.pins
@@ -541,12 +528,12 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     };
   }
 
-  private codexProvider(provider: IAgentProvider): CodexProviderBoundary {
+  private codexProvider(provider: WorkerOwnedTurn["provider"]) {
     if (provider.id !== "codex" || !("retireCanonicalTurnEvents" in provider)
       || !("fenceCanonicalTurnEvents" in provider)) {
       throw new Error("Codex provider has no worker-owned event route");
     }
-    return provider as CodexProviderBoundary;
+    return provider;
   }
 
   private requireWorkerRuntime(): WorkerOwnedTurnRuntime {
@@ -554,16 +541,16 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     return this.workerRuntime;
   }
 
-  private fenceWorkerProvider(provider: IAgentProvider, execution: ExecutionIdentity, deliveryAttempt: number,
-    discardQueued = false): Promise<void> {
+  private fenceWorkerProvider(provider: WorkerOwnedTurn["provider"], execution: ExecutionIdentity, deliveryAttempt: number,
+    discardQueued = false): Effect.Effect<void, unknown> {
     return provider.id === "codex"
-      ? this.codexProvider(provider).fenceCanonicalTurnEvents({ ...execution, deliveryAttempt }, { discardQueued })
-      : this.requireWorkerRuntime().providerEvents.fence(execution);
+      ? this.codexProvider(provider).fenceCanonicalTurnEvents({ ...execution, deliveryAttempt }, { discardQueued }).pipe(Effect.mapError((error) => error.cause))
+      : Effect.tryPromise({ try: () => this.requireWorkerRuntime().providerEvents.fence(execution), catch: (error) => error });
   }
 
-  private retireWorkerProvider(provider: IAgentProvider, execution: ExecutionIdentity, deliveryAttempt: number): Promise<void> {
+  private retireWorkerProvider(provider: WorkerOwnedTurn["provider"], execution: ExecutionIdentity, deliveryAttempt: number): Effect.Effect<void, unknown> {
     return provider.id === "codex"
-      ? this.codexProvider(provider).retireCanonicalTurnEvents({ ...execution, deliveryAttempt }) : Promise.resolve();
+      ? this.codexProvider(provider).retireCanonicalTurnEvents({ ...execution, deliveryAttempt }).pipe(Effect.mapError((error) => error.cause)) : Effect.void;
   }
 
   private requireWorkerFiles(): ExecutionFileEvidenceCoordinator {
@@ -683,14 +670,14 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     }
     if (event.type === "ended") {
       // The callback still belongs to the route's pending set. Release on the next task.
-      active.terminalRelease = new Promise<void>((resolve) => { setTimeout(resolve, 0); })
-        .then(() => {
-          if (active.ending) return active.ending;
-          if (isLostProviderStream(event) && result.kind === "accepted" && !active.terminalCommitted) {
-            return this.finishLostWorkerStream(active);
-          }
-          return this.releaseWorkerTurn(active);
-        });
+      active.terminalRelease = this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+        yield* this.resources.sleep(0);
+        if (active.ending) return yield* Effect.tryPromise({ try: () => active.ending!, catch: (error) => error });
+        if (isLostProviderStream(event) && result.kind === "accepted" && !active.terminalCommitted) {
+          return yield* Effect.tryPromise({ try: () => Promise.resolve(this.finishLostWorkerStream(active)), catch: (error) => error });
+        }
+        yield* Effect.tryPromise({ try: () => this.releaseWorkerTurn(active), catch: (error) => error });
+      }));
       active.terminalRelease.catch((error: unknown) => {
         logger.error("Worker-owned terminal release failed", { threadId: execution.threadId,
           error: error instanceof Error ? error.message : String(error) });
@@ -754,34 +741,37 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     try { await active.releasing; } catch (error) { active.releasing = undefined; throw error; }
   }
 
-  private async performWorkerRelease(active: WorkerOwnedTurn): Promise<void> {
-    active.releaseStarted = true;
-    const { execution, provider, deliveryAttempt } = active;
-    try {
-      await this.fileEvidence?.collected(execution);
-      if (active.deliveryFailed) {
-        await this.fenceWorkerProvider(provider, execution, deliveryAttempt).catch(() => {});
-        await this.retireWorkerProvider(provider, execution, deliveryAttempt).catch(() => {});
-      } else {
-        await this.fenceWorkerProvider(provider, execution, deliveryAttempt);
-        await this.retireWorkerProvider(provider, execution, deliveryAttempt);
+  private performWorkerRelease(active: WorkerOwnedTurn): Promise<void> {
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      active.releaseStarted = true;
+      const { execution, provider, deliveryAttempt } = active;
+      const release = yield* Effect.result(Effect.gen({ self: this }, function* () {
+        yield* Effect.tryPromise({ try: () => Promise.resolve(this.fileEvidence?.collected(execution)), catch: (error) => error });
+        if (active.deliveryFailed) {
+          yield* this.fenceWorkerProvider(provider, execution, deliveryAttempt).pipe(Effect.ignore);
+          yield* this.retireWorkerProvider(provider, execution, deliveryAttempt).pipe(Effect.ignore);
+        } else {
+          yield* this.fenceWorkerProvider(provider, execution, deliveryAttempt);
+          yield* this.retireWorkerProvider(provider, execution, deliveryAttempt);
+        }
+        yield* Effect.tryPromise({ try: () => this.requireWorkerRuntime().providerEvents.retire(execution), catch: (error) => error });
+        // A saving exit that released the worker first ends the turn through `handleWorkerRecovery`.
+        if (!(yield* Effect.tryPromise({ try: () => this.requireWorkerRuntime().owner.release(execution), catch: (error) => error }))) return;
+        this.requireWorkerFiles().retire(execution.threadId, execution.executionId, deliveryAttempt);
+        this.lifecycles.end(execution, active);
+        this.trackSessionEnded(execution.threadId, execution.executionId);
+        if (active.terminalOutcome === "completed") this.featureEffects.refreshAfterTurn(execution.threadId);
+        this.clearTurnDispatch(execution.threadId);
+        this.clearTurnEndedState(execution.threadId);
+        void this.resolveAbandonedEvidence(execution.threadId);
+        this.settlePinsInBackground(execution);
+      }));
+      if (Result.isFailure(release)) {
+        active.releaseStarted = false;
+        yield* Effect.tryPromise({ try: () => this.requireWorkerRuntime().recoverRejected(execution), catch: (error) => error });
+        return yield* Effect.fail(release.failure);
       }
-      await this.requireWorkerRuntime().providerEvents.retire(execution);
-      // A saving exit that released the worker first ends the turn through `handleWorkerRecovery`.
-      if (!await this.requireWorkerRuntime().owner.release(execution)) return;
-      this.requireWorkerFiles().retire(execution.threadId, execution.executionId, deliveryAttempt);
-      this.lifecycles.end(execution, active);
-      this.trackSessionEnded(execution.threadId, execution.executionId);
-      if (active.terminalOutcome === "completed") this.featureEffects.refreshAfterTurn(execution.threadId);
-      this.clearTurnDispatch(execution.threadId);
-      this.clearTurnEndedState(execution.threadId);
-      void this.resolveAbandonedEvidence(execution.threadId);
-      this.settlePinsInBackground(execution);
-    } catch (error) {
-      active.releaseStarted = false;
-      await this.requireWorkerRuntime().recoverRejected(execution);
-      throw error;
-    }
+    }).pipe(Effect.onInterrupt(() => Effect.sync(() => { active.releaseStarted = false; }))));
   }
 
   private finishLostWorkerStream(active: WorkerOwnedTurn): Promise<void> | undefined {
@@ -823,7 +813,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   private async completeLostWorkerStream(active: WorkerOwnedTurn): Promise<void> {
     const { execution, provider, deliveryAttempt } = active;
     this.requireWorkerFiles().fence(execution.threadId, execution.executionId, deliveryAttempt);
-    await this.fenceWorkerProvider(provider, execution, deliveryAttempt);
+    await this.resources.run(this.effectRunner, this.fenceWorkerProvider(provider, execution, deliveryAttempt));
     if (active.terminalCommitted) return this.releaseWorkerTurn(active);
     const frozen = this.requireWorkerFiles().seal({ ...execution, deliveryAttempt, outcome: "interrupted" });
     await this.finishWorkerTurn(active, frozen, { outcome: "interrupted", ending: this.providerInterruptionEnding() });
@@ -865,7 +855,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
 
   private recoverWorkerProvider(active: WorkerOwnedTurn): void {
     const { execution } = active;
-    void this.fenceWorkerProvider(active.provider, execution, active.deliveryAttempt).catch((error: unknown) => {
+    void this.resources.run(this.effectRunner, this.fenceWorkerProvider(active.provider, execution, active.deliveryAttempt)).catch((error: unknown) => {
       logger.warn("Recovered worker provider fence failed", { threadId: execution.threadId,
         error: error instanceof Error ? error.message : String(error) });
     });
@@ -874,7 +864,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
         error: error instanceof Error ? error.message : String(error) });
     });
     this.requireWorkerFiles().retire(execution.threadId, execution.executionId, active.deliveryAttempt);
-    void Promise.resolve(active.provider.stopSession(active.prepared.request.sessionId)).catch((error: unknown) => {
+    void this.resources.run(this.effectRunner, active.provider.stopSession(active.prepared.request.sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause))).catch((error: unknown) => {
       logger.warn("Recovered worker provider stop failed", { threadId: execution.threadId,
         error: error instanceof Error ? error.message : String(error) });
     });
@@ -907,10 +897,10 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   /** Evict the pooled session while suppressing its teardown `Ended`, which would otherwise end the new turn. */
   private async replacePooledSession(prepared: PreparedTurnDispatch): Promise<void> {
     await this.lifecycles.withPooledEviction(this.executionFor(prepared),
-      () => this.evictPooledSession(prepared.provider, prepared.request.sessionId));
+      () => this.evictPooledSession(this.nativeProviders.resolve(prepared.providerId), prepared.request.sessionId));
   }
 
-  private bindClaudeCanonicalDelivery(provider: IAgentProvider): void {
+  private bindClaudeCanonicalDelivery(provider: Pick<NativeAgentProvider, "id">): void {
     if (!hasClaudeCanonicalDelivery(provider)) return;
     provider.setCanonicalTurnDeliveryFailureHandler((routing, error) => this.handleClaudeDeliveryFailure(routing, error));
   }
@@ -967,24 +957,31 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   }
 
   /** Invoke a provider only while its AgentService mutation lease remains current. */
-  private async sendProviderTurn(
+  private sendProviderTurn(
     threadId: string,
     dispatch: ReturnType<TurnRuntimeController["createTurnDispatch"]>,
   ): Promise<void> {
-    if (typeof dispatch.turnRequest.turnExecutionId !== "string") {
-      throw new Error("Turn execution identity required at provider dispatch boundary");
-    }
-    const send = this.mutationReservations.runIfOwned(
-      threadId,
-      dispatch.mutationReservationToken,
-      "activeTurn",
-      () => {
-        dispatch.dispatchStarted = true;
-        return dispatch.resolvedProvider.sendTurn(dispatch.turnRequest);
-      },
-    );
-    if (send === undefined) return;
-    await send;
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      if (typeof dispatch.turnRequest.turnExecutionId !== "string") {
+        throw new Error("Turn execution identity required at provider dispatch boundary");
+      }
+      const send = this.mutationReservations.runIfOwned(
+        threadId,
+        dispatch.mutationReservationToken,
+        "activeTurn",
+        () => {
+          dispatch.dispatchStarted = true;
+          const provider: Pick<NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }>, "id" | "sendTurn"> = this.nativeProviders.resolve(dispatch.effectiveProvider);
+          const request = dispatch.turnRequest;
+          // Preserve the Claude bridge's provider-option projection until the facade is removed.
+          return provider.sendTurn(provider.id === "claude" ? { ...request, providerOptions: {
+            thinking: "thinking" in request.providerOptions ? request.providerOptions.thinking : undefined,
+            fastMode: "fastMode" in request.providerOptions ? request.providerOptions.fastMode : undefined,
+          } } : request);
+        },
+      );
+      if (send !== undefined) yield* send.pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause));
+    }));
   }
 
   private async handleInitialDispatchFailure(
@@ -1014,9 +1011,9 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     const { execution, deliveryAttempt, provider } = active;
     this.requireWorkerFiles().fence(execution.threadId, execution.executionId, deliveryAttempt);
     if (active.deliveryFailed) {
-      await this.fenceWorkerProvider(provider, execution, deliveryAttempt).catch(() => {});
+      await this.resources.run(this.effectRunner, this.fenceWorkerProvider(provider, execution, deliveryAttempt).pipe(Effect.ignore));
     } else {
-      await this.fenceWorkerProvider(provider, execution, deliveryAttempt);
+      await this.resources.run(this.effectRunner, this.fenceWorkerProvider(provider, execution, deliveryAttempt));
     }
     if (active.terminalCommitted) return this.releaseWorkerTurn(active);
     const message = error instanceof Error ? error.message : String(error);
@@ -1220,49 +1217,54 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   }
 
   /** Start a prepared first-turn command and report whether a provider turn admitted it. */
-  private async sendInitialMessageAndSnapshot(
+  private sendInitialMessageAndSnapshot(
     command: SendMessageCommand,
     onError: (error: unknown) => Promise<void>,
     canReserve?: () => boolean,
-  ): Promise<{ runtimeSnapshot: TurnRuntimeSnapshot; providerAdmitted: boolean; failed: boolean }> {
-    let providerAdmitted = false;
-    let resolveStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      resolveStarted = resolve;
-    });
-    const send = this.sendMessage({
-      ...command,
-      onTurnStarted: () => {
-        if (command.planImplement) return;
-        providerAdmitted = true;
-        resolveStarted();
-      },
-      onAdmissionComplete: (turnAdmitted) => {
-        command.onAdmissionComplete?.(turnAdmitted);
-        if (!command.planImplement) return;
-        providerAdmitted = turnAdmitted;
-        resolveStarted();
-      },
-    }, canReserve);
-    const outcome = await Promise.race([
-      started.then(() => "started" as const),
-      send.then(
-        () => "finished" as const,
-        async (error) => {
-          await onError(error);
-          return "failed" as const;
+  ): Effect.Effect<{ runtimeSnapshot: TurnRuntimeSnapshot; providerAdmitted: boolean; failed: boolean }, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      let providerAdmitted = false;
+      let resolveStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        resolveStarted = resolve;
+      });
+      const send = this.sendMessage({
+        ...command,
+        onTurnStarted: () => {
+          if (command.planImplement) return;
+          providerAdmitted = true;
+          resolveStarted();
         },
-      ),
-    ]);
-    return {
-      runtimeSnapshot: this.turnRuntime.snapshot(command.threadId) ?? {
-        threadId: command.threadId,
-        turnExecutionId: null,
-        phase: "idle",
-      },
-      providerAdmitted,
-      failed: outcome === "failed",
-    };
+        onAdmissionComplete: (turnAdmitted) => {
+          command.onAdmissionComplete?.(turnAdmitted);
+          if (!command.planImplement) return;
+          providerAdmitted = turnAdmitted;
+          resolveStarted();
+        },
+      }, canReserve);
+      // A send can fail after its started signal wins; keep that failure handler owned until the layer closes.
+      const finished = this.resources.run(this.effectRunner, Effect.gen(function* () {
+        const result = yield* Effect.result(Effect.tryPromise({ try: () => send, catch: (error) => error }));
+        if (Result.isFailure(result)) {
+          yield* Effect.tryPromise({ try: () => onError(result.failure), catch: (error) => error });
+          return "failed" as const;
+        }
+        return "finished" as const;
+      }));
+      const outcome = yield* Effect.tryPromise({ try: () => Promise.race([
+        started.then(() => "started" as const),
+        finished,
+      ]), catch: (error) => error });
+      return {
+        runtimeSnapshot: this.turnRuntime.snapshot(command.threadId) ?? {
+          threadId: command.threadId,
+          turnExecutionId: null,
+          phase: "idle",
+        },
+        providerAdmitted,
+        failed: outcome === "failed",
+      };
+    });
   }
 
   /**
@@ -1270,26 +1272,28 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
    * provider cannot hold the RPC; `stopProviderBounded` still bounds the settle
    * and evicts the pooled session in the background.
    */
-  private async stopSessionInternal(threadId: string, stop: TurnStopCause): Promise<AgentStopResult> {
-    const unsaved = await this.stopUnsavedTurn(threadId, stop);
-    if (unsaved) return unsaved;
-    const prepared = this.prepareStop(threadId, stop);
-    if (isRunningRuntime(prepared.runtime) && prepared.dispatchState === "not-dispatched") {
-      this.lifecycles.recordStopBeforeSend(threadId, prepared.runtime.turnExecutionId!, prepared.stop);
-    }
-    const owned = this.workerRuntime?.owner.current(threadId);
-    if (owned?.started && owned.execution.executionId === prepared.runtime.turnExecutionId) {
-      return this.stopWorkerSession(prepared);
-    }
-    if (!isRunningRuntime(prepared.runtime)) return this.alreadyTerminal(prepared);
-    void this.stopProviderForTurn(prepared).catch((error: unknown) => {
-      logger.warn("Provider teardown failed after user stop", {
-        threadId: prepared.threadId,
-        providerId: prepared.providerId,
-        error: error instanceof Error ? error.message : String(error),
+  private stopSessionInternal(threadId: string, stop: TurnStopCause): Promise<AgentStopResult> {
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      const unsaved = yield* Effect.tryPromise({ try: () => this.stopUnsavedTurn(threadId, stop), catch: (error) => error });
+      if (unsaved) return unsaved;
+      const prepared = this.prepareStop(threadId, stop);
+      if (isRunningRuntime(prepared.runtime) && prepared.dispatchState === "not-dispatched") {
+        this.lifecycles.recordStopBeforeSend(threadId, prepared.runtime.turnExecutionId!, prepared.stop);
+      }
+      const owned = this.workerRuntime?.owner.current(threadId);
+      if (owned?.started && owned.execution.executionId === prepared.runtime.turnExecutionId) {
+        return yield* this.stopWorkerSession(prepared);
+      }
+      if (!isRunningRuntime(prepared.runtime)) return this.alreadyTerminal(prepared);
+      void this.stopProviderForTurn(prepared).catch((error: unknown) => {
+        logger.warn("Provider teardown failed after user stop", {
+          threadId: prepared.threadId,
+          providerId: prepared.providerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
       });
-    });
-    return this.finalizeStoppedTurn(prepared);
+      return yield* Effect.tryPromise({ try: () => this.finalizeStoppedTurn(prepared), catch: (error) => error });
+    }));
   }
 
   /** No provider stop here: the unsaved-turn exit already stops the agent. */
@@ -1298,40 +1302,44 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     return status ? { ...this.alreadyTerminal(this.prepareStop(threadId, stop)), status } : undefined;
   }
 
-  private async stopWorkerSession(prepared: PreparedStop): Promise<AgentStopResult> {
-    const executionId = prepared.runtime.turnExecutionId!;
-    const active = this.lifecycles.worker(prepared.threadId);
-    if (!active || !this.turnDispatchByThread.get(prepared.threadId)?.dispatchStarted) {
-      // A repeated Stop must not finish the turn a second time while the first release runs.
-      if (active?.terminalCommitted) return this.alreadyTerminal(prepared);
-      const ended = () => {
-        this.trackSessionEnded(prepared.threadId, executionId);
-        this.clearTurnDispatch(prepared.threadId);
-      };
-      const finished = await this.finishUnsentWorkerTurn(prepared.threadId, executionId, { outcome: "cancelled", stop: prepared.stop }, ended);
-      this.turnRuntime.terminalize(prepared.threadId, executionId, "cancelled");
-      if (finished !== "detached") ended();
-      return this.cancelledWorkerStop(prepared);
-    }
-    if (active.ending) {
-      await active.ending;
-      return this.alreadyTerminal(prepared);
-    }
-    if (!isRunningRuntime(prepared.runtime)) {
-      await this.releaseWorkerTurn(active);
-      return this.alreadyTerminal(prepared);
-    }
-    active.stopInProgress = true;
-    this.requireWorkerFiles().fence(prepared.threadId, executionId, active.deliveryAttempt);
-    const drained = this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt, true);
-    void this.stopWorkerProvider(prepared, active.provider);
-    try {
-      return await this.completeWorkerStop(prepared, active, drained);
-    } catch (error) {
-      return await this.failWorkerStop(prepared, active.execution, error);
-    } finally {
-      active.stopInProgress = false;
-    }
+  private stopWorkerSession(prepared: PreparedStop): Effect.Effect<AgentStopResult, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const executionId = prepared.runtime.turnExecutionId!;
+      const active = this.lifecycles.worker(prepared.threadId);
+      if (!active || !this.turnDispatchByThread.get(prepared.threadId)?.dispatchStarted) {
+        // A repeated Stop must not finish the turn a second time while the first release runs.
+        if (active?.terminalCommitted) return this.alreadyTerminal(prepared);
+        const ended = () => {
+          this.trackSessionEnded(prepared.threadId, executionId);
+          this.clearTurnDispatch(prepared.threadId);
+        };
+        const finished = yield* Effect.tryPromise({ try: () => this.finishUnsentWorkerTurn(prepared.threadId, executionId, { outcome: "cancelled", stop: prepared.stop }, ended), catch: (error) => error });
+        this.turnRuntime.terminalize(prepared.threadId, executionId, "cancelled");
+        if (finished !== "detached") ended();
+        return this.cancelledWorkerStop(prepared);
+      }
+      if (active.ending) {
+        yield* Effect.tryPromise({ try: () => active.ending!, catch: (error) => error });
+        return this.alreadyTerminal(prepared);
+      }
+      if (!isRunningRuntime(prepared.runtime)) {
+        yield* Effect.tryPromise({ try: () => this.releaseWorkerTurn(active), catch: (error) => error });
+        return this.alreadyTerminal(prepared);
+      }
+      active.stopInProgress = true;
+      this.requireWorkerFiles().fence(prepared.threadId, executionId, active.deliveryAttempt);
+      const drained = yield* Effect.forkChild(this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt, true), { startImmediately: true });
+      void this.stopWorkerProvider(prepared, active.provider).catch((error: unknown) => {
+        logger.warn("Worker-owned provider stop interrupted", { threadId: prepared.threadId, error: String(error) });
+      });
+      return yield* Effect.gen({ self: this }, function* () {
+        const completed = yield* Effect.result(this.completeWorkerStop(prepared, active, Fiber.join(drained)));
+        if (Result.isFailure(completed)) return yield* Effect.tryPromise({
+          try: () => this.failWorkerStop(prepared, active.execution, completed.failure), catch: (error) => error,
+        });
+        return completed.success;
+      }).pipe(Effect.ensuring(Effect.sync(() => { active.stopInProgress = false; })));
+    });
   }
 
   /**
@@ -1349,25 +1357,27 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     throw error;
   }
 
-  private async completeWorkerStop(
+  private completeWorkerStop(
     prepared: PreparedStop,
     active: WorkerOwnedTurn,
-    drained: Promise<void>,
-  ): Promise<AgentStopResult> {
-    await drained;
-    if (active.terminalCommitted) {
-      active.stopInProgress = false;
-      await this.releaseWorkerTurn(active);
-      return this.alreadyTerminal(prepared);
-    }
-    if (!active.stopRequested) {
-      const stopped = await this.requireWorkerRuntime().owner.stop(active.execution, NodeCrypto.randomUUID());
-      if (stopped.kind !== "committed" && stopped.kind !== "accepted") throw new Error("Worker stop request did not commit");
-      active.stopRequested = true;
-    }
-    const frozen = this.sealOptionalFileEvidence(active, "cancelled");
-    await this.finishWorkerTurn(active, frozen, { outcome: "cancelled", ending: { stop: prepared.stop } });
-    return this.cancelledWorkerStop(prepared);
+    drained: Effect.Effect<void, unknown>,
+  ): Effect.Effect<AgentStopResult, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      yield* drained;
+      if (active.terminalCommitted) {
+        active.stopInProgress = false;
+        yield* Effect.tryPromise({ try: () => this.releaseWorkerTurn(active), catch: (error) => error });
+        return this.alreadyTerminal(prepared);
+      }
+      if (!active.stopRequested) {
+        const stopped = yield* Effect.tryPromise({ try: () => this.requireWorkerRuntime().owner.stop(active.execution, NodeCrypto.randomUUID()), catch: (error) => error });
+        if (stopped.kind !== "committed" && stopped.kind !== "accepted") throw new Error("Worker stop request did not commit");
+        active.stopRequested = true;
+      }
+      const frozen = this.sealOptionalFileEvidence(active, "cancelled");
+      yield* Effect.tryPromise({ try: () => this.finishWorkerTurn(active, frozen, { outcome: "cancelled", ending: { stop: prepared.stop } }), catch: (error) => error });
+      return this.cancelledWorkerStop(prepared);
+    });
   }
 
   private async finishWorkerTurn(
@@ -1410,26 +1420,36 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       status: "cancelled", dispatchState: prepared.dispatchState };
   }
 
-  private async stopWorkerProvider(prepared: StopTarget, provider: IAgentProvider): Promise<void> {
-    void Promise.resolve(this.featureEffects.stopDescendants(prepared.threadId)).catch((error: unknown) => {
+  private stopWorkerProvider(prepared: StopTarget, provider: WorkerOwnedTurn["provider"]): Promise<void> {
+    this.resources.start(this.effectRunner, Effect.tryPromise({ try: () => Promise.resolve(this.featureEffects.stopDescendants(prepared.threadId)), catch: (error) => error }).pipe(Effect.match({
+      onSuccess: () => {}, onFailure: (error) => {
       logger.warn("Worker-owned descendant stop failed", { threadId: prepared.threadId,
         error: error instanceof Error ? error.message : String(error) });
-    });
-    const stop = Promise.resolve(provider.stopSession(prepared.sessionId));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const timedOut = await Promise.race([
-        stop.then(() => false),
-        new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), PROVIDER_STOP_SETTLE_TIMEOUT_MS); }),
-      ]);
+      },
+    })));
+    return this.resources.run(this.effectRunner, this.waitForProviderStop(
+      provider.stopSession(prepared.sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause)),
+    ).pipe(Effect.match({ onSuccess: (timedOut) => {
       if (timedOut) this.evictUnresponsiveSession(prepared);
-    } catch (error) {
+    }, onFailure: (error) => {
       this.evictUnresponsiveSession(prepared);
       logger.warn("Worker-owned provider stop failed", { threadId: prepared.threadId,
         error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      clearTimeout(timer);
-    }
+    } })));
+  }
+
+  /** Provider teardown can be uninterruptible; its cleanup must not extend the caller's stop deadline. */
+  private waitForProviderStop(stop: Effect.Effect<void, unknown>): Effect.Effect<boolean, unknown> {
+    return Effect.acquireUseRelease(
+      Effect.forkDetach(stop, { startImmediately: true }),
+      (fiber) => Effect.raceFirst(
+        Effect.flatMap(Fiber.await(fiber), (exit) => Exit.isSuccess(exit)
+          ? Effect.succeed(false)
+          : Cause.hasInterruptsOnly(exit.cause) ? Effect.succeed(true) : Effect.failCause(exit.cause)),
+        this.resources.sleep(PROVIDER_STOP_SETTLE_TIMEOUT_MS).pipe(Effect.as(true)),
+      ),
+      (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
+    );
   }
 
   private prepareStop(threadId: string, stop: TurnStopCause): PreparedStop {
@@ -1450,26 +1470,21 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     };
   }
 
-  private async stopProviderForTurn(prepared: PreparedStop): Promise<void> {
-    await this.featureEffects.stopDescendants(prepared.threadId);
-    if (prepared.dispatchState !== "not-dispatched") await this.stopProviderBounded(prepared);
-    this.clearTurnDispatch(prepared.threadId);
+  private stopProviderForTurn(prepared: PreparedStop): Promise<void> {
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      yield* Effect.tryPromise({ try: () => Promise.resolve(this.featureEffects.stopDescendants(prepared.threadId)), catch: (error) => error });
+      if (prepared.dispatchState !== "not-dispatched") yield* this.stopProviderBounded(prepared);
+      this.clearTurnDispatch(prepared.threadId);
+    }));
   }
 
   /**
    * Bound provider cancellation so a wedged provider cannot pin the turn in
    * "stopping" forever, which would suppress every later terminal event.
    */
-  private async stopProviderBounded(prepared: PreparedStop): Promise<void> {
-    const attempt = this.stopProvider(prepared);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const timedOut = await Promise.race([
-        attempt.then(() => false),
-        new Promise<true>((resolve) => {
-          timer = setTimeout(() => resolve(true), PROVIDER_STOP_SETTLE_TIMEOUT_MS);
-        }),
-      ]);
+  private stopProviderBounded(prepared: PreparedStop): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const timedOut = yield* this.waitForProviderStop(this.stopProvider(prepared));
       if (!timedOut) return;
       logger.warn("Provider stopSession did not settle; finalizing turn as cancelled", {
         threadId: prepared.threadId,
@@ -1477,18 +1492,8 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
         sessionId: prepared.sessionId,
         timeoutMs: PROVIDER_STOP_SETTLE_TIMEOUT_MS,
       });
-      // Observe the wedged promise so a late rejection cannot crash the process.
-      void attempt.catch((error: unknown) => {
-        logger.warn("Provider stopSession rejected after timeout", {
-          threadId: prepared.threadId,
-          providerId: prepared.providerId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
       this.evictUnresponsiveSession(prepared);
-    } finally {
-      clearTimeout(timer);
-    }
+    });
   }
 
   /** Drop a pooled session whose provider ignored cancellation so the next turn respawns fresh. */
@@ -1497,7 +1502,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     if (!providerId) return;
     if (this.turnRuntime.snapshot(prepared.threadId)?.turnExecutionId !== prepared.runtime.turnExecutionId) return;
     void (async () => {
-      const provider = this.providerRegistry.resolve(providerId);
+      const provider = this.nativeProviders.resolve(providerId);
       await this.evictPooledSession(provider, prepared.sessionId);
     })().catch((error: unknown) => {
       logger.warn("Failed to evict unresponsive provider session", {
@@ -1508,27 +1513,29 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     });
   }
 
-  private async stopProvider(prepared: PreparedStop): Promise<void> {
-    if (!prepared.providerId) return;
-    try {
-      await this.providerRegistry.resolve(prepared.providerId).stopSession(prepared.sessionId);
-    } catch (error) {
-      const current = this.turnRuntime.snapshot(prepared.threadId) ?? idleRuntime(prepared.threadId);
-      // Detached teardown belongs to the stopped execution, never a newer turn.
-      if (current.turnExecutionId !== prepared.runtime.turnExecutionId) return;
-      if (!isRunningRuntime(current)) {
-        // The turn already finalized as cancelled; a session that failed
-        // teardown is untrusted, so evict it rather than reuse it.
-        if (current.phase === "cancelled") this.evictUnresponsiveSession(prepared);
-        return;
+  private stopProvider(prepared: PreparedStop): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      if (!prepared.providerId) return;
+      const stopped = yield* Effect.result(this.nativeProviders.resolve(prepared.providerId).stopSession(prepared.sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause)));
+      if (Result.isFailure(stopped)) {
+        const error = stopped.failure;
+        const current = this.turnRuntime.snapshot(prepared.threadId) ?? idleRuntime(prepared.threadId);
+        // Detached teardown belongs to the stopped execution, never a newer turn.
+        if (current.turnExecutionId !== prepared.runtime.turnExecutionId) return;
+        if (!isRunningRuntime(current)) {
+          // The turn already finalized as cancelled; a session that failed
+          // teardown is untrusted, so evict it rather than reuse it.
+          if (current.phase === "cancelled") this.evictUnresponsiveSession(prepared);
+          return;
+        }
+        if (prepared.reservationToken) {
+          this.mutationReservations.transition(prepared.threadId, prepared.reservationToken, "stopping", "activeTurn");
+        }
+        this.lifecycles.clearPooledEviction(prepared.threadId);
+        logger.warn("Provider stopSession failed", { threadId: prepared.threadId, providerId: prepared.providerId, error: error instanceof Error ? error.message : String(error) });
+        return yield* Effect.fail(error);
       }
-      if (prepared.reservationToken) {
-        this.mutationReservations.transition(prepared.threadId, prepared.reservationToken, "stopping", "activeTurn");
-      }
-      this.lifecycles.clearPooledEviction(prepared.threadId);
-      logger.warn("Provider stopSession failed", { threadId: prepared.threadId, providerId: prepared.providerId, error: error instanceof Error ? error.message : String(error) });
-      throw error;
-    }
+    });
   }
 
   private async finalizeStoppedTurn(prepared: PreparedStop): Promise<AgentStopResult> {
@@ -1703,7 +1710,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
 
   /** Evict all pooled native sessions while the caller holds the relocation reservation. */
   async evictThreadProviderSessions(threadId: string): Promise<void> {
-    const providers = this.providerRegistry.resolveAll();
+    const providers = this.nativeProviders.resolveAll();
     const results = await Promise.allSettled(providers.map((provider) => this.evictPooledSession(provider, `mcode-${threadId}`)));
     const failure = results.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;
@@ -1730,50 +1737,52 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
    * Evicts a pooled provider session and waits for its subprocess to unwind so
    * any trailing `Ended` from teardown is emitted while suppression is still armed.
    */
-  private async evictPooledSession(
-    provider: import("@mcode/contracts/providers/interfaces").IAgentProvider,
+  private evictPooledSession(
+    provider: NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }> & Partial<Pick<NativeClaudeProviderBoundary, "waitForSessionExit">>,
     sessionName: string,
   ): Promise<void> {
-    if (!isSessionEvictable(provider)) return;
-    await provider.discardSession(sessionName);
-    const withWait = provider as import("@mcode/contracts/providers/interfaces").IAgentProvider & {
-      waitForSessionExit?: (sessionId: string, timeoutMs?: number) => Promise<void>;
-    };
-    if (typeof withWait.waitForSessionExit === "function") {
-      await withWait.waitForSessionExit(sessionName, 5000);
-    }
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      const waitForSessionExit = provider.waitForSessionExit?.bind(provider);
+      if (!isNativeSessionEvictable<{ readonly _tag: string; readonly cause: unknown }>(provider)) return;
+      const discard: Effect.Effect<void, { readonly cause: unknown }> = provider.discardSession(sessionName);
+      yield* discard.pipe(Effect.mapError((error) => error.cause));
+      if (waitForSessionExit) {
+        yield* waitForSessionExit(sessionName, 5000).pipe(Effect.mapError((error) => error.cause));
+      }
+    }));
   }
 
   /** Subscribe to provider ingress after the service has assembled its event pipeline. */
   private initializeProviderEvents(): void {
     if (this.initialized) return;
     this.initialized = true;
-    this.memoryPressureService.onPressureChange((snapshot) => {
-      this.handleMemoryPressure(snapshot);
-    });
-
-    this.providerEventIngress.start(this.providerRegistry, this.turnEventPipeline);
-    for (const provider of this.providerRegistry.resolveAll()) {
-      if (!isCopilotBoundary(provider)) continue;
-      provider.setCanonicalTurnDeliveryFailureHandler(async (routing, error) => {
-        return this.handleWorkerDeliveryFailure(routing, error);
+    this.resources.bindController(() => {
+      const unsubscribe = this.memoryPressureService.onPressureChange((snapshot) => {
+        this.handleMemoryPressure(snapshot);
       });
-    }
+      const providers = this.nativeProviders.resolveAll().filter(isCopilotBoundary);
+      for (const provider of providers) {
+        provider.setCanonicalTurnDeliveryFailureHandler((routing, error) => this.handleWorkerDeliveryFailure(routing, error));
+      }
+      return () => {
+        unsubscribe();
+        for (const provider of providers) provider.setCanonicalTurnDeliveryFailureHandler(async () => {});
+      };
+    }, this.effectRunner);
+
+    this.providerEventIngress.start(this.nativeProviders, this.turnEventPipeline);
   }
 
   private handleMemoryPressure(snapshot: MemoryPressureSnapshot): void {
     const truncateOutput = snapshot.level !== "normal";
-    for (const provider of this.providerRegistry.resolveAll()) {
-      const memoryAware = provider as IAgentProvider & {
-        setOutputTruncationMode?: (enabled: boolean) => void;
-        shedMemoryPressure?: (level: MemoryPressureSnapshot["level"], isThreadProtected: (threadId: string) => boolean) => Promise<void> | void;
-      };
+    for (const provider of this.nativeProviders.resolveAll()) {
+      const memoryAware: NativeAgentProvider<{ readonly _tag: string }> & Partial<Pick<NativeCodexProviderBoundary, "setOutputTruncationMode" | "shedMemoryPressure">> = provider;
 
       memoryAware.setOutputTruncationMode?.(truncateOutput);
       if (snapshot.level === "normal" || typeof memoryAware.shedMemoryPressure !== "function") {
         continue;
       }
-      Promise.resolve(memoryAware.shedMemoryPressure(snapshot.level, (threadId) => this.activeSessionIds.has(threadId))).catch((err: unknown) => {
+      void this.resources.run(this.effectRunner, memoryAware.shedMemoryPressure(snapshot.level, (threadId) => this.activeSessionIds.has(threadId)).pipe(Effect.mapError((error) => error.cause))).catch((err: unknown) => {
         logger.warn("Provider memory-pressure shedding failed", {
           level: snapshot.level,
           error: err instanceof Error ? err.message : String(err),
@@ -1883,103 +1892,106 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   }
 
   /** Provision a thread through its coordinator, then start its generic first-turn command. */
-  async createAndSend(command: CreateAndSendCommand, options?: CreateAndSendOptions): Promise<Thread & { runtimeSnapshot: TurnRuntimeSnapshot; warnings?: string[]; queued?: boolean }> {
-    const created = await this.threadCreation.createInitialTurn(command, options);
-    if (created.kind === "replay") {
-      return {
-        ...created.thread,
-        runtimeSnapshot: this.turnRuntime.snapshot(created.thread.id) ?? idleRuntime(created.thread.id),
-      };
-    }
-    if (created.kind === "queued") {
-      return {
-        ...created.thread,
-        queued: true,
-        runtimeSnapshot: { threadId: created.thread.id, turnExecutionId: null, phase: "idle" },
-        ...(created.thread.warnings?.length ? { warnings: created.thread.warnings } : {}),
-      };
-    }
-    return this.dispatchInitialTurn(created);
+  createAndSend(command: CreateAndSendCommand, options?: CreateAndSendOptions): Promise<Thread & { runtimeSnapshot: TurnRuntimeSnapshot; warnings?: string[]; queued?: boolean }> {
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      const created = yield* Effect.tryPromise({ try: () => this.threadCreation.createInitialTurn(command, options), catch: (error) => error });
+      if (created.kind === "replay") {
+        return {
+          ...created.thread,
+          runtimeSnapshot: this.turnRuntime.snapshot(created.thread.id) ?? idleRuntime(created.thread.id),
+        };
+      }
+      if (created.kind === "queued") {
+        return {
+          ...created.thread,
+          queued: true,
+          runtimeSnapshot: { threadId: created.thread.id, turnExecutionId: null, phase: "idle" },
+          ...(created.thread.warnings?.length ? { warnings: created.thread.warnings } : {}),
+        };
+      }
+      return yield* this.dispatchInitialTurn(created);
+    }));
   }
 
-  private async dispatchInitialTurn(
+  private dispatchInitialTurn(
     created: Extract<CreatedInitialTurn, { kind: "dispatch" }>,
-  ): Promise<Thread & { runtimeSnapshot: TurnRuntimeSnapshot; warnings?: string[] }> {
-    let runtimeSnapshot: TurnRuntimeSnapshot;
-    try {
-      await this.threadCreation.startInitialAgent(created.startupId);
-      const initialDispatch = await this.sendInitialMessageAndSnapshot(created.command, async (err) => {
+  ): Effect.Effect<Thread & { runtimeSnapshot: TurnRuntimeSnapshot; warnings?: string[] }, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.tryPromise({ try: () => this.threadCreation.startInitialAgent(created.startupId), catch: (error) => error });
+      const initialDispatch = yield* this.sendInitialMessageAndSnapshot(created.command, async (err) => {
         logger.error("createAndSend initial send failed", {
           threadId: created.thread.id,
           error: err instanceof Error ? err.message : String(err),
         });
         await this.threadCreation.failInitialAgent(created.startupId);
       }, () => this.threadCreation.canAdmitQueuedAgent(created.thread.id, created.startupId));
-      runtimeSnapshot = initialDispatch.runtimeSnapshot;
       // A provider turn finishes the startup through StartupAgentPhaseObserver once the provider answers. A command
       // handled without a provider turn has nothing to wait for, so it finishes the startup here.
       if (!initialDispatch.failed && !initialDispatch.providerAdmitted
-        && !await this.threadCreation.settleVetoedAgent(created.startupId)
+        && !(yield* Effect.tryPromise({ try: () => this.threadCreation.settleVetoedAgent(created.startupId), catch: (error) => error }))
         && this.threadCreation.canAdmitQueuedAgent(created.thread.id, created.startupId)) {
-        await this.threadCreation.completeHandledInitialCommand(created.startupId);
+        yield* Effect.tryPromise({ try: () => this.threadCreation.completeHandledInitialCommand(created.startupId), catch: (error) => error });
       }
-    } catch (error) {
-      await this.threadCreation.failInitialAgent(created.startupId);
-      throw error;
-    }
-    return {
-      ...created.thread,
-      runtimeSnapshot,
-      ...(created.thread.warnings?.length ? { warnings: created.thread.warnings } : {}),
-    };
+      return {
+        ...created.thread,
+        runtimeSnapshot: initialDispatch.runtimeSnapshot,
+        ...(created.thread.warnings?.length ? { warnings: created.thread.warnings } : {}),
+      };
+    }).pipe(Effect.tapError(() => Effect.tryPromise({ try: () => this.threadCreation.failInitialAgent(created.startupId), catch: (error) => error })));
   }
 
   /** Dispatch a queued Turn that the automatic Setup lifecycle claimed after commit. */
-  async dispatchQueuedAutomaticTurn(
+  dispatchQueuedAutomaticTurn(
     submission: WorkspaceEnvironmentQueuedTurnSubmission,
   ): Promise<WorkspaceEnvironmentAutomaticSetupDispatch> {
-    const startupId = await this.threadCreation.startQueuedAgent(submission.threadId);
-    if (startupId === null) return { completion: Promise.resolve() };
-    let resolveStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      resolveStarted = resolve;
-    });
-    let resolveCompletion!: () => void;
-    const completion = new Promise<void>((resolve) => {
-      resolveCompletion = resolve;
-    });
-    let cancellationWon = false;
-    const send = this.sendMessage({
-      ...this.turnAdmissions.queuedCommand(submission),
-      onTurnStarted: () => {
-        if (!submission.planImplement) resolveStarted();
-      },
-      onAdmissionComplete: () => {
-        if (submission.planImplement) resolveStarted();
-      },
-      onRuntimeReleased: resolveCompletion,
-    }, () => {
-      const canReserve = this.threadCreation.canAdmitQueuedAgent(submission.threadId, startupId);
-      cancellationWon ||= !canReserve;
-      return canReserve;
-    });
-    try {
-      await Promise.race([
-        started,
-        send.then(() => {
-          if (cancellationWon) return;
-          throw new Error(`Queued Turn finished without runtime dispatch: ${submission.threadId}`);
-        }),
-      ]);
-    } catch (error) {
-      await this.threadCreation.failInitialAgent(startupId);
-      throw error;
-    }
-    if (cancellationWon) {
-      await this.threadCreation.settleVetoedAgent(startupId);
-      return { completion: Promise.resolve() };
-    }
-    return { completion };
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      const startupId = yield* Effect.tryPromise({
+        try: () => this.threadCreation.startQueuedAgent(submission.threadId), catch: (error) => error,
+      });
+      if (startupId === null) return { completion: Promise.resolve() };
+      let resolveStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        resolveStarted = resolve;
+      });
+      let resolveCompletion!: () => void;
+      const completion = new Promise<void>((resolve) => {
+        resolveCompletion = resolve;
+      });
+      let cancellationWon = false;
+      const send = this.sendMessage({
+        ...this.turnAdmissions.queuedCommand(submission),
+        onTurnStarted: () => {
+          if (!submission.planImplement) resolveStarted();
+        },
+        onAdmissionComplete: () => {
+          if (submission.planImplement) resolveStarted();
+        },
+        onRuntimeReleased: resolveCompletion,
+      }, () => {
+        const canReserve = this.threadCreation.canAdmitQueuedAgent(submission.threadId, startupId);
+        cancellationWon ||= !canReserve;
+        return canReserve;
+      });
+      yield* Effect.tryPromise({
+        try: () => Promise.race([
+          started,
+          send.then(() => {
+            if (cancellationWon) return;
+            throw new Error(`Queued Turn finished without runtime dispatch: ${submission.threadId}`);
+          }),
+        ]),
+        catch: (error) => error,
+      }).pipe(Effect.tapError(() => Effect.tryPromise({
+        try: () => this.threadCreation.failInitialAgent(startupId), catch: (error) => error,
+      })));
+      if (cancellationWon) {
+        yield* Effect.tryPromise({
+          try: () => this.threadCreation.settleVetoedAgent(startupId), catch: (error) => error,
+        });
+        return { completion: Promise.resolve() };
+      }
+      return { completion };
+    }));
   }
 
   /**
@@ -2011,9 +2023,9 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     }
 
     if (!providerId) return;
-    let provider: import("@mcode/contracts/providers/interfaces").IAgentProvider;
+    let provider: ReturnType<typeof this.nativeProviders.resolve>;
     try {
-      provider = this.providerRegistry.resolve(providerId);
+      provider = this.nativeProviders.resolve(providerId);
     } catch (err) {
       logger.warn("Provider unavailable during thread teardown", {
         threadId,
@@ -2022,13 +2034,12 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       });
       return;
     }
-    if (isSessionEvictable(provider)) {
+    if (isNativeSessionEvictable<{ readonly _tag: string; readonly cause: unknown }>(provider)) {
       await this.evictPooledSession(provider, sessionId);
     } else if (!wasActive) {
-      await Promise.race([
-        Promise.resolve(provider.stopSession(sessionId)).catch(() => {}),
-        new Promise<void>((resolve) => setTimeout(resolve, PROVIDER_STOP_SETTLE_TIMEOUT_MS)),
-      ]);
+      await this.resources.run(this.effectRunner, this.waitForProviderStop(
+        provider.stopSession(sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause), Effect.ignore),
+      ));
     }
   }
 
@@ -2041,29 +2052,26 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     };
   }
 
-  private async drainStoppingWorker(active: WorkerOwnedTurn): Promise<void> {
-    await this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt);
-    await this.providerEventIngress.waitForThread(active.execution.threadId);
-    await active.terminalRelease;
-    await active.ending;
+  private drainStoppingWorker(active: WorkerOwnedTurn): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt);
+      yield* Effect.tryPromise({ try: () => this.providerEventIngress.waitForThread(active.execution.threadId), catch: (error) => error });
+      yield* Effect.tryPromise({ try: () => Promise.resolve(active.terminalRelease), catch: (error) => error });
+      yield* Effect.tryPromise({ try: () => Promise.resolve(active.ending), catch: (error) => error });
+    });
   }
 
-  private async waitForStoppingWorker(active: WorkerOwnedTurn): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const timedOut = await Promise.race([
-        this.drainStoppingWorker(active).then(() => false),
-        new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), PROVIDER_STOP_SETTLE_TIMEOUT_MS); }),
-      ]);
+  private waitForStoppingWorker(active: WorkerOwnedTurn): Promise<void> {
+    return this.resources.run(this.effectRunner, this.resources.waitForStop(
+      this.drainStoppingWorker(active), PROVIDER_STOP_SETTLE_TIMEOUT_MS,
+    ).pipe(Effect.match({ onSuccess: (timedOut) => {
       if (timedOut) logger.warn("Worker-owned shutdown drain did not settle", {
         threadId: active.execution.threadId, timeoutMs: PROVIDER_STOP_SETTLE_TIMEOUT_MS,
       });
-    } catch (error) {
+    }, onFailure: (error) => {
       logger.error("Worker-owned terminal release failed", { threadId: active.execution.threadId,
         error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      clearTimeout(timer);
-    }
+    } })));
   }
 
   /**
@@ -2094,34 +2102,28 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     this.activeMutationReservations.clear();
   }
 
-  private async stopForShutdown(threadId: string): Promise<void> {
-    const active = this.lifecycles.worker(threadId);
-    await this.featureEffects.stopDescendants(threadId);
-    if (active?.terminalCommitted) {
-      await this.waitForStoppingWorker(active);
-      return;
-    }
-    const sessionId = `mcode-${threadId}`;
-    const providerId = this.activeProviderId(threadId);
-    if (!providerId) return;
-    try {
-      const provider = this.providerRegistry.resolve(providerId);
-      await Promise.race([
-        Promise.resolve(provider.stopSession(sessionId)).catch(() => {}),
-        new Promise<void>((resolve) => setTimeout(resolve, PROVIDER_STOP_SETTLE_TIMEOUT_MS)),
-      ]);
-    } catch {
-      // best-effort
-    }
-    if (active) {
-      await this.waitForStoppingWorker(active);
-      diag.emit("agent.stopped", { th: threadId }, () => ({
-        execution: active.execution.executionId,
-        turn: active.execution.turnId,
-        phase: this.turnRuntime.snapshot(threadId)?.phase ?? "idle",
-        terminal: active.terminalCommitted,
-      }));
-    }
+  private stopForShutdown(threadId: string): Promise<void> {
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      const active = this.lifecycles.worker(threadId);
+      yield* Effect.tryPromise({ try: () => Promise.resolve(this.featureEffects.stopDescendants(threadId)), catch: (error) => error });
+      if (active?.terminalCommitted) {
+        yield* Effect.tryPromise({ try: () => this.waitForStoppingWorker(active), catch: (error) => error });
+        return;
+      }
+      const sessionId = `mcode-${threadId}`;
+      const providerId = this.activeProviderId(threadId);
+      if (!providerId) return;
+      yield* this.waitForProviderStop(this.nativeProviders.resolve(providerId).stopSession(sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause), Effect.ignore));
+      if (active) {
+        yield* Effect.tryPromise({ try: () => this.waitForStoppingWorker(active), catch: (error) => error });
+        diag.emit("agent.stopped", { th: threadId }, () => ({
+          execution: active.execution.executionId,
+          turn: active.execution.turnId,
+          phase: this.turnRuntime.snapshot(threadId)?.phase ?? "idle",
+          terminal: active.terminalCommitted,
+        }));
+      }
+    }));
   }
 }
 
@@ -2129,7 +2131,7 @@ function isAcceptedWorkerResult(result: ExecutionWorkerResult): result is Extrac
   return result.kind === "committed" || result.kind === "accepted";
 }
 
-function hasClaudeCanonicalDelivery(provider: IAgentProvider): provider is IAgentProvider & Pick<ClaudeProviderBoundary, "setCanonicalTurnDeliveryFailureHandler"> {
+function hasClaudeCanonicalDelivery(provider: Pick<NativeAgentProvider, "id">): provider is Pick<NativeAgentProvider, "id"> & Pick<NativeClaudeProviderBoundary, "setCanonicalTurnDeliveryFailureHandler"> {
   return provider.id === "claude" && "setCanonicalTurnDeliveryFailureHandler" in provider
     && typeof provider.setCanonicalTurnDeliveryFailureHandler === "function";
 }
@@ -2187,6 +2189,6 @@ function isRetiredWorkerDelivery(error: Error): boolean {
     || error.message === "Prepared provider event lost its execution owner";
 }
 
-function isCopilotBoundary(provider: IAgentProvider): provider is CopilotProviderBoundary {
+function isCopilotBoundary(provider: NativeAgentProvider<{ readonly _tag: string }>): provider is NativeCopilotProviderBoundary {
   return provider.id === "copilot" && "setCanonicalTurnDeliveryFailureHandler" in provider && typeof provider.setCanonicalTurnDeliveryFailureHandler === "function";
 }

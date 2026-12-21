@@ -1,4 +1,3 @@
-import "../../apps/server/node_modules/reflect-metadata/Reflect.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { CanonicalAgentStore } from "../../apps/server/src/features/agents/canonical/canonical-agent-store.js";

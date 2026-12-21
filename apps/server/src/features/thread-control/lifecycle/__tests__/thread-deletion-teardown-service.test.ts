@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import type { GithubService } from "../../../pull-requests/github/github-service.js";
 import type { CiWatcherService } from "../../../pull-requests/status/ci-watcher.js";

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -9,11 +8,9 @@ import { TerminalIoWorker, createTerminalIoWorker } from "../../io/worker-pty-ho
 import { InMemoryPtyHostCleanupLedger } from "../../testing/in-memory-pty-host-cleanup-ledger.js";
 import { connectDataSocket } from "../../io/__tests__/data-socket-reader.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD } from "../../testing/action-terminal-test-fixture.js";
-import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
-import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../../../projects/environment/project-action-service.js";
+import { ProjectActionService } from "../../../projects/environment/project-action-service.js";
 import { ProjectActionRunRepo } from "../../../projects/environment/persistence/project-action-run-repo.js";
 import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
-import { TERMINAL_BACKEND_TOKEN } from "../../backends/terminal-backend.js";
 
 const DATA_TOKEN = "data-socket-token";
 
@@ -70,23 +67,10 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
       mcodeDir: NodePath.join(root, "data"), platform: "windows",
       threads: fixture.threads, workspaces: fixture.workspaces, terminalCommands: fixture.commands,
     });
-    const runs = new Map<string, WorkspaceEnvironmentActionRun>();
-    fixture.scope.registerInstance<unknown>(ProjectActionRunRepo, {
-      get: (_threadId: string, actionId: string) => runs.get(actionId) ?? null,
-      list: () => [...runs.values()],
-      replace: async (run: WorkspaceEnvironmentActionRun) => { runs.set(run.actionId, run); return run; },
-      updateIfCurrent: async (run: WorkspaceEnvironmentActionRun) => {
-        if (runs.get(run.actionId)?.runId !== run.runId) return false;
-        runs.set(run.actionId, run);
-        return true;
-      },
-      interruptRunning: async () => [],
-    });
-    fixture.scope.registerInstance(WorkspaceEnvironmentService, environment);
-    fixture.scope.registerInstance(TERMINAL_BACKEND_TOKEN, fixture.backend);
-    fixture.scope.registerInstance(PROJECT_ACTION_CLOCK_TOKEN, () => new Date());
-    fixture.scope.registerInstance(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, () => crypto.randomUUID());
-    const actions = fixture.scope.resolve(ProjectActionService);
+    const actions = new ProjectActionService(
+      new ProjectActionRunRepo(fixture.persistence.reader, fixture.persistence.writer),
+      environment, fixture.threads, fixture.backend, () => new Date(), () => crypto.randomUUID(),
+    );
     const slot = { threadId: ACTION_TEST_THREAD, actionId: "build" };
     let reader: Awaited<ReturnType<typeof connectDataSocket>> | undefined;
     try {

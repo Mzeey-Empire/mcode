@@ -9,7 +9,9 @@ import {
   type ViewportPresentation,
   type ViewportMode,
   type ViewportSize,
+  type ViewportOperationIdentity,
 } from "./viewportCoordinator";
+import { waitForBrowserRequest } from "./browserAutomationRequestWait";
 
 /** Exact Browser target that owns one viewport coordinator. */
 export interface ViewportCoordinatorTarget {
@@ -29,7 +31,7 @@ export interface ViewportSurfaceAdapter {
     operation: ViewportHostResetOperation,
     coordinator: ViewportCoordinator,
   ) => boolean;
-  readonly waitForLayout?: () => Promise<void>;
+  readonly waitForLayout?: (request?: ViewportOperationIdentity) => Promise<void>;
   readonly isCurrent?: (operation: ViewportHostOperation, coordinator: ViewportCoordinator) => boolean;
 }
 
@@ -56,34 +58,37 @@ export interface GetOrCreateViewportCoordinatorOptions extends ViewportCoordinat
 }
 
 /** Wait for a bounded number of browser layout frames without outliving a viewport request. */
-export async function waitForViewportLayout(frameCount = 1, timeoutMs = 250): Promise<void> {
+export async function waitForViewportLayout(frameCount = 1, timeoutMs = 250, request: ViewportOperationIdentity = {}): Promise<void> {
   if (typeof requestAnimationFrame !== "function") return;
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    let observedFrames = 0;
-    let frameId: number | null = null;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      globalThis.clearTimeout(timeoutId);
-      if (frameId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frameId);
-      resolve();
-    };
-    const onFrame = (): void => {
-      observedFrames += 1;
-      if (observedFrames >= frameCount) {
-        finish();
-        return;
-      }
-      frameId = requestAnimationFrame(onFrame);
-    };
-    const timeoutId = globalThis.setTimeout(finish, timeoutMs);
-    frameId = requestAnimationFrame(onFrame);
+  await waitForBrowserRequest<void>({
+    signal: request.signal,
+    deadline: Date.now() + timeoutMs,
+    cancelled: undefined,
+    expired: undefined,
+    acquire: (complete) => {
+      let active = true;
+      let observedFrames = 0;
+      const onFrame = (): void => {
+        if (!active) return;
+        observedFrames += 1;
+        if (observedFrames >= frameCount) complete(undefined);
+        else frameId = requestAnimationFrame(onFrame);
+      };
+      let frameId = requestAnimationFrame(onFrame);
+      return () => {
+        active = false;
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frameId);
+      };
+    },
   });
 }
 
 function fallbackViewport(options: ViewportCoordinatorFactoryOptions): ViewportSize {
   return options.readConfirmed?.() ?? options.initial ?? DEFAULT_VIEWPORT_SIZE;
+}
+
+function requestCancelled(operation: ViewportOperationIdentity): boolean {
+  return operation.signal?.aborted === true;
 }
 
 function surfaceViewportAdapter(
@@ -92,6 +97,7 @@ function surfaceViewportAdapter(
 ): (operation: ViewportHostOperation) => Promise<ViewportHostResult> {
   return async (operation) => {
     const surface = options.surface;
+    if (requestCancelled(operation)) return { status: "stale", applied: fallbackViewport(options) };
     if (!surface) {
       return {
         status: "failed",
@@ -106,7 +112,8 @@ function surfaceViewportAdapter(
         error: "Browser viewport target is no longer current",
       };
     }
-    await surface.waitForLayout?.();
+    await surface.waitForLayout?.(operation);
+    if (requestCancelled(operation)) return { status: "stale", applied: fallbackViewport(options) };
     if (surface.isCurrent && !surface.isCurrent(operation, coordinator)) {
       return {
         status: "stale",
@@ -131,6 +138,7 @@ function surfaceResetAdapter(
 ): (operation: ViewportHostResetOperation) => Promise<ViewportHostResetResult> {
   return async (operation) => {
     const surface = options.surface;
+    if (requestCancelled(operation)) return { status: "stale", applied: null };
     if (!surface?.resetViewport) {
       return {
         status: "failed",
@@ -145,7 +153,8 @@ function surfaceResetAdapter(
         error: "Browser viewport target is no longer current",
       };
     }
-    await surface.waitForLayout?.();
+    await surface.waitForLayout?.(operation);
+    if (requestCancelled(operation)) return { status: "stale", applied: null };
     if (surface.isCurrent && !surface.isCurrent(operation, coordinator)) {
       return {
         status: "stale",

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import { GithubPullRequestClient, type GithubPullRequestCommandRunner } from "../github-pull-request-client.js";
 import { readGithubWatchObservation } from "../github-watch-observation.js";

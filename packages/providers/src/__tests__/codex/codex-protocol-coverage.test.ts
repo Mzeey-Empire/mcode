@@ -118,7 +118,7 @@ function loadNotifications(): { label: string; notifications: CodexNotification[
   return { label: "synthetic", notifications: SYNTHETIC_NOTIFICATIONS };
 }
 
-function replay(notifications: CodexNotification[]) {
+async function replay(notifications: CodexNotification[]) {
   const mainThreadId = notifications
     .filter((n) => n.method === "turn/started")
     .map((n) => n.params as { threadId?: unknown })
@@ -129,7 +129,7 @@ function replay(notifications: CodexNotification[]) {
   const runtimeEvents: ProviderRuntimeEvent[] = [];
   for (const n of notifications) {
     methodsSeen.add(n.method);
-    runtimeEvents.push(...mapper.mapNotification(n));
+    runtimeEvents.push(...await mapper.mapNotification(n));
   }
   return { methodsSeen, events: runtimeEvents.map((runtimeEvent) => runtimeEvent.event), runtimeEvents };
 }
@@ -150,8 +150,8 @@ function loadGoldenScenario(id: string): CodexNotification[] {
 describe("Codex protocol coverage", () => {
   const { label, notifications } = loadNotifications();
 
-  it(`replays ${label} notifications without unknown methods`, () => {
-    const { methodsSeen } = replay(notifications);
+  it(`replays ${label} notifications without unknown methods`, async () => {
+    const { methodsSeen } = await replay(notifications);
     const unknown = [...methodsSeen].filter((m) => !KNOWN_METHODS.has(m));
     expect(unknown, `Add to KNOWN_METHODS or SILENCED_METHODS: ${unknown.join(", ")}`).toEqual([]);
   }, GOLDEN_REPLAY_TIMEOUT_MS);
@@ -164,16 +164,16 @@ describe("Codex protocol coverage", () => {
     ["windows/worldWritableWarning", { samplePaths: [], extraCount: 0, failedScan: true }, "security"],
     ["model/rerouted", { threadId: "native-main", turnId: "turn-1", fromModel: "requested", toModel: "safe", reason: "highRiskCyberActivity" }, "model-rerouted"],
     ["modelProvider/authRecoveryCompleted", { threadId: "native-main", turnId: "turn-1", provider: "openai", message: "Authentication recovered" }, "authentication-recovered"],
-  ])("dispatches %s to its real bounded presentation", (method, params, kind) => {
+  ])("dispatches %s to its real bounded presentation", async (method, params, kind) => {
     const mapper = new CodexEventMapper("coverage-thread", "native-main");
-    const result = mapper.mapNotificationWithDisposition({ method, params });
+    const result = await mapper.mapNotificationWithDisposition({ method, params });
     expect(result.disposition).toEqual({ kind: "mapped" });
     expect(result.events).toHaveLength(1);
     expect(result.events[0].event).toMatchObject({ type: "system", threadId: "coverage-thread", systemNotice: { kind } });
   });
 
-  it("maps collab Agent rows and nests child-thread commandExecution under collab", () => {
-    const { events } = replay(notifications);
+  it("maps collab Agent rows and nests child-thread commandExecution under collab", async () => {
+    const { events } = await replay(notifications);
     const agentUses = events.filter(
       (e) => e.type === AgentEventType.ToolUse && e.toolName === "Agent",
     );
@@ -210,8 +210,8 @@ describe("Codex protocol coverage", () => {
     }
   }, GOLDEN_REPLAY_TIMEOUT_MS);
 
-  it("emits non-final textDelta for plan/reasoning when present", () => {
-    const { events } = replay(notifications);
+  it("emits non-final textDelta for plan/reasoning when present", async () => {
+    const { events } = await replay(notifications);
     const thoughtDeltas = events.filter(
       (e) => e.type === AgentEventType.TextDelta && e.isFinalResponse !== true,
     );
@@ -226,8 +226,8 @@ describe("Codex protocol coverage", () => {
     }
   }, GOLDEN_REPLAY_TIMEOUT_MS);
 
-  it("streams known final answers and closes assistant text with assistantMessageBoundary", () => {
-    const { events } = replay(notifications);
+  it("streams known final answers and closes assistant text with assistantMessageBoundary", async () => {
+    const { events } = await replay(notifications);
     const assistantDeltas = events.filter(
       (e) => e.type === AgentEventType.TextDelta && e.isFinalResponse === true,
     );
@@ -288,7 +288,7 @@ describe("Codex protocol coverage", () => {
     }
   });
 
-  it("golden D_subagents emits one TurnComplete after main turn completion", () => {
+  it("golden D_subagents emits one TurnComplete after main turn completion", async () => {
     if (label !== "golden") return;
     const subagentNotifications = loadGoldenScenario("D_subagents");
     if (subagentNotifications.length === 0) return;
@@ -299,17 +299,17 @@ describe("Codex protocol coverage", () => {
     });
     if (!hasMainCompletion) return;
 
-    const { events } = replay(subagentNotifications);
+    const { events } = await replay(subagentNotifications);
     const turnCompletes = events.filter((event) => event.type === AgentEventType.TurnComplete);
     expect(turnCompletes).toHaveLength(1);
   });
 
-  it("golden D_subagents suppresses wait rows and completes spawn rows from child state", () => {
+  it("golden D_subagents suppresses wait rows and completes spawn rows from child state", async () => {
     if (label !== "golden") return;
     const subagentNotifications = loadGoldenScenario("D_subagents");
     if (subagentNotifications.length === 0) return;
 
-    const { events, runtimeEvents } = replay(subagentNotifications);
+    const { events, runtimeEvents } = await replay(subagentNotifications);
     const spawnUses = runtimeEvents.filter(
       (runtimeEvent) => runtimeEvent.event.type === AgentEventType.ToolUse
         && runtimeEvent.event.toolName === "Agent"

@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import { acquirePullRequestQueryController, runPullRequestQuery, type PullRequestQueryScope } from "./pull-request-query-scope.js";
 import { z } from "zod";
 import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestStacksRequest, PullRequestStacksResult, PullRequestSinceReviewRequest, PullRequestSinceReviewResult } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT } from "@mcode/contracts/pull-requests";
@@ -126,6 +128,7 @@ const filesCursorSchema = z
   .strict();
 
 interface PullRequestServiceOptions {
+  runner?: BoundaryRunner<PullRequestQueryScope>;
   now?: () => number;
   cacheMaxEntries?: number;
   detailCacheMaxBytes?: number;
@@ -904,7 +907,7 @@ export class PullRequestService {
 
   constructor(
     private readonly client: PullRequestRemoteClient,
-    options: PullRequestServiceOptions = {},
+    private readonly options: PullRequestServiceOptions = {},
   ) {
     this.now = options.now ?? Date.now;
     this.cacheMaxEntries = Math.max(1, options.cacheMaxEntries ?? DEFAULT_CACHE_MAX_ENTRIES);
@@ -934,24 +937,22 @@ export class PullRequestService {
   async loadReviewTaskSource(
     identity: PullRequestIdentity,
   ): Promise<PullRequestReviewTaskSource> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30_000);
-    try {
-      const viewer = await this.getViewer(controller.signal);
+    return runPullRequestQuery(undefined, async (signal) => {
+      const viewer = await this.getViewer(signal);
       const [detail, checks, comments] = await Promise.all([
-        this.client.getDetail({ viewer, identity, signal: controller.signal }),
+        this.client.getDetail({ viewer, identity, signal }),
         this.client.listChecks({
           viewer,
           identity,
           limit: 50,
-          signal: controller.signal,
+          signal,
         }),
         this.client.listComments({
           viewer,
           identity,
           limit: 50,
           cursors: {},
-          signal: controller.signal,
+          signal,
         }),
       ]);
       if (!detail.headRepositoryNodeId) {
@@ -974,9 +975,7 @@ export class PullRequestService {
           commentsBoundedData: comments.boundedData,
         },
       };
-    } finally {
-      clearTimeout(timeout);
-    }
+    }, this.options.runner, 30_000);
   }
 
   /** Resolve pull request capabilities for the active viewer. */
@@ -1645,11 +1644,12 @@ export class PullRequestService {
       return this.viewerCache.viewer;
     }
     if (!this.viewerInFlight) {
-      const sharedController = new AbortController();
-      const lookup = this.client.getViewer(sharedController.signal).then((viewer) => {
+      const lookup = runPullRequestQuery(undefined, async (signal) => {
+        const viewer = await this.client.getViewer(signal);
+        if (signal.aborted) return viewer;
         this.viewerCache = { viewer, staleAtMs: this.now() + CACHE_TTL_MS };
         return viewer;
-      });
+      }, this.options.runner);
       this.viewerInFlight = lookup;
       void lookup.then(
         () => {
@@ -1774,13 +1774,15 @@ export class PullRequestService {
           1,
         );
       }
-      const controller = new AbortController();
+      const ownership = acquirePullRequestQueryController();
+      const { controller } = ownership;
       let resolve!: (result: PullRequestRemotePatchResult) => void;
       let reject!: (error: unknown) => void;
       const promise = new Promise<PullRequestRemotePatchResult>((promiseResolve, promiseReject) => {
         resolve = promiseResolve;
         reject = promiseReject;
       });
+      void promise.then(ownership.complete, ownership.complete);
       shared = {
         key,
         controller,
@@ -1825,11 +1827,10 @@ export class PullRequestService {
     }
     shared.state = "active";
     this.activePatchFetches += 1;
-    void Promise.resolve()
-      .then(() => this.client.getPatch({
-        ...shared.request,
-        signal: shared.controller.signal,
-      }))
+    void runPullRequestQuery(shared.controller, (signal) => this.client.getPatch({
+      ...shared.request,
+      signal,
+    }), this.options.runner)
       .then(shared.resolve, shared.reject)
       .finally(() => {
         shared.state = "settled";
@@ -2054,12 +2055,14 @@ export class PullRequestService {
       this.operations.set(connection, connectionOperations);
     }
     connectionOperations.get(operationId)?.abort();
-    const controller = new AbortController();
+    const ownership = acquirePullRequestQueryController();
+    const { controller } = ownership;
     this.readRevisions.set(controller.signal, this.cacheRevision);
     connectionOperations.set(operationId, controller);
     try {
-      return await run(controller.signal);
+      return await runPullRequestQuery(controller, run, this.options.runner);
     } finally {
+      ownership.complete();
       if (connectionOperations.get(operationId) === controller) {
         connectionOperations.delete(operationId);
       }

@@ -40,7 +40,7 @@ import {
   recordRunningResidentHit,
   recordThreadCommit,
 } from "@/lib/thread-switch-telemetry";
-import { scheduleDeferredWork } from "./deferred-work";
+import { conversationHydration, type ConversationHydratorOwner } from "@/transport/conversationHydrationLayer";
 import type { DeferredWorkHandle } from "./deferred-work";
 import { hasResidentContent } from "./resident-content";
 import { readConversationRevision } from "./conversation-revision";
@@ -517,6 +517,7 @@ export const ACTIVE_HYDRATION_MAX_DELAY_MS = 500;
  * commit, auxiliary fanout, and narrative prefetch.
  */
 export class ThreadHydrator {
+  private hydrationOwner: ConversationHydratorOwner | undefined;
   private readonly auxiliaryHydrator: AuxiliaryHydrator;
   private readonly activeHydrates = new Map<string, Promise<void>>();
   /** Invalidation generation each active hydrate started under. */
@@ -550,7 +551,16 @@ export class ThreadHydrator {
       beginPendingImplementRead: deps.beginPendingImplementRead,
       shallowEqualBy: deps.shallowEqualBy,
       coerceTaskStatus: deps.coerceTaskStatus,
-    });
+    }, () => this.owner);
+  }
+
+  private get owner(): ConversationHydratorOwner {
+    return this.hydrationOwner ??= conversationHydration().openHydratorOwner();
+  }
+
+  /** Retire this hydrator without allowing held transport responses to apply. */
+  dispose(): void {
+    this.owner.close();
   }
 
   private transport(): ThreadHydratorTransport {
@@ -566,17 +576,22 @@ export class ThreadHydrator {
     mode: HydrateMode,
     opts?: ThreadHydratorOptions,
   ): Promise<void> {
-    if (mode === "background") {
-      await this.hydrateBackground(threadId);
-      return;
-    }
-    await this.hydrateActive(threadId, opts);
+    await this.owner.run(
+      () => mode === "background" ? this.hydrateBackground(threadId) : this.hydrateActive(threadId, opts),
+      () => {},
+      (error) => { if (mode === "active") this.failFetchCommit(threadId, error); },
+    );
   }
 
   /** Hydrate a leased transcript without changing selected workspace state. */
   async hydrateResident(threadId: string, opts: DisplayHydrationOptions): Promise<void> {
+    await this.owner.run(() => this.hydrateResidentOwned(threadId, opts), () => {});
+  }
+
+  private async hydrateResidentOwned(threadId: string, opts: DisplayHydrationOptions): Promise<void> {
     if (!opts.isCurrent()) return;
     if (await this.awaitResidentHydration(threadId, opts)) return;
+    if (this.owner.closed) return;
     if (this.restoreResidentContent(threadId, opts)) return;
     await this.startResidentHydration(threadId, opts);
   }
@@ -585,6 +600,7 @@ export class ThreadHydrator {
     const existing = this.residentHydrates.get(threadId);
     if (!existing || opts.force) return false;
     await existing;
+    if (this.owner.closed) return true;
     if (this.residentHydrateGenerations.get(threadId) !== opts.generation && opts.isCurrent()) {
       await this.hydrateResident(threadId, opts);
     }
@@ -613,6 +629,7 @@ export class ThreadHydrator {
 
   private async startResidentHydration(threadId: string, opts: DisplayHydrationOptions): Promise<void> {
     const hydration = this.fetchResidentAndCommit(threadId, opts).finally(() => {
+      if (this.owner.closed) return;
       if (this.residentHydrates.get(threadId) === hydration) {
         this.residentHydrates.delete(threadId);
         this.residentHydrateGenerations.delete(threadId);
@@ -668,9 +685,13 @@ export class ThreadHydrator {
       };
     });
 
-    try {
+    await this.owner.run(async () => {
       const tail = await this.transport().loadConversationPage(threadId, MESSAGE_FETCH_SIZE);
-      const { page, residentRowsBelowUnread } = await this.extendTailOverResidentRows(threadId, tail);
+      if (this.owner.closed) return;
+      return this.extendTailOverResidentRows(threadId, tail);
+    }, (covering) => {
+      if (!covering) return;
+      const { page, residentRowsBelowUnread } = covering;
       const stateAtCommit = this.deps.getState();
       const currentAtCommit = getThreadRecord(stateAtCommit.records, threadId);
       if (
@@ -725,7 +746,7 @@ export class ThreadHydrator {
         this.synchronizeConversation(threadId);
         this.prefetchVisibleNarrative(threadId);
       }
-    } catch (error) {
+    }, (error) => {
       if (!opts.isCurrent()) return;
       this.deps.setState((state: ThreadHydratorWriteState) => {
         const current = getThreadRecord(state.records, threadId);
@@ -738,7 +759,7 @@ export class ThreadHydrator {
           }),
         };
       });
-    }
+    });
   }
 
   /** Return whether any active transcript hydration is currently in flight. */
@@ -755,18 +776,7 @@ export class ThreadHydrator {
 
   private waitForActiveHydration(maxDelayMs = ACTIVE_HYDRATION_MAX_DELAY_MS): Promise<void> {
     if (!this.isActiveHydrationInFlight()) return Promise.resolve();
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        this.activeHydrationWaiters.delete(finish);
-        resolve();
-      };
-      const timer = setTimeout(finish, maxDelayMs);
-      this.activeHydrationWaiters.add(finish);
-    });
+    return this.owner.wait(this.activeHydrationWaiters, maxDelayMs);
   }
 
   private cancelDeferredForThread(threadId: string): void {
@@ -960,6 +970,7 @@ export class ThreadHydrator {
 
     if (this.isActiveHydrationInFlight()) {
       await this.waitForActiveHydration();
+      if (this.owner.closed) return;
       if (hasCachedRecord(threadId)) return;
       const activeAfterWait = this.activeHydrates.get(threadId);
       if (activeAfterWait) {
@@ -974,6 +985,7 @@ export class ThreadHydrator {
     }
 
     const hydrate = this.fetchAndCacheBackground(threadId).finally(() => {
+      if (this.owner.closed) return;
       if (this.backgroundHydrates.get(threadId) === hydrate) {
         this.backgroundHydrates.delete(threadId);
       }
@@ -996,6 +1008,7 @@ export class ThreadHydrator {
           ? this.transport().listSnapshots(threadId).catch(() => [] as Awaited<ReturnType<ThreadHydratorTransport["listSnapshots"]>>)
         : Promise.resolve([] as Awaited<ReturnType<ThreadHydratorTransport["listSnapshots"]>>),
       ]);
+      if (this.owner.closed) return;
       const tailPage = pageResult;
       const patch = snapshotBuilder.build({
         messages: tailPage.messages,
@@ -1053,7 +1066,7 @@ export class ThreadHydrator {
       ? this.activeHydrates.get(outgoingThreadId)
       : undefined;
     queueMicrotask(() => {
-      this.deps.flushPendingTextDeltas();
+      if (!this.owner.closed) this.deps.flushPendingTextDeltas();
     });
     // React records the outgoing viewport in a layout effect. Retiring on the
     // next frame lets that posture choose full-history or compact-tail caching.
@@ -1062,11 +1075,7 @@ export class ThreadHydrator {
         this.retireInactiveRecord(outgoingThreadId, outgoingHydrate != null);
       }
     };
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(retireOutgoingRecord);
-    } else {
-      setTimeout(retireOutgoingRecord, 0);
-    }
+    this.owner.retireAfterPaint(retireOutgoingRecord);
 
     const resident = this.deps.getState().records.get(threadId);
     const residentContent = resident != null && hasResidentContent(resident);
@@ -1084,6 +1093,7 @@ export class ThreadHydrator {
   ): Promise<void> {
     this.selectInFlightLayer(threadId, residentContent);
     await inFlight;
+    if (this.owner.closed) return;
     const state = this.deps.getState();
     const current = getThreadRecord(state.records, threadId);
     if (state.currentThreadId === threadId && current.loading && !hasCachedRecord(threadId)) {
@@ -1115,7 +1125,7 @@ export class ThreadHydrator {
     if (!hasCommittedWindow(record)) return false;
     const expectedEpoch = getThreadRecord(this.deps.getState().records, threadId).loadEpoch;
     this.synchronizeConversation(threadId);
-    void this.refreshThreadGoal(threadId, expectedEpoch);
+    void this.owner.run(() => this.refreshThreadGoal(threadId, expectedEpoch), () => {});
     this.scheduleAuxiliaryHydration(threadId, expectedEpoch, {
       freshnessTtlMs: HYDRATION_TTL_MS,
       force: opts?.force ?? false,
@@ -1127,6 +1137,7 @@ export class ThreadHydrator {
 
   private async startActiveHydration(threadId: string, opts: ThreadHydratorOptions | undefined, residentContent: boolean): Promise<void> {
     const hydrate = this.fetchActiveReusingBackground(threadId, opts, residentContent).finally(() => {
+      if (this.owner.closed) return;
       if (this.activeHydrates.get(threadId) === hydrate) {
         this.activeHydrates.delete(threadId);
         this.discardInactiveLoadingRecord(threadId);
@@ -1218,6 +1229,7 @@ export class ThreadHydrator {
   ): Promise<void> {
     if (!hasResidentContent) this.selectInFlightLayer(threadId, false);
     await background;
+    if (this.owner.closed) return;
     if (this.deps.getState().currentThreadId !== threadId) return;
     if (!this.mayRestore(threadId, opts)) return this.fetchAndCommit(threadId, opts, residentFetchOptions ?? { skipPrepare: true });
     const cached = getCachedRecord(threadId);
@@ -1249,7 +1261,7 @@ export class ThreadHydrator {
     this.restoreFromCache(threadId, renderableCachedRecord, restoreOpts);
     recordThreadCommit(threadId, "cache-restore");
     const expectedEpoch = getThreadRecord(this.deps.getState().records, threadId).loadEpoch;
-    void this.refreshThreadGoal(threadId, expectedEpoch);
+    void this.owner.run(() => this.refreshThreadGoal(threadId, expectedEpoch), () => {});
     this.scheduleAuxiliaryHydration(threadId, expectedEpoch, {
       freshnessTtlMs: HYDRATION_TTL_MS,
       force: opts?.force,
@@ -1274,7 +1286,7 @@ export class ThreadHydrator {
     this.deferredWork.get(threadId)?.cancel();
     let cancelled = false;
     let waitingForActive = false;
-    let waitDeadline: ReturnType<typeof setTimeout> | undefined;
+    let cancelWait: (() => void) | undefined;
     let resume: (() => void) | undefined;
     const startedAt = Date.now();
     const run = (allowActive = false) => {
@@ -1284,15 +1296,15 @@ export class ThreadHydrator {
         waitingForActive = true;
         resume = () => run(false);
         this.activeHydrationWaiters.add(resume);
-        waitDeadline = setTimeout(
-          () => run(true),
+        cancelWait = this.owner.delay(
           Math.max(0, ACTIVE_HYDRATION_MAX_DELAY_MS - (Date.now() - startedAt)),
+          () => run(true),
         );
         return;
       }
       waitingForActive = false;
       if (resume) this.activeHydrationWaiters.delete(resume);
-      if (waitDeadline !== undefined) clearTimeout(waitDeadline);
+      cancelWait?.();
       const state = this.deps.getState();
       const record = getThreadRecord(state.records, threadId);
       if (state.currentThreadId !== threadId || record.loadEpoch !== expectedEpoch) {
@@ -1302,14 +1314,14 @@ export class ThreadHydrator {
       this.auxiliaryHydrator.hydrate(threadId, options);
       this.deferredWork.delete(threadId);
     };
-    const initial = scheduleDeferredWork(() => run(), { maxDelayMs: 100 });
+    const initial = this.owner.defer(() => run(), { maxDelayMs: 100 });
     const handle: DeferredWorkHandle = {
       cancel: () => {
         if (cancelled) return;
         cancelled = true;
         initial.cancel();
         if (resume) this.activeHydrationWaiters.delete(resume);
-        if (waitDeadline !== undefined) clearTimeout(waitDeadline);
+        cancelWait?.();
       },
       get cancelled() {
         return cancelled || initial.cancelled;
@@ -1425,6 +1437,7 @@ export class ThreadHydrator {
   private async refreshThreadGoal(threadId: string, expectedEpoch: number): Promise<void> {
     try {
       const lookup = await this.transport().getThreadGoal(threadId);
+      if (this.owner.closed) return;
       this.applyGoalLookup(threadId, lookup, expectedEpoch);
     } catch {
       // Best-effort hydration: message load remains the authoritative error surface.
@@ -1493,9 +1506,11 @@ export class ThreadHydrator {
     commitOpts?: FetchCommitOptions,
   ): Promise<void> {
     const context = this.startFetchCommit(threadId, commitOpts);
-    try {
+    await this.owner.run(async () => {
       const tailLoaded = await this.loadActiveConversation(threadId, commitOpts);
+      if (this.owner.closed) return;
       const covering = await this.extendTailOverResidentRows(threadId, tailLoaded.page);
+      if (this.owner.closed) return;
       const loaded = { ...tailLoaded, page: covering.page };
       if (!this.fetchedPageCanCommit(threadId, context)) return this.settleDiscardedFetch(threadId, context);
       this.commitFetchedConversation(threadId, covering, context);
@@ -1505,11 +1520,10 @@ export class ThreadHydrator {
       this.prefetchVisibleNarrative(threadId);
       this.scheduleFetchedConversationAuxiliaries(threadId, opts, context.epoch);
       const tailFollowupInvalidated = loaded.usedTail && await this.hydrateTailNarrative(threadId, context);
+      if (this.owner.closed) return;
       this.cacheFetchedConversation(threadId, context, tailFollowupInvalidated);
       this.applyDeferredFetchResults(threadId, context.epoch, loaded, commitOpts);
-    } catch (e) {
-      this.failFetchCommit(threadId, e);
-    }
+    }, () => {}, (error) => this.failFetchCommit(threadId, error));
   }
 
   private startFetchCommit(threadId: string, options: FetchCommitOptions | undefined): FetchCommitContext {
@@ -1646,6 +1660,7 @@ export class ThreadHydrator {
     if (tailContext.epoch !== context.epoch || tailContext.invalidationGeneration !== context.invalidationGeneration) return true;
     try {
       const narrativePage = await this.transport().loadConversationPage(threadId, MESSAGE_FETCH_SIZE);
+      if (this.owner.closed) return true;
       if (!this.fetchCommitContextMatches(threadId, tailContext)) return true;
       this.commitTailNarrative(threadId, tailContext, narrativePage);
       return false;
@@ -1681,8 +1696,8 @@ export class ThreadHydrator {
   }
 
   private applyDeferredFetchResults(threadId: string, epoch: number, loaded: LoadedActiveConversation, options: FetchCommitOptions | undefined): void {
-    void loaded.snapshots.then((snapshots) => this.applySnapshots(threadId, snapshots, epoch));
-    void loaded.goalLookup.then((goalLookup) => {
+    void this.owner.run(() => loaded.snapshots, (snapshots) => this.applySnapshots(threadId, snapshots, epoch));
+    void this.owner.run(() => loaded.goalLookup, (goalLookup) => {
       if (goalLookup) this.applyGoalLookup(threadId, goalLookup, epoch);
     });
     // The merge can keep resident rows older than the page, and scrolling up asks for the page
@@ -1715,7 +1730,7 @@ export class ThreadHydrator {
     const start = async () => {
       if (cancelled) return;
       await this.waitForActiveHydration();
-      if (cancelled) return;
+      if (cancelled || this.owner.closed) return;
       const state = this.deps.getState();
       if (state.currentThreadId !== threadId) return;
       const record = getThreadRecord(state.records, threadId);
@@ -1740,8 +1755,8 @@ export class ThreadHydrator {
       });
       this.pendingHistoryPrefetches.set(prefetchKey, prefetch);
     };
-    const initial = scheduleDeferredWork(() => {
-      if (!cancelled) void start();
+    const initial = this.owner.defer(() => {
+      if (!cancelled) void this.owner.run(start, () => {});
     }, { maxDelayMs: 100 });
     const deferred: DeferredWorkHandle = {
       cancel: () => {
@@ -1801,17 +1816,15 @@ export class ThreadHydrator {
         maxBytes: CONVERSATION_OLDER_PAGE_MAX_BYTES,
       };
       const page = await this.transport().loadOlderConversationPage(request);
+      if (this.owner.closed) return;
       const state = this.deps.getState();
       const current = getThreadRecord(state.records, threadId);
       if (
         state.currentThreadId !== threadId
         || current.loadEpoch !== expectedEpoch
         || current.conversationRevision !== expectedRevision
-        || page.identity.threadId !== request.threadId
-        || page.identity.cursor.beforeSequence !== request.cursor.beforeSequence
+        || !olderPageAnswers(page, request)
         || page.identity.direction !== request.direction
-        || page.identity.generation !== request.generation
-        || page.identity.conversationRevision !== request.conversationRevision
       ) return;
 
       cachePrefetchedHistoryPage(threadId, before, {

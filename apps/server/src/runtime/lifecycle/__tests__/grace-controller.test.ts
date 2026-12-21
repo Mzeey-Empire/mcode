@@ -179,4 +179,28 @@ describe("createGraceController", () => {
     vi.advanceTimersByTime(GRACE_MS * 2);
     expect(shutdown).not.toHaveBeenCalled();
   });
+
+  it("dispose releases a busy re-arm without a later shutdown", () => {
+    let busy = true;
+    const shutdown = vi.fn();
+    const ctrl = createGraceController({
+      graceMs: GRACE_MS,
+      sessionCount: () => 0,
+      isBusy: () => busy,
+      shutdown,
+      logger: makeLogger(),
+    });
+
+    ctrl.handleSessionChange(0);
+    vi.advanceTimersByTime(GRACE_MS);
+    expect(shutdown).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+
+    busy = false;
+    ctrl.dispose();
+    ctrl.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(GRACE_MS * 2);
+    expect(shutdown).not.toHaveBeenCalled();
+  });
 });

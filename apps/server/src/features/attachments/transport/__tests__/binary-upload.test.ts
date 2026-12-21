@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect } from "vitest";
 import { handleBinaryUpload } from "../binary-upload.js";
 import * as NodeFS from "node:fs";

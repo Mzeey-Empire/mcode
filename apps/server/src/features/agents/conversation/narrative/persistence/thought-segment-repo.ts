@@ -1,19 +1,20 @@
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { CreateThoughtSegmentInput } from "./thought-segment-store.js";
 import { commitNarrativeBatches } from "./narrative-write-batches.js";
 import { ACTIVE_TURN_WRITE_BATCH_LIMITS, type WriteBatchLimits, type WriteBatchResult } from "../../../../../runtime/persistence/sqlite/bounded-write-batches.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThoughtSegmentStore } from "./thought-segment-store.js";
 import { thoughtSegmentWriteOperations } from "./thought-segment-write-operations.js";
 export type { CreateThoughtSegmentInput } from "./thought-segment-store.js";
 
 /** Read-only queries and committed mutations for ThoughtSegmentRepo. */
-@injectable()
 export class ThoughtSegmentRepo {
   private readonly reader: ThoughtSegmentStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new ThoughtSegmentStore(db);
   }
 
@@ -39,5 +40,20 @@ export class ThoughtSegmentRepo {
   /** Await bounded commands and continue from their committed prefixes. */
   bulkCreateBatched(inputs: readonly CreateThoughtSegmentInput[], limits: WriteBatchLimits = ACTIVE_TURN_WRITE_BATCH_LIMITS, replaceExisting = false): Promise<WriteBatchResult> {
     return commitNarrativeBatches(this.writer, thoughtSegmentWriteOperations.createBoundedBatch, inputs, limits, replaceExisting);
+  }
+
+  /** Commits create through the Promise facade with typed persistence failures. */
+  createEffect(...args: Parameters<ThoughtSegmentRepo["create"]>): Effect.Effect<Awaited<ReturnType<ThoughtSegmentRepo["create"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(thoughtSegmentWriteOperations.create.name, () => this.create(...args));
+  }
+
+  /** Commits bulkCreate through the Promise facade with typed persistence failures. */
+  bulkCreateEffect(...args: Parameters<ThoughtSegmentRepo["bulkCreate"]>): Effect.Effect<Awaited<ReturnType<ThoughtSegmentRepo["bulkCreate"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(thoughtSegmentWriteOperations.bulkCreate.name, () => this.bulkCreate(...args));
+  }
+
+  /** Commits bulkCreateBatched through the Promise facade with typed persistence failures. */
+  bulkCreateBatchedEffect(...args: Parameters<ThoughtSegmentRepo["bulkCreateBatched"]>): Effect.Effect<Awaited<ReturnType<ThoughtSegmentRepo["bulkCreateBatched"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(thoughtSegmentWriteOperations.createBoundedBatch.name, () => this.bulkCreateBatched(...args));
   }
 }

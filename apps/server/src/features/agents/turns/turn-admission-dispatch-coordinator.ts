@@ -1,11 +1,16 @@
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import { Cause, Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentResources } from "../composition/agent-resources.js";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { previewAnnotationPageSnapshotName, toPreviewAnnotationBundleV2, isDiffAnnotationPayload, isFileAnnotationPayload } from "@mcode/contracts/models/browser-preview";
 import { type AttachmentMeta, type StoredAttachment } from "@mcode/contracts/models/attachment";
 import { type DevinMode, type InteractionMode, type PermissionMode } from "@mcode/contracts/models/enums";
-import { type IAgentProvider, type IProviderRegistry, type ProviderId, type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId, type TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { type MessageMention } from "@mcode/contracts/models/mention";
 import { type ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { type SendMessageInput } from "@mcode/contracts/ws/methods";
@@ -208,7 +213,7 @@ export interface PreparedTurnDispatch {
   readonly kind: "dispatch";
   readonly lease: TurnRuntimeLease;
   readonly parentStartInput: DataOnlyParentTurnStartInput;
-  readonly provider: IAgentProvider;
+  readonly provider: NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }>;
   readonly providerId: ProviderId;
   readonly request: TurnRequest;
   readonly cwd: string;
@@ -234,7 +239,7 @@ interface PreparedCommand {
   readonly thread: ReturnType<ThreadRepo["findById"]> extends infer T ? Exclude<T, null> : never;
   readonly workspace: ReturnType<WorkspaceRepo["findById"]> extends infer T ? Exclude<T, null> : never;
   readonly providerId: ProviderId;
-  readonly provider: IAgentProvider;
+  readonly provider: PreparedTurnDispatch["provider"];
   readonly mentions: readonly MessageMention[];
   readonly commentMentions: readonly MessageMention[];
   readonly commandEffect: CommandEffectReceipt | null;
@@ -268,7 +273,7 @@ export class TurnAdmissionDispatchCoordinator {
     private readonly reverts: TurnRevertStore,
     private readonly worktrees: GitWorktreeService,
     private readonly attachments: AttachmentService,
-    private readonly providers: IProviderRegistry,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
     private readonly availability: ProviderAvailabilityService,
     private readonly parentTurns: ParentTurnDurability,
     private readonly settings: Pick<SettingsService, "get">,
@@ -283,6 +288,8 @@ export class TurnAdmissionDispatchCoordinator {
     private readonly providerSwitch?: ProviderSwitchService,
     private readonly completionHolds: CompletionHolds = new CompletionHolds(),
     private readonly toolCalls?: ToolCallRecordRepo,
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Admit one command and return an immutable package for the runtime owner. */
@@ -292,45 +299,53 @@ export class TurnAdmissionDispatchCoordinator {
     canReserve?: () => boolean,
   ): Promise<TurnAdmissionResult> {
     this.completionHolds.cancel(command.threadId);
-    await this.resumeScheduler?.unscheduleForSend(command.threadId);
-    const release = command.stagedDraftImageIds?.length
-      ? this.attachments.leaseDraftImages(command.threadId, command.stagedDraftImageIds)
-      : undefined;
-    try {
-      const admitted = await this.admitLeased(command, runtime, canReserve);
-      // A schedule can be requested while preparation awaits I/O and the old attempt is still latest.
-      await this.resumeScheduler?.unscheduleForSend(command.threadId);
-      command.onAdmissionComplete?.(admitted.kind === "dispatch");
-      return admitted;
-    } finally {
-      release?.();
-    }
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      yield* Effect.tryPromise({ try: async () => this.resumeScheduler?.unscheduleForSend(command.threadId), catch: (error) => error });
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => command.stagedDraftImageIds?.length
+          ? this.attachments.leaseDraftImages(command.threadId, command.stagedDraftImageIds) : undefined),
+        () => this.admitLeased(command, runtime, canReserve),
+        (release) => Effect.sync(() => release?.()),
+      );
+    }));
   }
 
-  private async admitLeased(
+  private admitLeased(
     command: SendMessageCommand,
     runtime: TurnRuntimeAdmissionAuthority,
     canReserve?: () => boolean,
-  ): Promise<TurnAdmissionResult> {
-    const prepared = await this.prepare(command);
-    if (prepared.kind !== "ready") return prepared;
-    if (canReserve && !canReserve()) {
-      this.completeCommandEffect(prepared.value.commandEffect);
-      await this.cleanupAutomaticDraftCopies(prepared.value);
-      return { kind: "handled" };
-    }
-    let lease: TurnRuntimeLease | undefined;
-    try {
-      this.completionHolds.cancel(command.threadId);
-      lease = await runtime.reserve(prepared.value.providerSwitch?.command ?? command);
-      this.assertCurrentPlacement(prepared.value);
-      this.reserveCommandEffect(prepared.value.commandEffect);
-      return await this.commit(prepared.value, lease, runtime);
-    } catch (error) {
-      await this.rollbackAdmission(prepared.value, lease, runtime);
-      if (error instanceof TurnAdmissionOwnershipLostError) return { kind: "handled" };
-      throw error;
-    }
+  ): Effect.Effect<TurnAdmissionResult, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const complete = (admitted: TurnAdmissionResult) => Effect.gen({ self: this }, function* () {
+        // A schedule can be requested while preparation awaits I/O and the old attempt is still latest.
+        yield* Effect.tryPromise({ try: async () => this.resumeScheduler?.unscheduleForSend(command.threadId), catch: (error) => error });
+        command.onAdmissionComplete?.(admitted.kind === "dispatch");
+        return admitted;
+      });
+      const prepared = yield* this.prepare(command);
+      if (prepared.kind !== "ready") return yield* complete(prepared);
+      if (canReserve && !canReserve()) {
+        this.completeCommandEffect(prepared.value.commandEffect);
+        yield* Effect.tryPromise({ try: () => this.cleanupAutomaticDraftCopies(prepared.value), catch: (error) => error });
+        return yield* complete({ kind: "handled" });
+      }
+      let lease: TurnRuntimeLease | undefined;
+      return yield* Effect.gen({ self: this }, function* () {
+        this.completionHolds.cancel(command.threadId);
+        lease = yield* Effect.tryPromise({
+          try: async () => runtime.reserve(prepared.value.providerSwitch?.command ?? command),
+          catch: (error) => error,
+        });
+        this.assertCurrentPlacement(prepared.value);
+        this.reserveCommandEffect(prepared.value.commandEffect);
+        const admitted = yield* this.commit(prepared.value, lease, runtime);
+        return yield* complete(admitted);
+      }).pipe(
+        Effect.onError(() => Effect.promise(() => this.rollbackAdmission(prepared.value, lease, runtime))),
+        Effect.catchCause((cause) => !Cause.hasInterrupts(cause) && Cause.squash(cause) instanceof TurnAdmissionOwnershipLostError
+          ? complete({ kind: "handled" }) : Effect.failCause(cause)),
+      );
+    });
   }
 
   private assertCurrentPlacement(prepared: PreparedCommand): void {
@@ -476,14 +491,12 @@ export class TurnAdmissionDispatchCoordinator {
     | { readonly kind: "ready"; readonly attachments: PersistedAttachmentData }
   > {
     this.completionHolds.cancel(command.threadId);
-    const release = command.stagedDraftImageIds?.length
-      ? this.attachments.leaseDraftImages(command.threadId, command.stagedDraftImageIds)
-      : undefined;
-    try {
-      return await this.admitLeasedInitialAutomaticTurn(command);
-    } finally {
-      release?.();
-    }
+    return this.resources.run(this.effectRunner, Effect.acquireUseRelease(
+      Effect.sync(() => command.stagedDraftImageIds?.length
+        ? this.attachments.leaseDraftImages(command.threadId, command.stagedDraftImageIds) : undefined),
+      () => this.admitLeasedInitialAutomaticTurn(command),
+      (release) => Effect.sync(() => release?.()),
+    ));
   }
 
   private async cleanupAutomaticDraftCopies(prepared: PreparedCommand): Promise<void> {
@@ -492,34 +505,33 @@ export class TurnAdmissionDispatchCoordinator {
     }
   }
 
-  private async admitLeasedInitialAutomaticTurn(command: SendMessageCommand): Promise<
+  private admitLeasedInitialAutomaticTurn(command: SendMessageCommand): Effect.Effect<
     | { readonly kind: "not-managed" }
     | { readonly kind: "queued" }
-    | { readonly kind: "ready"; readonly attachments: PersistedAttachmentData }
+    | { readonly kind: "ready"; readonly attachments: PersistedAttachmentData },
+    unknown
   > {
-    const thread = this.requireThread(command.threadId);
-    if (!isAutomaticSetupThread(thread) || !this.environment) {
-      return { kind: "not-managed" };
-    }
-    const providerId = this.selectProvider(thread.provider, command.provider);
-    const workspace = this.requireWorkspace(thread.workspace_id);
-    const mentions = this.validateMentions({
-      workspaceId: workspace.id,
-      threadId: thread.id,
-      content: command.content,
-      mentions: command.mentions ?? [],
-      providerId,
+    return Effect.gen({ self: this }, function* () {
+      const thread = this.requireThread(command.threadId);
+      if (!isAutomaticSetupThread(thread) || !this.environment) {
+        return { kind: "not-managed" };
+      }
+      const providerId = this.selectProvider(thread.provider, command.provider);
+      const workspace = this.requireWorkspace(thread.workspace_id);
+      const mentions = yield* this.validateMentions({
+        workspaceId: workspace.id,
+        threadId: thread.id,
+        content: command.content,
+        mentions: command.mentions ?? [],
+        providerId,
+      });
+      const attachments = yield* Effect.tryPromise({ try: () => this.persistCommandAttachments(command), catch: (error) => error });
+      const admission = yield* Effect.tryPromise({
+        try: async () => this.environment!.admitAutomaticTurn(this.automaticSubmission(command, thread, providerId, mentions, attachments)),
+        catch: (error) => error,
+      }).pipe(Effect.onError(() => Effect.promise(() => this.attachments.removeStoredAttachments(command.threadId, ownCopies(attachments)))));
+      return admission.queued ? { kind: "queued" as const } : { kind: "ready" as const, attachments };
     });
-    const attachments = await this.persistCommandAttachments(command);
-    try {
-      const admission = await this.environment.admitAutomaticTurn(
-        this.automaticSubmission(command, thread, providerId, mentions, attachments),
-      );
-      return admission.queued ? { kind: "queued" } : { kind: "ready", attachments };
-    } catch (error) {
-      await this.attachments.removeStoredAttachments(command.threadId, ownCopies(attachments));
-      throw error;
-    }
   }
 
   /** The command to run, plus the ticket when its provider differs from the thread's and history exists to carry over. */
@@ -537,85 +549,86 @@ export class TurnAdmissionDispatchCoordinator {
     return normalizeWorktreePath(left, this.platform) === normalizeWorktreePath(right, this.platform);
   }
 
-  private async prepare(command: SendMessageCommand): Promise<{ kind: "ready"; value: PreparedCommand } | { kind: "handled" } | { kind: "queued" }> {
-    if (command.previewAnnotations) command = { ...command, previewAnnotations: toPreviewAnnotationBundleV2(command.previewAnnotations) };
-    this.requireCompleteProvenance(command);
-    const thread = this.requireThread(command.threadId);
-    this.requireSendableThread(thread);
-    const providerId = this.selectProvider(thread.provider, command.provider);
-    await this.assertProviderAvailable(command.threadId, providerId);
-    command = await this.resolveDefaultModel(command, providerId, thread);
-    const workspace = this.requireWorkspace(thread.workspace_id);
-    const mentions = this.validateMentions({
-      workspaceId: workspace.id,
-      threadId: command.threadId,
-      content: command.content,
-      mentions: command.mentions ?? [],
-      providerId,
+  private prepare(command: SendMessageCommand): Effect.Effect<{ kind: "ready"; value: PreparedCommand } | { kind: "handled" } | { kind: "queued" }, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      if (command.previewAnnotations) command = { ...command, previewAnnotations: toPreviewAnnotationBundleV2(command.previewAnnotations) };
+      this.requireCompleteProvenance(command);
+      const thread = this.requireThread(command.threadId);
+      this.requireSendableThread(thread);
+      const providerId = this.selectProvider(thread.provider, command.provider);
+      yield* Effect.tryPromise({ try: () => this.assertProviderAvailable(command.threadId, providerId), catch: (error) => error });
+      command = yield* Effect.tryPromise({ try: () => this.resolveDefaultModel(command, providerId, thread), catch: (error) => error });
+      const workspace = this.requireWorkspace(thread.workspace_id);
+      const mentions = yield* this.validateMentions({
+        workspaceId: workspace.id,
+        threadId: command.threadId,
+        content: command.content,
+        mentions: command.mentions ?? [],
+        providerId,
+      });
+      const commentMentions = yield* this.validateCommentMentions(command, workspace.id, providerId);
+      const automatic = yield* this.admitAutomaticSetup(command, thread, mentions, providerId);
+      if (automatic.kind !== "continue") return automatic;
+      return yield* Effect.gen({ self: this }, function* () {
+        const provider = this.providers.resolve(providerId);
+        const routed = command.providerOriginated
+          ? { kind: "ready" as const, content: command.content, commandEffect: null }
+          : yield* Effect.tryPromise({ try: () => this.routeCommand(command, provider), catch: (error) => error });
+        if (routed.kind === "handled") {
+          yield* Effect.tryPromise({ try: () => this.cleanupHandledAttachments(command.threadId, automatic.handledCommandAttachmentCleanup), catch: (error) => error });
+          return routed;
+        }
+        return {
+          kind: "ready" as const,
+          value: {
+            ...this.openProviderSwitch(command, thread.provider),
+            thread,
+            workspace,
+            providerId,
+            provider,
+            mentions,
+            commentMentions,
+            commandEffect: routed.commandEffect,
+            content: routed.content,
+            automaticAttachments: automatic.attachments,
+            plan: { kind: "none" as const },
+          },
+        };
+      }).pipe(Effect.onError(() => Effect.promise(async () => {
+        if (command.stagedDraftImageIds?.length && automatic.attachments) {
+          await this.attachments.removeStoredAttachments(command.threadId, ownCopies(automatic.attachments));
+        }
+      })));
     });
-    const commentMentions = this.validateCommentMentions(command, workspace.id, providerId);
-    const automatic = await this.admitAutomaticSetup(command, thread, mentions, providerId);
-    if (automatic.kind !== "continue") return automatic;
-    try {
-      const provider = this.providers.resolve(providerId);
-      const routed = command.providerOriginated
-        ? { kind: "ready" as const, content: command.content, commandEffect: null }
-        : await this.routeCommand(command, provider);
-      if (routed.kind === "handled") {
-        await this.cleanupHandledAttachments(command.threadId, automatic.handledCommandAttachmentCleanup);
-        return routed;
-      }
-      return {
-        kind: "ready",
-        value: {
-          ...this.openProviderSwitch(command, thread.provider),
-          thread,
-          workspace,
-          providerId,
-          provider,
-          mentions,
-          commentMentions,
-          commandEffect: routed.commandEffect,
-          content: routed.content,
-          automaticAttachments: automatic.attachments,
-          plan: { kind: "none" },
-        },
-      };
-    } catch (error) {
-      if (command.stagedDraftImageIds?.length && automatic.attachments) {
-        await this.attachments.removeStoredAttachments(command.threadId, ownCopies(automatic.attachments));
-      }
-      throw error;
-    }
   }
 
-  private async commit(
+  private commit(
     initial: PreparedCommand,
     lease: TurnRuntimeLease,
     runtime: TurnRuntimeAdmissionAuthority,
-  ): Promise<PreparedTurnDispatch> {
-    const relocated = this.prepareRelocation(initial);
-    const prepared = relocated.providerSwitch ? await this.planProviderSwitch(relocated) : relocated;
-    await this.preparePlanFile(prepared.command, prepared.providerId);
-    prepared.plan = this.plans.classify(prepared.command);
-    const cwd = this.resolveWorkingDirectory(prepared);
-    const review = await this.approvalReviews.resolve({
-      requestedMode: prepared.command.approvalReviewMode,
-      permissionMode: this.effectivePermissionMode(prepared.command.permissionMode, prepared.thread.permission_mode ?? "supervised"),
-      interactionMode: this.effectiveInteractionMode(prepared),
-      model: prepared.command.model ?? "claude-sonnet-4-6",
-      provider: prepared.provider,
+  ): Effect.Effect<PreparedTurnDispatch, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const relocated = this.prepareRelocation(initial);
+      const prepared = relocated.providerSwitch
+        ? yield* Effect.tryPromise({ try: () => this.planProviderSwitch(relocated), catch: (error) => error }) : relocated;
+      yield* Effect.tryPromise({ try: () => this.preparePlanFile(prepared.command, prepared.providerId), catch: (error) => error });
+      prepared.plan = this.plans.classify(prepared.command);
+      const cwd = yield* Effect.tryPromise({ try: () => this.resolveWorkingDirectory(prepared), catch: (error) => error });
+      const review = yield* this.approvalReviews.resolve({
+        requestedMode: prepared.command.approvalReviewMode,
+        permissionMode: this.effectivePermissionMode(prepared.command.permissionMode, prepared.thread.permission_mode ?? "supervised"),
+        interactionMode: this.effectiveInteractionMode(prepared),
+        model: prepared.command.model ?? "claude-sonnet-4-6",
+        provider: prepared.provider,
+      });
+      runtime.activate(lease);
+      const attachmentData = yield* Effect.tryPromise({ try: () => this.persistAttachments(prepared), catch: (error) => error });
+      return yield* this.commitWithAttachments(prepared, lease, attachmentData, cwd, review, runtime).pipe(Effect.onError(() => Effect.promise(async () => {
+        if (prepared.command.stagedDraftImageIds?.length && !prepared.command.persistedUserMessage) {
+          await this.attachments.removeStoredAttachments(prepared.command.threadId, ownCopies(attachmentData));
+        }
+      })));
     });
-    runtime.activate(lease);
-    const attachmentData = await this.persistAttachments(prepared);
-    try {
-      return await this.commitWithAttachments(prepared, lease, attachmentData, cwd, review, runtime);
-    } catch (error) {
-      if (prepared.command.stagedDraftImageIds?.length && !prepared.command.persistedUserMessage) {
-        await this.attachments.removeStoredAttachments(prepared.command.threadId, ownCopies(attachmentData));
-      }
-      throw error;
-    }
   }
 
   private prepareRelocation(prepared: PreparedCommand): PreparedCommand {
@@ -654,45 +667,47 @@ export class TurnAdmissionDispatchCoordinator {
     }
   }
 
-  private async commitWithAttachments(
+  private commitWithAttachments(
     prepared: PreparedCommand,
     lease: TurnRuntimeLease,
     attachmentData: PersistedAttachmentData,
     cwd: string,
     review: ApprovalReviewDecision,
     runtime: TurnRuntimeAdmissionAuthority,
-  ): Promise<PreparedTurnDispatch> {
-    const sourceTurnId = prepared.command.sourceTurnId ?? NodeCrypto.randomUUID();
-    const parentStartInput = this.prepareParentTurnStartInput(prepared, lease, sourceTurnId, attachmentData, review);
-    const revertNotice = prepared.command.providerOriginated
-      ? { revertIds: [], paths: [] } : this.reverts.pendingAgentNotice(prepared.thread.id);
-    parentStartInput.revertNoticeIds = revertNotice.revertIds;
-    const payload = await this.buildWirePayload(prepared, revertNotice.paths, attachmentData.persisted);
-    parentStartInput.relocationUse = payload.relocationUse;
-    let wirePayload = payload.text;
-    if (!runtime.owns(lease)) throw new TurnAdmissionOwnershipLostError();
-    prepared.command.admissionGuard?.();
-    await this.commitParentStart(prepared, lease, sourceTurnId, parentStartInput);
-    if (prepared.command.planCommentIds?.length) {
-      const { comments, versions } = this.plans.sentComments(prepared.thread.id, prepared.command.planCommentIds);
-      wirePayload = appendPlanComments(wirePayload, comments, versions);
-    }
-    await this.publishCommittedEffects(prepared, sourceTurnId);
-    const request = await this.buildTurnRequest(prepared, lease, sourceTurnId, attachmentData, cwd, wirePayload, review);
-    return {
-      kind: "dispatch",
-      lease,
-      parentStartInput,
-      provider: prepared.provider,
-      providerId: prepared.providerId,
-      request,
-      cwd,
-      commandEffect: prepared.commandEffect,
-      threadControl: this.threadControlDirective(prepared, sourceTurnId),
-      contextSeed: prepared.thread.last_context_tokens ?? 0,
-      contextWindow: prepared.thread.context_window,
-      ...this.sessionDirectives(prepared),
-    };
+  ): Effect.Effect<PreparedTurnDispatch, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const sourceTurnId = prepared.command.sourceTurnId ?? NodeCrypto.randomUUID();
+      const parentStartInput = this.prepareParentTurnStartInput(prepared, lease, sourceTurnId, attachmentData, review);
+      const revertNotice = prepared.command.providerOriginated
+        ? { revertIds: [], paths: [] } : this.reverts.pendingAgentNotice(prepared.thread.id);
+      parentStartInput.revertNoticeIds = revertNotice.revertIds;
+      const payload = yield* Effect.tryPromise({ try: () => this.buildWirePayload(prepared, revertNotice.paths, attachmentData.persisted), catch: (error) => error });
+      parentStartInput.relocationUse = payload.relocationUse;
+      let wirePayload = payload.text;
+      if (!runtime.owns(lease)) throw new TurnAdmissionOwnershipLostError();
+      prepared.command.admissionGuard?.();
+      yield* Effect.tryPromise({ try: () => this.commitParentStart(prepared, lease, sourceTurnId, parentStartInput), catch: (error) => error });
+      if (prepared.command.planCommentIds?.length) {
+        const { comments, versions } = this.plans.sentComments(prepared.thread.id, prepared.command.planCommentIds);
+        wirePayload = appendPlanComments(wirePayload, comments, versions);
+      }
+      yield* Effect.tryPromise({ try: () => this.publishCommittedEffects(prepared, sourceTurnId), catch: (error) => error });
+      const request = yield* Effect.tryPromise({ try: () => this.buildTurnRequest(prepared, lease, sourceTurnId, attachmentData, cwd, wirePayload, review), catch: (error) => error });
+      return {
+        kind: "dispatch",
+        lease,
+        parentStartInput,
+        provider: prepared.provider,
+        providerId: prepared.providerId,
+        request,
+        cwd,
+        commandEffect: prepared.commandEffect,
+        threadControl: this.threadControlDirective(prepared, sourceTurnId),
+        contextSeed: prepared.thread.last_context_tokens ?? 0,
+        contextWindow: prepared.thread.context_window,
+        ...this.sessionDirectives(prepared),
+      };
+    });
   }
 
   private sessionDirectives(prepared: PreparedCommand): Pick<PreparedTurnDispatch, "replaceSession" | "dispatchRefusal"> {
@@ -770,68 +785,81 @@ export class TurnAdmissionDispatchCoordinator {
     content: string;
     mentions: readonly MessageMention[];
     providerId: ProviderId;
-  }): MessageMention[] {
-    return validateMessageMentions(this.files, input, input.content, input.mentions);
+  }): Effect.Effect<MessageMention[], unknown> {
+    return Effect.tryPromise({
+      try: () => validateMessageMentions(this.files, input, input.content, input.mentions),
+      catch: (error) => error,
+    });
   }
 
-  private validateCommentMentions(command: SendMessageCommand, workspaceId: string, providerId: ProviderId): MessageMention[] {
+  private validateCommentMentions(command: SendMessageCommand, workspaceId: string, providerId: ProviderId): Effect.Effect<MessageMention[], unknown> {
     const comments = [
       ...(command.selectedTextComments ?? []),
       ...(command.previewAnnotations?.annotations.filter(isDiffAnnotationPayload) ?? []),
       ...(command.previewAnnotations?.annotations.filter(isFileAnnotationPayload) ?? []),
     ];
-    return comments.flatMap((comment) => this.validateMentions({
-      workspaceId,
-      threadId: command.threadId,
-      providerId,
-      content: comment.note,
-      mentions: comment.mentions ?? [],
-    }));
+    return Effect.gen({ self: this }, function* () {
+      const validated: MessageMention[] = [];
+      for (const comment of comments) {
+        const mentions = yield* this.validateMentions({
+          workspaceId,
+          threadId: command.threadId,
+          providerId,
+          content: comment.note,
+          mentions: comment.mentions ?? [],
+        });
+        validated.push(...mentions);
+      }
+      return validated;
+    });
   }
 
-  private async admitAutomaticSetup(
+  private admitAutomaticSetup(
     command: SendMessageCommand,
     thread: Exclude<ReturnType<ThreadRepo["findById"]>, null>,
     mentions: readonly MessageMention[],
     providerId: ProviderId,
-  ): Promise<
+  ): Effect.Effect<
     | {
       kind: "continue";
       attachments: PersistedAttachmentData | null;
       handledCommandAttachmentCleanup: readonly StoredAttachment[] | null;
     }
-    | { kind: "queued" }
+    | { kind: "queued" },
+    unknown
   > {
-    if (!this.isBlockedAutomaticSetup(command, thread)) {
-      const attachments = this.suppliedAttachments(command);
-      return {
-        kind: "continue",
-        attachments,
-        handledCommandAttachmentCleanup: command.cleanupPersistedAttachmentsOnHandledCommand
-          ? attachments?.stored ?? null
-          : null,
-      };
-    }
-    if (command.resendOfSteerId) {
-      // A resend is claimed in the transaction that starts its turn. Queued behind Setup it would
-      // dispatch later without that claim, so the held steer would never close; it waits client-side instead.
-      throw new WorkspaceEnvironmentServiceError("WORKSPACE_ENVIRONMENT_SETUP_UNAVAILABLE",
-        "Send again can run once Project Setup finishes.");
-    }
-    const attachments = await this.persistCommandAttachments(command);
-    try {
-      const admission = await this.environment!.admitAutomaticTurn(this.automaticSubmission(command, thread, providerId, mentions, attachments));
-      return admission.queued
-        ? { kind: "queued" }
-        : {
-          kind: "continue",
+    return Effect.gen({ self: this }, function* () {
+      if (!this.isBlockedAutomaticSetup(command, thread)) {
+        const attachments = this.suppliedAttachments(command);
+        return {
+          kind: "continue" as const,
           attachments,
-          handledCommandAttachmentCleanup: ownCopies(attachments),
+          handledCommandAttachmentCleanup: command.cleanupPersistedAttachmentsOnHandledCommand
+            ? attachments?.stored ?? null
+            : null,
         };
-    } catch (error) {
-      await this.attachments.removeStoredAttachments(command.threadId, ownCopies(attachments));
-      throw error;
-    }
+      }
+      if (command.resendOfSteerId) {
+        // A resend is claimed in the transaction that starts its turn. Queued behind Setup it would
+        // dispatch later without that claim, so the held steer would never close; it waits client-side instead.
+        throw new WorkspaceEnvironmentServiceError("WORKSPACE_ENVIRONMENT_SETUP_UNAVAILABLE",
+          "Send again can run once Project Setup finishes.");
+      }
+      const attachments = yield* Effect.tryPromise({ try: () => this.persistCommandAttachments(command), catch: (error) => error });
+      return yield* Effect.gen({ self: this }, function* () {
+        const admission = yield* Effect.tryPromise({
+          try: async () => this.environment!.admitAutomaticTurn(this.automaticSubmission(command, thread, providerId, mentions, attachments)),
+          catch: (error) => error,
+        });
+        return admission.queued
+          ? { kind: "queued" as const }
+          : {
+            kind: "continue" as const,
+            attachments,
+            handledCommandAttachmentCleanup: ownCopies(attachments),
+          };
+      }).pipe(Effect.onError(() => Effect.promise(() => this.attachments.removeStoredAttachments(command.threadId, ownCopies(attachments)))));
+    });
   }
 
   private isBlockedAutomaticSetup(command: SendMessageCommand, thread: Exclude<ReturnType<ThreadRepo["findById"]>, null>): boolean {
@@ -942,7 +970,7 @@ export class TurnAdmissionDispatchCoordinator {
     };
   }
 
-  private async routeCommand(command: SendMessageCommand, provider: IAgentProvider): Promise<{ kind: "handled" } | { kind: "ready"; content: string; commandEffect: CommandEffectReceipt | null }> {
+  private async routeCommand(command: SendMessageCommand, provider: PreparedTurnDispatch["provider"]): Promise<{ kind: "handled" } | { kind: "ready"; content: string; commandEffect: CommandEffectReceipt | null }> {
     const outcome = await this.goals.routeCommand(
       { threadId: command.threadId, content: command.content, provider },
       command.goalObjective,
@@ -972,10 +1000,20 @@ export class TurnAdmissionDispatchCoordinator {
     if (attachments) await this.attachments.removeStoredAttachments(threadId, [...attachments]);
   }
 
-  private resolveWorkingDirectory(prepared: PreparedCommand): string {
+  private async resolveWorkingDirectory(prepared: PreparedCommand): Promise<string> {
     const cwd = this.worktrees.resolveWorkingDir(prepared.workspace.path, prepared.thread.mode, prepared.thread.worktree_path);
-    if (!NodePath.isAbsolute(cwd) || !NodeFS.existsSync(cwd) || !NodeFS.statSync(cwd).isDirectory()) {
-      throw new Error(`cwd is not a valid absolute directory: ${cwd}`);
+    let isDirectory = false;
+    let cause: unknown;
+    if (NodePath.isAbsolute(cwd)) {
+      try {
+        isDirectory = (await NodeFSPromises.stat(cwd)).isDirectory();
+      } catch (error) {
+        // Any unreadable path is refused the same way, as the existence check this replaced did.
+        cause = error;
+      }
+    }
+    if (!isDirectory) {
+      throw new Error(`cwd is not a valid absolute directory: ${cwd}`, { cause });
     }
     return cwd;
   }

@@ -1,3 +1,4 @@
+import { startInterval } from "@mcode/shared/effect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Key, KeyboardEvent, ReactNode, RefObject, MutableRefObject } from "react";
 import type { PullRequestError, PullRequestState } from "@mcode/contracts/pull-requests";
@@ -624,19 +625,19 @@ export function PullRequestInbox({
     const isActive = () =>
       document.visibilityState === "visible" && document.hasFocus();
     let active = isActive();
-    let intervalId: number | null = null;
+    let cancelPolling: (() => void) | null = null;
     const clearPolling = () => {
-      if (intervalId === null) return;
-      window.clearInterval(intervalId);
-      intervalId = null;
+      if (cancelPolling === null) return;
+      cancelPolling();
+      cancelPolling = null;
     };
     const armPolling = () => {
-      if (intervalId !== null) return;
-      intervalId = window.setInterval(() => {
+      if (cancelPolling !== null) return;
+      cancelPolling = startInterval(BACKGROUND_REFRESH_MS, () => {
         if (isActive()) {
           void usePullRequestStore.getState().refreshIfStale(transport);
         }
-      }, BACKGROUND_REFRESH_MS);
+      });
     };
     const handleActivityChange = () => {
       const nextActive = isActive();

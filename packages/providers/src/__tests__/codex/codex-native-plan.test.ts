@@ -13,7 +13,6 @@ import { loadPlanProtocolFixture } from "../../conformance/plan-probes/fixture.j
 const { spawn, cli } = vi.hoisted(() => ({ spawn: vi.fn(), cli: { version: "0.161.0" } }));
 vi.mock("node:child_process", async importOriginal => ({
   ...await importOriginal<typeof import("node:child_process")>(), spawn,
-  spawnSync: () => ({ status: 0, stdout: `codex-cli ${cli.version}`, stderr: "" }),
 }));
 vi.mock("which", () => ({ default: async () => "/usr/bin/codex" }));
 
@@ -86,7 +85,7 @@ function fixture(
     stubEnvService(), { persistGeneratedImageFromPath: () => { throw new Error("Unexpected image"); } }, {
       listModels: async () => [], currentSkills: () => [], currentPrompts: () => [],
       refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: async () => {},
-    });
+    }, undefined, undefined, undefined, undefined, undefined, async () => ({ stdout: `codex-cli ${cli.version}`, stderr: "" }));
   const batches: NativePlanQuestionBatch[] = [];
   const settlements: PlanQuestionSettlement[] = [];
   const events: ProviderRuntimeEvent[] = [];

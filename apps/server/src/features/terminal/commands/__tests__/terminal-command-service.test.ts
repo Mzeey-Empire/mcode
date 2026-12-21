@@ -59,7 +59,7 @@ function service(overrides: Partial<ConstructorParameters<typeof TerminalCommand
       workspaces: { findById: (id) => id === workspaceId ? { id, path: "C:\\workspace" } : null },
       threads: { findById: (id) => id === threadId ? { id, workspace_id: workspaceId, mode: "direct", worktree_path: null } : null },
       resolveWorkingDir: (path) => path,
-      validateWorkingDirectory: () => true,
+      validateWorkingDirectory: async () => true,
       spawn,
       ...overrides,
     }),
@@ -95,8 +95,8 @@ describe("TerminalCommandService", () => {
 
   it("records a one-shot command before it can run and removes the record after normal exit", async () => {
     const pidRegistry = {
-      register: vi.fn(),
-      deregister: vi.fn(),
+      register: vi.fn(async () => {}),
+      deregister: vi.fn(async () => {}),
     };
     const { service: commands, spawned } = service({
       pidRegistry,
@@ -117,6 +117,53 @@ describe("TerminalCommandService", () => {
 
     await expect(completion).resolves.toMatchObject({ kind: "exited", exitCode: 0 });
     expect(pidRegistry.deregister).toHaveBeenCalledWith("terminal-command:command-1");
+  });
+
+  it("completes only after the exit record is removed and reports a failed removal", async () => {
+    const removal = deferred<void>();
+    const pidRegistry = {
+      register: vi.fn(async () => {}),
+      deregister: vi.fn(() => removal.promise),
+    };
+    const { service: commands, spawned } = service({ pidRegistry, createCommandId: () => "command-3" });
+    const prepared = await commands.prepare({
+      scope: { kind: "thread", workspaceId, threadId },
+      script: "bun run setup",
+      timeoutMs: 1_000,
+    });
+    if (prepared.kind !== "ready") throw new Error("expected a ready command");
+
+    let settled = false;
+    const completion = prepared.command.start();
+    void completion.then(() => { settled = true; }, () => { settled = true; });
+    spawned.emit("close", 0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+
+    const failure = new Error("registry disk full");
+    removal.reject(failure);
+    await expect(completion).rejects.toBe(failure);
+  });
+
+  it("reports a failed start record after the command exits", async () => {
+    const failure = new Error("registry unavailable");
+    const pidRegistry = {
+      register: vi.fn(async () => { throw failure; }),
+      deregister: vi.fn(async () => {}),
+    };
+    const { service: commands, spawned } = service({ pidRegistry, createCommandId: () => "command-4" });
+    const prepared = await commands.prepare({
+      scope: { kind: "thread", workspaceId, threadId },
+      script: "bun run setup",
+      timeoutMs: 1_000,
+    });
+    if (prepared.kind !== "ready") throw new Error("expected a ready command");
+
+    const completion = prepared.command.start();
+    spawned.emit("close", 0);
+
+    await expect(completion).rejects.toBe(failure);
+    expect(pidRegistry.deregister).toHaveBeenCalledWith("terminal-command:command-4");
   });
 
   it("keeps unsupported shell construction in Terminal policy", async () => {
@@ -296,6 +343,31 @@ describe("TerminalCommandService", () => {
     expect(released).toBe(true);
   });
 
+  it("reports a failed exit record from a containment retry after completion has settled", async () => {
+    const failure = new Error("registry disk full");
+    const killProcessTree = vi.fn()
+      .mockRejectedValueOnce(new Error("containment failed"))
+      .mockResolvedValueOnce(undefined);
+    const pidRegistry = {
+      register: vi.fn(async () => {}),
+      deregister: vi.fn(async () => { throw failure; }),
+    };
+    const { service: commands } = service({ killProcessTree, pidRegistry, createCommandId: () => "command-5" });
+    const prepared = await commands.prepare({
+      scope: { kind: "thread", workspaceId, threadId },
+      script: "bun run setup",
+      timeoutMs: 1_000,
+    });
+    if (prepared.kind !== "ready") throw new Error("expected a ready command");
+
+    const completion = prepared.command.start();
+    await expect(prepared.command.close()).resolves.toEqual({ kind: "containment_failure" });
+    await expect(completion).resolves.toEqual({ kind: "containment_failure", output: "", outputTruncated: false });
+
+    await expect(prepared.command.close()).rejects.toBe(failure);
+    expect(pidRegistry.deregister).toHaveBeenCalledWith("terminal-command:command-5");
+  });
+
   it("waits for the normal containment verifier instead of timing a close independently", async () => {
     const containment = deferred<void>();
     const scheduled: Array<{ readonly callback: () => void; readonly delay: number }> = [];
@@ -335,8 +407,8 @@ describe("TerminalCommandService", () => {
   it("cancels a running command once and waits for verified containment", async () => {
     const killProcessTree = vi.fn().mockResolvedValue(undefined);
     const pidRegistry = {
-      register: vi.fn(),
-      deregister: vi.fn(),
+      register: vi.fn(async () => {}),
+      deregister: vi.fn(async () => {}),
     };
     const { service: commands } = service({
       killProcessTree,

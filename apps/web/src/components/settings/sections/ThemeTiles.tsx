@@ -78,8 +78,9 @@ export function ThemeTiles() {
             <ThemePreview theme={value} />
           </span>
           <span className="flex items-center gap-1.5 px-0.5 text-body-small text-muted group-data-[checked]/tile:font-medium group-data-[checked]/tile:text-ink">
-            <Check aria-hidden size={14} className="hidden shrink-0 group-data-[checked]/tile:block" />
             {label}
+            {/* After the label, so all three labels start at their thumbnail's left edge whether or not one is checked. */}
+            <Check aria-hidden size={14} className="hidden shrink-0 group-data-[checked]/tile:block" />
           </span>
         </RadioPrimitive.Root>
       ))}

@@ -88,9 +88,17 @@ describe("GeneralSection", () => {
   it("names no app after Auto before the app list loads", () => {
     mockApps.value = [];
     renderSection("");
-    expect(
-      screen.getByTestId("settings-default-open-in-trigger"),
-    ).toHaveTextContent(/^Auto$/);
+    const trigger = screen.getByTestId("settings-default-open-in-trigger");
+    expect(trigger).toHaveTextContent("Auto");
+    expect(trigger).not.toHaveTextContent("·");
+  });
+
+  it("shows Auto as plain text, with no picker, when no editor is detected", () => {
+    mockApps.value = [];
+    renderSection("");
+    const value = screen.getByTestId("settings-default-open-in-trigger");
+    expect(value).toHaveTextContent("Auto");
+    expect(value.closest("button, [role=combobox]")).toBeNull();
   });
 
   it("picks the theme from its window previews", () => {

@@ -2,9 +2,10 @@
  * Runs a Project's cleanup actions headless in a worktree checkout before Mcode removes it.
  */
 
-import { inject, injectable } from "tsyringe";
+import { Data, Effect, Exit } from "effect";
 import { logger } from "@mcode/shared";
-import { WorkspaceEnvironmentService } from "../../projects/index.js";
+import { runBoundary } from "@mcode/shared/effect";
+import type { WorkspaceEnvironmentService } from "../../projects/environment/workspace-environment-service.js";
 import type { WorkspaceEnvironmentActionCommandResolution } from "../../projects/environment/workspace-environment-service.js";
 import type { TerminalCommandCompletion } from "../../terminal/commands/terminal-command-service.js";
 
@@ -16,58 +17,78 @@ export const CLEANUP_ACTION_OUTPUT_MAX_BYTES = 64 * 1024;
 
 type ReadyResolution = Extract<WorkspaceEnvironmentActionCommandResolution, { kind: "ready" }>;
 
+/** Cleanup-command boundary failure retaining the original error for diagnostics. */
+export class CleanupActionError extends Data.TaggedError("CleanupActionError")<{
+  readonly cause: unknown;
+}> {}
+
+function cleanupPromise<A>(operation: () => Promise<A>) {
+  return Effect.tryPromise({ try: operation, catch: (cause) => new CleanupActionError({ cause }) });
+}
+
 /**
  * Runs `runOnCleanup` actions in document order, one at a time, and never rejects.
  * Removal must not depend on these actions: a stuck or failing action would otherwise leak the worktree.
  */
-@injectable()
 export class CleanupActionRunner {
   constructor(
-    @inject(WorkspaceEnvironmentService)
     private readonly environment: Pick<WorkspaceEnvironmentService, "resolveCleanupCommands">,
   ) {}
 
   /** Run the thread's cleanup actions in its checkout, logging each outcome. */
   async run(threadId: string): Promise<void> {
-    let resolutions: readonly WorkspaceEnvironmentActionCommandResolution[];
-    try {
-      resolutions = await this.environment.resolveCleanupCommands(threadId, {
-        timeoutMs: CLEANUP_ACTION_TIMEOUT_MS,
-        outputMaxBytes: CLEANUP_ACTION_OUTPUT_MAX_BYTES,
-      });
-    } catch (error) {
-      logger.warn("Cleanup actions unavailable", { threadId, error: errorMessage(error) });
-      return;
-    }
-    for (const resolution of resolutions) {
-      await this.runOne(threadId, resolution);
-    }
+    return runBoundary(this.runEffect(threadId));
   }
 
-  private async runOne(threadId: string, resolution: WorkspaceEnvironmentActionCommandResolution): Promise<void> {
-    const actionId = resolution.action.id;
-    if (resolution.kind !== "ready") {
-      logger.warn("Cleanup action skipped", { threadId, actionId, reason: resolution.kind });
-      return;
-    }
-    if (resolution.approval) {
-      await this.skipUnapproved(threadId, resolution);
-      return;
-    }
-    let completion: TerminalCommandCompletion;
-    try {
-      completion = await resolution.command.start();
-    } catch (error) {
-      logger.warn("Cleanup action failed", { threadId, actionId, error: errorMessage(error) });
-      return;
-    }
-    logCompletion(threadId, actionId, completion);
+  /** Run in the caller's job fiber, closing prepared commands before interruption settles. */
+  runEffect(threadId: string): Effect.Effect<void> {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      // Resolution prepares every command. Acquire the whole batch atomically so
+      // interruption cannot strand a handle before its release is registered.
+      const resolutions = yield* Effect.acquireRelease(
+        cleanupPromise(() => this.environment.resolveCleanupCommands(threadId, {
+          timeoutMs: CLEANUP_ACTION_TIMEOUT_MS,
+          outputMaxBytes: CLEANUP_ACTION_OUTPUT_MAX_BYTES,
+        })),
+        (prepared, exit) => Exit.isSuccess(exit) ? Effect.void : Effect.forEach(prepared, (resolution) =>
+          resolution.kind === "ready" ? this.closeInterrupted(threadId, resolution) : Effect.void,
+        { discard: true }),
+      );
+      for (const resolution of resolutions) yield* this.runOneEffect(threadId, resolution);
+    })).pipe(Effect.catchTag("CleanupActionError", (error) => Effect.sync(() => {
+      logger.warn("Cleanup actions unavailable", { threadId, error: errorMessage(error.cause) });
+    })));
   }
 
-  // Never run an unapproved shared (In repo) command headless; release the prepared command instead.
-  private async skipUnapproved(threadId: string, resolution: ReadyResolution): Promise<void> {
-    await resolution.command.close();
-    logger.warn("Cleanup action skipped", { threadId, actionId: resolution.action.id, reason: "approval_required" });
+  private runOneEffect(threadId: string, resolution: WorkspaceEnvironmentActionCommandResolution): Effect.Effect<void, CleanupActionError> {
+    return Effect.gen(function* () {
+      const actionId = resolution.action.id;
+      if (resolution.kind !== "ready") {
+        logger.warn("Cleanup action skipped", { threadId, actionId, reason: resolution.kind });
+        return;
+      }
+      if (resolution.approval) {
+        // Shared commands still require approval when run headless.
+        yield* cleanupPromise(() => resolution.command.close());
+        logger.warn("Cleanup action skipped", { threadId, actionId, reason: "approval_required" });
+        return;
+      }
+      yield* cleanupPromise(() => resolution.command.start()).pipe(
+        Effect.tap((completion) => Effect.sync(() => logCompletion(threadId, actionId, completion))),
+        Effect.catchTag("CleanupActionError", (error) => Effect.sync(() => {
+          logger.warn("Cleanup action failed", { threadId, actionId, error: errorMessage(error.cause) });
+        })),
+      );
+    });
+  }
+
+  private closeInterrupted(threadId: string, resolution: ReadyResolution): Effect.Effect<void> {
+    return cleanupPromise(() => resolution.command.close()).pipe(
+      Effect.asVoid,
+      Effect.catchTag("CleanupActionError", (error) => Effect.sync(() => {
+        logger.warn("Cleanup action close failed", { threadId, actionId: resolution.action.id, error: errorMessage(error.cause) });
+      })),
+    );
   }
 }
 

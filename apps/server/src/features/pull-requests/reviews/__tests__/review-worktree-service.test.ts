@@ -1,5 +1,4 @@
 import { createMockThreadPullRequest, createMockPullRequestChecks } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import { linkThreadPullRequest } from "../../links/pull-request-link-funnel.js";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";

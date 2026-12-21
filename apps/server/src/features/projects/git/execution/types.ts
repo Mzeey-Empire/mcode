@@ -1,6 +1,8 @@
 /**
  * Core types for the git executor abstraction.
  */
+import type { Effect } from "effect";
+import type { GitExecutionError } from "./real-git-executor.js";
 
 /** Options accepted by {@link GitExecutor.exec}. */
 export interface GitExecOptions {
@@ -34,6 +36,8 @@ export interface GitExecResult {
  * spawning real processes.
  */
 export interface GitExecutor {
+  /** Run Git in the caller's fiber when supported by the executor. */
+  execEffect?(args: string[], opts?: GitExecOptions): Effect.Effect<GitExecResult, GitExecutionError>;
   /**
    * Run `git` with the given argument list.
    * Rejects with an error when git exits non-zero, mirroring the behaviour of

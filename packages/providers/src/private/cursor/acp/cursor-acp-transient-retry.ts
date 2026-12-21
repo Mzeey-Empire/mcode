@@ -1,3 +1,6 @@
+import { runBoundary } from "@mcode/shared/effect";
+import { Clock, Effect } from "effect";
+
 /**
  * @internal
  * Heuristics for detecting transient `session/prompt` failures worth a single retry.
@@ -121,19 +124,23 @@ export function interruptibleDelay(
   shouldAbort: () => boolean,
   stepMs = 150,
 ): Promise<void> {
-  return new Promise((resolve) => {
-    if (ms <= 0 || shouldAbort()) {
-      resolve();
-      return;
-    }
-    const deadline = Date.now() + ms;
+  return runBoundary(interruptibleDelayEffect(ms, shouldAbort, stepMs));
+}
+
+/** Polls the stop predicate on the owning turn's interruptible Effect clock. */
+export function interruptibleDelayEffect(
+  ms: number,
+  shouldAbort: () => boolean,
+  stepMs = 150,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (ms <= 0 || shouldAbort()) return;
+    const deadline = (yield* Clock.currentTimeMillis) + ms;
     const tick = Math.max(1, Math.min(stepMs, ms));
-    const timer = setInterval(() => {
-      if (shouldAbort() || Date.now() >= deadline) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, tick);
+    for (;;) {
+      yield* Effect.sleep(tick);
+      if (shouldAbort() || (yield* Clock.currentTimeMillis) >= deadline) return;
+    }
   });
 }
 

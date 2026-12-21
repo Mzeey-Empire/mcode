@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { expect, it } from "vitest";
 import { MessageSchema, type ActionStopMarker } from "@mcode/contracts/models/message";
 import { createThreadPersistenceTestRuntime } from "../../../../thread-control/testing/thread-persistence-test-runtime.js";

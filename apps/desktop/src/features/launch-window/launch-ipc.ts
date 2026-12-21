@@ -6,6 +6,8 @@ export function registerLaunchIpc(options: {
   ipc: {
     handle(channel: string, listener: (event: { sender: unknown }, value: unknown) => unknown): void;
     on(channel: string, listener: (event: { sender: unknown }, value: unknown) => void): unknown;
+    removeHandler?(channel: string): void;
+    removeListener?(channel: string, listener: (event: { sender: unknown }, value: unknown) => void): unknown;
   };
   getContents(): unknown;
   getState(): LaunchState;
@@ -16,7 +18,7 @@ export function registerLaunchIpc(options: {
   dataDir: string;
   writeClipboard(text: string): void;
   openPath(path: string): Promise<string>;
-}): void {
+}): () => void {
   const authorize = (event: { sender: unknown }) => {
     if (!options.getContents() || event.sender !== options.getContents()) throw new Error("Launch IPC requires the launch renderer");
   };
@@ -45,10 +47,15 @@ export function registerLaunchIpc(options: {
     const error = await options.openPath(path);
     if (error) console.error("Could not open Mcode data folder", error);
   });
-  options.ipc.on("launch:content-size", (event, value: unknown) => {
+  const contentSize = (event: { sender: unknown }, value: unknown) => {
     authorize(event);
     if (typeof value !== "object" || value === null || !("height" in value)) return;
     const height = value.height;
     if (typeof height === "number" && Number.isFinite(height) && height >= 80) options.resize(Math.ceil(height));
-  });
+  };
+  options.ipc.on("launch:content-size", contentSize);
+  return () => {
+    for (const channel of ["launch:get-state", "launch:quit", "launch:retry", "launch:install-update", "launch:copy-details", "launch:open-data-folder"]) options.ipc.removeHandler?.(channel);
+    options.ipc.removeListener?.("launch:content-size", contentSize);
+  };
 }

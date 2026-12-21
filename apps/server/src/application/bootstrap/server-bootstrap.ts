@@ -3,15 +3,26 @@
  * Starts the HTTP + WebSocket server and registers graceful shutdown handlers.
  */
 
-import { setupContainer } from "../composition/container.js";
-import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
+import { createServerRoot } from "../composition/server-root.js";
+import { ProtectedEnvStore } from "../../runtime/environment/protected-env-store.js";
+import { ShellEnvResolver } from "../../runtime/environment/shell-env-resolver.js";
+import { acquireServerDatabase, makeServerServices, UtilityCompletionLive } from "./server-services.js";
+import { GithubRemote, GithubRemoteLive } from "../../features/pull-requests/composition/register-pull-requests.js";
+import { ActionPortMonitors } from "../../features/projects/environment/action-port-monitor.js";
+import { PtyHostSupervisors } from "../../features/terminal/host/pty-host-supervisor.js";
+import { createStartupInterval } from "./startup-interval.js";
+import { UtilityCompletionEffects } from "../../shared/completion/utility-completion-service.js";
+import { EnvironmentEffects } from "../../runtime/environment/env-service.js";
+import { WindowsProcessScopes } from "../../runtime/process/containment/windows-process-scope.js";
+import { ContainmentPollingEffects } from "../../runtime/process/containment/containment-polling.js";
 import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
 import { PullRequestWakeService } from "../../features/pull-requests/status/pull-request-wake-service.js";
 import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
+import { startGitWatchersAtStartup } from "./startup-git-watchers.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
-import { AttachmentService } from "../../features/attachments/storage/attachment-service.js";
+
 import { createWsServer } from "../transport/ws-server.js";
 import { broadcast, onSessionChange, sendToClient, sessionCount } from "../transport/push.js";
 import { PortPush } from "../transport/port-push.js";
@@ -19,57 +30,34 @@ import { resolveServerBuildStage } from "../transport/application-rpc.js";
 import { appDisplayName } from "@mcode/contracts/build-stage";
 import { IpcPushServer, generateIpcPath } from "../transport/ipc-push-server.js";
 import { logger, getMcodeDir } from "@mcode/shared";
+import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
+import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
+import { shutdownProviderResources } from "./provider-shutdown.js";
+import { SettingsEffects } from "../../features/settings/settings-service.js";
+import { McodeSessionAuthorityEffects } from "../../features/mcode-mcp/mcode-session-authority.js";
+import { BrowserAutomationEffects } from "../../features/browser-automation/execution/broker.js";
 import { diag } from "@mcode/shared/diagnostics";
-import { disposeServerDiagnostics, recordServerExitError, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
+import { describeShutdownCause, disposeServerDiagnostics, installServerDiagnostics, recordServerExitError, ServerDiagnosticsEffects, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
+import { setDiagnosticsExitListenerStop } from "../../runtime/diagnostics/exit-record-writer.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
-import { GitPushService } from "../../features/projects/git/git-push-service.js";
-import { GitCommitService } from "../../features/projects/git/commits/git-commit-service.js";
-import { CommitMessageGenerator } from "../../features/projects/git/commits/commit-message-generator.js";
+
+
+
 import { killOrphanedServer, reapOrphanedPtys } from "../../runtime/process/orphan-cleanup.js";
-import { PtyPidRegistry } from "../../features/terminal/host/pty-pid-registry.js";
 
 // Services
-import { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
-import { PlannedRestart } from "../../features/agents/recovery/planned-restart/index.js";
+
+
 import { sendRecoveryAttempt } from "../../features/agents/transport/turn-message-dispatch.js";
 import { isRunningRuntime } from "../../features/agents/orchestration/agent-service-helpers.js";
-import {
-  FilesystemBrowser,
-  GitComparisonService,
-  GitRepositoryService,
-  GitWorktreeService,
-  GitWatcherService,
-  PullRequestReviewGitService,
-  WorkspaceEnricher,
-  WorkspaceService,
-  WorkspaceEnvironmentService,
-  ProjectActionService,
-} from "../../features/projects";
-import {
-  HandoffCheckoutService,
-  HandoffStorage,
-} from "../../features/handoff";
-import {
-  GithubService,
-  PullRequestLinkFunnel,
-  CiWatcherService,
-  PrDraftService,
-  PullRequestMutationService,
-  PullRequestCandidateService,
-  PullRequestService,
-  ReviewWorktreeService,
-  TurnPullRequestCompletionEffect,
-} from "../../features/pull-requests";
-import {
-  BrowserAutomationBroker,
-  BrowserAutomationCredentialRegistry,
-  BrowserAutomationSessionLease,
-  BrowserAutomationTelemetry,
-} from "../../features/browser-automation";
+
+
+import { PullRequestLinkFunnel, CiWatcherService, TurnPullRequestCompletionEffect } from "../../features/pull-requests";
+import { BrowserAutomationBroker, BrowserAutomationTelemetry } from "../../features/browser-automation";
 import {
   BrowserToolkit,
   McodeMcpServer,
@@ -77,126 +65,102 @@ import {
   createThreadControlToolkit,
   createVisualsToolkit,
 } from "../../features/mcode-mcp";
-import {
-  ExternalThreadControlMcpRuntime,
-  ExternalThreadControlPairingService,
-  ThreadCompletionService,
-  ThreadControlService,
-  ThreadDeletionTeardownService,
-  ThreadService,
-} from "../../features/thread-control";
-import { StartupAgentPhaseObserver, ThreadStartupService } from "../../features/thread-startup";
 import { registerStartupFix } from "../../features/startup-fix/composition/register-startup-fix.js";
 import { ActionStopNoteRecorder } from "../../features/projects/environment/action-stop-note-recorder.js";
-import { ThreadStartupFetchDecisions } from "../../features/thread-startup/thread-startup-fetch-decisions.js";
-import {
-  ApprovalService,
-  AgentService,
-  CanonicalAgentBoundary,
-  GoalLifecycleService,
-  PlanTurnService,
-  SubagentRosterService,
-  TurnRecoveryService,
-  startAgentOrchestration,
-} from "../../features/agents";
-import { AgentEventPublicationRegistry } from "../../features/agents/orchestration/agent-event-publication-registry.js";
+
+
+
+import { PlanTurnService, startAgentOrchestration } from "../../features/agents";
+import { AgentResources } from "../../features/agents/composition/agent-resources.js";
+import { AgentFeatureResources } from "../../features/agents/composition/agent-feature-effects.js";
+import { ProviderResources, type NativeProviderRegistry } from "../../features/providers/composition/provider-resources.js";
+import { createProviderBackgroundTasks } from "../../features/providers/composition/provider-background-tasks.js";
 import { WorkerOwnedTurnRuntime } from "../../features/agents/execution/worker-owned-turn-runtime.js";
-import { SnapshotRefPins } from "../../features/projects/diffs/snapshots/snapshot-ref-pins.js";
+import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
+
 import { TurnRevertService } from "../../features/projects/diffs/revert/turn-revert-service.js";
 import { turnRevertContext } from "../../features/projects/diffs/revert/turn-revert-context.js";
 import { TurnRevertStore } from "../../features/agents/turns/persistence/turn-revert-store.js";
-import { RepositoryGitMutationLock } from "../../features/projects/git/repository-git-mutation-lock.js";
-import { SNAPSHOT_STORE_ID, type StoreId } from "../../features/projects/diffs/snapshots/snapshot-store-identity.js";
-import { AgentRuntimeCommandPort } from "../../features/agents/orchestration/agent-turn-command-port.js";
-import { DelegatedTaskService } from "../../features/thread-control/delegation/delegated-task-service.js";
-import { ThreadLaunchService } from "../../features/thread-control/launch/thread-launch-service.js";
+
+
+
+
+
 import { CoordinatorWakeService } from "../../features/thread-control/delegation/coordinator-wake-service.js";
 import { wakeTargets } from "../../features/thread-control/delegation/wake-targets.js";
-import { TurnSteerRepo } from "../../features/agents/steering/persistence/turn-steer-repo.js";
-import { TurnSteerRuntimePort } from "../../features/agents/steering/turn-steer-runtime-port.js";
-import {
-  AgentEventPublicationRuntimePort,
-} from "../../features/agents/orchestration/agent-runtime-internal-ports.js";
-import { NarrativeStore } from "../../features/agents/conversation/narrative/narrative-store.js";
-import { LegacyConversationMigration } from "../../features/agents/conversation/migrations/legacy-conversation-migration.js";
-import { FileService } from "../../features/projects/files/file-service.js";
-import { ProjectIconService } from "../../features/projects/icons/project-icon-service.js";
-import { ConfigService } from "../../features/providers/configuration/config-service.js";
-import { SkillService } from "../../features/agents/skills/catalog/skill-service.js";
-import { CodexCatalogService } from "../../features/providers/catalog/codex-catalog-service.js";
-import { DevinCatalogService } from "../../features/providers/catalog/devin-catalog-service.js";
-import { ProviderCatalogService } from "../../features/providers/catalog/provider-catalog-service.js";
-import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../../features/terminal/backends/terminal-backend.js";
-import { TerminalProfileService } from "../../features/terminal/profiles/terminal-profile-service.js";
-import { WorkspaceTerminalPreferencesService } from "../../features/terminal/preferences/workspace-terminal-preferences-service.js";
-import { TerminalDiagnosticsService } from "../../features/terminal/diagnostics/terminal-diagnostics-service.js";
-import { MessageRepo } from "../../features/agents/conversation/persistence/message-repo.js";
-import { ThreadRepo } from "../../features/thread-control/persistence/thread-repo.js";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import { invalidateAttentionOnSettledTurns, notifyTasksOnSettledTurns, ThreadAttentionService } from "../../features/thread-control/attention/thread-attention-service.js";
 import { threadDescendantsSource } from "../../features/thread-control/attention/thread-descendants.js";
-import { ThreadControlApprovalRepo } from "../../features/thread-control/authority/persistence/thread-control-approval-repo.js";
+
 import { ThreadAutoCompleteService } from "../../features/thread-control/lifecycle/thread-auto-complete.js";
-import { GithubPullRequestClient } from "../../features/pull-requests/github/github-pull-request-client.js";
-import { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
+
+
 import { createPullRequestsToolkit } from "../../features/mcode-mcp/toolkits/pull-requests-toolkit.js";
 import { subscribeCommittedCanonicalEvents } from "../../features/agents/canonical/committed-canonical-events.js";
 import { approvalWaitingSource } from "../../features/thread-control/attention/approval-waiting-source.js";
 import { planWaitingSource } from "../../features/thread-control/attention/plan-waiting-source.js";
-import { ToolCallRecordRepo } from "../../features/agents/tools/persistence/tool-call-record-repo.js";
-import { ThoughtSegmentRepo } from "../../features/agents/conversation/narrative/persistence/thought-segment-repo.js";
-import { HookExecutionRepo } from "../../features/agents/events/persistence/hook-execution-repo.js";
-import { TurnSnapshotRepo } from "../../features/agents/turns/persistence/turn-snapshot-repo.js";
-import { TurnDiffService } from "../../features/agents/turns/turn-diff-service.js";
-import { TurnSnapshotRangeReader } from "../../features/projects/diffs/snapshots/turn-snapshot-range.js";
-import { TaskRepo } from "../../features/agents/orchestration/persistence/task-repo.js";
-import { PlanQuestionAnswersRepo } from "../../features/agents/planning/persistence/plan-question-answers-repo.js";
-import { PlanQuestionService } from "../../features/agents/planning/plan-question-service.js";
-import { BackgroundToolSettlementEffect } from "../../features/agents/turns/background-tool-settlement-effect.js";
+
+
+
+
+
+
+
+
+
+
 import { BackgroundCommandStore } from "../../features/agents/background/background-command-store.js";
 import { createBackgroundToolkit } from "../../features/mcode-mcp/toolkits/background-toolkit.js";
-import { DesktopHtmlPreviewRenderer } from "../../features/mcode-mcp/toolkits/html-preview-renderer.js";
-import { SessionOccupancyRegistry } from "../../features/session-occupancy/session-occupancy-registry.js";
+import { DesktopHtmlPreviewRenderer, HtmlPreviewEffects } from "../../features/mcode-mcp/toolkits/html-preview-renderer.js";
+import { SessionOccupancyEffects } from "../../features/session-occupancy/session-occupancy-registry.js";
 import { AgentWorkloadService } from "../../features/agents/workload/agent-workload.js";
 import { PlanRepo } from "../../features/agents/planning/persistence/plan-repo.js";
 import { PlanService, type PlanImplementRuntime } from "../../features/agents/planning/plan-service.js";
 import { PlanImplementStartupObserver } from "../../features/agents/planning/plan-implement-startup-observer.js";
 import { SettleActionObserver } from "../../features/projects/environment/settle-action-observer.js";
-import { AGENT_TURN_COMMAND_PORT } from "../../features/agents/orchestration/agent-turn-command-port.js";
-import { ThreadControlMutationReservationService } from "../../features/thread-control/authority/thread-control-mutation-reservation-service.js";
+
+
 import { ThreadMoveService } from "../../features/thread-control/lifecycle/thread-move-service.js";
-import { ThreadBranchingService } from "../../features/projects/worktrees/thread-branching-service.js";
+
 import { ThreadMovePreflightService } from "../../features/thread-control/lifecycle/thread-move-preflight.js";
 import { WorkspaceMoveService } from "../../features/projects/lifecycle/workspace-move-service.js";
 import { WorkspaceMoveStore } from "../../features/projects/persistence/workspace-move-store.js";
-import type { GitExecutor } from "../../features/projects/git/execution/index.js";
-import { ScopedPreGrantService } from "../../features/agents/permissions/scoped-pre-grant.js";
+
 import { PlanFileWriter } from "../../features/agents/planning/plan-file-writer.js";
-import { SnapshotService } from "../../features/projects/diffs/snapshots/snapshot-service.js";
-import { TurnRuntimeController } from "../../features/agents/orchestration/turn-runtime-controller.js";
+
+
 import { TurnFileEvidenceLedger } from "../../features/agents/execution/turn-file-evidence-ledger.js";
 import { bindTurnFileEvidenceLedger } from "../../features/agents/execution/turn-persisted-publication.js";
-import { SettingsService } from "../../features/settings/settings-service.js";
-import { warmCodexProviderVersion } from "@mcode/providers";
+import { AcpLifecycle, ClaudeLifecycle, CodexLifecycle, CopilotLifecycle, OpenCodeLifecycle, warmCodexProviderVersion } from "@mcode/providers";
 import { sharedProcessStartWorkerClient } from "../../runtime/process/process-start-worker-client.js";
-import { SkillWatcherService } from "../../features/agents/skills/catalog/skill-watcher-service.js";
-import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
-import { WorkspaceRepo } from "../../features/projects/persistence/workspace-repo.js";
-import { CleanupWorker } from "../../features/thread-control/cleanup/cleanup-worker.js";
-import { ProviderAvailabilityService } from "../../features/providers/availability/provider-availability-service.js";
-import { ProviderUsageWarmupService } from "../../features/providers/availability/provider-usage-warmup-service.js";
-import {
-  ProviderRateLimitStore,
-  recordRateLimitEvents,
-} from "../../features/providers/status/provider-rate-limit-store.js";
-import {
-  ProviderStatusService,
-  recheckAfterAuthFailure,
-} from "../../features/providers/status/provider-status-service.js";
-import { ProviderRegistry } from "../../features/providers/composition/provider-registry.js";
-import { ProviderEventIngress } from "../../features/providers/composition/provider-event-ingress.js";
-import type { CursorProviderBoundary } from "@mcode/providers";
-import { ModelCacheService, startupModelProviderIds } from "../../features/providers/models/model-cache-service.js";
-import { RecapService } from "../../features/agents/recap/recap-service.js";
+
+import { MemoryPressureEffects } from "../../runtime/memory/memory-pressure-service.js";
+
+
+
+
+import { recordRateLimitEvents } from "../../features/providers/status/provider-rate-limit-store.js";
+import { recheckAfterAuthFailure } from "../../features/providers/status/provider-status-service.js";
+
+
+
 import { seedAgentRuntimeWorkspace } from "../../runtime/startup/dev-agent-seed.js";
 import { WebSocket } from "ws";
 import { resolveGracePeriodMs, shouldShutdownOnIdle } from "../../runtime/lifecycle/grace-period-ms.js";
@@ -206,26 +170,76 @@ import {
   EXPLICIT_SHUTDOWN_DEADLINE_MS,
   type ShutdownCoordinator,
 } from "../../runtime/lifecycle/shutdown-coordinator.js";
-import { runShutdownPhases } from "../../runtime/lifecycle/shutdown-phases.js";
+import { releaseServer, ServerShutdownFailed } from "./server-release.js";
 import { SHUTDOWN_PERSISTENCE_START_MS } from "@mcode/shared/node/shutdown-deadlines";
-import type { Database } from "bun:sqlite";
-import type { JobObject } from "../../runtime/process/containment/job-object.js";
 import { resolveWebAutomationFlag } from "../../runtime/startup/startup-policy.js";
 import { listenWithPortRetry } from "../../runtime/http/http-listener.js";
 import { createReliabilityHarnessAdapter } from "../../runtime/reliability-harness/control.js";
 import { ApplicationDatabaseWriter } from "../../runtime/persistence/sqlite/application-database-writer.js";
-import { PullRequestReviewLinkRepo } from "../../features/pull-requests/reviews/persistence/pull-request-review-link-repo.js";
-import { TurnSteerService } from "../../features/agents/steering/turn-steer-service.js";
+
+
 
 function createPlanService(writer: ApplicationDatabaseWriter, runtime: WorkerOwnedTurnRuntime,
-  plans: PlanRepo, turns: PlanTurnService, implement: PlanImplementRuntime): PlanService {
+  plans: PlanRepo, turns: PlanTurnService, implement: PlanImplementRuntime,
+  lifetime: ReturnType<typeof AgentFeatureResources.Service.persistence>): PlanService {
   const files = runtime.planFiles ?? new PlanFileWriter((threadId) => plans.listByThread(threadId));
+  files.bindResources(lifetime.resources, lifetime.runner);
   turns.bindPlanProjection(runtime.progress, files);
-  return new PlanService(writer, runtime.progress, files, implement);
+  return new PlanService(writer, runtime.progress, files, implement, lifetime.resources, lifetime.runner);
+}
+
+/** Keep remote access opt-in: MCODE_HOST overrides the loopback-only default. */
+function resolveListenAddress(env: NodeJS.ProcessEnv) {
+  return {
+    port: parseInt(env.MCODE_PORT ?? "19400", 10),
+    host: env.MCODE_HOST ?? "127.0.0.1",
+  };
 }
 
 /** Start the server runtime and install its shutdown handlers. */
 export async function startServer(): Promise<void> {
+const backpressureInterval = createStartupInterval();
+let providerBackgroundTasks: ReturnType<typeof createProviderBackgroundTasks> | undefined;
+const diagnosticsScope = Scope.makeUnsafe();
+const earlyDiagnostics = installServerDiagnostics();
+let disposeRuntime: (() => Promise<void>) | undefined;
+let startupMailbox: typeof ExecutionMailbox.Service | undefined;
+let startupDatabase: Awaited<ReturnType<typeof acquireServerDatabase>> | undefined;
+async function closeDiagnostics(code: number): Promise<void> {
+  await disposeServerDiagnostics();
+  earlyDiagnostics.recordExit(code);
+  await runBoundary(Scope.close(diagnosticsScope, Exit.void));
+  // Startup can fail before the layer adopts the early listeners.
+  launchTelemetry.dispose();
+  await earlyDiagnostics.dispose();
+}
+let startupCleanup: Promise<void> | undefined;
+// runStartupOrExit rethrows when no startup id was given, so the outer catch can reach this a second time.
+function cleanupStartup(error: unknown, code: number): Promise<void> {
+  return startupCleanup ??= (async () => {
+    recordServerExitError(error);
+    backpressureInterval.stop();
+    providerBackgroundTasks?.stop();
+    try { await disposeRuntime?.(); }
+    finally {
+      try {
+        // The mailbox outlives the server runner so accepted-output shutdown can drain it first.
+        // Startup failures must explicitly close its independent worker scope too.
+        try { await startupMailbox?.close(); }
+        finally {
+          if (startupDatabase) {
+            try { startupDatabase.db.close(true); }
+            finally {
+              try { await startupDatabase.persistenceScope.close(); }
+              finally { await startupDatabase.databaseWriter.close(); }
+            }
+          }
+        }
+      } finally { await closeDiagnostics(code); }
+    }
+  })();
+}
+try {
 const startupStartedAt = performance.now();
 /** Records completed startup boundaries without environment values or credentials. */
 function recordStartupCheckpoint(stage: string): void {
@@ -243,11 +257,8 @@ recordStartupCheckpoint("bootstrap entered");
 // console window title.
 process.title = appDisplayName(resolveServerBuildStage()).replace(/^Mcode/, "Mcode Server");
 
-const PREFERRED_PORT = parseInt(process.env.MCODE_PORT ?? "19400", 10);
+const { port: PREFERRED_PORT, host: HOST } = resolveListenAddress(process.env);
 const MAX_PORT_ATTEMPTS = 10;
-/** Background sign-in re-check cadence; the bell also refreshes when opened. */
-const PROVIDER_STATUS_REFRESH_MS = 6 * 60 * 60 * 1000;
-
 /** Path to the server lock file used for service discovery across instances. */
 const LOCK_FILE_PATH = NodePath.join(getMcodeDir(), "server.lock");
 
@@ -257,13 +268,6 @@ const LOCK_FILE_PATH = NodePath.join(getMcodeDir(), "server.lock");
  * without running shutdown(): the primary diagnostic for #290-class restarts.
  */
 const SHUTDOWN_MARKER_PATH = NodePath.join(getMcodeDir(), ".clean-shutdown");
-
-/**
- * Host address to bind the server to.
- * Defaults to 127.0.0.1 (loopback only) for security. Set MCODE_HOST to
- * "0.0.0.0" or "::" to expose the server on all network interfaces.
- */
-const HOST = process.env.MCODE_HOST ?? "127.0.0.1";
 
 /**
  * Resolve the auth token with precedence:
@@ -366,27 +370,108 @@ function inspectCleanShutdownMarker(): { previous: "clean" | "unclean" | "first"
 const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
-// Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
-const container = await runStartupOrExit(() => setupContainer(getMcodeDir(), {
-  authToken: AUTH_TOKEN,
-  singleInstance: SINGLE_INSTANCE,
-  instanceToken: INSTANCE_TOKEN,
-  worktreeIdentity: WORKTREE_IDENTITY,
-  hostname: "127.0.0.1",
-  port: resolveTerminalDataPort(process.env),
-}), startupFailureTarget(getMcodeDir()));
-// Before anything spawns, so Windows puts each child in the job when it creates it.
-container.resolve<JobObject>("JobObject").containCurrentProcess();
-recordStartupCheckpoint("dependency container initialized");
-
-const browserAutomationCredentials = container.resolve(BrowserAutomationCredentialRegistry);
-const browserAutomationSessionLease = container.resolve(BrowserAutomationSessionLease);
+// Build the server root (PtyPidRegistry needs the data dir path at construction time)
 const browserAutomationTelemetry = new BrowserAutomationTelemetry({
   sink: (event) => logger.info("Browser automation lifecycle", event),
 });
-const browserAutomationBroker = new BrowserAutomationBroker({ telemetry: browserAutomationTelemetry });
-const desktopHtmlPreviewRenderer = new DesktopHtmlPreviewRenderer(sendToClient);
+// Acquire migrations and store identity before the first run can build dependent layers.
+const { root, effectRuntime, effectRunner, resources } = await runStartupOrExit(
+  async () => {
+    const database = await acquireServerDatabase();
+    startupDatabase = database;
+    const processStartClient = sharedProcessStartWorkerClient();
+    const shellEnvResolver = new ShellEnvResolver(hostRuntime, processStartClient.run);
+    const protectedEnvStore = new ProtectedEnvStore();
+    protectedEnvStore.protect("MCODE_CURSOR_ADMIN_API_KEY");
+    const effectRuntime = ManagedRuntime.make(Layer.mergeAll(
+      AgentResources.layer(),
+      ExecutionMailbox.layer,
+      makeServerServices({
+        diagnosticsScope, processStartClient,
+        database: [database.db, database.databaseWriter],
+        environment: [shellEnvResolver, protectedEnvStore],
+        // Provider adapters are registered after these layers; resolve only when a completion is requested.
+        utilityCompletion: UtilityCompletionLive(
+          { resolve: (provider): ReturnType<typeof NativeProviderRegistry.Service.resolve> => resources.providerResources.nativeRegistry.resolve(provider) },
+          { assertUsable: (provider) => root.providerRuntime.availability.assertUsable(provider) },
+          { run: <A>(task: Effect.Effect<A>): Promise<A> => effectRunner.run(task) },
+        ),
+      }),
+      GithubRemoteLive,
+      McodeSessionAuthority.layer,
+      DesktopHtmlPreviewRenderer.layer(sendToClient),
+      BrowserAutomationBroker.layer({ telemetry: browserAutomationTelemetry }),
+    ));
+    disposeRuntime = () => effectRuntime.dispose();
+    const effectRunner = makeBoundaryRunner(effectRuntime);
+    startupMailbox = await effectRunner.run(ExecutionMailbox);
+    const resources = {
+      database,
+      executionMailbox: startupMailbox,
+      agentResources: await effectRunner.run(AgentResources),
+      agentFeatureResources: await effectRunner.run(AgentFeatureResources),
+      providerResources: await effectRunner.run(ProviderResources),
+    };
+    const effectServices = await effectRunner.run(Effect.all({
+      codexLifecycle: CodexLifecycle,
+      claudeLifecycle: ClaudeLifecycle,
+      acpLifecycle: AcpLifecycle,
+      copilotLifecycle: CopilotLifecycle,
+      opencodeLifecycle: OpenCodeLifecycle,
+      settingsService: SettingsEffects,
+      sessionOccupancy: SessionOccupancyEffects,
+      memoryPressureService: MemoryPressureEffects,
+      envService: EnvironmentEffects,
+      utilityCompletionService: UtilityCompletionEffects,
+      windowsProcessScopeFactory: WindowsProcessScopes,
+      containmentPolling: ContainmentPollingEffects,
+      actionPortMonitors: ActionPortMonitors,
+      ptyHostSupervisors: PtyHostSupervisors,
+      diagnostics: ServerDiagnosticsEffects,
+      mcodeSessionAuthority: McodeSessionAuthorityEffects,
+      htmlPreviewRenderer: HtmlPreviewEffects,
+      githubRemote: GithubRemote,
+    }));
+    const root = await createServerRoot(getMcodeDir(), {
+      terminalDataChannel: {
+      authToken: AUTH_TOKEN,
+      singleInstance: SINGLE_INSTANCE,
+      instanceToken: INSTANCE_TOKEN,
+      worktreeIdentity: WORKTREE_IDENTITY,
+      hostname: "127.0.0.1",
+      port: resolveTerminalDataPort(process.env),
+      },
+      database, shellEnvResolver, protectedEnvStore,
+      effectRunner,
+      pullRequestRunner: effectRunner,
+      executionMailbox: resources.executionMailbox,
+      agentResources: resources.agentResources,
+      agentFeatureResources: resources.agentFeatureResources,
+      providerResources: resources.providerResources,
+      resolveEffectServices: async () => effectServices,
+    }, {
+      mcodeServer: () => mcodeMcpServer,
+      ciWatcher: () => ciWatcherService,
+      pullRequestLinks: () => pullRequestLinkFunnel,
+      moves: () => workspaceMoveService,
+    });
+    const browserAutomationBroker = await effectRunner.run(BrowserAutomationEffects);
+    return { root, effectRuntime, effectRunner, resources: { ...resources, ...effectServices, browserAutomationBroker } };
+  },
+  { ...startupFailureTarget(getMcodeDir()), onFailure: cleanupStartup },
+);
+// Before anything spawns, so Windows puts each child in the job when it creates it.
+const { codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle, opencodeLifecycle } = resources;
+const runtimeDiagnostics = resources.diagnostics;
+root.jobObject.containCurrentProcess();
+recordStartupCheckpoint("server root initialized");
+
+const browserAutomationCredentials = root.browserAutomation.credentials;
+const browserAutomationSessionLease = root.browserAutomation.sessionLease;
+const browserAutomationBroker = resources.browserAutomationBroker;
+const desktopHtmlPreviewRenderer = resources.htmlPreviewRenderer;
 const browserToolkit = new BrowserToolkit({
+  effectRunner,
   lease: browserAutomationSessionLease,
   broker: browserAutomationBroker,
 });
@@ -398,34 +483,33 @@ browserAutomationCredentials.onRemoved((revocation) => {
   );
 });
 
-// Resolve services
-const workspaceService = container.resolve(WorkspaceService);
-const workspaceEnvironmentService = container.resolve(WorkspaceEnvironmentService);
-const projectActionService = container.resolve(ProjectActionService);
-const threadService = container.resolve(ThreadService);
-const agentService = container.resolve(AgentService);
-const agentWorkload = new AgentWorkloadService(agentService.runtimeAccess(), container.resolve(CanonicalAgentBoundary),
-  container.resolve(WorkerOwnedTurnRuntime).progress);
-container.registerInstance(AgentWorkloadService, agentWorkload);
+// Bootstrap services
+const workspaceService = root.workspaceService;
+const workspaceEnvironmentService = root.projectEnvironment.environment;
+const projectActionService = root.projectActions;
+const threadService = root.threadLifecycle;
+const agentService = root.agentFacade;
+const agentWorkload = new AgentWorkloadService(agentService.runtimeAccess(), root.agents.projections.canonical,
+  root.agents.workers.progress);
 const stopObservingAgentWorkload = agentWorkload.observeCommittedEvents();
 workspaceEnvironmentService.setAutomaticSetupDispatcher({
   dispatch: (submission) => agentService.dispatchQueuedAutomaticTurn(submission),
 });
-  const approvalService = container.resolve(ApprovalService);
-  const planTurnService = container.resolve(PlanTurnService);
-  const goalLifecycleService = container.resolve(GoalLifecycleService);
-  const threadTitleService = container.resolve(ThreadTitleService);
-  const subagentRosterService = container.resolve(SubagentRosterService);
+  const approvalService = root.agents.approvals;
+  const planTurnService = root.agents.plans;
+  const goalLifecycleService = root.agents.goals;
+  const subagentRosterService = root.agents.roster;
+  const threadTitleService = root.titles;
   const stopObservingSubagentRosters = subagentRosterService.observeCommittedEvents();
-const turnRecoveryService = container.resolve(TurnRecoveryService);
-const turnResumeScheduler = container.resolve(TurnResumeScheduler);
-const plannedRestart = container.resolve(PlannedRestart);
-const threadControlService = container.resolve(ThreadControlService);
-const delegatedTaskService = container.resolve(DelegatedTaskService);
-const threadLaunchService = container.resolve(ThreadLaunchService);
-const threadStartupService = container.resolve(ThreadStartupService);
+const turnRecoveryService = root.agentRecovery.recovery;
+const turnResumeScheduler = root.resumeScheduler;
+const plannedRestart = root.agentRecovery.plannedRestart;
+const threadControlService = root.threadControl.control;
+const delegatedTaskService = root.threadControl.delegatedTasks;
+const threadLaunchService = root.threadControl.launch;
+const threadStartupService = root.startups.service;
 const stopObservingDelegatedRosters = subagentRosterService.bindDelegatedTasks(delegatedTaskService);
-subagentRosterService.bindPendingInput(approvalService, container.resolve(ThreadControlApprovalRepo));
+subagentRosterService.bindPendingInput(approvalService, root.repositories.threads.approvals);
 const stopObservingBackgroundRosters = subagentRosterService.observeWorkload(agentWorkload);
 const descendantInputChanged = (threadId: string) => {
   delegatedTaskService.childChanged(threadId);
@@ -434,24 +518,26 @@ const descendantInputChanged = (threadId: string) => {
 threadControlService.bindApprovalTargetChanged(descendantInputChanged);
 const stopObservingDelegatedStartups = threadStartupService.subscribe((startup) => delegatedTaskService.taskChanged(startup.startupId));
 const stopObservingDelegatedTurns = notifyTasksOnSettledTurns(delegatedTaskService, subscribeCommittedCanonicalEvents);
-const threadStartupFetchDecisions = container.resolve(ThreadStartupFetchDecisions);
-const startupAgentPhaseObserver = container.resolve(StartupAgentPhaseObserver);
+const threadStartupFetchDecisions = root.startups.fetchDecisions;
+const startupAgentPhaseObserver = root.startups.phaseObserver;
 startupAgentPhaseObserver.start();
-const externalThreadControlPairingService = container.resolve(ExternalThreadControlPairingService);
-const externalThreadControlMcpRuntime = container.resolve(ExternalThreadControlMcpRuntime);
-const db = container.resolve<Database>("Database");
-const databaseWriter = container.resolve(ApplicationDatabaseWriter);
+const externalThreadControlPairingService = root.threadControlValues.pairings;
+const externalThreadControlMcpRuntime = root.externalThreadControl;
+const { db, databaseWriter, persistenceScope } = resources.database;
 const backgroundCommands = new BackgroundCommandStore(db, databaseWriter);
+const pullRequestLinkService = root.pullRequests.links;
 const mcodeMcpServer = new McodeMcpServer({
-  authority: container.resolve(McodeSessionAuthority),
+  effectRunner,
+  authority: resources.mcodeSessionAuthority,
   toolkits: [
-    createPullRequestsToolkit({ authority: container.resolve(McodeSessionAuthority), service: () => container.resolve(PullRequestLinkService) }),
+    createPullRequestsToolkit({ effectRunner, authority: resources.mcodeSessionAuthority, service: () => pullRequestLinkService }),
     browserToolkit,
     createBackgroundToolkit(backgroundCommands, async (threadId) => {
       await workerOwnedTurnRuntime.progress?.waitForSaved(threadId);
-    }),
+    }, effectRunner),
     createVisualsToolkit({
-      authority: container.resolve(McodeSessionAuthority),
+      effectRunner,
+      authority: resources.mcodeSessionAuthority,
       preview: desktopHtmlPreviewRenderer,
       visuals: {
         acceptTurnVisual: (request) => {
@@ -462,7 +548,8 @@ const mcodeMcpServer = new McodeMcpServer({
       },
     }),
     createThreadControlToolkit({
-      authority: container.resolve(McodeSessionAuthority),
+      effectRunner,
+      authority: resources.mcodeSessionAuthority,
       service: {
         workspaceSearch: threadControlService.workspaceSearch.bind(threadControlService),
         worktreeList: threadControlService.worktreeList.bind(threadControlService),
@@ -482,35 +569,34 @@ const mcodeMcpServer = new McodeMcpServer({
   logger,
 });
 // Providers resolve the server when they attach, which happens after bootstrap finishes.
-container.registerInstance(McodeMcpServer, mcodeMcpServer);
-const gitComparison = container.resolve(GitComparisonService);
-const gitRepository = container.resolve(GitRepositoryService);
-const gitWorktrees = container.resolve(GitWorktreeService);
-const pullRequestReviews = container.resolve(PullRequestReviewGitService);
-const githubService = container.resolve(GithubService);
-const pullRequestService = container.resolve(PullRequestService);
-const pullRequestMutationService = container.resolve(PullRequestMutationService);
-const pullRequestCandidateService = container.resolve(PullRequestCandidateService);
-const reviewWorktreeService = container.resolve(ReviewWorktreeService);
-const fileService = container.resolve(FileService);
-const projectIconService = container.resolve(ProjectIconService);
-const configService = container.resolve(ConfigService);
-const skillService = container.resolve(SkillService);
-const codexCatalogService = container.resolve(CodexCatalogService);
-const devinCatalogService = container.resolve(DevinCatalogService);
-const providerCatalogService = container.resolve(ProviderCatalogService);
-const terminalService = container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN);
-const terminalProfileService = container.resolve(TerminalProfileService);
-const workspaceTerminalPreferencesService = container.resolve(WorkspaceTerminalPreferencesService);
-const terminalDiagnosticsService = container.resolve(TerminalDiagnosticsService);
-const messageRepo = container.resolve(MessageRepo);
-const threadRepo = container.resolve(ThreadRepo);
-const providerRegistry = container.resolve(ProviderRegistry);
-const sessionOccupancy = container.resolve(SessionOccupancyRegistry);
-const providerEventIngress = container.resolve(ProviderEventIngress);
-const workerOwnedTurnRuntime = container.resolve(WorkerOwnedTurnRuntime);
-const snapshotRefPins = container.resolve(SnapshotRefPins);
-const agentRuntimeCommands = container.resolve(AgentRuntimeCommandPort);
+const gitComparison = root.projects.git.comparison;
+const gitRepository = root.projects.git.repository;
+const gitWorktrees = root.projects.git.worktrees;
+const pullRequestReviews = root.projects.git.reviews;
+const githubService = root.pullRequestServices.githubService;
+const pullRequestService = root.pullRequestServices.pullRequestService;
+const pullRequestMutationService = root.pullRequestServices.pullRequestMutationService;
+const pullRequestCandidateService = root.pullRequestServices.pullRequestCandidateService;
+const reviewWorktreeService = root.pullRequests.reviewWorktrees;
+const fileService = root.projects.files;
+const projectIconService = root.projectEnvironment.icons;
+const configService = root.providerResources.configuration;
+const skillService = root.agents.skills.skills;
+const codexCatalogService = root.providerCatalogs.codex;
+const devinCatalogService = root.providerCatalogs.devin;
+const providerCatalogService = root.providerCatalogs.catalog;
+const terminalService = root.terminals.backend;
+const terminalProfileService = root.terminals.profiles;
+const workspaceTerminalPreferencesService = root.terminals.preferences;
+const terminalDiagnosticsService = root.terminals.diagnostics;
+const messageRepo = root.repositories.agents.messages;
+const threadRepo = root.repositories.threads.threads;
+const providerRegistry = resources.providerResources.nativeRegistry;
+const sessionOccupancy = resources.sessionOccupancy;
+const providerEventIngress = root.providerComposition.ingress;
+const workerOwnedTurnRuntime = root.agents.workers;
+const snapshotRefPins = root.projects.snapshots.pins;
+const agentRuntimeCommands = root.agents.commands;
 
 /** Sweep this store's snapshot pins, leaving threads the runtime still holds to their finalizer. */
 function sweepSnapshotPins(): Promise<void> {
@@ -519,26 +605,26 @@ function sweepSnapshotPins(): Promise<void> {
       .some((snapshot) => snapshot.threadId === threadId && isRunningRuntime(snapshot)),
   });
 }
-const cursorProvider = container.resolve<CursorProviderBoundary>("CursorProvider");
-const providerAvailability = container.resolve(ProviderAvailabilityService);
-const toolCallRecordRepo = container.resolve(ToolCallRecordRepo);
-const thoughtSegmentRepo = container.resolve(ThoughtSegmentRepo);
-const hookExecutionRepo = container.resolve(HookExecutionRepo);
-const narrativeStore = container.resolve(NarrativeStore);
-const canonicalSink = container.resolve(CanonicalAgentBoundary);
+const cursorProvider = root.adapters.cursor;
+const providerAvailability = root.providerRuntime.availability;
+const toolCallRecordRepo = root.repositories.agents.toolCalls;
+const thoughtSegmentRepo = root.repositories.agents.thoughts;
+const hookExecutionRepo = root.repositories.agents.hooks;
+const narrativeStore = root.agents.projections.narrative;
+const canonicalSink = root.agents.projections.canonical;
 if (workerOwnedTurnRuntime.progress) {
   const progress = workerOwnedTurnRuntime.progress;
-  container.resolve(PlanQuestionService).bindAcceptedProgress(progress);
-  container.resolve(SubagentRosterService).bindAcceptedProgress(progress);
-  container.resolve(ThreadService).bindAcceptedProgress(progress);
-  container.resolve(BackgroundToolSettlementEffect).bindAcceptedProgress(progress);
+  root.agents.questions.bindAcceptedProgress(progress);
+  root.agents.roster.bindAcceptedProgress(progress);
+  root.threadLifecycle.bindAcceptedProgress(progress);
+  root.turnServices.background.bindAcceptedProgress(progress);
   canonicalSink.bindAcceptedSynthesizedPublications((threadId, events) =>
     progress.acceptSynthesizedPublications(threadId, events));
 }
-const legacyConversationMigration = container.resolve(LegacyConversationMigration);
-const turnSnapshotRepo = container.resolve(TurnSnapshotRepo);
-const snapshotService = container.resolve(SnapshotService);
-const settingsService = container.resolve(SettingsService);
+const legacyConversationMigration = root.agents.projections.migration;
+const turnSnapshotRepo = root.repositories.agents.snapshots;
+const snapshotService = root.projects.snapshots.snapshots;
+const settingsService = resources.settingsService;
 diag.configure({
   dir: NodePath.join(getMcodeDir(), "diagnostics"),
   enabled: settingsService.get().diagnostics.recording,
@@ -546,28 +632,28 @@ diag.configure({
 diag.emit("app.run", {}, () => ({
   pid: process.pid,
   ...previousRun,
-  children: container.resolve<JobObject>("JobObject").killsAssignedOnExit ? "job" : "none",
+  children: root.jobObject.killsAssignedOnExit ? "job" : "none",
 }));
 const GRACE_PERIOD_MS = resolveGracePeriodMs(
   settingsService.get().server.gracePeriod.seconds,
   process.env.NODE_ENV === "production",
 );
-const gitWatcherService = container.resolve(GitWatcherService);
-const skillWatcherService = container.resolve(SkillWatcherService);
-const memoryPressureService = container.resolve(MemoryPressureService);
-const taskRepo = container.resolve(TaskRepo);
-const planQuestionAnswersRepo = container.resolve(PlanQuestionAnswersRepo);
-const planRepo = container.resolve(PlanRepo);
-const workspaceRepo = container.resolve(WorkspaceRepo); // Used only for startup watcher initialization
-const threadMoveService = new ThreadMoveService(threadRepo, workspaceRepo, container.resolve(ThreadControlMutationReservationService),
-  gitRepository, container.resolve(ThreadBranchingService), container.resolve(TurnRuntimeController), backgroundCommands, agentWorkload,
+const gitWatcherService = root.gitWorkflows.watcher;
+const skillWatcherService = root.agents.skills.watcher;
+const memoryPressureService = resources.memoryPressureService;
+const taskRepo = root.repositories.agents.tasks;
+const planQuestionAnswersRepo = root.repositories.planning.answers;
+const planRepo = root.repositories.planning.plans;
+const workspaceRepo = root.repositories.projects.workspaces; // Used only for startup watcher initialization
+const threadMoveService = new ThreadMoveService(threadRepo, workspaceRepo, root.threadControlValues.mutationReservations,
+  gitRepository, root.branching, root.runtime, backgroundCommands, agentWorkload,
   { checkouts: gitWorktrees, startups: threadStartupService, setup: workspaceEnvironmentService });
-const enricher = container.resolve(WorkspaceEnricher);
-const filesystemBrowser = container.resolve(FilesystemBrowser);
-const modelCacheService = container.resolve(ModelCacheService);
-const providerUsageWarmup = container.resolve(ProviderUsageWarmupService);
-const providerStatus = container.resolve(ProviderStatusService);
-providerEventIngress.observeDelivered(recordRateLimitEvents(container.resolve(ProviderRateLimitStore)));
+const enricher = root.projects.support.enricher;
+const filesystemBrowser = root.projects.support.browser;
+const modelCacheService = root.providerRuntime.models;
+const providerUsageWarmup = root.providerRuntime.warmup;
+const providerStatus = root.providerRuntime.status;
+providerEventIngress.observeDelivered(recordRateLimitEvents(root.providerRuntime.rateLimits));
 providerEventIngress.observeDelivered(recheckAfterAuthFailure(providerStatus));
 recordStartupCheckpoint("services resolved");
 
@@ -578,59 +664,29 @@ await seedAgentRuntimeWorkspace({
   workspaceRepo,
 });
 
-/** Tracks CLI path edits so model catalog caches refresh when a different binary is targeted. */
-let lastCliPathsForModelCache = settingsService.get().provider.cli;
-let lastProviderUsageWarmupSnapshot = JSON.stringify(settingsService.get().provider);
 settingsService.on("change", (next) => {
   diag.configure({ enabled: next.diagnostics.recording });
-  if (next.provider.cli.cursor !== lastCliPathsForModelCache.cursor) {
-    void launchTelemetry.trackLaunchTask("model cache invalidation", modelCacheService.invalidate("cursor")).catch((error: unknown) => {
-      logger.error("Failed to invalidate Cursor model cache", { error });
-    });
-  }
-  if (next.provider.cli.copilot !== lastCliPathsForModelCache.copilot) {
-    void launchTelemetry.trackLaunchTask("model cache invalidation", modelCacheService.invalidate("copilot")).catch((error: unknown) => {
-      logger.error("Failed to invalidate Copilot model cache", { error });
-    });
-  }
-  lastCliPathsForModelCache = next.provider.cli;
-  // Re-warm the Codex version gate when its CLI path changes so the next
-  // send is a cache hit (no blocking spawnSync on the send path).
-  warmCodexVersionGate(next);
-  const nextProviderUsageWarmupSnapshot = JSON.stringify(next.provider);
-  if (nextProviderUsageWarmupSnapshot !== lastProviderUsageWarmupSnapshot) {
-    lastProviderUsageWarmupSnapshot = nextProviderUsageWarmupSnapshot;
-    void launchTelemetry.trackLaunchTask("provider usage warmup", providerUsageWarmup.warmEnabledProviders(true));
-  }
+});
+providerBackgroundTasks = createProviderBackgroundTasks(resources.providerResources, effectRunner, {
+  settings: settingsService,
+  availability: providerAvailability,
+  usage: providerUsageWarmup,
+  status: providerStatus,
+  models: modelCacheService,
+  warmVersion: async (path) => { await warmCodexProviderVersion(path, sharedProcessStartWorkerClient().run); },
+  track: (name, task) => launchTelemetry.trackLaunchTask(name, task),
+  publish: (list) => broadcast("providers.availability", list),
 });
 
-/** CLI path most recently warmed, so unrelated settings changes do not probe again. */
-let warmedCodexPath: string | null = null;
-
-/**
- * Warms the Codex `--version` gate cache off the send path, then republishes
- * availability because the Codex `turn-steer` declaration follows that version.
- * No-op when the provider is disabled or the CLI path has not changed.
- */
-function warmCodexVersionGate(s = settingsService.get()): void {
-  if (!s.provider.enabled.codex) return;
-  const cliPath = s.provider.cli.codex || "codex";
-  if (cliPath === warmedCodexPath) return;
-  warmedCodexPath = cliPath;
-  void launchTelemetry.trackLaunchTask("codex version warmup", warmCodexProviderVersion(cliPath, sharedProcessStartWorkerClient().run)).then(() => {
-    broadcast("providers.availability", providerAvailability.listAvailability());
-  });
-}
-
-const prDraftService = container.resolve(PrDraftService);
-const recapService = container.resolve(RecapService);
-const handoffStorage = container.resolve(HandoffStorage);
-const handoffCheckoutService = container.resolve(HandoffCheckoutService);
+const prDraftService = root.pullRequests.drafts;
+const recapService = root.recap;
+const handoffStorage = root.handoff.storage;
+const handoffCheckoutService = root.handoff.checkout;
 const fileEvidenceLedger = new TurnFileEvidenceLedger(db, databaseWriter, snapshotService, (execution) => {
   snapshotRefPins.attention?.invalidate(execution.threadId);
   snapshotRefPins.runInBackground(() => snapshotRefPins.settleExecution(execution.threadId, execution.executionId));
-});
-container.resolve(TurnRuntimeController).bindFileEvidence(fileEvidenceLedger);
+}, persistenceScope, root.effectRunner);
+root.runtime.bindFileEvidence(fileEvidenceLedger);
 bindTurnFileEvidenceLedger(fileEvidenceLedger);
 const threadAttentionService = new ThreadAttentionService(db, databaseWriter,
   [approvalWaitingSource(approvalService), planWaitingSource(db, "questions"), planWaitingSource(db, "plan")],
@@ -642,14 +698,16 @@ turnSnapshotRepo.attention = threadAttentionService;
 snapshotRefPins.attention = threadAttentionService;
 invalidateAttentionOnSettledTurns(threadAttentionService, subscribeCommittedCanonicalEvents);
 const stopObservingSubagentAttention = subagentRosterService.onChanged((parentId) => threadAttentionService.invalidate(parentId));
+const planPersistence = resources.agentFeatureResources.persistence(persistenceScope);
 const planService = createPlanService(databaseWriter, workerOwnedTurnRuntime, planRepo, planTurnService, {
-  threads: threadRepo, providers: providerRegistry, commands: container.resolve(AGENT_TURN_COMMAND_PORT),
+  threads: threadRepo, providers: providerRegistry, commands: root.agents.turnCommands,
   startups: threadStartupService, messages: messageRepo, threadService,
-  reservations: container.resolve(ThreadControlMutationReservationService),
-  grants: container.resolve(ScopedPreGrantService),
+  reservations: root.threadControlValues.mutationReservations,
+  grants: root.grants,
   git: gitWorktrees,
-});
-const planImplementStartupObserver = new PlanImplementStartupObserver(planService, threadStartupService);
+}, planPersistence);
+const planImplementStartupObserver = new PlanImplementStartupObserver(planService, threadStartupService,
+  planPersistence.resources, planPersistence.runner);
 const settleActionObserver = new SettleActionObserver({
   subscribe: subscribeCommittedCanonicalEvents,
   threads: threadRepo,
@@ -667,10 +725,10 @@ const workspaceMoveService = new WorkspaceMoveService(getMcodeDir(), {
   writer: databaseWriter,
   workspaces: workspaceRepo,
   threads: threadRepo,
-  reservations: container.resolve(ThreadControlMutationReservationService),
-  runtime: container.resolve(TurnRuntimeController),
+  reservations: root.threadControlValues.mutationReservations,
+  runtime: root.runtime,
   terminals: terminalService,
-  git: container.resolve<GitExecutor>("GitExecutor"),
+  git: root.gitExecutor,
   backgroundCommands,
   agentWorkload,
   platform: hostRuntime.platform,
@@ -678,13 +736,13 @@ const workspaceMoveService = new WorkspaceMoveService(getMcodeDir(), {
     broadcast("workspace.move.progress", frame);
     portPush.send("workspace.move.progress", frame);
   },
-  publishConverted: (workspace, sharers) => {
+  publishConverted: async (workspace, sharers) => {
     broadcast("workspace.orderChanged", {});
     for (const { thread, marker } of sharers) {
       broadcast("thread.movedToProject", { threadId: thread.id, thread, marker });
     }
     if (workspace.is_git_repo) {
-      void gitWatcherService.retryWatch(workspace.id, workspace.path).catch((error: unknown) => {
+      await gitWatcherService.retryWatch(workspace.id, workspace.path).catch((error: unknown) => {
         logger.warn("Could not watch the converted project", { workspaceId: workspace.id, error: String(error) });
       });
     }
@@ -722,7 +780,8 @@ const ciWatcherService = new CiWatcherService(githubService, (channel, data) => 
   portPush.send(channel, data);
 }, ({ threadId, prNumber, state, title, url, linkVersion }) =>
   pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion),
-  (entries) => pullRequestWatchService.poll(entries), (changes) => pullRequestChanges.publishSweep(changes));
+  (entries, signal) => pullRequestWatchService.poll(entries, signal), (changes) => pullRequestChanges.publishSweep(changes),
+  root.effectRunner);
 const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadId, pullRequests) => {
   broadcast("thread.pullRequests", { threadId, pullRequests });
   portPush.send("thread.pullRequests", { threadId, pullRequests });
@@ -734,31 +793,29 @@ const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadI
     return;
   }
   ciWatcherService.setWatchSet(threadId, numbers, workspace.path, thread.pull_requests);
-});
-container.registerInstance(PullRequestLinkFunnel, pullRequestLinkFunnel);
-const pullRequestWatchService = new PullRequestWatchService(container.resolve("Database"), databaseWriter,
-  container.resolve(GithubPullRequestClient), pullRequestLinkFunnel, (changes) => pullRequestChanges.publishSweep(changes));
-container.registerInstance(PullRequestWatchService, pullRequestWatchService);
+}, root.effectRunner);
+const pullRequestWatchService = new PullRequestWatchService(root.db, databaseWriter,
+  root.pullRequestServices.githubPullRequestClient, pullRequestLinkFunnel, (changes) => pullRequestChanges.publishSweep(changes));
+root.pullRequestCallbacks.bind(pullRequestLinkFunnel, pullRequestWatchService);
 threadRepo.pullRequests = pullRequestLinkFunnel;
-container.resolve(PullRequestReviewLinkRepo).pullRequests = pullRequestLinkFunnel;
-container.registerInstance(CiWatcherService, ciWatcherService);
-const gitPush = container.resolve(GitPushService);
-const gitCommit = container.resolve(GitCommitService);
-const commitMessages = container.resolve(CommitMessageGenerator);
-const threadDeletionTeardownService = container.resolve(ThreadDeletionTeardownService);
+root.repositories.pullRequests.reviewLinks.pullRequests = pullRequestLinkFunnel;
+const gitPush = root.gitWorkflows.pushes;
+const gitCommit = root.gitWorkflows.commits;
+const commitMessages = root.gitWorkflows.commitMessages;
+const threadDeletionTeardownService = root.deletion;
 const actionStopNoteRecorder = workerOwnedTurnRuntime.progress ? new ActionStopNoteRecorder({
-  database: db,
+  database: root.db,
   actions: projectActionService, startups: threadStartupService,
   messages: messageRepo, progress: workerOwnedTurnRuntime.progress,
 }) : null;
 const startupFix = registerStartupFix({
-  database: db, writer: databaseWriter,
+  database: root.db, writer: databaseWriter,
   agentService,
-  runtime: container.resolve(TurnRuntimeController),
+  runtime: root.runtime,
   environment: workspaceEnvironmentService, deletion: threadDeletionTeardownService, threads: threadService,
   owners: {
     threads: threadRepo, startups: threadStartupService, environment: workspaceEnvironmentService,
-    actions: projectActionService, messages: messageRepo, canonical: canonicalSink, commands: container.resolve(AGENT_TURN_COMMAND_PORT),
+    actions: projectActionService, messages: messageRepo, canonical: canonicalSink, commands: root.agents.turnCommands,
     cancellation: { threadStartupService, threadStartupFetchDecisions, workspaceEnvironmentService, agentService },
     runtimePhase: (threadId) => agentService.runtimeAccess().runtimeSnapshots().find((snapshot) => snapshot.threadId === threadId)?.phase,
   },
@@ -771,16 +828,15 @@ if (workerOwnedTurnRuntime.progress) {
   threadDeletionTeardownService.bindAcceptedProgress(workerOwnedTurnRuntime.progress);
 }
 const stopObservingWorkloadDeletions = threadDeletionTeardownService.onPersistentDataDeleted((hidden) => agentWorkload.refreshTracked(hidden));
-container.registerInstance("WorkspaceMoveRetention", workspaceMoveService);
-const cleanupWorker = container.resolve(CleanupWorker);
-const threadCompletionService = container.resolve(ThreadCompletionService);
+const cleanupWorker = root.cleanupWorker;
+const threadCompletionService = root.threadCompletion;
 const threadAutoCompleteService = new ThreadAutoCompleteService(
   threadRepo, threadAttentionService, threadCompletionService, pullRequestLinkFunnel, settingsService,
   {
     read: async (pr, threadId) => {
       const [owner, name] = pr.repository?.split("/") ?? [];
       if (!owner || !name) throw new Error("Closed pull request has no repository");
-      const target = await container.resolve(GithubPullRequestClient).getExactPullRequestTarget({
+      const target = await root.pullRequestServices.githubPullRequestClient.getExactPullRequestTarget({
         owner, name, query: String(pr.number), states: ["open", "closed", "merged"],
         signal: AbortSignal.timeout(20_000),
       });
@@ -791,6 +847,7 @@ const threadAutoCompleteService = new ThreadAutoCompleteService(
       return target.state;
     },
   },
+  effectRunner,
 );
 const pullRequestCompletionEffect = new TurnPullRequestCompletionEffect(
   threadRepo,
@@ -855,7 +912,7 @@ async function recoverTurnsAtStartup(): Promise<void> {
 /** Stops background tool calls whose provider process ended with the previous server. */
 async function settleOrphanedBackgroundToolsAtStartup(): Promise<void> {
   if (!workerOwnedTurnRuntime.progress) return;
-  const settled = await container.resolve(BackgroundToolSettlementEffect)
+  const settled = await root.turnServices.background
     .settleOrphansAtStartup(backgroundCommands, (threadId) => plannedRestart.hasPendingWake(threadId));
   if (settled.length > 0) logger.info("Stopped orphaned background tool calls during startup recovery", { count: settled.length });
 }
@@ -870,34 +927,7 @@ async function interruptThreadStartupsAtStartup(): Promise<void> {
   }
 }
 
-// Register broadcast callback so settings changes propagate to clients
-providerAvailability.onChange((list) => {
-  broadcast("providers.availability", list);
-});
-// Run startup CLI verification and emit initial availability snapshot.
-// Wrapped in .then() rather than top-level await: the desktop bundle emits
-// CJS via esbuild, which does not support top-level await. Fire-and-forget
-// is safe here — onChange broadcasts during verify, and the final snapshot
-// is broadcast after verifyAllEnabled resolves.
-launchTelemetry.trackLaunchTask("provider availability", providerAvailability.verifyAllEnabled())
-  .then(() => {
-    broadcast("providers.availability", providerAvailability.listAvailability());
-    // Warm the Codex version gate at boot so the first send never pays a
-    // blocking `codex --version` spawnSync.
-    warmCodexVersionGate();
-    void launchTelemetry.trackLaunchTask("provider usage warmup", providerUsageWarmup.warmEnabledProviders(true));
-    void launchTelemetry.trackLaunchTask("provider status", providerStatus.refresh());
-    setInterval(() => void providerStatus.refresh(), PROVIDER_STATUS_REFRESH_MS).unref();
-    const modelProviders = startupModelProviderIds(providerAvailability.listAvailability());
-    void launchTelemetry.trackLaunchTask("model cache", modelCacheService.refreshProviders(modelProviders)).catch((err: unknown) => {
-      logger.warn("Model cache startup refresh failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    });
-  })
-  .catch((err: unknown) => {
-    logger.error("Provider availability startup verification failed", err);
-  });
+providerBackgroundTasks.start();
 
 /** Removes expired turn snapshots before accepting new work. */
 async function removeExpiredSnapshots(): Promise<void> {
@@ -909,9 +939,10 @@ async function removeExpiredSnapshots(): Promise<void> {
 await removeExpiredSnapshots();
 const turnRevertStore = new TurnRevertStore(db);
 const turnRevertService = new TurnRevertService({
-  snapshots: snapshotService, ranges: container.resolve(TurnSnapshotRangeReader), store: turnRevertStore,
-  writer: databaseWriter, lock: container.resolve(RepositoryGitMutationLock), storeId: container.resolve<StoreId>(SNAPSHOT_STORE_ID),
-  ...turnRevertContext(db, { turnSnapshotRepo, turnSnapshotRanges: container.resolve(TurnSnapshotRangeReader),
+  effectRunner,
+  snapshots: snapshotService, ranges: root.projects.snapshots.ranges, store: turnRevertStore,
+  writer: databaseWriter, lock: root.projects.git.mutationLock, storeId: root.storeId,
+  ...turnRevertContext(db, { turnSnapshotRepo, turnSnapshotRanges: root.projects.snapshots.ranges,
     snapshotService, threadService, workspaceService, gitWorktrees, sweepSnapshotPins },
   () => agentRuntimeCommands.runtimeSnapshots()),
   publish: ({ revert, receipt }) => {
@@ -930,12 +961,13 @@ async function settleCommitRequests(): Promise<void> {
 
 await settleCommitRequests();
 
-const turnSteers = container.resolve(TurnSteerService);
-const steerRuntime = container.resolve(TurnSteerRuntimePort);
+const turnSteers = root.agents.steering;
+const steerRuntime = root.agents.steeringRuntime;
 const coordinatorWake = new CoordinatorWakeService({
-  pullRequests: new PullRequestWakeService(container.resolve("Database"), databaseWriter, pullRequestLinkFunnel),
+  effectRunner,
+  pullRequests: new PullRequestWakeService(root.db, databaseWriter, pullRequestLinkFunnel),
   tasks: delegatedTaskService, threads: threadRepo, canonical: canonicalSink, messages: messageRepo,
-  steers: container.resolve(TurnSteerRepo), steer: turnSteers, plannedRestart,
+  steers: root.repositories.turns.steers, steer: turnSteers, plannedRestart,
   runtime: { runningTurn: (threadId) => steerRuntime.runningTurn(threadId),
     isActive: (threadId) => agentService.runtimeAccess().activeThreadIds().includes(threadId),
     sendMessage: (command) => agentService.sendMessage(command) },
@@ -948,23 +980,28 @@ function nudgeCoordinatorForThread(threadId: string): void {
   if (thread) for (const target of wakeTargets(thread)) coordinatorWake.nudge(target);
 }
 
-const stopObservingWakeTasks = delegatedTaskService.onRosterChanged((coordinatorId) => {
-  if (coordinatorWakeReady) coordinatorWake.nudge(coordinatorId);
-});
-const stopObservingWakePullRequests = pullRequestLinkFunnel.onChanged((threadId) => {
-  if (coordinatorWakeReady) coordinatorWake.nudge(threadId);
-});
+const wakeObservationScope = Scope.makeUnsafe();
 const wakeTurnBoundaries = new Set(["turn.started", "turn.completed", "turn.errored", "turn.cancelled", "turn.interrupted"]);
-const stopObservingWakeTurns = subscribeCommittedCanonicalEvents((events) => {
-  for (const event of events) {
-    if (wakeTurnBoundaries.has(event.payload.type)) nudgeCoordinatorForThread(event.routing.threadId);
-  }
-});
-const stopObservingWakeReleases = agentService.onRuntimeReleased(nudgeCoordinatorForThread);
-// A wake held behind a pending restart continuation is delivered once that continuation starts or is dropped.
-const stopObservingRestartReleases = plannedRestart.onReleased(nudgeCoordinatorForThread);
-// A failed continuation can leave no failed turn behind, so its notice refreshes attention itself.
-const stopObservingRestartNotices = plannedRestart.onNoticeWritten((threadId) => threadAttentionService.invalidate(threadId));
+effectRunner.start(Effect.acquireRelease(Effect.sync(() => [
+  delegatedTaskService.onRosterChanged((coordinatorId) => {
+    if (coordinatorWakeReady) coordinatorWake.nudge(coordinatorId);
+  }),
+  pullRequestLinkFunnel.onChanged((threadId) => {
+    if (coordinatorWakeReady) coordinatorWake.nudge(threadId);
+  }),
+  subscribeCommittedCanonicalEvents((events) => {
+    for (const event of events) {
+      if (wakeTurnBoundaries.has(event.payload.type)) nudgeCoordinatorForThread(event.routing.threadId);
+    }
+  }),
+  agentService.onRuntimeReleased(nudgeCoordinatorForThread),
+  // A wake held behind a pending restart continuation is delivered once that continuation starts or is dropped.
+  plannedRestart.onReleased(nudgeCoordinatorForThread),
+  // A failed continuation can leave no failed turn behind, so its notice refreshes attention itself.
+  plannedRestart.onNoticeWritten((threadId) => threadAttentionService.invalidate(threadId)),
+]), (subscriptions) => Effect.sync(() => {
+  for (const unsubscribe of subscriptions) unsubscribe();
+})).pipe(Scope.provide(wakeObservationScope)));
 
 /** No steer call survives a restart, so pending steers are held as uncertain before RPCs arrive. */
 async function reconcileSteers(): Promise<void> {
@@ -974,35 +1011,31 @@ async function reconcileSteers(): Promise<void> {
 }
 
 await reconcileSteers();
-container.resolve(AttachmentService).removeExpiredDraftImages();
+root.attachments.removeExpiredDraftImages();
 
 /** Starts workspace and worktree Git watchers, then repairs stale Git flags. */
 async function initializeWorkspaceWatchers(): Promise<ReturnType<typeof workspaceRepo.listAll>> {
   const allWorkspaces = workspaceRepo.listAll();
-  for (const workspace of allWorkspaces) await initializeWorkspaceWatcher(workspace);
-  return allWorkspaces;
-}
-
-/** Starts watchers and repairs metadata for one persisted workspace. */
-async function initializeWorkspaceWatcher(workspace: ReturnType<typeof workspaceRepo.listAll>[number]): Promise<void> {
-  if (workspace.kind === "no_project") return;
-  gitWatcherService.watchWorkspace(workspace.id, workspace.path);
-  for (const thread of threadService.list(workspace.id)) {
-    if (thread.mode === "worktree" && thread.worktree_path) {
-      gitWatcherService.watchThreadWorktree(thread.id, thread.worktree_path);
+  await startGitWatchersAtStartup(allWorkspaces, {
+    gitWatcherService,
+    listThreads: (workspaceId) => threadService.list(workspaceId),
+    warn: (message, context) => logger.warn(message, context),
+  });
+  for (const workspace of allWorkspaces) {
+    if (workspace.kind === "no_project") continue;
+    if (!workspace.is_git_repo && NodeFS.existsSync(NodePath.join(workspace.path, ".git"))) {
+      await workspaceRepo.setIsGitRepo(workspace.id, true);
+      logger.info("Corrected stale is_git_repo=false at startup", { workspaceId: workspace.id, path: workspace.path });
     }
   }
-  if (!workspace.is_git_repo && NodeFS.existsSync(NodePath.join(workspace.path, ".git"))) {
-    await workspaceRepo.setIsGitRepo(workspace.id, true);
-    logger.info("Corrected stale is_git_repo=false at startup", { workspaceId: workspace.id, path: workspace.path });
-  }
+  return allWorkspaces;
 }
 
 const allWorkspaces = await initializeWorkspaceWatchers();
 
 // Begin watching the user's Claude skills/commands/plugins directories so the
 // skill registry stays current without a server restart.
-skillWatcherService.start();
+await skillWatcherService.start();
 skillWatcherService.registerDebouncedInvalidateListener(() => {
   cursorProvider.onSkillRegistryDebouncedInvalidation();
 });
@@ -1026,9 +1059,9 @@ seedCiWatcher(allWorkspaces);
 function registerProviderPlanListeners(): void {
   planTurnService.bindNativeQuestions(event => canonicalSink.recordSynthesizedPublications(event.threadId, [event]));
   for (const provider of providerRegistry.resolveAll()) {
-    provider.on("plan_captured", (data) => {
+    resources.providerResources.subscribe(effectRunner, () => provider.on("plan_captured", (data) => {
       planTurnService.handlePlanCaptured(data);
-    });
+    }));
   }
 }
 
@@ -1043,14 +1076,14 @@ codexCatalogService.onSkillsChanged((cwd) => {
 });
 
 // Create and start HTTP + WS server
-const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
+const { httpServer, wss, stopAdmissionAndDrain, close: closeTransport } = createWsServer({
   threadAttentionService,
   backgroundCommands,
   stopBackgroundCommand: (threadId, toolCallId) => {
     const providerId = threadRepo.findById(threadId)?.provider;
     const provider = providerId && sessionOccupancy.stamp({ threadId, providerId })
       ? providerRegistry.resolveAll().find(({ id }) => id === providerId) : undefined;
-    return container.resolve(BackgroundToolSettlementEffect)
+    return root.turnServices.background
       .stopCommand(backgroundCommands, threadId, toolCallId, provider?.stopBackgroundTask?.bind(provider));
   },
   workerQueueDepth: () => workerOwnedTurnRuntime.scheduler.depth(),
@@ -1084,7 +1117,7 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   githubService,
   pullRequestService,
   pullRequestLinkFunnel,
-  pullRequestLinkService: container.resolve(PullRequestLinkService),
+  pullRequestLinkService,
   pullRequestMutationService,
   pullRequestCandidateService,
   reviewWorktreeService,
@@ -1111,23 +1144,25 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   sweepSnapshotPins,
   turnRevertStore,
   turnRevertService,
-  turnDiffs: container.resolve(TurnDiffService),
-  turnSnapshotRanges: container.resolve(TurnSnapshotRangeReader),
+  turnDiffs: root.agents.diffs,
+  turnSnapshotRanges: root.projects.snapshots.ranges,
   snapshotService,
   settingsService,
+  effectRunner,
   gitWatcherService,
   memoryPressureService,
   taskRepo,
   planQuestionAnswersRepo,
   planService,
   providerRegistry,
+  nativeProviderRegistry: providerRegistry,
   providerAvailability,
   providerStatus,
   modelCacheService,
   prDraftService,
   ciWatcherService,
   threadRepo,
-  attachmentService: container.resolve(AttachmentService),
+  attachmentService: root.attachments,
   workspaceRepo,
   enricher,
   filesystemBrowser,
@@ -1156,6 +1191,27 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   shutdown: requestShutdown,
 });
 
+setDiagnosticsExitListenerStop(() => {
+  // One failed step must not leave the later listeners open; the final listening check decides.
+  const failures: string[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  };
+  for (const client of wss.clients) attempt(() => client.terminate());
+  attempt(() => httpServer.closeAllConnections());
+  attempt(() => {
+    if (httpServer.listening) httpServer.close();
+  });
+  attempt(() => ipcServer.stopForExit());
+  if (httpServer.listening || ipcServer.isListening) {
+    throw new Error(["Request listeners remained active at the diagnostics exit boundary", ...failures].join("; "));
+  }
+});
+
 /**
  * Attempt to bind to the preferred port, incrementing on EADDRINUSE.
  * Logs the actual port so the client can discover it.
@@ -1172,7 +1228,7 @@ function listen(port: number): void {
       logger.error(`Failed to bind to port ${failedPort}`, {
         error: String(err),
       });
-      process.exit(1);
+      void cleanupStartup(err, 1).finally(() => process.exit(1));
     },
     onListening: (listeningPort) => {
       setServerDiagnosticsLifecycle("serving");
@@ -1226,6 +1282,7 @@ function startPlannedRestartContinuations(): void {
  * timer does not fire after an externally-triggered shutdown.
  */
 let graceController: ReturnType<typeof createGraceController> | null = null;
+let stopObservingSessions: (() => void) | null = null;
 
 /** Start HTTP server and subscribe to session changes for grace period shutdown. */
 function startServerAndSubscribe(): void {
@@ -1247,7 +1304,7 @@ function startServerAndSubscribe(): void {
 
   // Subscribe to session changes after the server starts so the grace period
   // only activates once the server is ready to accept connections.
-  onSessionChange((count) => {
+  stopObservingSessions = onSessionChange((count) => {
     graceController?.handleSessionChange(count);
   });
 }
@@ -1259,8 +1316,8 @@ killOrphanedServer({ lockFilePath: LOCK_FILE_PATH, logger, platform: hostRuntime
 
 // Reap any PTY processes left alive from a previous crash. Runs after
 // killOrphanedServer so the server process tree is clean before we inspect PTY PIDs.
-const pidRegistry = container.resolve<PtyPidRegistry>("PtyPidRegistry");
-reapOrphanedPtys(pidRegistry, logger, { platform: hostRuntime.platform });
+const pidRegistry = root.ptyPidRegistry;
+await reapOrphanedPtys(pidRegistry, logger, { platform: hostRuntime.platform });
 recordStartupCheckpoint("orphan cleanup completed");
 
 async function bootstrapServer(): Promise<void> {
@@ -1307,8 +1364,8 @@ async function bootstrapServer(): Promise<void> {
       },
     }, threadControlService);
     startAgentOrchestration({
-      runtime: container.resolve(AgentEventPublicationRuntimePort),
-      publicationRegistry: container.resolve(AgentEventPublicationRegistry),
+      runtime: root.agents.publicationRuntime,
+      publicationRegistry: root.agents.publication,
       threadRepo,
       pullRequestCompletionEffect,
       publishThreadStatus: (status) => {
@@ -1318,7 +1375,7 @@ async function bootstrapServer(): Promise<void> {
     });
     await recoverTurnsAtStartup();
     // List this stop's work before recovery can admit new turns, and save wakes before settlement erases held calls.
-    plannedRestart.load(canonicalSink.listHeldBackgroundToolCalls());
+    await plannedRestart.load(canonicalSink.listHeldBackgroundToolCalls());
     launchTelemetry.mark("turn reconciliation");
     await fileEvidenceLedger.resolveAbandoned(undefined, "restarted");
     launchTelemetry.mark("abandoned evidence resolved");
@@ -1371,28 +1428,14 @@ await bootstrapServer();
  * Awaits server close handshakes so in-flight connections drain cleanly.
  */
 async function shutdown(): Promise<void> {
-  let shutdownFailure: unknown = null;
-  const captureCleanupFailure = async (cleanup: () => Promise<void> | void): Promise<void> => {
-    try {
-      await cleanup();
-    } catch (error) {
-      shutdownFailure ??= error;
-    }
-  };
-
-  const backgroundTools = container.resolve(BackgroundToolSettlementEffect);
-  await runShutdownPhases({
-    stopServices: async () => {
-      shutdownCoordinator.setPhase("begin shutdown");
+  const backgroundTools = root.turnServices.background;
+  let drained: Promise<void>;
+  await runBoundary(releaseServer({
+    beginShutdown: async (captureCleanupFailure) => {
       setServerDiagnosticsLifecycle("shutdown");
       logger.info("Shutdown initiated");
       coordinatorWakeReady = false;
-      stopObservingWakeTasks();
-      stopObservingWakePullRequests();
-      stopObservingWakeTurns();
-      stopObservingWakeReleases();
-      stopObservingRestartReleases();
-      stopObservingRestartNotices();
+      await effectRunner.run(Scope.close(wakeObservationScope, Exit.void));
       // A provider that exits from here on was stopped by this shutdown, so its turn must resume, not count as a crash.
       agentService.beginShutdown();
       backgroundTools.beginShutdown();
@@ -1401,139 +1444,133 @@ async function shutdown(): Promise<void> {
       // Admission is closed, so a scheduled resume that came due now would be refused; the next start fires it.
       turnResumeScheduler.beginShutdown();
       terminalService.stopInputAdmission();
-      const drained = stopAdmissionAndDrain();
+      drained = stopAdmissionAndDrain();
       await coordinatorWake.dispose();
 
       // Disarm the grace-period controller so its timer does not fire after
       // an externally-triggered shutdown (e.g. SIGTERM).
       graceController?.dispose();
       graceController = null;
-
-      shutdownCoordinator.setPhase("drain admitted transport work");
+      stopObservingSessions?.();
+      stopObservingSessions = null;
+    },
+    drainAdmittedTransport: async () => {
       await drained;
       await turnResumeScheduler.shutdown();
-
-      // 0. Close the MessagePort stream transport
-      shutdownCoordinator.setPhase("detach message transport");
-      portPush.detach();
-
-      // Close IPC push server
-      shutdownCoordinator.setPhase("close IPC push server");
-      await ipcServer.close();
-
-      shutdownCoordinator.setPhase("close external thread-control runtime");
-      await externalThreadControlMcpRuntime.close();
-      shutdownCoordinator.setPhase("close mcode MCP server");
+    },
+    detachMessageTransport: () => portPush.detach(),
+    closeIpcPushServer: () => ipcServer.close(),
+    closeExternalThreadControl: () => externalThreadControlMcpRuntime.close(),
+    closeMcodeMcpServer: async () => {
       await mcodeMcpServer.close();
+      resources.mcodeSessionAuthority.shutdown();
 
       removeIpcSocket(ipcPath, hostRuntime.platform);
-
-      // 1. Stop all agent sessions. The provider owns the terminal outcome.
-      shutdownCoordinator.setPhase("stop agent sessions");
-      threadAutoCompleteService.dispose();
+    },
+    stopAgentSessions: async (captureCleanupFailure) => {
+      await threadAutoCompleteService.dispose();
       await captureCleanupFailure(() => agentService.stopAll());
-
-      settingsService.dispose();
-      shutdownCoordinator.setPhase("drain provider catalogs");
+    },
+    drainProviderCatalogs: async (captureCleanupFailure) => {
       await captureCleanupFailure(() => modelCacheService.close());
       await captureCleanupFailure(() => providerCatalogService.close());
-
-      // 2. Shutdown provider registry
-      shutdownCoordinator.setPhase("shutdown providers");
-      await captureCleanupFailure(() => providerRegistry.shutdown());
-      shutdownCoordinator.setPhase("shutdown provider event workers");
-      await captureCleanupFailure(() => providerEventIngress.stopAdmissionAndDrain());
-      shutdownCoordinator.setPhase("save stopped background commands");
+    },
+    shutdownProviders: async (captureCleanupFailure) => {
+      providerBackgroundTasks?.stop();
+      await shutdownProviderResources({
+        providers: providerRegistry,
+        runner: effectRunner,
+        codexLifecycle,
+        claudeLifecycle,
+        acpLifecycle,
+        copilotLifecycle,
+        opencodeLifecycle,
+        ingress: providerEventIngress,
+        setPhase: (phase) => shutdownCoordinator.setPhase(phase),
+        captureCleanupFailure,
+      });
+    },
+    saveStoppedBackgroundCommands: async (captureCleanupFailure) => {
       await captureCleanupFailure(() => backgroundTools.noteStoppedCommandsAtShutdown(backgroundCommands));
       browserAutomationBroker.shutdown();
       browserAutomationSessionLease.shutdown();
-
-      // 6. Contain Project command sessions before their Terminal dependency shuts down.
-      shutdownCoordinator.setPhase("shutdown Project commands");
+    },
+    // Project command sessions depend on Terminal, so they must finish first.
+    shutdownProjectCommands: async (captureCleanupFailure) => {
       await captureCleanupFailure(() => settleActionObserver.stop());
       await captureCleanupFailure(() => projectActionService.dispose());
       await captureCleanupFailure(() => workspaceEnvironmentService.dispose());
-
-      // 7. Shutdown terminal service — enable graceful signal ladder for this path only
-      shutdownCoordinator.setPhase("shutdown terminal service");
+    },
+    shutdownTerminal: async (captureCleanupFailure) => {
       terminalService.setGracefulKill(true);
       await captureCleanupFailure(() => terminalService.shutdown());
-
-      // 8. Dispose all git HEAD file watchers
+    },
+    stopWatchers: async (captureCleanupFailure) => {
       await captureCleanupFailure(() => gitWatcherService.dispose());
-
-      // 8a. Stop all skill / plugin directory watchers
       await captureCleanupFailure(() => skillWatcherService.stopAll());
-
-      // 9. Dispose memory pressure timers
       await captureCleanupFailure(() => memoryPressureService.dispose());
-
-      // 9a. Dispose cleanup worker
-      shutdownCoordinator.setPhase("shutdown cleanup worker");
+    },
+    shutdownCleanupWorker: async (captureCleanupFailure) => {
       await captureCleanupFailure(() => cleanupWorker.shutdown());
       await captureCleanupFailure(() => threadCompletionService.shutdown());
-
-      // 9b. Dispose CI check watcher timers and in-flight GitHub CLI children
-      shutdownCoordinator.setPhase("shutdown CI watcher");
-      await captureCleanupFailure(() => ciWatcherService.dispose());
-
-      // Snapshot pins and turn status labels wait on git and the database without a bound. They stay in this
-      // phase so the phase timer, not their duration, decides when accepted saves start; a label left unwritten
-      // is set by startup recovery, while unsaved text is gone.
-      shutdownCoordinator.setPhase("drain snapshot pins and turn status saves");
-      await captureCleanupFailure(() => snapshotRefPins.drain());
-      await captureCleanupFailure(() => container.resolve(AgentEventPublicationRegistry).drain());
     },
-    persist: async (saveAttemptsUntil) => {
-      shutdownCoordinator.setPhase("write accepted turn output");
+    shutdownCiWatcher: async (captureCleanupFailure) => {
+      await captureCleanupFailure(() => ciWatcherService.dispose());
+      await captureCleanupFailure(() => pullRequestLinkFunnel.dispose());
+    },
+    drainSnapshotPinsAndTurnStatus: async (captureCleanupFailure) => {
+      // These unbounded saves stay in the service phase so they cannot spend the accepted-output window.
+      await captureCleanupFailure(() => snapshotRefPins.drain());
+      await captureCleanupFailure(() => root.agents.publication.drain());
+    },
+    disposeRuntime: (captureCleanupFailure) => captureCleanupFailure(() => effectRuntime.dispose()),
+    writeAcceptedTurnOutput: async (captureCleanupFailure, saveAttemptsUntil) => {
       backgroundTools.stopWaitingForProgress();
       await captureCleanupFailure(() => workerOwnedTurnRuntime.close({ attemptsUntil: saveAttemptsUntil }));
       logUnsavedTurnOutput("Shutdown stopped retrying before every accepted save was written");
       // After a service overrun the cancellations above can save without the service phase reaching its note.
       await captureCleanupFailure(() => backgroundTools.noteStoppedCommandsAtShutdown(backgroundCommands));
+    },
+    stopPostTurnObservers: async (captureCleanupFailure) => {
       // Turns are drained, so no further turn facts arrive; finish startup writes before the writer closes.
       await captureCleanupFailure(() => startupAgentPhaseObserver.stop());
       await captureCleanupFailure(() => actionStopNoteRecorder?.stop());
       await captureCleanupFailure(() => startupFix.stop());
       await captureCleanupFailure(() => planImplementStartupObserver.stop());
       stopObservingSubagentRosters();
+      await captureCleanupFailure(() => subagentRosterService.release());
       stopObservingAgentWorkload();
       stopObservingWorkloadDeletions();
       stopObservingDelegatedRosters();
       stopObservingDelegatedStartups();
       stopObservingDelegatedTurns();
+      await captureCleanupFailure(() => delegatedTaskService.dispose());
       stopObservingBackgroundRosters();
       stopObservingSubagentAttention();
       stopObservingBackgroundCommands();
-      shutdownCoordinator.setPhase("close application database writer");
+      await captureCleanupFailure(() => threadDeletionTeardownService.stopListeners());
+      await captureCleanupFailure(() => threadStartupService.stopListeners());
       fileEvidenceLedger.close();
-      await captureCleanupFailure(() => databaseWriter.close());
     },
+    closePersistenceScope: (captureCleanupFailure) => captureCleanupFailure(() => persistenceScope.close()),
+    closeDatabaseWriter: (captureCleanupFailure) => captureCleanupFailure(() => databaseWriter.close()),
+    stopTransportPush: () => {
+      backpressureInterval.stop();
+      closeWebSocketClients(wss.clients);
+    },
+    closeTransports: async (captureCleanupFailure) => {
+      launchTelemetry.endNow();
+      await captureCleanupFailure(closeTransport);
+      await captureCleanupFailure(runtimeDiagnostics.closeTelemetry);
+    },
+    closeDatabase: (captureCleanupFailure) => captureCleanupFailure(() => db.close()),
+  }, {
+    setPhase: (phase) => shutdownCoordinator.setPhase(phase),
+    getPhase: () => shutdownCoordinator.getPhase(),
     onServicesOverrun: () => logger.error("Shutdown phase overran; saving turn output before the watchdog", {
       phase: shutdownCoordinator.getPhase(), persistenceStartMs: SHUTDOWN_PERSISTENCE_START_MS,
     }),
-  });
-
-  // 9. Close all WebSocket clients and shut down the WS server
-  closeWebSocketClients(wss.clients);
-
-  // 10. Await WS and HTTP server close so pending handshakes can finish
-  shutdownCoordinator.setPhase("close HTTP and WebSocket servers");
-  launchTelemetry.endNow();
-  const wssClose = new Promise<void>((res, rej) => {
-    wss.close((err) => (err ? rej(err) : res()));
-  });
-  const httpClose = new Promise<void>((res, rej) => {
-    httpServer.close((err) => (err ? rej(err) : res()));
-  });
-
-  await Promise.all([captureCleanupFailure(() => wssClose), captureCleanupFailure(() => httpClose)]);
-
-  // 11. Close database
-  shutdownCoordinator.setPhase("close database");
-  await captureCleanupFailure(() => db.close());
-
-  if (shutdownFailure) throw shutdownFailure;
+  }).pipe(Effect.orDie));
 
   // 12. Write clean-shutdown breadcrumb BEFORE removing the lock file. If the
   // marker write fails, the lock file stays put so the next startup still
@@ -1564,6 +1601,7 @@ async function shutdown(): Promise<void> {
   await disposeServerDiagnostics();
   shutdownCoordinator.setPhase("complete shutdown");
   logger.info("Shutdown complete");
+  await closeDiagnostics(0);
   process.exit(0);
 }
 
@@ -1606,9 +1644,16 @@ shutdownCoordinator = createShutdownCoordinator({
 
 /** Initiate server shutdown once, regardless of which trigger won the race. */
 function requestShutdown(trigger: ShutdownTrigger): void {
-  shutdownCoordinator.requestShutdown(trigger)?.catch((err) => {
+  shutdownCoordinator.requestShutdown(trigger)?.catch(async (err) => {
     recordServerExitError(err);
-    logger.error("Shutdown error", { error: String(err) });
+    logger.error("Shutdown error", {
+      error: String(err),
+      ...(err instanceof ServerShutdownFailed ? {
+        phase: err.phase,
+        cause: describeShutdownCause(err.cause),
+      } : {}),
+    });
+    await closeDiagnostics(1);
     process.exit(1);
   });
 }
@@ -1621,4 +1666,8 @@ process.once("SIGTERM", () => {
 process.once("SIGINT", () => {
   requestShutdown({ trigger: "signal", signal: "SIGINT" });
 });
+} catch (error) {
+  await cleanupStartup(error, 1);
+  throw error;
+}
 }

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { runBoundary } from "@mcode/shared/effect";
 
 const { mockQuery, mockRenameSession } = vi.hoisted(() => ({ mockQuery: vi.fn(), mockRenameSession: vi.fn(async () => undefined) }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: mockQuery, renameSession: mockRenameSession }));
@@ -15,13 +16,13 @@ describe("ClaudeProvider.setSessionTitle", () => {
   });
 
   it("renames a persisted session whose runtime is not loaded, using the thread row's id and directory", async () => {
-    await provider.setSessionTitle({ sessionId: "mcode-thread-1", nativeSessionId: "sdk-persisted", cwd: "/repo-wt" }, "Preserve login after refresh");
+    await runBoundary(provider.setSessionTitle({ sessionId: "mcode-thread-1", nativeSessionId: "sdk-persisted", cwd: "/repo-wt" }, "Preserve login after refresh"));
 
     expect(mockRenameSession).toHaveBeenCalledExactlyOnceWith("sdk-persisted", "Preserve login after refresh", { dir: "/repo-wt" });
   });
 
   it("skips a session with no native id anywhere", async () => {
-    await provider.setSessionTitle({ sessionId: "mcode-thread-1", nativeSessionId: null, cwd: "/repo-wt" }, "Preserve login after refresh");
+    await runBoundary(provider.setSessionTitle({ sessionId: "mcode-thread-1", nativeSessionId: null, cwd: "/repo-wt" }, "Preserve login after refresh"));
 
     expect(mockRenameSession).not.toHaveBeenCalled();
   });
@@ -53,37 +54,37 @@ describe("ClaudeProvider.setSessionTitle before the SDK has written the session 
   });
 
   async function startTurn(): Promise<void> {
-    await provider.sendTurn({
+    await runBoundary(provider.sendTurn({
       turnId: "turn-title", turnExecutionId: "44444444-4444-4444-8444-444444444444",
       sessionId: SESSION_ID, threadId: "thread-title", workspaceId: "workspace-title", message: "hi", cwd: "/repo-wt",
       model: "claude-sonnet-4-6", permissionMode: "supervised", approvalReviewMode: "manual", interactionMode: "build", providerOptions: {},
-    });
+    }));
   }
 
   it("applies a title the SDK rejected when the turn ends", async () => {
     await startTurn();
     mockRenameSession.mockRejectedValueOnce(new Error("Session sdk-title not found in project directory"));
 
-    await provider.setSessionTitle(target, "Preserve login after refresh");
+    await runBoundary(provider.setSessionTitle(target, "Preserve login after refresh"));
     expect(mockRenameSession).toHaveBeenCalledTimes(1);
 
     endTurn();
     await vi.waitFor(() => expect(mockRenameSession).toHaveBeenCalledTimes(2));
     expect(mockRenameSession).toHaveBeenLastCalledWith("sdk-title", "Preserve login after refresh", { dir: "/repo-wt" });
-    await provider.shutdown();
+    await runBoundary(provider.shutdown());
   });
 
   it("keeps only the latest title when a second one arrives before the turn ends", async () => {
     await startTurn();
     mockRenameSession.mockRejectedValue(new Error("Session sdk-title not found in project directory"));
 
-    await provider.setSessionTitle(target, "First title");
-    await provider.setSessionTitle(target, "Second title");
+    await runBoundary(provider.setSessionTitle(target, "First title"));
+    await runBoundary(provider.setSessionTitle(target, "Second title"));
     mockRenameSession.mockResolvedValue(undefined);
 
     endTurn();
     await vi.waitFor(() => expect(mockRenameSession).toHaveBeenCalledTimes(3));
     expect(mockRenameSession).toHaveBeenLastCalledWith("sdk-title", "Second title", { dir: "/repo-wt" });
-    await provider.shutdown();
+    await runBoundary(provider.shutdown());
   });
 });

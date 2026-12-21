@@ -8,10 +8,30 @@ import winston from "winston";
 import DailyRotateFile from "winston-daily-rotate-file";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Logger } from "effect";
 import { getMcodeDir } from "../paths/index.js";
 
 const MAX_LINES = 1000;
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+/** Routes Effect log messages through the application's lazy Winston transports. */
+export const WinstonLoggerLive = Logger.layer([
+  Logger.make<unknown, void>(({ logLevel, message, cause }) => {
+    const levels = {
+      All: "silly",
+      Trace: "silly",
+      Debug: "debug",
+      Info: "info",
+      Warn: "warn",
+      Error: "error",
+      Fatal: "error",
+      None: "silent",
+    };
+    if (logLevel === "None") return;
+    const text = Array.isArray(message) ? message.map(String).join(" ") : String(message);
+    logger.log(levels[logLevel], text, { cause });
+  }),
+]);
 
 /** Resolve (and create) the log directory. Throws when no data dir is configured. */
 function resolveLogDir(): string {

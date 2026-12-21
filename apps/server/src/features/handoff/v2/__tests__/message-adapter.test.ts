@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { expect, it } from "vitest";
 import { MessageRepo } from "../../../agents/conversation/persistence/message-repo.js";
 import { ToolCallRecordRepo } from "../../../agents/tools/persistence/tool-call-record-repo.js";
