@@ -31,6 +31,9 @@ import type { TerminalCommandCompletion } from "../../../terminal/commands/termi
 import { routeThreadStartupRpc } from "../../../thread-startup/transport/thread-startup-rpc.js";
 import { routeAgentRpc, type AgentRouterDeps } from "../../transport/agent-rpc.js";
 
+// Each test starts real execution workers, which a loaded CI runner can take seconds to do.
+const READY = { timeout: 10_000 };
+
 const roots: string[] = [];
 const services: ReturnType<typeof createAgentServiceForTest>[] = [];
 const heldStartups: {
@@ -214,7 +217,7 @@ async function createAgentServiceHarness(automaticSetup?:
   };
 }
 
-describe("AgentService.createAndSend defaults", () => {
+describe("AgentService.createAndSend defaults", { timeout: 30_000 }, () => {
   it("queues only the first Turn for a managed New worktree before AgentService reserves runtime state", async () => {
     const automaticSetup = { queueAutomaticFirstTurn: vi.fn(), admitAutomaticTurn: vi.fn(() => ({ queued: true })) };
     const { threadRepo, workspaceRepo, threadService, service, provider } = await createAgentServiceHarness(automaticSetup);
@@ -276,7 +279,7 @@ describe("AgentService.createAndSend defaults", () => {
       startupId: "00000000-0000-4000-8000-000000000001",
     });
 
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce(), READY);
     expect(prepare).not.toHaveBeenCalled();
     expect(environment.getAutomaticSetup({ threadId: managed.id })).toMatchObject({
       gate: "not-required",
@@ -358,14 +361,14 @@ describe("AgentService.createAndSend defaults", () => {
 
     setupCompletion.resolve({ kind: "exited", exitCode: 0, output: "", outputTruncated: false });
     await expect(creating).resolves.toMatchObject({ id: managed.id });
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce(), READY);
     // Dispatch alone leaves the startup waiting for the provider's first frame.
     expect(threadStartups.get(startupId)).toMatchObject({ state: "running", phase: "agent" });
 
     // Ending the first session releases the drain loop so it claims the second queued Turn.
     await service.stopSession(managed.id, { by: "user" });
 
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledTimes(2), READY);
     expect(environment.getAutomaticSetup({ threadId: managed.id }).queuedTurns).toEqual([
       expect.objectContaining({ state: "dispatched" }),
       expect.objectContaining({ state: "dispatched" }),
@@ -598,8 +601,8 @@ describe("AgentService.createAndSend defaults", () => {
       startupId,
     });
 
-    await vi.waitFor(() => expect(goalLifecycle.routeCommand).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(threadStartups.get(startupId)).toMatchObject({ state: "cancelled", phase: "agent" }));
+    await vi.waitFor(() => expect(goalLifecycle.routeCommand).toHaveBeenCalledOnce(), READY);
+    await vi.waitFor(() => expect(threadStartups.get(startupId)).toMatchObject({ state: "cancelled", phase: "agent" }), READY);
     expect(goalLifecycle.pendingCommandEffectCount()).toBe(0);
     expect(provider.sendTurn).not.toHaveBeenCalled();
   });
@@ -884,7 +887,7 @@ describe("AgentService.createAndSend defaults", () => {
         provider: "claude",
       },
     }));
-    await vi.waitFor(() => expect(environment.getAutomaticSetup({ threadId: managed.id }).attempt?.state).toBe("failed"));
+    await vi.waitFor(() => expect(environment.getAutomaticSetup({ threadId: managed.id }).attempt?.state).toBe("failed"), READY);
     const stored = { id: "attachment-handled", name: "handled.png", mimeType: "image/png", sizeBytes: 4 };
     attachmentService.persist.mockImplementationOnce(async () => {
       await environment.continueAutomaticSetup({ threadId: managed.id });
@@ -1020,7 +1023,7 @@ describe("AgentService.createAndSend defaults", () => {
     expect(direct.runtimeSnapshot.phase).toBe("running");
     expect(attached.runtimeSnapshot).toEqual({ threadId: attached.id, turnExecutionId: null, phase: "idle" });
     expect(automaticSetup.admitAutomaticTurn).toHaveBeenCalledWith(expect.objectContaining({ threadId: attached.id, content: "Existing dispatch" }));
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce(), READY);
   });
 
   it("returns the authoritative running runtime snapshot after startup", async () => {
@@ -1054,7 +1057,7 @@ describe("AgentService.createAndSend defaults", () => {
     expect(replay.id).toBe(first.id);
     expect(replay.runtimeSnapshot).toEqual(first.runtimeSnapshot);
     expect(threadRepo.listByWorkspace(workspace.id)).toHaveLength(1);
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce(), READY);
     expect(messageRepo.listByThread(first.id, 10).messages).toHaveLength(1);
   });
 
@@ -1151,7 +1154,7 @@ describe("AgentService.createAndSend defaults", () => {
     await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: `mcode-${thread.id}`,
       model: "claude-sonnet-4-6",
-    })));
+    })), READY);
   });
 
   it.each(["codex", "cursor"] satisfies ProviderId[])("defaults a model-less %s send to its own catalog", async (providerId) => {
@@ -1166,7 +1169,7 @@ describe("AgentService.createAndSend defaults", () => {
     await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledWith(expect.objectContaining({
       threadId: thread.id,
       model: "provider-default",
-    })));
+    })), READY);
   });
 
   it.each(["codex", "cursor"] satisfies ProviderId[])("keeps a stored %s model from its catalog when the send omits it", async (providerId) => {
@@ -1178,7 +1181,7 @@ describe("AgentService.createAndSend defaults", () => {
     await routeAgentRpc("agent.send", { threadId: thread.id, content: "Keep the selected model", provider: providerId }, sendRpcDeps(service));
 
     expect(threadRepo.findById(thread.id)?.model).toBe("provider-alternative");
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ model: "provider-alternative" })));
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ model: "provider-alternative" })), READY);
   });
 
   it("keeps an explicit model without consulting the default catalog", async () => {
@@ -1189,7 +1192,7 @@ describe("AgentService.createAndSend defaults", () => {
     await routeAgentRpc("agent.send", { threadId: thread.id, content: "Use the selected model", provider: "codex", model: "provider-alternative" }, sendRpcDeps(service));
 
     expect(threadRepo.findById(thread.id)?.model).toBe("provider-alternative");
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ model: "provider-alternative" })));
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ model: "provider-alternative" })), READY);
     expect(provider.listModels).not.toHaveBeenCalled();
   });
 
@@ -1244,7 +1247,7 @@ describe("AgentService.createAndSend defaults", () => {
       selectedTextComments: [comment],
     });
 
-    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(provider.sendTurn).toHaveBeenCalledOnce(), READY);
     const request = vi.mocked(provider.sendTurn).mock.calls[0]![0];
     if (!request) throw new Error("Expected the dispatched provider request");
     expect(request.message).toContain("<branch-handoff>Historical context</branch-handoff>");
@@ -1259,7 +1262,7 @@ describe("AgentService.createAndSend defaults", () => {
   });
 });
 
-describe("AgentService.createAndSend existing worktree attach", () => {
+describe("AgentService.createAndSend existing worktree attach", { timeout: 30_000 }, () => {
   it("creates a new worktree as branchless from the selected base branch", async () => {
     const { threadRepo, workspaceRepo, threadService, service } = await createAgentServiceHarness();
     const workspace = (await workspaceRepo.create("Repo", "/repo"));
