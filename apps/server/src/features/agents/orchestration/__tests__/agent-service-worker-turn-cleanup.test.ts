@@ -1,15 +1,12 @@
-import "reflect-metadata";
-import { SessionOccupancyRegistry } from "../../../session-occupancy/session-occupancy-registry.js";
 import { TurnFileEvidenceLedger } from "../../execution/turn-file-evidence-ledger.js";
 import { bindTurnFileEvidenceLedger } from "../../execution/turn-persisted-publication.js";
 import { listTurnFileEvidence } from "../../turns/persistence/turn-file-evidence-store.js";
-import { SNAPSHOT_CAPTURE_BUDGET_MS, SnapshotService } from "../../../projects/diffs/snapshots/snapshot-service.js";
+import { SNAPSHOT_CAPTURE_BUDGET_MS } from "../../../projects/diffs/snapshots/snapshot-service.js";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { container } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { diag, parseDiagLine, threadRecordingFileId } from "@mcode/shared/diagnostics";
 import { SERVER_SHUTDOWN_DEADLINE_MS, SHUTDOWN_PERSISTENCE_START_MS } from "@mcode/shared/node/shutdown-deadlines";
@@ -20,16 +17,14 @@ import { createAgentModelState, reduceAgentEventBatch } from "@mcode/contracts/c
 import type { PreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
 import { broadcast } from "../../../../application/transport/push.js";
 import { AttachmentService } from "../../../attachments/storage/attachment-service.js";
-import { ThreadStartupRepo } from "../../../thread-startup/persistence/thread-startup-repo.js";
-import { ThreadControlMutationReservationService } from "../../../thread-control/index.js";
-import { ParentAssistantTextCheckpointService } from "../../turns/parent-assistant-text-checkpoint-service.js";
 import { TurnRecoveryService } from "../../recovery/turn-recovery-service.js";
 import { SubagentRosterService } from "../../collaboration/subagent-roster-service.js";
 import { runShutdownPhases } from "../../../../runtime/lifecycle/shutdown-phases.js";
-import { AgentEventPublicationRegistry } from "../agent-event-publication-registry.js";
-import { TurnRuntimeController } from "../turn-runtime-controller.js";
 import { appendPreviewAnnotations, sendRecoveryAttempt } from "../../transport/turn-message-dispatch.js";
 import { openWorkerServiceFixture } from "./worker-turn-fixture.js";
+import { Context, Effect, Layer, ManagedRuntime } from "effect";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
+import { createShutdownCoordinator } from "../../../../runtime/lifecycle/shutdown-coordinator.js";
 
 vi.mock("../../../../application/transport/push.js", () => ({ broadcast: vi.fn(), subscribedThreadIds: () => new Set<string>() }));
 
@@ -54,7 +49,7 @@ function turnComplete(threadId: string, turnExecutionId: string, providerId: Pro
 }
 
 function captureTurnRelease(fixture: WorkerFixture) {
-  const turn = container.resolve(TurnRuntimeController).workerTurnForTest(fixture.thread.id);
+  const turn = fixture.composition.runtime.workerTurnForTest(fixture.thread.id);
   if (!turn) throw new Error("Worker turn is unavailable before release");
   return async () => {
     try {
@@ -124,7 +119,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const fixture = await openFixture("claude");
-    const occupancy = container.resolve(SessionOccupancyRegistry);
+    const occupancy = fixture.composition.providerComposition.occupancy;
     const key = { providerId: "claude", threadId: fixture.thread.id };
     occupancy.openSession(key);
     expect(occupancy.read(key, now).lastUserTurnAt).toBeNull();
@@ -152,10 +147,10 @@ describe("AgentService cleanup through production worker composition", { timeout
 
   it("returns Stop and publishes its ending while capture is wedged, gating the next send for the file check budget", async () => {
     const fixture = await openFixture();
-    const snapshots = container.resolve(SnapshotService);
+    const snapshots = fixture.composition.projects.snapshots.snapshots;
     const capture = vi.spyOn(snapshots, "captureRef").mockResolvedValueOnce("a".repeat(40));
     const ledger = new TurnFileEvidenceLedger(fixture.db, fixture.writer, snapshots);
-    container.resolve(TurnRuntimeController).bindFileEvidence(ledger);
+    fixture.composition.runtime.bindFileEvidence(ledger);
     bindTurnFileEvidenceLedger(ledger);
     await sendTurn(fixture);
     capture.mockImplementationOnce(() => new Promise(() => {}));
@@ -180,18 +175,22 @@ describe("AgentService cleanup through production worker composition", { timeout
 
   it("returns a Stop that lands before provider dispatch while capture is wedged, gating the next send", async () => {
     const fixture = await openFixture();
-    const snapshots = container.resolve(SnapshotService);
+    const snapshots = fixture.composition.projects.snapshots.snapshots;
     const capture = vi.spyOn(snapshots, "captureRef").mockResolvedValueOnce("a".repeat(40));
     const ledger = new TurnFileEvidenceLedger(fixture.db, fixture.writer, snapshots);
-    container.resolve(TurnRuntimeController).bindFileEvidence(ledger);
+    fixture.composition.runtime.bindFileEvidence(ledger);
     bindTurnFileEvidenceLedger(ledger);
-    const reservations = container.resolve(ThreadControlMutationReservationService);
+    const reservations = fixture.composition.threadControlValues.mutationReservations;
     const runIfOwned = reservations.runIfOwned.bind(reservations);
     const bound = holdDeferred();
     const dispatchHeld = holdDeferred();
     vi.spyOn(reservations, "runIfOwned").mockImplementation((threadId, token, kind, run) => kind !== "activeTurn"
       ? runIfOwned(threadId, token, kind, run)
-      : (bound.resolve(), dispatchHeld.promise.then(() => runIfOwned(threadId, token, kind, run))));
+      : (bound.resolve(), Effect.gen(function* () {
+        yield* Effect.promise(() => dispatchHeld.promise);
+        const program = runIfOwned(threadId, token, kind, run);
+        if (Effect.isEffect(program)) yield* program;
+      })));
     const first = fixture.service.sendMessage({ threadId: fixture.thread.id, content: "Do the work", provider: "codex", model: "gpt-5", permissionMode: "default" });
     await bound.promise;
     capture.mockImplementationOnce(() => new Promise(() => {}));
@@ -216,13 +215,17 @@ describe("AgentService cleanup through production worker composition", { timeout
 
   it("unlocks the thread when the release after an early Stop fails", async () => {
     const fixture = await openFixture();
-    const reservations = container.resolve(ThreadControlMutationReservationService);
+    const reservations = fixture.composition.threadControlValues.mutationReservations;
     const runIfOwned = reservations.runIfOwned.bind(reservations);
     const bound = holdDeferred();
     const dispatchHeld = holdDeferred();
     vi.spyOn(reservations, "runIfOwned").mockImplementation((threadId, token, kind, run) => kind !== "activeTurn"
       ? runIfOwned(threadId, token, kind, run)
-      : (bound.resolve(), dispatchHeld.promise.then(() => runIfOwned(threadId, token, kind, run))));
+      : (bound.resolve(), Effect.gen(function* () {
+        yield* Effect.promise(() => dispatchHeld.promise);
+        const program = runIfOwned(threadId, token, kind, run);
+        if (Effect.isEffect(program)) yield* program;
+      })));
     const first = fixture.service.sendMessage({ threadId: fixture.thread.id, content: "Do the work", provider: "codex", model: "gpt-5", permissionMode: "default" });
     await bound.promise;
     vi.spyOn(fixture.workers.owner, "release").mockRejectedValueOnce(new Error("worker slot release failed"));
@@ -241,7 +244,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     const fixture = await openFixture();
     const preparing = holdDeferred();
     const baseline = holdDeferred();
-    vi.spyOn(container.resolve(SnapshotService), "captureRef").mockImplementationOnce(async () => {
+    vi.spyOn(fixture.composition.projects.snapshots.snapshots, "captureRef").mockImplementationOnce(async () => {
       preparing.resolve();
       await baseline.promise;
       return "a".repeat(40);
@@ -259,7 +262,7 @@ describe("AgentService cleanup through production worker composition", { timeout
 
   it("aborts an auto-resumed turn when a pending mutation reservation owns the thread", async () => {
     const fixture = await openFixture("claude");
-    const mutationReservations = container.resolve(ThreadControlMutationReservationService);
+    const mutationReservations = fixture.composition.threadControlValues.mutationReservations;
     mutationReservations.rehydrate(fixture.thread.id, "pending-approval");
 
     await expect(fixture.host.turns.open({
@@ -276,7 +279,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     const fixture = await openFixture("claude");
     let releaseSetup!: () => void;
     const setupReady = new Promise<void>((resolve) => { releaseSetup = resolve; });
-    const persist = vi.spyOn(container.resolve(AttachmentService), "persist").mockImplementationOnce(() => (
+    const persist = vi.spyOn(fixture.composition.attachments, "persist").mockImplementationOnce(() => (
       setupReady.then(() => ({ stored: [], persisted: [] }))
     ));
     const send = fixture.service.sendMessage({
@@ -427,7 +430,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     await NodeFSPromises.unlink(sourcePath);
     const storage = new AttachmentService();
     const recovery = new TurnRecoveryService(fixture.canonical, fixture.threads, storage,
-      container.resolve(ParentAssistantTextCheckpointService), container.resolve(ThreadStartupRepo), fixture.messages, fixture.providerRegistry);
+      fixture.composition.agents.projections.checkpoints, fixture.composition.startups.repo, fixture.messages, fixture.providerRegistry);
     const providerSent = new Promise<void>((resolve) => {
       fixture.provider.sendTurn.mockImplementationOnce(async (turn) => {
         fixture.sent.push(turn);
@@ -441,7 +444,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     if (!message?.attachments || message.previewAnnotations?.schemaVersion !== 2) throw new Error("Missing v2 retry message");
     expect(message.attachments.map(({ name, sizeBytes }) => ({ name, sizeBytes }))).toEqual([{ name: "Notes on Google.png", sizeBytes: 4 }]);
     expect(message.previewAnnotations.pages[0]?.snapshot.id).toBe(message.attachments[0]!.id);
-    const persisted = storage.prepareRetryAttachments(fixture.thread.id, message.attachments);
+    const persisted = await storage.prepareRetryAttachments(fixture.thread.id, message.attachments);
     expect(await NodeFSPromises.readFile(persisted[0]!.sourcePath)).toEqual(bytes);
     expect(fixture.provider.sendTurn).toHaveBeenLastCalledWith(expect.objectContaining({
       attachments: [expect.objectContaining({ name: "Notes on Google.png", sizeBytes: 4 })], message: expect.not.stringMatching(/"sourcePath"|"name"/),
@@ -512,7 +515,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     }
     await emitted;
     const restarted = await restart(fixture);
-    expect(await container.resolve(TurnRecoveryService).reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
+    expect(await restarted.composition.agentRecovery.recovery.reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
     expect(restarted.canonical.loadTurnByExecution(turn.turnExecutionId)).toMatchObject({
       status: "Interrupted", ending: { outcome: "interrupted", cause: "app_closed" },
     });
@@ -605,8 +608,65 @@ describe("AgentService cleanup through production worker composition", { timeout
     expect(persistedInTime).toBe(true);
     await shutdown;
     const restarted = await restart(fixture);
-    expect(await container.resolve(TurnRecoveryService).reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
+    expect(await restarted.composition.agentRecovery.recovery.reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
     expect(restarted.assistant()).toMatchObject({ content: "partial answer before shutdown", outcome: "interrupted" });
+  });
+
+  it("saves accepted output at the persistence deadline when an Effect finalizer hangs, before the watchdog exits", async () => {
+    const fixture = await openFixture();
+    const turn = await sendTurn(fixture);
+    await fixture.emit({ type: "message", threadId: fixture.thread.id, turnExecutionId: turn.turnExecutionId,
+      content: "accepted answer before Effect shutdown", tokens: null });
+    class HungService extends Context.Service<HungService, object>()("test/HungService") {}
+    let finalizing = false;
+    const runtime = ManagedRuntime.make(Layer.effect(HungService)(Effect.acquireRelease(
+      Effect.succeed({}),
+      () => Effect.sync(() => { finalizing = true; }).pipe(Effect.andThen(Effect.never)),
+    )));
+    await makeBoundaryRunner(runtime).run(HungService);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const sequence: string[] = [];
+    const exits: number[] = [];
+    const coordinator = createShutdownCoordinator({
+      shutdown: async () => {
+        await runShutdownPhases({
+          stopServices: () => runtime.dispose(),
+          persist: async (attemptsUntil) => {
+            sequence.push("persistence started");
+            await fixture.workers.close({ attemptsUntil });
+            sequence.push("output saved");
+          },
+          onServicesOverrun: () => undefined,
+        });
+        // Exercise the real watchdog when the remaining exit sequence never finishes.
+        await new Promise<void>(() => undefined);
+      },
+      exit: (code) => {
+        exits.push(code);
+        sequence.push(`exit ${code}`);
+        throw new Error("test process exit");
+      },
+    });
+    try {
+      coordinator.requestShutdown({ trigger: "idle" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finalizing).toBe(true);
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_PERSISTENCE_START_MS - 1);
+      expect(sequence).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sequence[0]).toBe("persistence started");
+      await vi.waitFor(() => expect(sequence).toEqual(["persistence started", "output saved"]));
+      expect(exits).toEqual([]);
+      await expect(vi.advanceTimersByTimeAsync(SERVER_SHUTDOWN_DEADLINE_MS - SHUTDOWN_PERSISTENCE_START_MS))
+        .rejects.toThrow("test process exit");
+      expect(exits).toEqual([1]);
+      expect(sequence).toEqual(["persistence started", "output saved", "exit 1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+    const restarted = await restart(fixture);
+    expect(await restarted.composition.agentRecovery.recovery.reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
+    expect(restarted.assistant()).toMatchObject({ content: "accepted answer before Effect shutdown", outcome: "interrupted" });
   });
 
   it("settles a turn a previous process left Running when the server starts again", async () => {
@@ -617,7 +677,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     const restarted = await restart(fixture);
     expect(restarted.canonical.loadTurnByExecution(turn.turnExecutionId)?.status).toBe("Running");
 
-    expect(await container.resolve(TurnRecoveryService).reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
+    expect(await restarted.composition.agentRecovery.recovery.reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
 
     expect(restarted.canonical.loadTurnByExecution(turn.turnExecutionId)).toMatchObject({
       status: "Interrupted", ending: { outcome: "interrupted", cause: "app_closed" },
@@ -783,10 +843,10 @@ describe("AgentService cleanup through production worker composition", { timeout
 
     it("resolves a failed start's file evidence instead of leaving it checking", async () => {
       const fixture = await openFixture();
-      const snapshots = container.resolve(SnapshotService);
+      const snapshots = fixture.composition.projects.snapshots.snapshots;
       vi.spyOn(snapshots, "captureRef").mockResolvedValue("a".repeat(40));
       const ledger = new TurnFileEvidenceLedger(fixture.db, fixture.writer, snapshots);
-      container.resolve(TurnRuntimeController).bindFileEvidence(ledger);
+      fixture.composition.runtime.bindFileEvidence(ledger);
       bindTurnFileEvidenceLedger(ledger);
       failNextProviderStart(fixture);
       try {
@@ -1029,7 +1089,7 @@ describe("AgentService cleanup through production worker composition", { timeout
     await fixture.emit(turnComplete(fixture.thread.id, previous.turnExecutionId));
     await endTurn(fixture, { type: "ended", threadId: fixture.thread.id, turnExecutionId: previous.turnExecutionId });
     expect(fixture.workers.owner.current(fixture.thread.id)).toBeUndefined();
-    const publication = container.resolve(AgentEventPublicationRegistry);
+    const publication = fixture.composition.agents.publication;
     Object.assign(fixture.provider, {
       discardSession: async () => {
         publication.publish({ type: "ended", threadId: fixture.thread.id,

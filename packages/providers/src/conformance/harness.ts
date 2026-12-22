@@ -1,3 +1,5 @@
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { Effect, Result } from "effect";
 import sdkMetadata from "../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
 import {
   AgentEventRoutingSchema,
@@ -189,15 +191,20 @@ async function runClaudeFactoryCore(
     throw new TypeError("Claude conformance requires the usable public factory");
   }
   const request = { turnId: "TURN_1", turnExecutionId: "00000000-0000-4000-8000-000000000001", sessionId: "mcode-THREAD_1", workspaceId: "WORKSPACE_1", threadId: "THREAD_1", message: "fixture", cwd: process.cwd(), model: "claude-sonnet-4-6", interactionMode: "build", permissionMode: "supervised", providerOptions: {} };
+  const run = async (command: Effect.Effect<void, { readonly cause: unknown }>) => {
+    if (!Effect.isEffect(command)) throw new TypeError("Claude conformance requires native commands");
+    const result = await runBoundary(Effect.result(command));
+    if (Result.isFailure(result)) throw result.failure.cause;
+  };
   try {
-    await boundary.sendTurn(request);
+    await run(boundary.sendTurn(request));
     await waitForClaudeCoreTerminals(sink, 1);
-    await boundary.sendTurn({ ...request, turnId: "TURN_2", turnExecutionId: "00000000-0000-4000-8000-000000000002" });
+    await run(boundary.sendTurn({ ...request, turnId: "TURN_2", turnExecutionId: "00000000-0000-4000-8000-000000000002" }));
     await waitForClaudeCoreTerminals(sink, 2);
     const spawnCount = calls.filter((call) => call === "mcode.attach").length;
     if (spawnCount !== 1) throw new Error("Claude core profile failed live queue reuse");
     return { providerId: "claude", spawnCount, terminalType: "turn.completed" };
-  } finally { await boundary.shutdown(); }
+  } finally { await run(boundary.shutdown()); }
 }
 
 async function waitForClaudeCoreTerminals(sink: DeterministicCanonicalSink, expected: number): Promise<void> {
@@ -589,6 +596,8 @@ function createCursorTraceSessionEntry(trace: ProviderFixtureManifest["input"]["
     threadId: "CURSOR_TRACE_THREAD",
     acpSessionId: firstSessionUpdate.sessionId,
     permissionMode: "full",
+    connection: { signal: new AbortController().signal },
+    child: { exitCode: null },
     acpRuntime: {
       state: { sessionId: firstSessionUpdate.sessionId },
     } as CursorAcpSessionEntry["acpRuntime"],
@@ -617,6 +626,7 @@ function createFakeHost(sink: DeterministicCanonicalSink, calls: string[]): Prov
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: () => ({}) },
     processes: {
       spawnStdio: () => { throw new Error("Conformance harness does not launch provider processes"); },

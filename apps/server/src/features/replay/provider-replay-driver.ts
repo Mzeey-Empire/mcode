@@ -1,3 +1,4 @@
+import { startInterval } from "@mcode/shared/effect";
 import type { ReplayCommand, ReplayGeneration, ReplayStatus } from "@mcode/contracts/models/replay";
 import { ReplayLoopSchema } from "@mcode/contracts/models/replay";
 import type { RecordedProcessPort } from "./provider-recording.js";
@@ -12,7 +13,7 @@ type Run = { status: ReplayStatus; pacing: ReplayPacing; port?: RecordedProcessP
 export class ProviderReplayDriver {
   private runs = new Map<string, Run>();
   private pending: Promise<unknown> = Promise.resolve();
-  private timer: ReturnType<typeof setInterval>;
+  private timer: () => void;
   constructor(private readonly host: {
     list: () => Promise<Recording[]>;
     start: (id: string, pacing: ReplayPacing, generation: ReplayGeneration) => Promise<{ threadId: string; port: RecordedProcessPort }>;
@@ -20,7 +21,7 @@ export class ProviderReplayDriver {
     children?: (threadId: string) => string[];
     publish: (status: ReplayStatus) => void;
   }) {
-    this.timer = setInterval(() => { void this.tick(); }, 100);
+    this.timer = startInterval(100, () => { void this.tick(); });
   }
 
   /** Rescan disk on every catalogue request, preserving active playback state. */
@@ -183,5 +184,5 @@ export class ProviderReplayDriver {
   }
 
   /** Stop the driver's timer when the host shuts down. */
-  dispose(): void { clearInterval(this.timer); for (const run of this.runs.values()) run.port?.fence(); }
+  dispose(): void { this.timer(); for (const run of this.runs.values()) run.port?.fence(); }
 }

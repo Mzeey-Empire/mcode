@@ -44,7 +44,7 @@ import {
   workspaces,
 } from "../../../runtime/persistence/sqlite/schema.js";
 import { runChanges } from "../../../runtime/persistence/sqlite/drizzle-changes.js";
-import { normalizePathForComparison } from "../../../shared/filesystem/path-identity.js";
+import { normalizePathForComparisonAsync } from "../../../shared/filesystem/path-identity.js";
 import { transcriptMessageVisibility } from "../../agents/conversation/persistence/transcript-visibility.js";
 import { SequenceAheadError } from "../attention/sequence-ahead-error.js";
 import { ThreadProviderSessionStore } from "./thread-provider-session-store.js";
@@ -1401,14 +1401,17 @@ export class ThreadStore {
   }
 
   /** Match the recorded path and the canonical spelling returned by Git. */
-  hasOtherThreadAtWorktree(threadId: string, worktreePath: string): boolean {
+  async hasOtherThreadAtWorktree(threadId: string, worktreePath: string): Promise<boolean> {
     const { platform } = hostRuntime;
-    const paths = [normalizeWorktreePath(worktreePath, platform), normalizePathForComparison(worktreePath, platform)];
     const candidates = this.orm.select({ path: threads.worktreePath }).from(threads)
       .where(and(ne(threads.id, threadId), isNotNull(threads.worktreePath))).all();
-    return candidates.some(({ path }) => path !== null && (
-      paths.includes(normalizeWorktreePath(path, platform)) || paths.includes(normalizePathForComparison(path, platform))
-    ));
+    const paths = [normalizeWorktreePath(worktreePath, platform), await normalizePathForComparisonAsync(worktreePath, platform)];
+    for (const { path } of candidates) {
+      if (path === null) continue;
+      if (paths.includes(normalizeWorktreePath(path, platform))) return true;
+      if (paths.includes(await normalizePathForComparisonAsync(path, platform))) return true;
+    }
+    return false;
   }
 
   /** Reset sessions for sharers and re-arm corrected folder notes in the conversion transaction. */

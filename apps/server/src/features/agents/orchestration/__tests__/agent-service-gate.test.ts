@@ -1,10 +1,10 @@
-import "reflect-metadata";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import * as NodeFSPromises from "node:fs/promises";
 import { createMockThread } from "@mcode/contracts/testing";
 import { CanonicalAgentProgressFrameSchema } from "@mcode/contracts/models/canonical-agent-progress";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { ApprovalReviewSupport, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ApprovalReviewSupport } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProviderRegistry } from "./scripted-provider.js";
 import type { Thread } from "@mcode/contracts/models/thread";
 import { supportsInternalThreadControl } from "../../turns/turn-admission-dispatch-coordinator.js";
 import { createAgentServiceForTest, drainAgentServicePersistenceForTest, waitForAgentServiceWorkersForTest } from "./agent-service-test-harness.js";
@@ -133,7 +133,7 @@ async function buildService({
     resolve: resolveProvider.getMockImplementation() ? resolveProvider : vi.fn(() => providerStub),
     resolveAll: vi.fn(() => [providerStub]),
     shutdown: vi.fn(),
-  } as unknown as IProviderRegistry;
+  } as unknown as ScriptedProviderRegistry;
 
   const threadService = {
     create: vi.fn(),
@@ -354,6 +354,29 @@ describe("AgentService.sendMessage — admission gates", () => {
 
     expect(assertUsable).not.toHaveBeenCalled();
     expect(resolveProvider).not.toHaveBeenCalled();
+  });
+
+  it("releases admission after native approval support fails and preserves the server error", async () => {
+    const { svc, messageRepo, providerStub, getApprovalReviewSupport } = await buildService({
+      approvalReviewSupport: {
+        status: "available", supportedModes: ["manual", "automatic"],
+        reason: "automatic-review-available", liveChangeScope: "none",
+      },
+    });
+    if (!getApprovalReviewSupport) throw new Error("Fixture must support approval review");
+    const failure = new Error("Approval support unavailable");
+    getApprovalReviewSupport.mockRejectedValueOnce(failure);
+    const command = {
+      threadId: THREAD_ID, content: "Hello", permissionMode: "full" as const,
+      model: "claude-sonnet-4-6", attachments: [], provider: "codex" as const,
+    };
+
+    await expect(svc.sendMessage(command)).rejects.toBe(failure);
+    expect(messageRepo.listByThread(THREAD_ID, 100).messages).toEqual([]);
+    expect(providerStub.sendTurn).not.toHaveBeenCalled();
+
+    await svc.sendMessage(command);
+    expect(providerStub.sendTurn).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a managed required review before activation, persistence, request construction, or provider delivery", async () => {

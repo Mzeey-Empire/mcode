@@ -1,5 +1,5 @@
 import { diag } from "@mcode/shared/diagnostics";
-import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import { approvalReceipt } from "../../../approvals/approval-receipt.js";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -11,6 +11,8 @@ import type {
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Fiber, type Scope } from "effect";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { PLAN_MAX_CONTENT_CHARS } from "@mcode/contracts/models/plan";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -51,6 +53,7 @@ interface PendingAcpPermission {
 
 /** Supplies host-facing effects for the ACP client bridge. */
 export interface CursorAcpClientBridgeDeps {
+  effect?: { runner: BoundaryRunner<never>; sessionScope: (sessionId: string) => Scope.Scope };
   settings: CursorProviderPorts["settings"];
   publishEvent: (entry: CursorAcpSessionEntry, event: AgentEvent) => void;
   publishNativeTurnDiff: (entry: CursorAcpSessionEntry, update: SessionNotification["update"]) => void;
@@ -83,8 +86,8 @@ export class CursorAcpClientBridge {
     const choice = approvalChoice(pending.request.body, response);
     if (!choice && !("autoDeny" in response)) return { status: "failed", message: "The approval choice is unavailable" };
     const outcome = mapResponseToAcpOutcome(response, pending.options);
-    pending.resolve({ outcome });
     this.pendingPermissions.delete(requestId);
+    pending.resolve({ outcome });
     await Promise.resolve();
     this.publishApprovalDecision(pending, approvalOutcome(choice, response));
     return { status: "resolved" };
@@ -131,9 +134,9 @@ export class CursorAcpClientBridge {
     return {
       requestPermission: async (request) => this.requestPermission(entry, request, emitAcpEvent),
       sessionUpdate: async (params) => this.deliverSessionUpdate(entry, params),
-      readTextFile: async (request) => ({ content: this.readWorkspaceFile(entry.cwd, request.path) }),
+      readTextFile: async (request) => ({ content: await this.readWorkspaceFile(entry.cwd, request.path) }),
       writeTextFile: async (request) => {
-        this.writeWorkspaceFile(entry.cwd, request.path, request.content);
+        await this.writeWorkspaceFile(entry.cwd, request.path, request.content);
         return {};
       },
       extMethod: async (method, params) => this.handleExtMethod(entry, emitAcpEvent, method, params),
@@ -252,6 +255,10 @@ export class CursorAcpClientBridge {
     params: RequestPermissionRequest,
     publish: (event: AgentEvent) => void,
   ): Promise<RequestPermissionResponse> {
+    // A late native callback must not reopen a session scope after its child was released.
+    if (entry.connection.signal.aborted || entry.child.exitCode !== null) {
+      return { outcome: { outcome: "cancelled" } };
+    }
     if (entry.permissionMode === "full") {
       const optionId = pickFullAccessAllowOption(params.options);
       return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
@@ -269,18 +276,30 @@ export class CursorAcpClientBridge {
     });
     const request = { requestId, threadId: entry.threadId, body };
     return await new Promise((resolve) => {
-      this.pendingPermissions.set(requestId, {
-        entry,
-        publish,
-        mcodeSessionId: entry.mcodeSessionId,
-        threadId: entry.threadId,
-        options: params.options,
-        request,
-        resolve,
-      });
-      queueMicrotask(() => {
-        this.deps.emitApprovalRequest(request);
-      });
+      const runner = this.deps.effect?.runner ?? { run: runBoundary, start: startBoundary };
+      runner.start(Effect.withFiber((fiber) => {
+        if (this.deps.effect) Fiber.runIn(fiber, this.deps.effect.sessionScope(entry.mcodeSessionId));
+        return Effect.callback<void>((resume) => {
+          const pending: PendingAcpPermission = {
+            entry,
+            publish,
+            mcodeSessionId: entry.mcodeSessionId,
+            threadId: entry.threadId,
+            options: params.options,
+            request,
+            resolve: (value) => { resolve(value); resume(Effect.void); },
+          };
+          this.pendingPermissions.set(requestId, pending);
+          queueMicrotask(() => {
+            if (this.pendingPermissions.has(requestId)) this.deps.emitApprovalRequest(request);
+          });
+          return Effect.sync(() => {
+            if (!this.pendingPermissions.delete(requestId)) return;
+            resolve({ outcome: { outcome: "cancelled" } });
+            this.publishApprovalDecision(pending, { status: "cancelled", reason: pending.unanswerable ? "unanswerable" : "session_stopped" });
+          });
+        });
+      }).pipe(Effect.onInterrupt(() => Effect.sync(() => resolve({ outcome: { outcome: "cancelled" } })))));
     });
   }
 
@@ -314,28 +333,29 @@ export class CursorAcpClientBridge {
   }
 
   /** Reads a UTF-8 file only when its resolved path stays inside the workspace. */
-  readWorkspaceFile(cwd: string, filePath: string): string {
+  async readWorkspaceFile(cwd: string, filePath: string): Promise<string> {
     const root = NodePath.resolve(cwd);
     const resolved = NodePath.resolve(root, filePath);
     if (resolved !== root && !resolved.startsWith(root + NodePath.sep)) {
       throw new Error("Path outside workspace");
     }
     try {
-      return NodeFS.existsSync(resolved) ? NodeFS.readFileSync(resolved, "utf-8") : "";
-    } catch {
+      return await NodeFSPromises.readFile(resolved, "utf-8");
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error)) throw error;
       return "";
     }
   }
 
   /** Writes a UTF-8 file only when its resolved path stays inside the workspace. */
-  writeWorkspaceFile(cwd: string, filePath: string, content: string): void {
+  async writeWorkspaceFile(cwd: string, filePath: string, content: string): Promise<void> {
     const root = NodePath.resolve(cwd);
     const resolved = NodePath.resolve(root, filePath);
     if (resolved !== root && !resolved.startsWith(root + NodePath.sep)) {
       throw new Error("Path outside workspace root");
     }
-    NodeFS.mkdirSync(NodePath.dirname(resolved), { recursive: true });
-    NodeFS.writeFileSync(resolved, content, "utf-8");
+    await NodeFSPromises.mkdir(NodePath.dirname(resolved), { recursive: true });
+    await NodeFSPromises.writeFile(resolved, content, "utf-8");
   }
 }
 

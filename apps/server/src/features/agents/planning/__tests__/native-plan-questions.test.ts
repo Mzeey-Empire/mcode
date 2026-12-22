@@ -1,12 +1,13 @@
-import "reflect-metadata";
+import { runNativeCommand } from "../../../providers/composition/__tests__/native-command.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeStream from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IProviderRegistry, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { createCodexProvider } from "@mcode/providers";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../__tests__/agent-storage-fixture.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
@@ -23,7 +24,6 @@ import { SessionOccupancyRegistry } from "../../../session-occupancy/session-occ
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", async importOriginal => ({
   ...await importOriginal<typeof import("node:child_process")>(), spawn,
-  spawnSync: () => ({ status: 0, stdout: "codex-cli 0.161.0", stderr: "" }),
 }));
 vi.mock("which", () => ({ default: async () => "/usr/bin/codex" }));
 
@@ -72,10 +72,7 @@ function createProvider(child: NativeProcess) {
     host: {
       occupancy: new SessionOccupancyRegistry({ now: Date.now }),
       runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
-      environment: { snapshot: () => ({}) }, processes: {
-        // The Codex app server launches through the host's stdio port, so route it to the mocked spawn.
-        spawnStdio: request => spawn(request.command, [...request.args], { cwd: request.cwd, env: request.env, stdio: ["pipe", "pipe", "pipe"] }),
-        open: () => { throw new Error("native-plan-questions.test.ts fixture does not support process sessions"); }, run: async () => { throw new Error("native-plan-questions.test.ts fixture does not support process runs"); }, attach: () => {}, terminateTree: async () => {} },
+      environment: { snapshot: () => ({}) }, processes: { spawnStdio: (request) => spawn(request.command, [...request.args], { cwd: request.cwd, env: request.env, shell: request.shell, stdio: ["pipe", "pipe", "pipe"] }), open: () => { throw new Error("native-plan-questions.test.ts fixture does not support process sessions"); }, run: async () => ({ stdout: "codex-cli 0.161.0", stderr: "" }), attach: () => {}, terminateTree: async () => {} },
       browser: { stage: () => ({ leaseId: "unused", expiresAt: 0 }), releaseSession: () => 0,
         isConfigured: () => false, issue: () => null, refresh: () => { throw new Error("Unused browser"); },
         release: leaseId => ({ leaseId, released: false }), revokeCredential: () => false },
@@ -85,6 +82,7 @@ function createProvider(child: NativeProcess) {
           acceptedThrough: 1, durableThrough: 1, eventCount: batch.events.length },
         delivery: { ingress: "queued" },
       }) },
+      effect: { runner: { run: runBoundary, start: startBoundary } },
     },
     codex: { settings: { get: async () => ({ cliPath: "codex" }) },
       attachments: { persistGeneratedImageFromPath: () => { throw new Error("Unexpected image"); } },
@@ -107,8 +105,8 @@ async function fixture(interactionMode: "plan" | "build" = "plan") {
   const records = new PlanQuestionAnswersRepo(db, writer);
   const child = new NativeProcess();
   const provider = createProvider(child);
-  registerAgentStorageTestProducer(db, () => Promise.resolve(provider.shutdown()));
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  registerAgentStorageTestProducer(db, () => runNativeCommand(provider.shutdown()));
+  const providers = { resolve: () => provider, resolveAll: () => [provider] };
   const service = new PlanTurnService(threads, providers, new PlanQuestionService(messages, records), plans,
     new AgentTurnCommandPort(new AgentRuntimeCommandPort()));
   const published: AgentEvent[] = [];
@@ -122,7 +120,7 @@ async function fixture(interactionMode: "plan" | "build" = "plan") {
     providerOptions: {},
     ...(interactionMode === "plan" ? { planTurn: { kind: "planning", planFilePath: null } } : {}) };
   const ask = async () => {
-    await provider.sendTurn(request);
+    await runNativeCommand(provider.sendTurn(request));
     await vi.waitFor(() => expect(child.requests.filter(request => request.method === "turn/start")).toHaveLength(1));
     child.stdout.write(JSON.stringify({ id: 90, method: "item/tool/requestUserInput",
     params: { threadId: "native-thread", turnId: "native-turn", itemId: "item", isBlocking: true,
@@ -253,7 +251,7 @@ async function settleAction(f: Awaited<ReturnType<typeof fixture>>, action: "exi
       f.child.emit("exit", 1, null);
       return vi.waitFor(() => expect(f.records.pendingNative(f.thread.id)).toEqual([]));
     case "restart": return f.service.recoverNativeQuestions();
-    case "stop": return f.provider.stopSession(`mcode-${f.thread.id}`);
+    case "stop": return runNativeCommand(f.provider.stopSession(`mcode-${f.thread.id}`));
     case "dismiss": return f.service.dismissQuestions(f.thread.id);
   }
 }

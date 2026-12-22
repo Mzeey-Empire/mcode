@@ -1,6 +1,8 @@
 import { ToolKindSchema, ToolSubjectSchema } from "@mcode/contracts/models/tool-kind";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { and, asc, count, eq, inArray, like, or, placeholder, sql } from "drizzle-orm";
 import {
@@ -336,7 +338,12 @@ export class ConversationDisplayMaterializationStore {
 
   /** Complete storage-unit conversion with a yield between committed checkpoints. */
   async runToCompletion(): Promise<void> {
-    while (!this.runBatch()) await new Promise<void>((resolve) => setImmediate(resolve));
+    while (!this.runBatch()) {
+      await runBoundary(Effect.callback<void>((resume) => {
+        const immediate = setImmediate(() => resume(Effect.void));
+        return Effect.sync(() => clearImmediate(immediate));
+      }));
+    }
   }
 
   /** Writes newly persisted canonical items in the caller's existing transaction. */

@@ -1,11 +1,17 @@
 import type { Provider } from "@mcode/agent-model";
-import type { IAgentProvider, IApprovalReviewCapable, IGoalCapable, ISessionEvictable, ICompletionCapable } from "@mcode/contracts/providers/interfaces";
+import type { Effect } from "effect";
+import type { NativeAgentProvider, NativeApprovalReviewCapable, NativeCompletionCapable, NativeGoalCapable, NativeSessionEvictable, NativeTurnDiffSource } from "./native-provider.js";
+import type { OpenCodeFailure } from "./private/opencode/opencode-provider.js";
+import type { CopilotFailure } from "./private/copilot/copilot-provider.js";
+import type { ClaudeQueryFailed } from "./private/claude/claude-process.js";
+import type { ClaudeProvider } from "./private/claude/claude-provider.js";
+import type { CodexProvider } from "./private/codex/codex-provider.js";
+import type { ProviderOperationFailed } from "./provider-errors.js";
 import type { ProviderCliFacts } from "@mcode/contracts/providers/provider-status";
 import type { Settings } from "@mcode/contracts/models/settings";
 import type { SkillInfo } from "@mcode/contracts/skills";
 import type { StoredAttachment } from "@mcode/contracts/models/attachment";
 import type { ProviderHostPorts } from "./host-ports.js";
-import type { CodexCanonicalEventRouting } from "./private/codex/codex-canonical-event-publisher.js";
 import type { OpenCodeProcessScope } from "./private/opencode/opencode-server-pool.js";
 
 /** Configuration validated by every inert Provider factory. */
@@ -36,11 +42,10 @@ export interface ClaudeProviderPorts {
 /** Exact canonical turn and delivery attempt that produced Claude events. */
 export type ClaudeCanonicalEventRouting = import("./private/canonical-live-event-publisher.js").CanonicalLiveEventRouting;
 
-/** Usable Claude provider with the narrow controls required by server callers. */
-export type ClaudeProviderBoundary = IGoalCapable & ISessionEvictable & ICompletionCapable & ProviderBoundary & {
-  waitForSessionExit(sessionId: string, timeoutMs?: number): Promise<void>;
-  setCanonicalTurnDeliveryFailureHandler(handler: (routing: ClaudeCanonicalEventRouting, error: Error) => void | Promise<void>): void;
-};
+/** Native Claude commands and synchronous metadata, setup and callbacks. */
+export type NativeClaudeProviderBoundary = ProviderBoundary &
+  Pick<NativeCompletionCapable<ClaudeQueryFailed>, "complete" | "on" | "listModes" | "supportsNativePlanQuestions" | "respondToPlanQuestions" | "bindPlanQuestions" | "clearCliVersionCache" | "subagentReporting" | "supportsCompletion" | "maxInputCharactersPerTurn" | "setSessionTitle"> &
+  Pick<ClaudeProvider, "sendTurn" | "stopSession" | "discardSession" | "shutdown" | "steerTurn" | "setGoal" | "clearGoal" | "getGoal" | "getGoalLookup" | "runNativeGoalCommand" | "resolveApproval" | "listModels" | "getUsage" | "describeStatus" | "prepareImplement" | "stopBackgroundTask" | "waitForSessionExit" | "hasNativeGoalCommand" | "setNativeGoalMirror" | "clearNativeGoalMirror" | "setCanonicalTurnDeliveryFailureHandler" | "listPendingApprovals">;
 
 /** Normalized launch data supplied by the server's CLI discovery authority. */
 export interface CopilotProviderPorts {
@@ -53,9 +58,10 @@ export interface CopilotProviderPorts {
   };
 }
 
-/** Usable Copilot Provider returned by its public factory. */
-export type CopilotProviderBoundary = IAgentProvider & ProviderBoundary & {
+/** Native Copilot commands returned directly by the public factory. */
+export type NativeCopilotProviderBoundary = NativeCompletionCapable<CopilotFailure> & NativeSessionEvictable<CopilotFailure> & ProviderBoundary & {
   setCanonicalTurnDeliveryFailureHandler(handler: (routing: { threadId: string; turnId: string; executionId: string; deliveryAttempt: number }, error: Error) => Promise<void>): void;
+  evictNonBusySessions(reason: string, isProtected?: (sessionId: string) => boolean): Effect.Effect<{ before: number; after: number; evicted: string[] }, CopilotFailure>;
 };
 
 /** Server-owned authorities required by the Codex Provider. */
@@ -108,21 +114,17 @@ export interface ProviderBoundary {
   readonly descriptor: Provider;
 }
 
-/** Usable Codex Provider returned by its public factory. */
-export type CodexProviderBoundary = IAgentProvider & ProviderBoundary & {
-  setCanonicalTurnDeliveryFailureHandler(handler: (routing: CodexCanonicalEventRouting, error: Error) => void | Promise<void>): void;
-  fenceCanonicalTurnEvents(routing: CodexCanonicalEventRouting, options?: { discardQueued?: boolean }): Promise<void>;
-  waitForCanonicalTurnEvents(routing: CodexCanonicalEventRouting): Promise<void>;
-  retireCanonicalTurnEvents(routing: CodexCanonicalEventRouting): Promise<void>;
-};
+/** Native Codex commands returned directly by the public factory. */
+export type NativeCodexProviderBoundary = NativeApprovalReviewCapable<ProviderOperationFailed> & NativeGoalCapable<ProviderOperationFailed> & NativeSessionEvictable<ProviderOperationFailed> & NativeTurnDiffSource & ProviderBoundary &
+  Pick<CodexProvider, "respondToPlanQuestions" | "supportsNativePlanQuestions" | "bindPlanQuestions" | "clearCliVersionCache" | "describeStatus" | "getUsage" | "listPendingApprovals" | "resolveApproval" | "steerTurn" | "interruptChildTurn" | "stopBackgroundTask" | "getGoalLookup" | "setCanonicalTurnDeliveryFailureHandler" | "waitForCanonicalTurnEvents" | "fenceCanonicalTurnEvents" | "retireCanonicalTurnEvents" | "warmUsageCache" | "shedMemoryPressure" | "setOutputTruncationMode">;
 
 /** Usable Cursor Provider returned by its public factory. */
-export type CursorProviderBoundary = IAgentProvider & ProviderBoundary & {
+export type CursorProviderBoundary = NativeAgentProvider<ProviderOperationFailed> & NativeSessionEvictable<ProviderOperationFailed> & NativeTurnDiffSource & ProviderBoundary & {
   onSkillRegistryDebouncedInvalidation(): void;
 };
 
 /** Usable Devin Provider returned by its public factory. */
-export type DevinProviderBoundary = IAgentProvider & ProviderBoundary;
+export type DevinProviderBoundary = NativeAgentProvider<ProviderOperationFailed> & NativeSessionEvictable<ProviderOperationFailed> & ProviderBoundary;
 
 /** Usable OpenCode Provider returned by its public factory. */
-export type OpenCodeProviderBoundary = IAgentProvider & ISessionEvictable & IApprovalReviewCapable & ProviderBoundary;
+export type OpenCodeProviderBoundary = NativeApprovalReviewCapable<OpenCodeFailure> & NativeSessionEvictable<OpenCodeFailure> & NativeTurnDiffSource & ProviderBoundary;

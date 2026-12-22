@@ -150,19 +150,22 @@ describe("provider tool classification", () => {
       { name: "dynamicToolCall", item: { type: "dynamicToolCall", name: "browser_navigate", arguments: { url: "https://example.com" } }, kind: "browser", subject: { url: "https://example.com" }, toolName: "browser_navigate" },
     ] as const;
     for (const { item, kind, subject, toolName } of codexItems) {
-      const events = new CodexEventMapper("thread").mapNotification({ method: "item/started", params: { item: { id: "tool", ...item } } }).map(mapped => mapped.event);
+      const mapped = await new CodexEventMapper("thread").mapNotification({ method: "item/started", params: { item: { id: "tool", ...item } } });
+      const events = mapped.map(({ event }) => event);
       expect(events.filter(event => event.type === "toolUse").map(({ toolName, kind, subject }) => ({ toolName, kind, subject })), item.type)
         .toEqual([{ toolName, kind, subject }]);
       expectClassified(item.type, events);
     }
   });
 
-  it("classifies every tool call in the recorded Codex protocol", () => {
+  it("classifies every tool call in the recorded Codex protocol", async () => {
     const mapper = new CodexEventMapper("thread");
-    const events = fixtureLines("./codex/fixtures/codex-protocol-golden.ndjson").flatMap(row => {
+    const events: AgentEvent[] = [];
+    for (const row of fixtureLines("./codex/fixtures/codex-protocol-golden.ndjson")) {
       const notification = notificationRowSchema.safeParse(row);
-      return notification.success ? mapper.mapNotification(notification.data.raw).map(mapped => mapped.event) : [];
-    });
+      if (!notification.success) continue;
+      for (const { event } of await mapper.mapNotification(notification.data.raw)) events.push(event);
+    }
     expectClassified("Codex golden", events);
     expect(new Set(toolEvents(events).map(event => event.kind))).toEqual(new Set(["shell", "subagent"]));
   });
@@ -235,23 +238,23 @@ describe("provider tool classification", () => {
     ] }, kind: "search", subject: { pattern: "needle" } },
     { name: "file changes", item: { type: "fileChange", changes: [{ path: "src/index.ts", kind: "update" }] },
       kind: "edit", subject: { paths: ["src/index.ts"] } },
-  ])("maps Codex $name", ({ item, kind, subject }) => {
-    const events = new CodexEventMapper("thread").mapNotification({ method: "item/started", params: { item: { id: "tool", ...item } } });
+  ])("maps Codex $name", async ({ item, kind, subject }) => {
+    const events = await new CodexEventMapper("thread").mapNotification({ method: "item/started", params: { item: { id: "tool", ...item } } });
     expect(events.map(mapped => mapped.event)).toContainEqual(expect.objectContaining({ type: "toolUse", kind, subject }));
   });
 
   it.each([
     { name: "an unknown action type", actions: [{ type: "future", command: "cat a.ts" }] },
     { name: "a field of the wrong type", actions: [{ type: "read", command: "cat a.ts", name: "a.ts", path: 42 }] },
-  ])("falls back to a shell command for $name and still settles it", ({ actions }) => {
+  ])("falls back to a shell command for $name and still settles it", async ({ actions }) => {
     const mapper = new CodexEventMapper("thread");
     const item = { id: "tool", type: "commandExecution", command: "cat a.ts", commandActions: actions };
-    const started = mapper.mapNotificationWithDisposition({ method: "item/started", params: { item } });
+    const started = await mapper.mapNotificationWithDisposition({ method: "item/started", params: { item } });
     expect(started.disposition.kind).toBe("mapped");
     expect(started.events.map(mapped => mapped.event)).toContainEqual(expect.objectContaining({
       type: "toolUse", toolCallId: "tool", kind: "shell", subject: { command: "cat a.ts" },
     }));
-    const completed = mapper.mapNotificationWithDisposition({ method: "item/completed", params: { item: { ...item, status: "completed", exitCode: 0, aggregatedOutput: "" } } });
+    const completed = await mapper.mapNotificationWithDisposition({ method: "item/completed", params: { item: { ...item, status: "completed", exitCode: 0, aggregatedOutput: "" } } });
     expect(completed.events.map(mapped => mapped.event)).toContainEqual(expect.objectContaining({ type: "toolResult", toolCallId: "tool" }));
   });
 });

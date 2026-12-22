@@ -1,4 +1,10 @@
-import "reflect-metadata";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { AgentFeatureResources } from "../../agents/composition/agent-feature-effects.js";
+import { createThreadControlServices, createThreadControlValues } from "../composition/register-thread-control.js";
+import { ThreadProviderSessionRepo } from "../persistence/thread-provider-session-repo.js";
+import { CleanupJobRepo } from "../cleanup/persistence/cleanup-job-repo.js";
+import { Effect } from "effect";
+import { nativeProviderFixture } from "../../agents/orchestration/__tests__/native-provider-fixture.js";
 import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import { PullRequestLinkFunnel, readLinks } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { PullRequestWakeService } from "../../pull-requests/status/pull-request-wake-service.js";
@@ -11,7 +17,6 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { container } from "tsyringe";
 import { SESSION_RESUME_UNAVAILABLE_CODE } from "@mcode/providers";
 import { diag, parseDiagLine, threadRecordingFileId, type DiagRecord } from "@mcode/shared/diagnostics";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
@@ -22,22 +27,19 @@ import type { ApprovalRequestEnvelope } from "@mcode/contracts/models/approval";
 import type { DelegateTaskResult, TaskStatusResult } from "@mcode/contracts/thread-control";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
-import type { IAgentProvider, IProviderRegistry, TurnRequest, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../agents/orchestration/__tests__/scripted-provider.js";
 import type { TurnStopCause } from "@mcode/contracts/compat/agent-model";
 import type { InternalThreadControlAuthority } from "@mcode/thread-orchestration";
 import { createOriginFixture, git } from "../../projects/git/__tests__/start-from-origin-fixture.js";
 import { ThreadRepo } from "../persistence/thread-repo.js";
 import { ThreadService } from "../lifecycle/thread-service.js";
-import { ThreadControlService } from "../authority/thread-control-service.js";
 import { ThreadControlApprovalRepo } from "../authority/persistence/thread-control-approval-repo.js";
 import { ThreadControlAuditRepo } from "../authority/persistence/thread-control-audit-repo.js";
-import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import { WorktreeRepo } from "../../projects/persistence/worktree-repo.js";
 import { ProjectWorktreeService } from "../../projects/worktrees/project-worktree-service.js";
 import { SandboxWorktreeCleanupPolicy } from "../../projects/worktrees/sandbox-worktree-cleanup-policy.js";
 import { WorktreeSafetyService } from "../../projects/git/worktree-safety-service.js";
-import { GitWorktreeService } from "../../projects/git/git-worktree-service.js";
-import { GitRepositoryService } from "../../projects/git/git-repository-service.js";
 import { FileService } from "../../projects/files/file-service.js";
 import { startupEnvironmentFixture } from "../../projects/environment/testing/startup-environment-fixture.js";
 import { WorkspaceEnvironmentService } from "../../projects/environment/workspace-environment-service.js";
@@ -46,7 +48,6 @@ import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupa
 import { ModelCacheService } from "../../providers/models/model-cache-service.js";
 import { ModelCacheRepo } from "../../providers/models/persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../../providers/status/model-sightings-repo.js";
-import { ProviderRegistry } from "../../providers/composition/provider-registry.js";
 import { ProviderAvailabilityService } from "../../providers/availability/provider-availability-service.js";
 import { AgentService } from "../../agents/orchestration/agent-service.js";
 import { AgentRuntimeCommandPort, AgentTurnCommandPort } from "../../agents/orchestration/agent-turn-command-port.js";
@@ -73,9 +74,7 @@ import { TurnAdmissionDispatchCoordinator, type TurnRuntimeAdmissionAuthority } 
 import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 import { ThreadStartupRepo } from "../../thread-startup/persistence/thread-startup-repo.js";
 import { ThreadStartupFetchDecisions } from "../../thread-startup/thread-startup-fetch-decisions.js";
-import { DelegationTargetResolver } from "../../agents/collaboration/delegation-target-resolver.js";
 import { DelegatedTaskRepo } from "./delegated-task-repo.js";
-import { DelegatedTaskService } from "./delegated-task-service.js";
 import { TurnResumeScheduleStore } from "../../agents/recovery/turn-resume-schedule-store.js";
 import { PlannedRestart } from "../../agents/recovery/planned-restart/index.js";
 import { PlannedRestartStore } from "../../agents/recovery/planned-restart/planned-restart-store.js";
@@ -117,9 +116,10 @@ async function harness(
   const startups = new ThreadStartupService(new ThreadStartupRepo(runtime.reader, runtime.writer), runtime.writer);
   const fetchDecisions = new ThreadStartupFetchDecisions();
   const settings = new SettingsService();
+  await settings.load();
   const pendingApprovals: ApprovalRequestEnvelope[] = [];
   disposables.push(() => settings.dispose());
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [{ name: "child-cancellation" as const, support: "supported" as const }] }, subagentReporting: null,
     supportsCompletion: false, sessionForkOnResume: "unsupported" as const, maxInputCharactersPerTurn: 100_000,
     forker: { fork: async () => { throw new Error("Delegation starts a new session"); } },
@@ -128,17 +128,23 @@ async function harness(
     listModels: async () => catalog,
     listPendingApprovals: (threadId?: string) => pendingApprovals.filter((request) => !threadId || request.threadId === threadId),
   });
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
-  const models = new ModelCacheService(new ModelCacheRepo(runtime.reader, runtime.writer), providers,
+  const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const nativeProvider = {
+    ...nativeProviderFixture(providers).resolve("codex"),
+    id: "codex" as const, subagentReporting: provider.subagentReporting,
+    supportsCompletion: false, maxInputCharactersPerTurn: provider.maxInputCharactersPerTurn,
+    shutdown: () => Effect.void, discardSession: () => Effect.void, on: () => () => {},
+  };
+  const nativeProviders = { resolve: () => nativeProvider, resolveAll: () => [nativeProvider] };
+  const models = new ModelCacheService(new ModelCacheRepo(runtime.reader, runtime.writer), nativeProviders,
     new ModelSightingsRepo(runtime.reader, runtime.writer));
   disposables.push(() => models.close());
-  const targets = new DelegationTargetResolver(providers, models, settings);
   const approvals = new ThreadControlApprovalRepo(runtime.reader, runtime.writer);
   const canonical = new CanonicalAgentBoundary(runtime.reader, runtime.writer, new CanonicalAgentWriterClient(runtime.writer), notifyCommittedCanonicalEvents);
   const canonicalStore = new CanonicalAgentStore(runtime.database, notifyCommittedCanonicalEvents);
   const attachments = new AttachmentService();
   const commands = new AgentRuntimeCommandPort();
-  const plans = new PlanTurnService(threads, providers, new PlanQuestionService(messages, new PlanQuestionAnswersRepo(runtime.reader, runtime.writer)),
+  const plans = new PlanTurnService(threads, nativeProviderFixture(providers), new PlanQuestionService(messages, new PlanQuestionAnswersRepo(runtime.reader, runtime.writer)),
     new PlanRepo(runtime.reader, runtime.writer), new AgentTurnCommandPort(commands));
   const environment = startupEnvironmentFixture({
     mcodeDir: fixture.root, database: runtime.reader, databaseWriter: runtime.writer, threads, workspaces,
@@ -152,8 +158,8 @@ async function harness(
   if (setup) await environment.save({ workspaceId: workspace.id, sourceRevision: null,
     document: { version: "0.1.0", actions: [{ id: "setup", name: "Setup", command: { default: "setup" }, runOnStartup: true }] } });
   const admission = new TurnAdmissionDispatchCoordinator(threads, workspaces, messages, new TurnRevertStore(runtime.reader), worktrees,
-    attachments, providers, new ProviderAvailabilityService(settings, providers), canonical, settings, plans,
-    new GoalLifecycleService(threads, providers, runtime.writer, commands, canonical), environment,
+    attachments, nativeProviderFixture(providers), new ProviderAvailabilityService(settings, nativeProviders), canonical, settings, plans,
+    new GoalLifecycleService(threads, nativeProviderFixture(providers), runtime.writer, commands, canonical), environment,
     new FileService(workspaces, threads, worktrees, executor, host), host.platform, models,
     createTestParentStartOwner(runtime.database, notifyCommittedCanonicalEvents));
   const projects = new ProjectWorktreeService(threads, workspaces, runtime.writer, worktrees,
@@ -186,32 +192,12 @@ async function harness(
     active.delete(threadId);
     return { threadId, turnExecutionId: null, status: "already-terminal", dispatchState: "not-dispatched", snapshot: { threadId, turnExecutionId: null, phase: "idle" } };
   };
-  const child = container.createChildContainer();
-  child.registerInstance(WorkspaceRepo, workspaces);
-  child.registerInstance(WorktreeRepo, new WorktreeRepo(runtime.reader, runtime.writer));
-  child.registerInstance(ThreadRepo, threads);
-  child.registerInstance(GitWorktreeService, worktrees);
-  child.registerInstance(GitRepositoryService, repository);
-  child.registerInstance(ProjectWorktreeService, projects);
-  child.registerInstance(SettingsService, settings);
-  child.registerInstance< IProviderRegistry >(ProviderRegistry, providers);
-  child.registerInstance(ModelCacheService, models);
-  child.registerInstance(DelegationTargetResolver, targets);
-  const approvalService = new ApprovalService(providers);
+  const worktreeRepository = new WorktreeRepo(runtime.reader, runtime.writer);
+  const approvalService = new ApprovalService(nativeProviderFixture(providers));
   approvalService.start({ publishApprovalRequest: () => {}, publishApprovalResolved: () => {}, stopSession });
-  child.registerInstance(ApprovalService, approvalService);
-  child.registerInstance(ThreadControlApprovalRepo, approvals);
   const audit = new ThreadControlAuditRepo(runtime.writer);
-  child.registerInstance(ThreadControlAuditRepo, audit);
-  child.registerInstance<Pick<AgentService, "stopSession" | "runtimeAccess">>(AgentService, { stopSession,
-    runtimeAccess: () => ({ activeThreadIds: () => [...active], activeTurnThreadIds: () => [...active], runtimeSnapshots: () => [] }) });
-  child.registerInstance(ThreadStartupService, startups);
-  child.registerInstance(ThreadStartupFetchDecisions, fetchDecisions);
-  child.registerInstance(WorkspaceEnvironmentService, environment);
-  const cancellation = { threadStartupService: startups, threadStartupFetchDecisions: fetchDecisions,
-    workspaceEnvironmentService: environment, agentService: { stopSession } };
-  child.registerInstance("CancelThreadStartupDeps", cancellation);
-  const control = child.resolve(ThreadControlService);
+  const agents = { stopSession, sendMessage: vi.fn<AgentService["sendMessage"]>(),
+    runtimeAccess: () => ({ activeThreadIds: () => [...active], activeTurnThreadIds: () => [...active], runtimeSnapshots: () => [] }) };
   const tasks = new DelegatedTaskRepo(runtime.reader, runtime.writer);
   const resumes = new TurnResumeScheduleStore(runtime.reader, runtime.writer);
   const restartRecovery = { resumeTurn: vi.fn<TurnRecoveryService["resumeTurn"]>(),
@@ -219,19 +205,30 @@ async function harness(
   vi.stubEnv("MCODE_DB_PATH", runtime.reader.filename);
   const plannedRestart = new PlannedRestart(
     canonical, restartRecovery, messages);
-  const service = new DelegatedTaskService({ tasks, threads, workspaces, startups, approvals, canonical, targets, git: worktrees, control, resumes,
-    approvalService, cancellation, plannedRestart,
-    commands: { createAndSend: async (command, options) => {
+  commands.bind({
+    createAndSend: async (command, options) => {
       const created = await creation.createInitialTurn(command, options);
       if (created.kind === "dispatch") {
         const admitted = await admission.admit(created.command, authority);
         if (admitted.kind === "dispatch") firstTurns.push(admitted.request);
         active.add(created.thread.id);
       }
-      return created.thread;
-    } },
+      return { ...created.thread, runtimeSnapshot: { threadId: created.thread.id, turnExecutionId: null, phase: "idle" } };
+    },
+    sendMessage: async () => {}, runtimeSnapshots: () => [],
   });
-  child.registerInstance(DelegatedTaskService, service);
+  const composed = createThreadControlServices({
+    repositories: { threads, providerSessions: new ThreadProviderSessionRepo(runtime.reader, runtime.writer),
+      cleanup: new CleanupJobRepo(runtime.reader, runtime.writer), delegatedTasks: tasks, approvals, audit },
+    values: createThreadControlValues({ database: runtime.reader, writer: runtime.writer, runner: { run: runBoundary, start: startBoundary } }),
+    workspaces, worktrees: worktreeRepository, gitWorktrees: worktrees, gitRepository: repository, projectWorktrees: projects,
+    agents, settings, providers: nativeProviderFixture(providers), models,
+    availability: new ProviderAvailabilityService(settings, nativeProviders), resources: AgentFeatureResources.make(),
+    messages, startups, fetchDecisions, environment, canonical, resumes, plannedRestart, approvals: approvalService,
+    commands: new AgentTurnCommandPort(commands), runner: { run: runBoundary, start: startBoundary },
+  });
+  const { control, delegatedTasks: service } = composed;
+  disposables.push(() => service.dispose());
   const coordinator = coordinatorMode === "worktree"
     ? await threadService.create(workspace.id, "Coordinator", "worktree", "main", { provider: "codex", branchless: true })
     : await threads.create(workspace.id, "Coordinator", "direct", "main", false, "codex");
@@ -240,7 +237,7 @@ async function harness(
   const input = { clientRequestId: "review-1", title: "Review", prompt: "Find bugs", providerId: "codex", modelId: "gpt-test", isolation: "worktree" as const };
   const narrative = new NarrativeStore(messages, new ToolCallRecordRepo(runtime.reader, runtime.writer),
     new ThoughtSegmentRepo(runtime.reader, runtime.writer), new HookExecutionRepo(runtime.reader, runtime.writer), runtime.reader);
-  const roster = new SubagentRosterService(canonical, providers, narrative, runtime.reader);
+  const roster = new SubagentRosterService(canonical, nativeProviderFixture(providers), narrative, runtime.reader);
   disposables.push(roster.bindDelegatedTasks(service));
   disposables.push(startups.subscribe((startup) => service.taskChanged(startup.startupId)));
   disposables.push(roster.observeCommittedEvents());
@@ -257,6 +254,16 @@ function requireTask(result: DelegateTaskResult | TaskStatusResult) {
 }
 
 type Fixture = Awaited<ReturnType<typeof harness>>;
+
+/**
+ * Waits until Setup has recorded its launched command. These tests interrupt the startup the way a
+ * restart does, but the in-process runner is still live: interrupting before its launch commit lands
+ * lets that commit revive the startup as running. The bound covers worktree creation on a loaded machine.
+ */
+async function setupLaunched(f: Fixture, taskId: string): Promise<void> {
+  await vi.waitFor(() => expect(f.startups.get(taskId)?.steps.find((step) => step.phase === "setup")?.detail)
+    .toMatchObject({ actions: [{ outcome: "running" }] }), { timeout: 10_000 });
+}
 
 async function startCoordinator(f: Fixture) {
   const turnId = NodeCrypto.randomUUID();
@@ -300,7 +307,7 @@ async function wakeHarness(f: Fixture) {
     const turn = f.canonical.loadLatestTurn(threadId);
     if (!turn?.executionId) return null;
     return { turnExecutionId: turn.executionId, workspaceId: f.workspace.id, providerId: "codex",
-      holdsDelegationLease: state.leased, steer: state.steerable ? async () => state.response : null };
+      holdsDelegationLease: state.leased, steer: state.steerable ? () => Effect.sync(() => state.response) : null };
   };
   const runtime: TurnSteerRuntime = { runningTurn, recordDelivered: async (message) => {
     await f.messages.create(message.threadId, "user", message.content, 3, undefined, undefined, undefined,
@@ -525,7 +532,7 @@ describe("Coordinator task notices", { timeout: 30_000 }, () => {
     await f.canonicalStore.finishParentTurnBatched({ threadId: task.threadId, turnId: task.taskId, executionId: turn.executionId,
       providerId: "codex", providerIdentities: [], outcome: "interrupted", ending: { cause: "app_closed" },
       projectTurn: () => ({ message: null, narrative: [] }) });
-    f.plannedRestart.load();
+    await f.plannedRestart.load();
     return task;
   }
 
@@ -561,7 +568,7 @@ describe("Coordinator task notices", { timeout: 30_000 }, () => {
     if (!coordinatorTurn?.executionId) throw new Error("Expected Coordinator turn");
     await f.restartStore.record({ version: 1, stoppedAt: new Date().toISOString(), resumes: [], wakes: [] });
     await finish(f, f.coordinator.id, coordinatorTurnId, "interrupted");
-    f.plannedRestart.load();
+    await f.plannedRestart.load();
     const order: string[] = [];
     f.restartRecovery.resumeTurn.mockImplementation(async () => {
       order.push(`resume after ${w.state.sends} wake sends`);
@@ -595,7 +602,7 @@ describe("Coordinator task notices", { timeout: 30_000 }, () => {
     await f.plannedRestart.continueAtStartup(async () => undefined);
 
     expect(f.restartRecovery.resumeTurn).not.toHaveBeenCalled();
-    expect(f.restartStore.read()).toBeNull();
+    expect(await f.restartStore.read()).toBeNull();
     expect(requireTask(await f.service.status(f.source, { taskId: task.taskId })).state).toEqual({ status: "finished", outcome: "interrupted" });
   });
 
@@ -1258,11 +1265,7 @@ describe("delegated task lifecycle", { timeout: 30_000 }, () => {
   it.each(["interrupted", "failed"])("reports a delegated %s setup in the parent roster", async (state) => {
     const f = await harness("full", true);
     const task = requireTask(await f.service.delegate(f.source, f.input));
-    // The attempt starts before its action publishes, so interruption must wait for that last startup write.
-    await vi.waitFor(() => {
-      const setup = f.startups.get(task.taskId)?.steps.find((step) => step.phase === "setup");
-      expect(setup?.detail).toMatchObject({ phase: "setup", actions: [{ actionId: "setup", outcome: "running" }] });
-    });
+    await setupLaunched(f, task.taskId);
     if (state === "interrupted") await f.startups.interruptNonterminalOnStartup();
     else await f.startups.fail(task.taskId, { code: "SETUP_FAILED", message: "Setup failed", retryable: false });
     expect(f.startups.get(task.taskId)).toMatchObject({ state, phase: "setup" });
@@ -1279,10 +1282,7 @@ describe("delegated task lifecycle", { timeout: 30_000 }, () => {
     const f = await harness("full", true);
     const w = await wakeHarness(f);
     const task = requireTask(await f.service.delegate(f.source, f.input));
-    await vi.waitFor(() => {
-      const setup = f.startups.get(task.taskId)?.steps.find((step) => step.phase === "setup");
-      expect(setup?.detail).toMatchObject({ phase: "setup", actions: [{ actionId: "setup", outcome: "running" }] });
-    });
+    await setupLaunched(f, task.taskId);
     await f.startups.interruptNonterminalOnStartup();
     if (delivered) {
       const startup = f.startups.get(task.taskId);
@@ -1505,7 +1505,7 @@ describe("delegated task reasoning effort", { timeout: 30_000 }, () => {
 
   it("snaps the user default down to the model's top level when none is sent", async () => {
     const f = await harness("full", false, "direct", LEVELED);
-    f.settings.update({ model: { defaults: { reasoning: "max" } } });
+    await f.settings.update({ model: { defaults: { reasoning: "max" } } });
     const task = requireTask(await f.service.delegate(f.source, shared(f)));
     expect(task.effectiveOptions).toEqual({ reasoningEffort: "high" });
     expect(f.firstTurns.map((turn) => turn.reasoningLevel)).toEqual(["high"]);
@@ -1549,7 +1549,7 @@ describe("delegated task reasoning effort", { timeout: 30_000 }, () => {
     const f = await harness("full", false, "direct", LEVELED);
     const first = requireTask(await f.service.delegate(f.source, shared(f)));
     expect(first.effectiveOptions).toEqual({ reasoningEffort: "high" });
-    f.settings.update({ model: { defaults: { reasoning: "low" } } });
+    await f.settings.update({ model: { defaults: { reasoning: "low" } } });
     const retry = requireTask(await f.service.delegate(f.source, shared(f)));
     expect(retry.taskId).toBe(first.taskId);
     expect(retry.effectiveOptions).toEqual({ reasoningEffort: "high" });

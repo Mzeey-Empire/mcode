@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeHTTP from "node:http";
 import { WebSocket, type WebSocketServer } from "ws";

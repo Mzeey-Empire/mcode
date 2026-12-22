@@ -9,6 +9,8 @@
 import * as NodeEvents from "node:events";
 import type * as NodeStream from "node:stream";
 import { logger } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
+import { Data, Effect, Result } from "effect";
 
 /**
  * The app-server answered a request with a JSON-RPC error. Unlike a timeout or a lost
@@ -36,12 +38,34 @@ export class CodexTransportError extends Error {
 /** Default timeout in milliseconds for RPC requests. */
 const DEFAULT_TIMEOUT_MS = 20_000;
 
+class RpcTimedOut extends Data.TaggedError("RpcTimedOut")<{
+  readonly method: string;
+  readonly timeoutMs: number;
+}> {}
+class RpcDisposed extends Data.TaggedError("RpcDisposed") {}
+class RpcStreamClosed extends Data.TaggedError("RpcStreamClosed")<{
+  readonly message: string;
+}> {}
+class RpcRemoteError extends Data.TaggedError("RpcRemoteError")<{
+  readonly message: string;
+  readonly code?: number | string;
+  readonly data?: unknown;
+}> {}
+
+function requestError(error: unknown): unknown {
+  if (error instanceof RpcTimedOut) {
+    return new CodexTransportError(`Timed out waiting for ${error.method} (${error.timeoutMs}ms)`);
+  }
+  if (error instanceof RpcDisposed) return new CodexTransportError("RPC client disposed");
+  if (error instanceof RpcStreamClosed) return new CodexTransportError(error.message);
+  if (error instanceof RpcRemoteError) return new CodexRpcResponseError(error.message, error.code);
+  return error;
+}
+
 /** Internal record tracking an in-flight request. */
 interface PendingRequest {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  resolve: (value: any) => void;
-  reject: (reason: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
 }
 
 /**
@@ -55,6 +79,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   private readonly stdin: NodeStream.Writable;
   private readonly stdout: NodeStream.Readable;
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly requestCompletions = new Set<Promise<unknown>>();
   private nextId = 1;
   private disposed = false;
   /**
@@ -74,9 +99,15 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   /** Set by {@link dispose}, after which stdout has no `data` listener to read into. */
   private detached = false;
   private stopWaitingForOutputEnd: (() => void) | undefined;
-  /** The one wait for stdout to end, shared by every {@link readRemainingOutput} caller. */
-  private outputEnd: Promise<void> | undefined;
+  /** The one bounded wait for stdout and its projections to finish, shared by every {@link readRemainingOutput} caller. */
+  private outputDrain: Promise<void> | undefined;
+  /** Set at the drain deadline: no later line dispatches and no pending projection publishes. */
+  private outputDrainExpired = false;
   private dispatchingLines = false;
+  private pendingNotification: Promise<void> | undefined;
+  private notificationHandler: ((notification: unknown) => void | Promise<void>) | undefined;
+  private outputClosed = false;
+  private projectionFailed = false;
 
   private readonly onData: (chunk: string) => void;
   private readonly onClose: () => void;
@@ -96,34 +127,37 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.stdout = stdout;
 
     this.onData = (chunk: string) => {
+      if (this.projectionFailed || this.outputDrainExpired) return;
       this.frameLines(chunk);
+      // In-memory projection settles between pipe reads; only a waiting backlog needs backpressure.
+      if (this.pendingNotification) this.stdout.pause();
       this.dispatchUnprocessedLines();
     };
 
     this.onClose = () => {
       // Held lines may include responses, so they settle their requests before the rest are rejected.
+      this.outputClosed = true;
       this.releaseBackpressure();
-      this.disposed = true;
-      this.rejectAll(new CodexTransportError("Stream closed while waiting for response"));
+      this.finishClosedOutput();
     };
 
     this.onError = (err: Error) => {
       logger.error("CodexRpcClient: stdout stream error", { err });
       this.releaseBackpressure();
       this.disposed = true;
-      this.rejectAll(new CodexTransportError(`Stream error: ${err.message}`));
+      this.rejectAll(new RpcStreamClosed({ message: `Stream error: ${err.message}` }));
     };
 
     this.onStdinError = (err: Error) => {
       logger.error("CodexRpcClient: stdin stream error", { err });
       this.disposed = true;
-      this.rejectAll(new CodexTransportError(`stdin error: ${err.message}`));
+      this.rejectAll(new RpcStreamClosed({ message: `stdin error: ${err.message}` }));
     };
 
     this.onStdinClose = () => {
       logger.warn("CodexRpcClient: stdin stream closed");
       this.disposed = true;
-      this.rejectAll(new CodexTransportError("stdin closed while requests pending"));
+      this.rejectAll(new RpcStreamClosed({ message: "stdin closed while requests pending" }));
     };
 
     this.stdout.setEncoding("utf8");
@@ -131,7 +165,6 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.stdout.on("close", this.onClose);
     this.stdout.on("end", this.onClose);
     this.stdout.on("error", this.onError);
-
     this.stdin.on("error", this.onStdinError);
     this.stdin.on("close", this.onStdinClose);
   }
@@ -158,28 +191,60 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     const id = this.nextId++;
     const message = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
 
-    return new Promise<TResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new CodexTransportError(`Timed out waiting for ${method} (${timeoutMs}ms)`));
-      }, timeoutMs);
-
-      const resolveResult = mapResult ? (value: unknown) => {
-        try {
-          resolve(mapResult(value));
-        } catch (error) {
-          reject(error);
-        }
-      } : resolve;
-      this.pending.set(id, { resolve: resolveResult, reject, timer });
-      this.stdin.write(message, (err) => {
-        if (err) {
-          clearTimeout(timer);
-          this.pending.delete(id);
-          reject(new CodexTransportError(`stdin write failed for ${method}: ${err.message}`));
-        }
+    const program = Effect.scoped(Effect.gen({ self: this }, function* () {
+      const response = yield* Effect.acquireRelease(
+        Effect.sync(() => new Promise<TResult>((resolve, reject) => {
+          const settle = (complete: () => void) => {
+            if (!this.pending.delete(id)) return;
+            complete();
+          };
+          this.pending.set(id, {
+            resolve: (value) => settle(() => {
+              // Decode here, before the stream dispatches the next notification.
+              try {
+                resolve(mapResult ? mapResult(value) : value as TResult);
+              } catch (error) {
+                reject(error);
+              }
+            }),
+            reject: (error) => settle(() => reject(error)),
+          });
+        })),
+        () => Effect.sync(() => this.pending.get(id)?.reject(new RpcDisposed())),
+      );
+      return yield* Effect.tryPromise({
+        try: () => {
+          this.stdin.write(message, (err) => {
+            if (err) this.pending.get(id)?.reject(new RpcStreamClosed({
+              message: `stdin write failed for ${method}: ${err.message}`,
+            }));
+          });
+          return response;
+        },
+        catch: (error) => error,
       });
+    })).pipe(Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () => Effect.fail(new RpcTimedOut({ method, timeoutMs })),
+    }));
+    const request = runBoundary(Effect.result(program)).then((result) => {
+      if (Result.isFailure(result)) throw requestError(result.failure);
+      return result.success;
     });
+    this.requestCompletions.add(request);
+    const settled = () => { this.requestCompletions.delete(request); };
+    void request.then(settled, settled);
+    return request;
+  }
+
+  /** True once the output drain expired or the client was disposed: a projection still pending then publishes nothing. */
+  get outputEnded(): boolean {
+    return this.outputDrainExpired || this.detached;
+  }
+
+  /** Awaits notification projection before dispatching later wire messages. */
+  setNotificationHandler(handler: (notification: unknown) => void | Promise<void>): void {
+    this.notificationHandler = handler;
   }
 
   /**
@@ -243,13 +308,13 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.readPaused = false;
     this.dispatchUnprocessedLines();
     // A closed stdin or a request failure does not end stdout: what the pipe still holds is output.
-    if (!this.readPaused) this.stdout.resume();
+    if (!this.readPaused && !this.pendingNotification) this.stdout.resume();
   }
 
   /** Dispatches held lines and reads the pipe freely from now on; later pauses do nothing. */
   releaseReading(): void {
     this.releaseBackpressure();
-    if (!this.detached) this.stdout.resume();
+    if (!this.detached && !this.pendingNotification) this.stdout.resume();
   }
 
   /**
@@ -260,26 +325,59 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
    */
   readRemainingOutput(timeoutMs: number): Promise<void> {
     this.releaseBackpressure();
-    if (this.outputEnd) return this.outputEnd;
-    if (this.detached || this.stdout.readableEnded || this.stdout.destroyed) return Promise.resolve();
-    this.outputEnd = new Promise<void>((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        this.stdout.off("end", finish);
-        this.stdout.off("close", finish);
-        this.stopWaitingForOutputEnd = undefined;
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        logger.warn("CodexRpcClient: app-server output did not end after exit", { timeoutMs });
-        finish();
-      }, timeoutMs);
-      this.stdout.once("end", finish);
-      this.stdout.once("close", finish);
-      this.stopWaitingForOutputEnd = finish;
-      this.stdout.resume();
+    this.outputDrain ??= new Promise<void>((resolve, reject) => {
+      const drain = Effect.callback<void>((resume) => {
+        let settled = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          this.stdout.off("end", drainProjections);
+          this.stdout.off("close", drainProjections);
+          this.stopWaitingForOutputEnd = undefined;
+        };
+        const settle = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          // Settle in the stream event so process-exit classification keeps its ordering.
+          resolve();
+          resume(Effect.void);
+        };
+        const drainProjections = () => {
+          this.stdout.off("end", drainProjections);
+          this.stdout.off("close", drainProjections);
+          this.stopWaitingForOutputEnd = undefined;
+          // Effect request finalizers must finish before teardown classifies the process exit.
+          void this.waitForNotifications()
+            .then(() => Promise.allSettled([...this.requestCompletions]))
+            .then(settle);
+        };
+        // One deadline covers the pipe and the projections it feeds, so a held pipe or a slow write cannot hold teardown.
+        const timer = setTimeout(() => {
+          logger.warn("CodexRpcClient: app-server output did not finish after exit", { timeoutMs });
+          this.expireOutputDrain();
+          settle();
+        }, timeoutMs);
+        if (this.detached || this.stdout.readableEnded || this.stdout.destroyed) {
+          drainProjections();
+        } else {
+          this.stdout.once("end", drainProjections);
+          this.stdout.once("close", drainProjections);
+          this.stopWaitingForOutputEnd = drainProjections;
+          if (!this.pendingNotification) this.stdout.resume();
+        }
+        return Effect.sync(cleanup);
+      });
+      void runBoundary(drain).then(resolve, reject);
     });
-    return this.outputEnd;
+    return this.outputDrain;
+  }
+
+  private expireOutputDrain(): void {
+    this.outputDrainExpired = true;
+    this.unprocessedLines = [];
+    this.stopWaitingForOutputEnd?.();
+    // A process that inherited the pipe may still write; reading discards it instead of blocking that writer.
+    if (!this.detached) this.stdout.resume();
   }
 
   /**
@@ -293,15 +391,13 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     this.detached = true;
     this.stopWaitingForOutputEnd?.();
 
+    this.rejectAll(new RpcDisposed());
     this.stdout.off("data", this.onData);
     this.stdout.off("close", this.onClose);
     this.stdout.off("end", this.onClose);
     this.stdout.off("error", this.onError);
-
     this.stdin.off("error", this.onStdinError);
     this.stdin.off("close", this.onStdinClose);
-
-    this.rejectAll(new CodexTransportError("RPC client disposed"));
   }
 
   // ---------------------------------------------------------------------------
@@ -330,12 +426,23 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
 
   private dispatchUnprocessedLines(): void {
     // A listener may pause or resume while a line dispatches; only the outer loop drains.
-    if (this.dispatchingLines) return;
+    if (this.dispatchingLines || this.pendingNotification || this.outputDrainExpired) return;
     this.dispatchingLines = true;
     let next = 0;
     try {
       while (!this.readPaused && next < this.unprocessedLines.length) {
-        this.processLine(this.unprocessedLines[next++]!);
+        const notification = this.processLine(this.unprocessedLines[next++]!);
+        if (notification) {
+          this.pendingNotification = notification.then(() => {
+            this.pendingNotification = undefined;
+            this.dispatchUnprocessedLines();
+            if (!this.readPaused && !this.pendingNotification && !this.detached) this.stdout.resume();
+            this.finishClosedOutput();
+          }, (error: unknown) => {
+            this.failProjection(error);
+          });
+          break;
+        }
       }
     } finally {
       this.unprocessedLines = this.unprocessedLines.slice(next);
@@ -343,8 +450,41 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
     }
   }
 
+  private failProjection(error: unknown): void {
+    this.pendingNotification = undefined;
+    this.projectionFailed = true;
+    this.unprocessedLines = [];
+    this.disposed = true;
+    this.rejectAll(error instanceof Error ? error : new CodexTransportError(String(error)));
+    this.emit("error", error);
+    this.stdout.resume();
+  }
+
+  /** Waits for already received notifications to finish their artifact writes. */
+  async waitForNotifications(): Promise<void> {
+    while (!this.outputDrainExpired && (this.pendingNotification || !this.readPaused && this.stdout.readableLength > 0
+      && !this.projectionFailed && !this.stdout.destroyed && !this.detached)) {
+      if (this.pendingNotification) await this.pendingNotification;
+      else await new Promise<void>((resolve) => {
+        const finish = () => {
+          this.stdout.off("data", finish);
+          this.stdout.off("close", finish);
+          resolve();
+        };
+        this.stdout.once("data", finish);
+        this.stdout.once("close", finish);
+      });
+    }
+  }
+
+  private finishClosedOutput(): void {
+    if (!this.outputClosed || this.pendingNotification || this.unprocessedLines.length > 0) return;
+    this.disposed = true;
+    this.rejectAll(new RpcStreamClosed({ message: "Stream closed while waiting for response" }));
+  }
+
   /** Parses and dispatches a single NDJSON line received from stdout. */
-  private processLine(line: string): void {
+  private processLine(line: string): void | Promise<void> {
     const msg = this.parseMessage(line);
     if (!msg) return;
 
@@ -364,11 +504,25 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
 
     if (hasMethod && !hasId) {
       // Server notification
-      this.emit("notification", msg);
-      return;
+      return this.dispatchNotification(msg);
     }
 
     logger.warn("CodexRpcClient: unrecognized message");
+  }
+
+  private dispatchNotification(message: Record<string, unknown>): void | Promise<void> {
+    try {
+      const projection = this.notificationHandler?.(message);
+      if (projection instanceof Promise) {
+        return projection.then(() => {
+          if (!this.outputEnded) this.emit("notification", message);
+        });
+      }
+    } catch (error: unknown) {
+      this.failProjection(error);
+      return;
+    }
+    this.emit("notification", message);
   }
 
   private parseMessage(line: string): Record<string, unknown> | undefined {
@@ -393,22 +547,18 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
       logger.warn("CodexRpcClient: received response for unknown id", { id });
       return;
     }
-    clearTimeout(entry.timer);
-    this.pending.delete(id);
-    const error = msg["error"] as { message?: string; code?: number | string } | undefined;
+    const error = msg["error"] as { message?: string; code?: number | string; data?: unknown } | undefined;
     if (!error) {
       entry.resolve(msg["result"]);
       return;
     }
-    entry.reject(new CodexRpcResponseError(error.message ?? "RPC error", error.code));
+    entry.reject(new RpcRemoteError({ message: error.message ?? "RPC error", code: error.code, data: error.data }));
   }
 
   /** Rejects all pending requests with the given error and clears the map. */
-  private rejectAll(err: Error): void {
-    for (const [id, entry] of this.pending) {
-      clearTimeout(entry.timer);
+  private rejectAll(err: unknown): void {
+    for (const entry of this.pending.values()) {
       entry.reject(err);
-      this.pending.delete(id);
     }
   }
 }

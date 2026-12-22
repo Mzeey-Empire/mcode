@@ -6,7 +6,7 @@ import "@fontsource-variable/public-sans/wght-italic.css";
 import { App } from "./app/App";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
 import { initRendererErrorReporting } from "./app/renderer-error-reporting";
-import { initTransport } from "./transport";
+import { disposeTransport, initTransport, onTransportDispose } from "./transport";
 import { initDesktopPowerReporting } from "./lib/desktop-power";
 import { startMotionGate } from "./lib/window-focus";
 import { markSvg } from "./components/brand/mark/mark-svg";
@@ -58,7 +58,9 @@ initRendererErrorReporting();
 // Fetch the markdown chunk while the transport connects, so the first transcript paints formatted.
 void preloadMarkdownContent();
 const transportReady = initTransport();
-observeUsableLaunch(useWorkspaceStore, transportReady);
+if (import.meta.hot) import.meta.hot.dispose(() => { void disposeTransport(); });
+const disposeUsableLaunch = observeUsableLaunch(useWorkspaceStore, transportReady);
+onTransportDispose(disposeUsableLaunch);
 transportReady
   .then(async () => {
     if (
@@ -81,5 +83,7 @@ transportReady
     );
   })
   .catch((error: unknown) => {
+    disposeUsableLaunch();
+    void disposeTransport();
     renderTransportError(root, error);
   });

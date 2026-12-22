@@ -1,3 +1,11 @@
+import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
+import { toolCallRecordWriteOperations } from "../../tools/persistence/tool-call-record-write-operations.js";
+import { thoughtSegmentWriteOperations } from "./persistence/thought-segment-write-operations.js";
+import { hookExecutionWriteOperations } from "../../events/persistence/hook-execution-write-operations.js";
+import { recoveredNarrativeWriteOperation } from "./persistence/recovered-narrative-write-operation.js";
+import { Effect, Result } from "effect";
+import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
+import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
 import { NarrativeReadStore } from "./narrative-read-store.js";
 import { ApprovalReceiptStore, approvalReceiptRecord } from "../../approvals/approval-receipt-store.js";
 /**
@@ -36,7 +44,6 @@ import { ApprovalReceiptStore, approvalReceiptRecord } from "../../approvals/app
  * - Trap 6: counting semantics are owned by the client; this store preserves
  *   the persisted rows verbatim and changes no counts.
  */
-import { injectable, inject } from "tsyringe";
 import { rosterToolCall, type RosterToolCall } from "../../collaboration/subagent-roster-projection.js";
 import type { Database } from "bun:sqlite";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -131,7 +138,6 @@ interface PersistedNarrativeRows {
 
 
 
-@injectable()
 export class NarrativeStore {
   /** Read persisted calls with their original message provider, overlaid by the active turn. */
   loadSubagentCalls(threadId: string): RosterToolCall[] {
@@ -187,22 +193,31 @@ export class NarrativeStore {
   }
 
   constructor(
-    @inject(MessageRepo) private readonly messageRepo: MessageRepo,
-    @inject(ToolCallRecordRepo) private readonly toolCallRecordRepo: ToolCallRecordRepo,
-    @inject(ThoughtSegmentRepo) private readonly thoughtSegmentRepo: ThoughtSegmentRepo,
-    @inject(HookExecutionRepo) private readonly hookExecutionRepo: HookExecutionRepo,
-    @inject("Database") private readonly db?: Database,
+    private readonly messageRepo: MessageRepo,
+    private readonly toolCallRecordRepo: ToolCallRecordRepo,
+    private readonly thoughtSegmentRepo: ThoughtSegmentRepo,
+    private readonly hookExecutionRepo: HookExecutionRepo,
+    private readonly db?: Database,
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   private applyStateEffect(effect: NarrativeTurnStateEffect): void {
-    void this.toolCallRecordRepo.updateSubagentIdentity(
-      effect.toolCallId, effect.messageId, effect.identityKey,
-    ).catch((error: unknown) => {
+    this.persistence.start(repositoryWriteEffect(toolCallRecordWriteOperations.updateSubagentIdentity.name, () =>
+      this.toolCallRecordRepo.updateSubagentIdentity(effect.toolCallId, effect.messageId, effect.identityKey),
+    ).pipe(Effect.catch((failure) => Effect.sync(() => {
+      const error = failure.cause;
       logger.error("Failed to persist narrative subagent identity", {
         toolCallId: effect.toolCallId,
         messageId: effect.messageId,
         error: error instanceof Error ? error.message : String(error),
       });
+    }))));
+  }
+
+  private commit<A>(program: Effect.Effect<A, PersistenceFailure>): Promise<A> {
+    return this.persistence.run(Effect.result(program)).then((result) => {
+      if (Result.isFailure(result)) throw result.failure.cause;
+      return result.success;
     });
   }
 
@@ -604,7 +619,9 @@ export class NarrativeStore {
   }
   /** Persist recovered rows through acknowledged owner commands. */
   async persistRecoveredNarrative(messageId: string, items: readonly ParentNarrativeRecoveryItem[], replaceExisting = false): Promise<void> {
-    await this.messageRepo.persistRecoveredNarrative(messageId, items, replaceExisting);
+    await this.commit(repositoryWriteEffect(recoveredNarrativeWriteOperation.name, () =>
+      this.messageRepo.persistRecoveredNarrative(messageId, items, replaceExisting),
+    ));
   }
 
   /**
@@ -618,100 +635,112 @@ export class NarrativeStore {
    * The volatile buffers are NOT cleared here (Trap 3) — call {@link clearTurn}
    * after the turn-level persistence (snapshots, broadcast) completes.
    */
-  async persistNarrative(
+  persistNarrative(
     threadId: string,
     messageId: string,
     messageContent: string,
     outcome: TurnOutcome,
     options: { strict?: boolean } = {},
   ): Promise<PersistNarrativeResult> {
-    const prepared = this.prepareNarrativePersistence(
-      threadId,
-      messageId,
-      messageContent,
-      outcome,
-    );
-    await this.persistNarrativeRows(prepared.toolCalls, options.strict, threadId, "tool call records", (items) => this.toolCallRecordRepo.bulkCreate(items));
-    await this.persistNarrativeRows(prepared.thoughts, options.strict, threadId, "thought segments", (items) => this.thoughtSegmentRepo.bulkCreate(items));
-    await this.persistNarrativeRows(prepared.hooks, options.strict, threadId, "hook executions", (items) => this.hookExecutionRepo.bulkCreate(items));
-    return { toolCallCount: prepared.toolCalls.length };
-  }
-
-  private async persistNarrativeRows<T>(
-    items: T[],
-    strict: boolean | undefined,
-    threadId: string,
-    rowDescription: string,
-    persist: (items: T[]) => Promise<void>,
-  ): Promise<void> {
-    if (items.length === 0) return;
-    try {
-      await persist(items);
-    } catch (err) {
-      if (strict) throw err;
-      logger.error(`Failed to persist ${rowDescription}`, {
-        threadId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  /** Persist one active turn through bounded transactions that yield between commits. */
-  async persistNarrativeBatched(
-    threadId: string,
-    messageId: string,
-    messageContent: string,
-    outcome: TurnOutcome,
-    options: { strict?: boolean; replaceExisting?: boolean } = {},
-  ): Promise<PersistNarrativeResult> {
-    const persisted: PersistedNarrativeRows = {
-      toolCalls: new Set<string>(),
-      thoughts: new Set<string>(),
-      hooks: new Set<string>(),
-    };
-
-    for (let pass = 0; pass < 16; pass += 1) {
+    return this.commit(Effect.gen({ self: this }, function* () {
       const prepared = this.prepareNarrativePersistence(
         threadId,
         messageId,
         messageContent,
         outcome,
       );
-      const pending = this.pendingNarrativeRows(prepared, persisted);
-      if (this.narrativeRowsAreEmpty(pending)) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        const afterYield = this.prepareNarrativePersistence(
+      // Keep the Promise ports: injected narrative repositories may expose only those methods.
+      yield* this.persistNarrativeRows(prepared.toolCalls, options.strict, threadId, "tool call records",
+        (items) => repositoryWriteEffect(toolCallRecordWriteOperations.bulkCreate.name, () => this.toolCallRecordRepo.bulkCreate(items)));
+      yield* this.persistNarrativeRows(prepared.thoughts, options.strict, threadId, "thought segments",
+        (items) => repositoryWriteEffect(thoughtSegmentWriteOperations.bulkCreate.name, () => this.thoughtSegmentRepo.bulkCreate(items)));
+      yield* this.persistNarrativeRows(prepared.hooks, options.strict, threadId, "hook executions",
+        (items) => repositoryWriteEffect(hookExecutionWriteOperations.bulkCreate.name, () => this.hookExecutionRepo.bulkCreate(items)));
+      return { toolCallCount: prepared.toolCalls.length };
+    }));
+  }
+
+  private persistNarrativeRows<T>(
+    items: T[],
+    strict: boolean | undefined,
+    threadId: string,
+    rowDescription: string,
+    persist: (items: T[]) => Effect.Effect<void, PersistenceFailure>,
+  ): Effect.Effect<void, PersistenceFailure> {
+    if (items.length === 0) return Effect.void;
+    return persist(items).pipe(Effect.catch((failure) => {
+      if (strict) return Effect.fail(failure);
+      return Effect.sync(() => {
+        const error = failure.cause;
+        logger.error(`Failed to persist ${rowDescription}`, {
+          threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }));
+  }
+
+  /** Persist one active turn through bounded transactions that yield between commits. */
+  persistNarrativeBatched(
+    threadId: string,
+    messageId: string,
+    messageContent: string,
+    outcome: TurnOutcome,
+    options: { strict?: boolean; replaceExisting?: boolean } = {},
+  ): Promise<PersistNarrativeResult> {
+    return this.commit(Effect.gen({ self: this }, function* () {
+      const persisted: PersistedNarrativeRows = {
+        toolCalls: new Set<string>(),
+        thoughts: new Set<string>(),
+        hooks: new Set<string>(),
+      };
+
+      for (let pass = 0; pass < 16; pass += 1) {
+        const prepared = this.prepareNarrativePersistence(
           threadId,
           messageId,
           messageContent,
           outcome,
         );
-        if (this.narrativeRowsAreEmpty(this.pendingNarrativeRows(afterYield, persisted))) {
-          return { toolCallCount: persisted.toolCalls.size };
+        const pending = this.pendingNarrativeRows(prepared, persisted);
+        if (this.narrativeRowsAreEmpty(pending)) {
+          yield* Effect.callback<void>((resume) => {
+            const immediate = setImmediate(() => resume(Effect.void));
+            return Effect.sync(() => clearImmediate(immediate));
+          });
+          const afterYield = this.prepareNarrativePersistence(
+            threadId,
+            messageId,
+            messageContent,
+            outcome,
+          );
+          if (this.narrativeRowsAreEmpty(this.pendingNarrativeRows(afterYield, persisted))) {
+            return { toolCallCount: persisted.toolCalls.size };
+          }
+          continue;
         }
-        continue;
+        yield* this.persistBatchedNarrativeRows(
+          pending.toolCalls, persisted.toolCalls, (item) => item.toolCallId!,
+          (items) => repositoryWriteEffect(toolCallRecordWriteOperations.createBoundedBatch.name, () => this.toolCallRecordRepo.bulkCreateBatched(
+            items, ACTIVE_TURN_WRITE_BATCH_LIMITS, options.replaceExisting,
+          )), options.strict, threadId, "tool call records",
+        );
+        yield* this.persistBatchedNarrativeRows(
+          pending.thoughts, persisted.thoughts, (item) => item.id!,
+          (items) => repositoryWriteEffect(thoughtSegmentWriteOperations.createBoundedBatch.name, () => this.thoughtSegmentRepo.bulkCreateBatched(
+            items, ACTIVE_TURN_WRITE_BATCH_LIMITS, options.replaceExisting,
+          )), options.strict, threadId, "thought segments",
+        );
+        yield* this.persistBatchedNarrativeRows(
+          pending.hooks, persisted.hooks, (item) => item.id!,
+          (items) => repositoryWriteEffect(hookExecutionWriteOperations.createBoundedBatch.name, () => this.hookExecutionRepo.bulkCreateBatched(
+            items, ACTIVE_TURN_WRITE_BATCH_LIMITS, options.replaceExisting,
+          )), options.strict, threadId, "hook executions",
+        );
       }
-      await this.persistBatchedNarrativeRows(
-        pending.toolCalls, persisted.toolCalls, (item) => item.toolCallId!,
-        (items) => this.toolCallRecordRepo.bulkCreateBatched(
-          items, ACTIVE_TURN_WRITE_BATCH_LIMITS, options.replaceExisting,
-        ), options.strict, threadId, "tool call records",
-      );
-      await this.persistBatchedNarrativeRows(
-        pending.thoughts, persisted.thoughts, (item) => item.id!,
-        (items) => this.thoughtSegmentRepo.bulkCreateBatched(
-          items, ACTIVE_TURN_WRITE_BATCH_LIMITS, options.replaceExisting,
-        ), options.strict, threadId, "thought segments",
-      );
-      await this.persistBatchedNarrativeRows(
-        pending.hooks, persisted.hooks, (item) => item.id!,
-        (items) => this.hookExecutionRepo.bulkCreateBatched(
-          items, ACTIVE_TURN_WRITE_BATCH_LIMITS, options.replaceExisting,
-        ), options.strict, threadId, "hook executions",
-      );
-    }
 
-    throw new Error(`Narrative persistence did not quiesce for ${threadId}`);
+      throw new Error(`Narrative persistence did not quiesce for ${threadId}`);
+    }));
   }
 
   private pendingNarrativeRows(
@@ -729,28 +758,28 @@ export class NarrativeStore {
     return rows.toolCalls.length === 0 && rows.thoughts.length === 0 && rows.hooks.length === 0;
   }
 
-  private async persistBatchedNarrativeRows<T>(
+  private persistBatchedNarrativeRows<T>(
     items: T[],
     persisted: Set<string>,
     identifier: (item: T) => string,
-    persist: (items: T[]) => Promise<unknown>,
+    persist: (items: T[]) => Effect.Effect<unknown, PersistenceFailure>,
     strict: boolean | undefined,
     threadId: string,
     rowDescription: string,
-  ): Promise<void> {
-    if (items.length === 0) return;
-    try {
-      await persist(items);
-    } catch (err) {
-      if (strict) throw err;
+  ): Effect.Effect<void, PersistenceFailure> {
+    if (items.length === 0) return Effect.void;
+    return Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.result(persist(items));
+      if (Result.isFailure(result)) {
+        if (strict) return yield* Effect.fail(result.failure);
+        const error = result.failure.cause;
+        logger.error(`Failed to persist ${rowDescription}`, {
+          threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       this.recordPersistedNarrativeRows(items, persisted, identifier);
-      logger.error(`Failed to persist ${rowDescription}`, {
-        threadId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return;
-    }
-    this.recordPersistedNarrativeRows(items, persisted, identifier);
+    });
   }
 
   private recordPersistedNarrativeRows<T>(

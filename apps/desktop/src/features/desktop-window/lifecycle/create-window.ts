@@ -18,9 +18,10 @@ const RENDERER_CONSOLE_FORWARD_WINDOW_MS = 60_000;
  * DevTools closed, so error-level console output (including React's render
  * failure dump) is otherwise unreachable when diagnosing field crashes.
  */
-function forwardRendererConsoleErrors(window: BrowserWindow): void {
+function forwardRendererConsoleErrors(window: BrowserWindow, own?: (release: () => void) => void): void {
+  const contents = window.webContents;
   const forwardedAt: number[] = [];
-  window.webContents.on("console-message", (details) => {
+  const listener = (details: Electron.Event<Electron.WebContentsConsoleMessageEventParams>) => {
     if (details.level !== "error" || typeof details.message !== "string") return;
     // Benign browser notification: deferred ResizeObserver deliveries still
     // run next frame. Forwarding it only floods the log.
@@ -36,18 +37,23 @@ function forwardRendererConsoleErrors(window: BrowserWindow): void {
       sourceId: details.sourceId,
       line: details.lineNumber,
     });
-  });
+  };
+  contents.on("console-message", listener);
+  own?.(() => contents.removeListener("console-message", listener));
 }
 
 // A dead renderer leaves a blank window and no page to ask, so the main
 // process log is the only place its reason and exit code survive.
-function logRendererProcessGone(window: BrowserWindow): void {
-  window.webContents.on("render-process-gone", (_event, details) => {
+function logRendererProcessGone(window: BrowserWindow, own?: (release: () => void) => void): void {
+  const contents = window.webContents;
+  const listener = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
     logger.error(`Renderer process gone: ${details.reason} (exit code ${details.exitCode})`, {
       reason: details.reason,
       exitCode: details.exitCode,
     });
-  });
+  };
+  contents.on("render-process-gone", listener);
+  own?.(() => contents.removeListener("render-process-gone", listener));
 }
 
 /** Per-window Preview, Spellcheck, and Server Runtime operations. */
@@ -68,7 +74,7 @@ export interface DesktopWindowLifecycleHooks {
   /** Resolve the fixed Preview guest preload path. */
   readonly resolvePreviewGuestPreloadPath: (mainBundleDirectory: string) => string;
   /** Attach Spellcheck to a created window. */
-  readonly setupSpellcheck: (window: BrowserWindow) => void;
+  readonly setupSpellcheck: (window: BrowserWindow) => void | (() => void);
   /** Attach Server Runtime transport to a created window. */
   readonly attachServerWindow: (window: BrowserWindow) => void;
 }
@@ -87,6 +93,8 @@ export interface CreateWindowDependencies {
   readonly show?: boolean;
   /** Per-window feature hooks. */
   readonly hooks: DesktopWindowLifecycleHooks;
+  /** Register exact native resource release with this window's child scope. */
+  readonly own?: (release: () => void) => void;
 }
 
 /** Create and wire one main BrowserWindow. */
@@ -144,19 +152,29 @@ export function createWindow(
     },
   });
 
+  const own = dependencies.own ?? (() => {});
+  own(() => { if (!window.isDestroyed()) window.destroy(); });
   window.setMenuBarVisibility(false);
+  const contents = window.webContents;
   // The page loads with <title>Mcode</title>; without this it would replace the stage label.
-  window.on("page-title-updated", (event) => event.preventDefault());
-  forwardRendererConsoleErrors(window);
-  logRendererProcessGone(window);
-  forwardFullScreenState(window);
+  const preventTitle = (event: Electron.Event) => event.preventDefault();
+  window.on("page-title-updated", preventTitle);
+  own(() => window.removeListener("page-title-updated", preventTitle));
+  forwardRendererConsoleErrors(window, own);
+  logRendererProcessGone(window, own);
+  forwardFullScreenState(window, own);
 
-  window.once("closed", () => {
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
     dependencies.hooks.disposePreviewForWindow(window);
     dependencies.hooks.disposeBrowserAutomationForWindow(window.id);
-  });
+  };
+  window.once("closed", release);
+  own(() => { window.removeListener("closed", release); release(); });
 
-  window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+  const attach = (event: Electron.Event, webPreferences: Electron.WebPreferences, params: Record<string, string>) => {
     const allowed = dependencies.hooks.hardenPreviewWebviewAttachment(
       webPreferences,
       params,
@@ -164,9 +182,13 @@ export function createWindow(
       window.id,
     );
     if (!allowed) event.preventDefault();
-  });
+  };
+  contents.on("will-attach-webview", attach);
+  own(() => contents.removeListener("will-attach-webview", attach));
 
-  window.once("ready-to-show", () => dependencies.hooks.onReadyToShow?.());
+  const ready = () => dependencies.hooks.onReadyToShow?.();
+  window.once("ready-to-show", ready);
+  own(() => window.removeListener("ready-to-show", ready));
 
   if (process.env.ELECTRON_RENDERER_URL) {
     window.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -175,14 +197,17 @@ export function createWindow(
   }
 
   if (dependencies.isDesktopDev()) {
-    window.webContents.once("did-finish-load", () => {
+    const openDevTools = () => {
       if (!window.isDestroyed()) {
         window.webContents.openDevTools({ mode: "right" });
       }
-    });
+    };
+    contents.once("did-finish-load", openDevTools);
+    own(() => contents.removeListener("did-finish-load", openDevTools));
   }
 
-  dependencies.hooks.setupSpellcheck(window);
+  const releaseSpellcheck = dependencies.hooks.setupSpellcheck(window);
+  if (releaseSpellcheck) own(releaseSpellcheck);
   dependencies.hooks.attachServerWindow(window);
 
   return window;
@@ -192,11 +217,20 @@ export function createWindow(
 // every load so a reload while full screen does not start from a stale default.
 // The events carry their own state because Windows fires them before
 // isFullScreen() flips.
-function forwardFullScreenState(window: BrowserWindow): void {
+function forwardFullScreenState(window: BrowserWindow, own?: (release: () => void) => void): void {
+  const contents = window.webContents;
   const send = (fullScreen: boolean) => {
     if (!window.isDestroyed()) window.webContents.send("window:full-screen", fullScreen);
   };
-  window.on("enter-full-screen", () => send(true));
-  window.on("leave-full-screen", () => send(false));
-  window.webContents.on("did-finish-load", () => send(window.isFullScreen()));
+  const enter = () => send(true);
+  const leave = () => send(false);
+  const loaded = () => send(window.isFullScreen());
+  window.on("enter-full-screen", enter);
+  window.on("leave-full-screen", leave);
+  contents.on("did-finish-load", loaded);
+  own?.(() => {
+    window.removeListener("enter-full-screen", enter);
+    window.removeListener("leave-full-screen", leave);
+    contents.removeListener("did-finish-load", loaded);
+  });
 }

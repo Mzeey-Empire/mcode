@@ -1,4 +1,4 @@
-import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { TurnRevertStore } from "../../turns/persistence/turn-revert-store.js";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
@@ -7,7 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../orchestration/__tests__/scripted-provider.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases, createTestParentStartOwner } from "../../__tests__/agent-storage-fixture.js";
 import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary.js";
@@ -35,10 +35,11 @@ import { testModelCatalog } from "../../__tests__/provider-model-fixture.js";
 let directory: string;
 let settings: SettingsService;
 
-beforeEach(() => {
+beforeEach(async () => {
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-confirm-message-"));
   vi.stubEnv("MCODE_DATA_DIR", directory);
   settings = new SettingsService();
+  await settings.load();
 });
 
 afterEach(async () => {
@@ -81,25 +82,25 @@ async function fixture(
   const workspace = await workspaces.create("Confirmation fixture", directory, false);
   const thread = await threads.create(workspace.id, "Confirm message", "direct", "main", false, "codex");
   const providerFinished = Promise.withResolvers<void>();
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex", descriptor: { id: "codex", capabilities: [] }, supportsCompletion: false,
      maxInputCharactersPerTurn: 100_000,
 
     sendTurn: () => providerFinished.promise, stopSession: () => {}, shutdown: () => {}, listModels: testModelCatalog.listModels,
   });
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
   const git = new FakeGitExecutor();
   const worktrees = new GitWorktreeService(workspaces, git, hostRuntime);
   const canonical = new CanonicalAgentBoundary(db, writer, new CanonicalAgentWriterClient(writer), () => {});
   const commands = new AgentRuntimeCommandPort();
-  const plans = new PlanTurnService(threads, providers, new PlanQuestionService(messages, new PlanQuestionAnswersRepo(db, writer)), new PlanRepo(db, writer), new AgentTurnCommandPort(commands));
+  const plans = new PlanTurnService(threads, nativeProviderFixture(providers), new PlanQuestionService(messages, new PlanQuestionAnswersRepo(db, writer)), new PlanRepo(db, writer), new AgentTurnCommandPort(commands));
   const parentOwner = createTestParentStartOwner(db);
   const owner: TurnParentStartOwner = { start: async (input) => {
     await beforeCommit();
     await (startParentTurn ?? parentOwner.start)(input);
   } };
   const admission = new TurnAdmissionDispatchCoordinator(
-    threads, workspaces, messages, new TurnRevertStore(db), worktrees, new AttachmentService(), providers,
+    threads, workspaces, messages, new TurnRevertStore(db), worktrees, new AttachmentService(), nativeProviderFixture(providers),
     new ProviderAvailabilityService(settings, providers), canonical, settings, plans,
     new GoalLifecycleService(threads, providers, writer, commands, canonical), undefined,
     new FileService(workspaces, threads, worktrees, git, hostRuntime), hostRuntime.platform, testModelCatalog, owner,

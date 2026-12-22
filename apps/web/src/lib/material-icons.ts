@@ -9,6 +9,7 @@ import { fileExtensions, fileNames, light } from "material-icon-theme/dist/mater
 import { version } from "material-icon-theme/package.json";
 import agentsMdIconUrl from "@/assets/file-icons/agents-md.svg?url";
 import type { Appearance } from "@/hooks/useTheme";
+import { materialIcons } from "@/transport/materialIconsLayer";
 import { getFileIcon } from "./file-icons";
 
 // Pinned to the installed package so the name tables and the fetched SVGs never drift apart.
@@ -79,22 +80,9 @@ export type ResolvedIcon =
   | { readonly type: "image"; readonly url: string }
   | { readonly type: "lucide"; readonly icon: LucideIcon };
 
-/** Blob URLs keyed by icon name, so every file that shares an icon shares one fetch. */
-const blobCache = new Map<string, string>();
-
-const failedCache = new Set<string>();
-
-/** In-flight fetch deduplication: prevents N identical mentions from triggering N fetches. */
-const inflightFetches = new Map<string, Promise<ResolvedIcon>>();
-
 /** Clear all caches, revoking blob URLs to free memory. */
 export function clearIconCache(): void {
-  for (const url of blobCache.values()) {
-    URL.revokeObjectURL(url);
-  }
-  blobCache.clear();
-  failedCache.clear();
-  inflightFetches.clear();
+  materialIcons().clear();
 }
 
 /** Resolve the icon for a file name: its Material icon when the CDN answers, otherwise a Lucide glyph. */
@@ -122,33 +110,5 @@ export async function resolveIconByName(
 async function resolveFromCdn(iconName: string, fallback: LucideIcon): Promise<ResolvedIcon> {
   const bundled = BUNDLED_ICON_URLS[iconName];
   if (bundled) return { type: "image", url: bundled };
-  const cached = blobCache.get(iconName);
-  if (cached) return { type: "image", url: cached };
-  if (failedCache.has(iconName)) return { type: "lucide", icon: fallback };
-
-  const inflight = inflightFetches.get(iconName);
-  if (inflight) return inflight;
-
-  const fetchPromise = (async (): Promise<ResolvedIcon> => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5_000);
-    try {
-      const response = await fetch(iconUrl(iconName), { signal: controller.signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
-      if (!blob.type.startsWith("image/")) throw new Error(`Unexpected MIME type: ${blob.type}`);
-      const blobUrl = URL.createObjectURL(blob);
-      blobCache.set(iconName, blobUrl);
-      return { type: "image", url: blobUrl };
-    } catch {
-      failedCache.add(iconName);
-      return { type: "lucide", icon: fallback };
-    } finally {
-      clearTimeout(timeout);
-      inflightFetches.delete(iconName);
-    }
-  })();
-
-  inflightFetches.set(iconName, fetchPromise);
-  return fetchPromise;
+  return materialIcons().resolve(iconName, iconUrl(iconName), fallback);
 }

@@ -11,6 +11,8 @@ import {
   type PullRequestStageAttachmentRequest,
 } from "@mcode/contracts/pull-request-attachments";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
 import { PullRequestAttachmentStaging, safeFileName } from "../pull-request-attachment-staging.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -44,6 +46,23 @@ describe("PullRequestAttachmentStaging", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await NodeFSPromises.rm(root, { recursive: true, force: true });
+  });
+
+  it("releases an unfinished upload while its owning runtime is disposing", async () => {
+    const runtime = ManagedRuntime.make(Layer.effectDiscard(Effect.acquireRelease(
+      Effect.sync(() => staging),
+      (owned) => Effect.promise(() => owned.dispose()),
+    )));
+    staging = new PullRequestAttachmentStaging({ root, planFor, runner: makeBoundaryRunner(runtime) });
+    expect(await staging.accept({
+      uploadId: UPLOAD_ID, owner: "acme", fileName: "a.png",
+      sizeBytes: PULL_REQUEST_ATTACHMENT_CHUNK_BYTES + 1, index: 0, count: 2,
+    }, fileOf(PNG_HEAD, PULL_REQUEST_ATTACHMENT_CHUNK_BYTES))).toEqual({ ok: true, attachment: null });
+
+    await runtime.dispose();
+
+    expect(await NodeFSPromises.readdir(root)).toEqual([]);
+    expect(staging.resolve([UPLOAD_ID])).toBeNull();
   });
 
   it("admits exactly 64 of 80 simultaneous uploads", async () => {

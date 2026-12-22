@@ -1,4 +1,5 @@
 import * as NodeFS from "node:fs";
+import * as NodeUtil from "node:util";
 import { sharedProcessStartWorkerClient } from "../../../../runtime/process/process-start-worker-client.js";
 import type { ProcessStartRunner } from "../../../../runtime/process/process-start.js";
 import * as NodePath from "node:path";
@@ -30,9 +31,9 @@ export type CopilotCliResolution = CopilotCliFound | CopilotCliNotFound;
 /** Filesystem/process access behind one seam so the resolver is testable without spawning. */
 export interface CopilotCliResolverIO {
   /** True when a path exists on disk. */
-  exists(p: string): boolean;
+  exists(p: string): Promise<boolean>;
   /** UTF-8 file contents, or null when unreadable. */
-  readFile(p: string): string | null;
+  readFile(p: string): Promise<string | null>;
   /** Run a command; trimmed stdout, or null on spawn error / non-zero exit. */
   exec(command: string, args: string[]): Promise<string | null>;
   /** Host platform; selects the win32 vs posix PATH branch. */
@@ -116,13 +117,13 @@ export function formatCopilotUpgradeMessage(version: string | null): string {
  * when the package's `index.js` is missing or the package name does not match.
  * Shared by the npm-global and path-shim strategies.
  */
-function resolvePackageEntry(
+async function resolvePackageEntry(
   pkgDir: string,
   io: CopilotCliResolverIO,
-): { entry: string; version: string | null } | null {
+): Promise<{ entry: string; version: string | null } | null> {
   const entry = NodePath.join(pkgDir, "index.js");
-  if (!io.exists(entry)) return null;
-  const raw = io.readFile(NodePath.join(pkgDir, "package.json"));
+  if (!await io.exists(entry)) return null;
+  const raw = await io.readFile(NodePath.join(pkgDir, "package.json"));
   let version: string | null = null;
   if (raw) {
     try {
@@ -157,7 +158,7 @@ async function tryConfiguredPath(
         "Check the path in Settings > Providers > Copilot CLI path.",
     };
   }
-  if (!io.exists(configuredPath)) return null;
+  if (!await io.exists(configuredPath)) return null;
   const out = await io.exec(configuredPath, ["--version"]);
   if (!out) return null;
   return { source: "configured", entry: configuredPath, version: parseVersion(out) };
@@ -345,10 +346,10 @@ export function createNodeResolverIO(
 ): CopilotCliResolverIO {
   return {
     platform,
-    exists: (p) => NodeFS.existsSync(p),
-    readFile: (p) => {
+    exists: NodeUtil.promisify(NodeFS.exists),
+    readFile: async (p) => {
       try {
-        return NodeFS.readFileSync(p, "utf8");
+        return await NodeFS.promises.readFile(p, "utf8");
       } catch {
         return null;
       }

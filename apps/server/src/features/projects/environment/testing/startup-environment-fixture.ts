@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeCrypto from "node:crypto";
 import type { WorkspaceEnvironmentActionRun, WorkspaceEnvironmentActionSlotInput } from "@mcode/contracts/models/workspace-environment";
 import { WorkspaceEnvironmentService, type WorkspaceEnvironmentServiceOptions } from "../workspace-environment-service.js";

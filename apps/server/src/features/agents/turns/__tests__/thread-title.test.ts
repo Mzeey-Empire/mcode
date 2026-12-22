@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { titleFrom } from "../thread-creation-coordinator.js";
 

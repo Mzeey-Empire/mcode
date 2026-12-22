@@ -1,3 +1,4 @@
+import { startTimeout } from "@mcode/shared/effect";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
@@ -402,24 +403,24 @@ export class RecordedProcessPort implements ProviderProcessPort {
     this.approvalActions.add(action.seq);
     const answer = this.answerApproval;
     const params = remapPaths(action.params, this.recording.header.projectRoot, this.projectRoot) as ApprovalAction["params"];
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: (() => void) | undefined;
     let delivered = false;
     const schedule = () => {
-      clearTimeout(timer);
+      timer?.();
       if (delivered || this.pacing?.fenced) return;
       const delay = this.pacing?.delay(action.t, true) ?? Math.max(0, (action.t - session.offset) / 1000 - (performance.now() - session.started));
       if (!Number.isFinite(delay)) return;
-      timer = setTimeout(() => {
+      timer = startTimeout(delay, () => {
         if (this.pacing?.fenced) return;
         delivered = true;
         cancel();
         void answer({ ...params, requestId: request.requestId }).then((result) => {
           if (result.status !== "resolved") fail();
         }, fail);
-      }, delay);
+      });
     };
     const unsubscribe = this.pacing?.subscribe(schedule);
-    const cancel = () => { clearTimeout(timer); unsubscribe?.(); session.child.removeListener("exit", cancel); };
+    const cancel = () => { timer?.(); unsubscribe?.(); session.child.removeListener("exit", cancel); };
     session.child.once("exit", cancel);
     schedule();
   }

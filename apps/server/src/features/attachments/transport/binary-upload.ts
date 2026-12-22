@@ -9,6 +9,8 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { getAttachmentMaxSizeForMime } from "@mcode/contracts/models/attachment-limits";
 import { getMcodeDir } from "@mcode/shared";
+import { Effect, Exit } from "effect";
+import { attachmentFileOperation, runAttachmentEffect } from "../storage/attachment-effects.js";
 
 /** Metadata accompanying a binary upload frame. */
 interface BinaryUploadMeta {
@@ -50,16 +52,19 @@ export async function handleBinaryUpload(
 
   const id = NodeCrypto.randomUUID();
   const tempDir = NodePath.join(getMcodeDir(), "temp", "attachments");
-  await NodeFSPromises.mkdir(tempDir, { recursive: true });
   // Prefix with UUID to guarantee uniqueness; retain original name for debuggability.
   const tempPath = NodePath.join(tempDir, `${id}-${safeName}`);
-  await NodeFSPromises.writeFile(tempPath, payload);
-
-  return {
-    id,
-    name: meta.fileName,
-    mimeType: meta.mimeType,
-    sizeBytes: payload.byteLength,
-    sourcePath: tempPath,
-  };
+  return runAttachmentEffect(Effect.gen(function* () {
+    yield* attachmentFileOperation(() => NodeFSPromises.mkdir(tempDir, { recursive: true }));
+    yield* attachmentFileOperation(() => NodeFSPromises.writeFile(tempPath, payload));
+    return {
+      id,
+      name: meta.fileName,
+      mimeType: meta.mimeType,
+      sizeBytes: payload.byteLength,
+      sourcePath: tempPath,
+    };
+  }).pipe(Effect.onExit((exit) => Exit.isFailure(exit)
+    ? attachmentFileOperation(() => NodeFSPromises.rm(tempPath, { force: true }))
+    : Effect.void)));
 }

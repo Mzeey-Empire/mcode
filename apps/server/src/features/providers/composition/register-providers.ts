@@ -1,64 +1,96 @@
-import { Lifecycle, type DependencyContainer } from "tsyringe";
-import { hostRuntime } from "@mcode/shared/node/host-runtime";
-import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 import { providerRecordingProcesses } from "../../replay/provider-replay-runtime.js";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import { Effect } from "effect";
+import type { ProviderFactoryInput, ProviderHostPorts } from "@mcode/providers";
+import type { SettingsService } from "../../settings/settings-service.js";
+import type { SkillService } from "../../agents/skills/catalog/skill-service.js";
+import type { WindowsProcessScopeFactory } from "../../../runtime/process/containment/windows-process-scope.js";
+import { registerClaudeProvider } from "./claude-provider-registration.js";
+import { registerCodexProvider } from "./codex-provider-registration.js";
+import { registerCopilotProvider } from "./copilot-provider-registration.js";
+import { registerCursorProvider } from "./cursor-provider-registration.js";
+import { registerDevinProvider } from "./devin-provider-registration.js";
+import { registerOpenCodeProvider } from "./opencode-provider-registration.js";
+import { createCopilotLaunchPort } from "./copilot-launch.js";
+import { CursorAdminUsageSource } from "../adapters/cursor/usage/cursor-admin-usage-source.js";
+import { CursorCliUsageEmailResolver } from "../adapters/cursor/usage/cursor-cli-usage-email.js";
+import { SessionOccupancyEffects, SessionOccupancyLive, SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 
-import { ProviderRegistry } from "./provider-registry.js";
-import { createProviderHostPorts, PROVIDER_TURN_PORT, type HostTurnSink } from "./provider-host-ports.js";
-import { BrowserAutomationSessionLease } from "../../browser-automation/index.js";
-import { McodeMcpServer, McodeProviderPort, McodeSessionAuthority } from "../../mcode-mcp/index.js";
-import { WorkerOwnedTurnRuntime } from "../../agents/execution/worker-owned-turn-runtime.js";
-import { ScopedPreGrantService } from "../../agents/permissions/scoped-pre-grant.js";
-import { EnvService } from "../../../runtime/environment/env-service.js";
-import type { JobObject } from "../../../runtime/process/containment/job-object.js";
+import { ProviderResources } from "./provider-resources.js";
 import {
   logProviderEventIngressDiagnostic,
-  PROVIDER_EVENT_INGRESS_DIAGNOSTIC_SINK,
   ProviderEventIngress,
-  type ProviderEventIngressDiagnosticSink,
 } from "./provider-event-ingress.js";
 
-/** Register provider adapters, the provider registry, and provider host ports. */
-export function registerProviderAdapters(container: DependencyContainer): void {
-  container.registerInstance(SessionOccupancyRegistry, new SessionOccupancyRegistry({ now: Date.now }));
-  container.register(
-    ProviderEventIngress,
-    { useClass: ProviderEventIngress },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register<ProviderEventIngressDiagnosticSink>(
-    PROVIDER_EVENT_INGRESS_DIAGNOSTIC_SINK,
-    { useValue: logProviderEventIngressDiagnostic },
-  );
-  container.register(
-    ProviderRegistry,
-    { useClass: ProviderRegistry },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register("IProviderRegistry", {
-    useFactory: (c) => c.resolve(ProviderRegistry),
-  });
-  container.register("ProviderHostPorts", {
-    useFactory: (c) => {
-      const host = createProviderHostPorts({
-      occupancy: c.resolve(SessionOccupancyRegistry),
-      runtime: hostRuntime,
-      envService: c.resolve(EnvService),
-      jobObject: c.resolve<JobObject>("JobObject"),
-      browser: c.resolve(BrowserAutomationSessionLease),
-      mcode: new McodeProviderPort({
-        authority: c.resolve(McodeSessionAuthority),
-        // The server is built after the host ports, so it is resolved when a Provider attaches.
-        server: () => c.resolve(McodeMcpServer),
-        isBrowserConfigured: () => c.resolve(BrowserAutomationSessionLease).isConfigured(),
-      }),
-      grants: c.resolve(ScopedPreGrantService),
-      ingress: c.resolve(ProviderEventIngress),
-      eventOwnership: c.resolve(WorkerOwnedTurnRuntime).providerEvents,
-      turns: () => c.resolve<HostTurnSink>(PROVIDER_TURN_PORT),
-      });
-      host.processes = providerRecordingProcesses(host.processes);
-      return host;
+/** Build provider ingress and lookup on the existing provider lifetime. */
+export async function createProviderComposition(effectRunner: BoundaryRunner<never>, services: { sessionOccupancy?: SessionOccupancyRegistry; providerResources?: typeof ProviderResources.Service } = {}): Promise<{
+  resources: typeof ProviderResources.Service;
+  occupancy: SessionOccupancyRegistry;
+  ingress: ProviderEventIngress;
+}> {
+  const resources = services.providerResources ?? ProviderResources.make();
+  const occupancy = services.sessionOccupancy
+    ?? await effectRunner.run(Effect.provide(SessionOccupancyEffects, SessionOccupancyLive));
+  return { resources, occupancy, ingress: new ProviderEventIngress(logProviderEventIngressDiagnostic, resources, effectRunner) };
+}
+/** Build each native adapter once, in acquisition order, without starting a provider process. */
+export function createProviderAdapters(deps: {
+  host: ProviderHostPorts; settings: Pick<SettingsService, "get">;
+  skills: Pick<SkillService, "list">;
+  attachments: NonNullable<ProviderFactoryInput["codex"]>["attachments"];
+  catalog: NonNullable<ProviderFactoryInput["codex"]>["catalog"];
+  processScopes: Pick<WindowsProcessScopeFactory, "create">; resources: typeof ProviderResources.Service;
+}) {
+  const { settings, skills, resources } = deps;
+  const host = { ...deps.host, processes: providerRecordingProcesses(deps.host.processes) };
+  const claude = registerClaudeProvider(() => ({
+    configuration: {
+      get cliPath() { return settings.get().provider.cli.claude || "claude"; },
+      idleSessionTtlMs: 10 * 60 * 1_000,
     },
+    host, claude: { skills },
+  }), resources);
+  const codex = registerCodexProvider(() => ({
+    configuration: { cliPath: "codex", idleSessionTtlMs: 10 * 60 * 1_000 }, host,
+    codex: {
+      settings: { get: () => ({ cliPath: settings.get().provider.cli.codex || "codex" }) },
+      attachments: deps.attachments, catalog: deps.catalog,
+    },
+  }), resources);
+  const copilot = registerCopilotProvider(() => ({
+    configuration: { cliPath: "copilot", idleSessionTtlMs: 10 * 60 * 1_000 }, host,
+    copilot: { launch: createCopilotLaunchPort(settings, host) },
+  }), resources);
+  const cursorSettings = settings.get();
+  // The CLI-derived email resolver remains lazy, so construction performs no probe.
+  const cursorUsageEmailResolver = new CursorCliUsageEmailResolver({
+    cliPath: () => settings.get().provider.cli.cursor || "cursor-agent", platform: host.runtime.platform,
   });
+  const cursorUsage = new CursorAdminUsageSource({
+    apiKey: () => process.env.MCODE_CURSOR_ADMIN_API_KEY,
+    usageEmail: () => cursorUsageEmailResolver.resolve(),
+  });
+  const cursor = registerCursorProvider(() => ({
+    configuration: {
+      cliPath: cursorSettings.provider.cli.cursor || "cursor-agent",
+      idleSessionTtlMs: cursorSettings.provider.cursor.idleSessionTtlMinutes * 60 * 1_000,
+    },
+    host, cursor: { settings: { get: () => settings.get() }, skills },
+  }), resources);
+  const devin = registerDevinProvider(() => ({
+    configuration: {
+      cliPath: cursorSettings.provider.cli.devin || "devin",
+      // Devin mode is session-scoped config, so a long idle window is safe.
+      idleSessionTtlMs: 20 * 60 * 1_000,
+    },
+    host, devin: { settings: { get: () => settings.get() } },
+  }), resources);
+  const opencode = registerOpenCodeProvider(() => ({
+    configuration: { cliPath: "opencode", idleSessionTtlMs: 10 * 60 * 1_000 }, host,
+    opencode: {
+      settings: { get: () => settings.get() },
+      processScope: { create: () => host.runtime.platform === "win32" ? deps.processScopes.create() : null },
+    },
+  }), resources);
+  return { claude, codex, copilot, cursor, devin, opencode, cursorUsage };
 }

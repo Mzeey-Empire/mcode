@@ -1,17 +1,27 @@
-import { createCodexProvider, type ProviderFactoryInput } from "@mcode/providers";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import { Effect } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { providerRecordedUsage, providerReplayMode } from "../../replay/provider-replay-runtime.js";
+import { createCodexProvider, type NativeCodexProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import type { ProviderResources } from "./provider-resources.js";
 
-/** Registers the exact usable Codex factory instance as the server Provider. */
+/** Construct the single native Codex adapter in the provider lifetime. */
 export function registerCodexProvider(
-  registry: { registerInstance(token: "IAgentProvider", provider: IAgentProvider): unknown },
-  input: ProviderFactoryInput,
-): IAgentProvider {
-  const provider = createCodexProvider(input);
-  if (providerReplayMode && provider.getUsage) {
-    const getUsage = provider.getUsage.bind(provider);
-    provider.getUsage = () => providerRecordedUsage(getUsage, "codex");
-  }
-  registry.registerInstance("IAgentProvider", provider);
-  return provider;
+  input: () => ProviderFactoryInput,
+  resources: Pick<typeof ProviderResources.Service, "register">,
+): NativeCodexProviderBoundary {
+  return resources.register(() => {
+    const configuration = input();
+    const provider = createCodexProvider(configuration);
+    if (providerReplayMode) {
+      const getUsage = provider.getUsage.bind(provider);
+      const liveUsage = () => configuration.host.effect.runner.run(
+        getUsage().pipe(Effect.catch((failure) => Effect.die(failure.cause))),
+      );
+      provider.getUsage = () => Effect.tryPromise({
+        try: () => providerRecordedUsage(liveUsage, "codex"),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: "codex", operation: "getUsage" }),
+      });
+    }
+    return provider;
+  });
 }

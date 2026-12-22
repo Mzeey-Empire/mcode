@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { openAgentStorageTestDatabase as openMemoryDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../../__tests__/agent-storage-fixture.js";

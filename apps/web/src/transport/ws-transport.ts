@@ -1,6 +1,17 @@
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
+import { makeBoundaryRunner, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Clock, Context, Data, Effect, Fiber, Layer, ManagedRuntime, Scope } from "effect";
 import { reportLaunchMark, reportLaunchResponse } from "./launch-marks";
 import type { TerminalDataServerFrame } from "@mcode/contracts/ws/terminal-data-channel";
+import { decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
+import { projectConnected, invalidateLiveTurnDiff } from "./ws-projections";
+/** Retained plain projection helpers for existing callers. */
+export { hydrateRunningThreadsFromServer, resolveSelectedTerminalId, shouldReattachSelectedTerminal } from "./ws-projections";
+import { IpcPushClient } from "./ipc-push-client";
+import { pushEmitter } from "./push-delivery";
+
+/** Plain push subscriptions retained for renderer callers. */
+export { PushEmitter, pushEmitter, subscribePush } from "./push-delivery";
 import type { ThreadPullRequestLinkResult, ThreadPullRequestWatchResult } from "@mcode/contracts/thread-pull-request-links";
 import type { FileChangedLines, FileReadResult, WorkspaceFileChanges, WorkspaceFileList } from "@mcode/contracts/models/workspace-file";
 import type { ProjectIcon } from "@mcode/contracts/models/project-icon";
@@ -34,7 +45,6 @@ import type {
   WorkspaceEnvironmentReadResult,
   WorkspaceEnvironmentActionRun,
 } from "./types";
-import { TurnRuntimeSnapshotSchema } from "@mcode/contracts/models/turn-runtime";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { TerminalErrorCodeSchema } from "@mcode/contracts/models/terminal";
@@ -64,12 +74,12 @@ import type { ProviderAvailability } from "@mcode/contracts/providers/availabili
 import type { ProviderStatus } from "@mcode/contracts/providers/provider-status";
 import type { GoalLookupResult } from "@mcode/contracts/models/goal";
 import { stagedSnapshotIds } from "@/lib/staged-snapshot-ids";
-import { useThreadStore } from "@/stores/threadStore";
 import type { ApprovalRequest } from "@mcode/contracts/models/approval";
 import type { BuildStage } from "@mcode/contracts/build-stage";
 import { setAttachmentTransportWsUrl } from "@/lib/attachment-url";
 import { LegacyTerminalClient } from "@/features/terminal/adapters/legacy/legacy-terminal-client";
 import { TerminalDataSocket } from "@/features/terminal/adapters/terminal-data-socket";
+import { makeTerminalClientLayer, TerminalClients, type TerminalClientControl } from "./terminalClientLayer";
 import type {
   TerminalClient,
   TerminalClientSubscription,
@@ -182,58 +192,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-type Listener = (data: unknown) => void;
-
-/**
- * Minimal event emitter for push channel subscriptions.
- * Components subscribe via `on()` and receive server-pushed payloads.
- */
-export class PushEmitter {
-  private listeners = new Map<string, Set<Listener>>();
-
-  /** Subscribe to a push channel. Returns an unsubscribe function. */
-  on(channel: string, fn: Listener): () => void {
-    let set = this.listeners.get(channel);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(channel, set);
-    }
-    set.add(fn);
-    return () => {
-      set!.delete(fn);
-      if (set!.size === 0) this.listeners.delete(channel);
-    };
-  }
-
-  /** Emit a payload to all listeners on a channel. */
-  emit(channel: string, data: unknown): void {
-    const set = this.listeners.get(channel);
-    if (set) {
-      for (const fn of set) {
-        try {
-          fn(data);
-        } catch (err) {
-          console.error(`[PushEmitter] Error in listener for "${channel}":`, err);
-        }
-      }
-    }
-  }
-
-  /** Return the set of channels that have at least one listener. */
-  channels(): string[] {
-    return [...this.listeners.keys()];
-  }
-}
-
-/** Singleton push emitter shared between ws-transport and ws-events. */
-export const pushEmitter = new PushEmitter();
-
-/**
- * Channels suppressed from WebSocket push delivery.
- * When a MessagePort handles a channel, it adds the channel name here
- * so WebSocket push messages for that channel are silently dropped.
- */
-export const suppressedPushChannels = new Set<string>();
 
 interface PendingCall {
   method: string;
@@ -295,37 +253,45 @@ export interface WsTransportOptions {
   onStatusChange?: (status: ConnectionStatus) => void;
   /** Called between reconnect attempts to refresh the server URL. */
   discoverServerUrl?: () => Promise<string>;
+  /** Scoped discovery used by the application runtime. */
+  discoverServerUrlEffect?: Effect.Effect<string | null>;
+  /** Listen to the desktop's main-owned IPC push connection. */
+  ipcPush?: boolean;
+  /** Release renderer resources when the transport closes. */
+  onDispose?: () => void;
 }
 
-/**
- * Reconcile runningThreadIds with the server's authoritative set on (re)connect.
- *
- * Race-safe: captures each optimistic runtime identity before the RPC and
- * applies the response only to threads that have not advanced while it was
- * in flight. Unchanged stale threads are dropped; newer push state wins.
- *
- * Exported for unit testing.
- */
-export async function hydrateRunningThreadsFromServer(
-  rpcCall: (method: string, params: unknown) => Promise<unknown>,
-): Promise<void> {
-  const beforeHydration = useThreadStore.getState();
-  const observed = new Map(
-    [...beforeHydration.runningThreadIds].map((threadId) => {
-      const record = beforeHydration.records.get(threadId);
-      return [threadId, {
-        turnExecutionId: record?.turnExecutionId ?? null,
-        runtimePhase: record?.runtimePhase ?? "idle",
-      }] as const;
-    }),
-  );
-  try {
-    const result = await rpcCall("agent.listRunning", {});
-    const snapshots = TurnRuntimeSnapshotSchema().array().parse(result);
-    useThreadStore.getState().hydrateThreadRuntimes(snapshots, observed);
-  } catch {
-    // Best-effort; optimistic state remains if the call fails.
-  }
+/** Promise API retained by stores, React callers and standalone transport owners. */
+export type WsTransportFacade = McodeTransport & {
+  close(): void;
+  dispose(): Promise<void>;
+  waitForConnection(timeoutMs: number): Promise<void>;
+};
+
+class TransportFailure extends Data.TaggedError("TransportFailure")<{
+  readonly cause: Error;
+}> {}
+
+/** The socket and its clock-driven work share the layer's lifetime. */
+export class WsTransportService extends Context.Service<WsTransportService, WsTransportFacade>()("web/WsTransport") {}
+
+interface TransportRuntime {
+  readonly runner: Pick<BoundaryRunner<WsTransportService>, "run">;
+  readonly dispose: () => Promise<void>;
+}
+
+/** Acquires the socket and releases its pending calls and scoped fibers together. */
+export function makeWsTransportLayer(initialUrl: string, options: WsTransportOptions | undefined, runtime: TransportRuntime) {
+  return Layer.effect(WsTransportService)(Effect.gen(function* () {
+    // Release pending callers before interrupting the fibers that complete them.
+    const scope = yield* Scope.fork(yield* Effect.scope, "parallel");
+    const clock = yield* Clock.Clock;
+    const terminals = yield* TerminalClients;
+    return yield* Effect.acquireRelease(
+      Effect.sync(() => makeWsTransport(initialUrl, options, runtime, scope, clock, terminals)),
+      (transport) => Effect.sync(() => transport.close()),
+    );
+  })).pipe(Layer.provideMerge(makeTerminalClientLayer({ run: runtime.runner.run, start: startBoundary })));
 }
 
 /**
@@ -340,11 +306,29 @@ export async function hydrateRunningThreadsFromServer(
 export function createWsTransport(
   initialUrl: string,
   options?: WsTransportOptions,
-): McodeTransport & { close(): void; waitForConnection(timeoutMs: number): Promise<void> } {
+): WsTransportFacade {
+  // Runtime setup also serves callers that own a transport without the app singleton.
+  const runtime: ManagedRuntime.ManagedRuntime<WsTransportService | TerminalClients, never> = ManagedRuntime.make(makeWsTransportLayer(initialUrl, options, {
+    runner: { run: (program) => runner.run(program) },
+    dispose: () => runtime.dispose(),
+  }));
+  const runner: BoundaryRunner<WsTransportService | TerminalClients> = makeBoundaryRunner(runtime);
+  return runtime.runSync(WsTransportService);
+}
+
+function makeWsTransport(
+  initialUrl: string,
+  options: WsTransportOptions | undefined,
+  runtime: TransportRuntime,
+  scope: Scope.Scope,
+  clock: Clock.Clock,
+  terminals: TerminalClientControl,
+): WsTransportFacade {
   let url = initialUrl;
   let ws: WebSocket;
   let idCounter = 0;
   let pending = new Map<string, PendingCall>();
+  const pendingRequests = new Set<(failure: TransportFailure) => void>();
   let lateResponseHandlers = new Map<string, LateResponseHandler>();
   let disposeDevelopmentTools: (() => void) | undefined;
   // Until the lazy module loads no replay generation is known, so inbound messages
@@ -365,10 +349,13 @@ export function createWsTransport(
   const pendingTerminalCreateCleanups = new Set<symbol>();
   const freshTurnDiffThreads = new Set<string>();
   let closed = false;
+  const ipcPush = new IpcPushClient((channel, data) => {
+    if (!closed) pushEmitter.emit(channel, data);
+  });
   let reconnectDelay = MIN_RECONNECT_MS;
   let hasConnected = false;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let reconnectTimer: (() => void) | null = null;
+  let heartbeatTimer: (() => void) | null = null;
   let heartbeatGeneration = 0;
   // performance.now() timestamps: the wall clock can jump backward and would
   // silently disable the silence limit.
@@ -387,14 +374,46 @@ export function createWsTransport(
   // retries, preventing a tight loop when the token is persistently wrong.
   let consecutiveAuthFailures = 0;
 
-  /**
-   * Refreshes the store's terminal records. Output is not replayed here: each
-   * open view reattaches itself on the data socket, whose own reconnect covers it.
-   */
+  function forkTask(program: Effect.Effect<void>): () => void {
+    let fiber: Fiber.Fiber<void> | undefined;
+    let cancelled = false;
+    void runtime.runner.run(Effect.gen(function* () {
+      fiber = yield* Effect.forkIn(program.pipe(Effect.provideService(Clock.Clock, clock)), scope, { startImmediately: true });
+      if (cancelled) fiber.interruptUnsafe();
+    }));
+    return () => {
+      cancelled = true;
+      fiber?.interruptUnsafe();
+    };
+  }
+
+  function delayTask(delay: number, action: () => void): () => void {
+    return forkTask(Effect.sleep(delay).pipe(Effect.andThen(Effect.sync(action))));
+  }
+
+  function runRequest<T>(program: Effect.Effect<T, TransportFailure>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const fail = (failure: TransportFailure) => {
+        pendingRequests.delete(fail);
+        reject(failure.cause);
+      };
+      pendingRequests.add(fail);
+      forkTask(program.pipe(Effect.match({
+        onSuccess: (value) => {
+          pendingRequests.delete(fail);
+          resolve(value);
+        },
+        onFailure: fail,
+      })));
+    });
+  }
+
+  /** Refreshes terminal records; each open view reattaches output on the data socket. */
   async function reconcileTerminalRecords(): Promise<void> {
     await terminalSelectionPromise;
     const activePtys = await terminalClient.listActive();
     const { useTerminalStore } = await import("@/features/terminal/state/terminalStore");
+    if (closed) return;
     useTerminalStore.getState().reconcileActiveSessions(activePtys);
   }
 
@@ -469,16 +488,29 @@ export function createWsTransport(
 
   function emitPushMessage(message: Record<string, unknown>): void {
     if (message.type !== "push") return;
-    const channel = message.channel as string;
+    if (typeof message.channel !== "string") return;
+    const channel = message.channel;
     if (channel === "turn.diffChanged") {
       const parsed = WS_CHANNELS["turn.diffChanged"].safeParse(message.data);
       if (parsed.success) freshTurnDiffThreads.add(parsed.data.threadId);
     }
-    if (!suppressedPushChannels.has(channel)) pushEmitter.emit(channel, message.data);
+    if (!ipcPush.suppresses(channel)) pushEmitter.emit(channel, message.data);
   }
 
   function handleSocketMessage(data: unknown): void {
-    // Terminal output travels on the data socket; this socket carries only JSON.
+    if (closed) return;
+    // Older servers send terminal envelopes on this socket. Decode them inline
+    // so terminal output stays ordered with JSON lifecycle pushes.
+    if (data instanceof ArrayBuffer) {
+      let frame;
+      try {
+        frame = decodeTerminalDataFrame(new Uint8Array(data));
+      } catch {
+        return;
+      }
+      pushEmitter.emit("terminal.data", frame);
+      return;
+    }
     if (typeof data !== "string") return;
     const message = parseSocketMessage(data);
     if (!message || handleRpcResponse(message)) return;
@@ -494,8 +526,12 @@ export function createWsTransport(
   }
 
   function handleDevelopmentMessage(client: ReplayClient, data: unknown): void {
-    // Terminal output travels on the data socket; this socket carries only JSON.
-    if (typeof data !== "string") return;
+    if (closed) return;
+    // Binary frames carry no replay generation, so they take the production path.
+    if (typeof data !== "string") {
+      handleSocketMessage(data);
+      return;
+    }
     const message = parseSocketMessage(data);
     if (!message) return;
     if (!client.acceptsReply(message.replay)) {
@@ -510,9 +546,15 @@ export function createWsTransport(
   }
 
   function connect(targetUrl?: string) {
+    if (closed) return;
     freshTurnDiffThreads.clear();
     resetReady();
-    ws = new WebSocket(targetUrl ?? url);
+    try {
+      ws = new WebSocket(targetUrl ?? url);
+    } catch (error) {
+      rejectReady(error instanceof Error ? error : new Error("WebSocket connection failed"));
+      return;
+    }
     const socket = ws;
     ws.binaryType = "arraybuffer";
 
@@ -531,52 +573,12 @@ export function createWsTransport(
       }
       options?.onStatusChange?.("connected");
       startHeartbeat();
-      invalidateLiveTurnDiff();
+      invalidateLiveTurnDiff(() => closed);
       // Lifecycle updates also serve unviewed terminals. Let the data socket
       // retry discovery even if capabilities are initially unavailable.
       terminalData.connect();
 
-      // Reconcile runningThreadIds with the server's authoritative set.
-      // The client-side optimistic Set is lost on reload/reconnect; this
-      // restores live-session indicators for threads the server is still running.
-      const hydration = hydrateRunningThreadsFromServer((method, params) => rpc(method, params as Record<string, unknown>));
-      void import("@/features/thread-attention/thread-attention-store").then(({ threadAttentionStore }) => {
-        const observedAttention = threadAttentionStore.getState().byThreadId;
-        return rpc<import("@mcode/contracts/models/thread-attention").ThreadAttention[]>("thread.listAttention", {})
-          .then((attention) => threadAttentionStore.getState().hydrate(attention, observedAttention));
-      })
-        .catch((error: unknown) => console.warn("[thread-attention] hydration failed", error));
-      void import("@/stores/approvalStore")
-        .then(({ useApprovalStore }) => rpc<ApprovalRequest[]>("approval.listPending", {})
-          .then((requests) => useApprovalStore.getState().hydrate(requests)))
-        .catch((error: unknown) => console.warn("[approvals] hydration failed", error));
-      // A steer sent before the drop may have no answer yet, and another window may hold steers.
-      void import("@/features/conversation/composer/queue/queued-steer")
-        .then(({ restoreQueuedSteers }) => restoreQueuedSteers())
-        .catch((error: unknown) => console.warn("[queued-steer] restore failed", error));
-
-      // Expose a sentinel in dev/test builds so Playwright can synchronize on
-      // hydration completion before injecting agent events. Without this, tests
-      // that call handleAgentEvent too early see their optimistic threadIds
-      // classified as "pre-hydration" state and wiped by the server's response.
-      if (import.meta.env.DEV && typeof window !== "undefined") {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (window as any).__mcodeHydrationComplete = false;
-        hydration.finally(() => {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (window as any).__mcodeHydrationComplete = true;
-        });
-      }
-
-      // Deferred import avoids a circular dependency at module evaluation time.
-      import("@/features/projects/state/workspaceStore").then(({ useWorkspaceStore }) => {
-        if (reconnecting) void useWorkspaceStore.getState().loadWorkspaces();
-        const { hydrateThreads, refreshActiveConversation, recoverPreparingThreads } = useWorkspaceStore.getState();
-        void recoverPreparingThreads();
-        hydrateThreads()
-          .then(() => refreshActiveConversation())
-          .catch(() => {});
-      });
+      projectConnected(rpc, reconnecting, () => closed);
 
       // Deferred import avoids a circular dependency at module evaluation time.
       void reconcileTerminalRecords().catch((error: unknown) => {
@@ -609,7 +611,7 @@ export function createWsTransport(
       rejectPending("WebSocket disconnected");
       lateResponseHandlers = new Map();
       pendingTerminalCreateCleanups.clear();
-      invalidateLiveTurnDiff();
+      invalidateLiveTurnDiff(() => closed);
       if (!closed) {
         // Re-arm `ready` so rpc() calls park until the reconnect opens instead
         // of sending on a dead socket.
@@ -697,12 +699,17 @@ export function createWsTransport(
     const now = performance.now();
     lastInboundAt = now;
     lastTickAt = now;
-    heartbeatTimer = setInterval(heartbeatTick, HEARTBEAT_INTERVAL_MS);
+    heartbeatTimer = forkTask(Effect.gen(function* () {
+      while (!closed) {
+        yield* Effect.sleep(HEARTBEAT_INTERVAL_MS);
+        heartbeatTick();
+      }
+    }));
   }
 
   function stopHeartbeat(): void {
     if (heartbeatTimer) {
-      clearInterval(heartbeatTimer);
+      heartbeatTimer();
       heartbeatTimer = null;
     }
     heartbeatGeneration++;
@@ -710,13 +717,6 @@ export function createWsTransport(
     probeSentAt = 0;
     wakeGraceUsed = false;
     probeGraceUsed = false;
-  }
-
-  function invalidateLiveTurnDiff(): void {
-    void Promise.all([import("@/features/projects/state/workspaceStore"), import("@/stores/diffStore")]).then(([workspace, diff]) => {
-      const threadId = workspace.useWorkspaceStore.getState().activeThreadId;
-      if (threadId) diff.useDiffStore.getState().bumpDiffRevision(threadId);
-    });
   }
 
   function scheduleReconnect(immediate = false) {
@@ -737,26 +737,30 @@ export function createWsTransport(
     if (immediate && consecutiveAuthFailures < MAX_IMMEDIATE_AUTH_RETRIES) consecutiveAuthFailures++;
     const delay = useImmediate ? 0 : reconnectDelay;
 
-    reconnectTimer = setTimeout(async () => {
+    reconnectTimer = forkTask(Effect.gen(function* () {
+      yield* Effect.sleep(delay);
       reconnectTimer = null;
       // Increase backoff for connectivity failures and for auth failures that
       // have exceeded the immediate-retry limit.
       if (!useImmediate) {
         reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_MS);
       }
-      if (options?.discoverServerUrl) {
-        try {
-          const newUrl = await options.discoverServerUrl();
-          url = newUrl;
-        } catch {
-          // Discovery failed, retry with current URL
-        }
+      if (options?.discoverServerUrlEffect) {
+        const newUrl = yield* options.discoverServerUrlEffect;
+        if (newUrl) url = newUrl;
+      } else if (options?.discoverServerUrl) {
+        const discover = options.discoverServerUrl;
+        const newUrl = yield* Effect.tryPromise({
+          try: () => discover(),
+          catch: () => new TransportFailure({ cause: new Error("Server not found") }),
+        }).pipe(Effect.catchTag("TransportFailure", () => Effect.succeed(null)));
+        if (newUrl) url = newUrl;
       }
       // close() cannot cancel a callback already awaiting discovery; bail so a
       // new socket (and a fresh `ready` promise) is not created after dispose.
       if (closed) return;
       connect();
-    }, delay);
+    }));
   }
 
   /** Send a JSON-RPC request and return the result. */
@@ -765,7 +769,10 @@ export function createWsTransport(
     params: Record<string, unknown>,
     options?: RpcOptions,
   ): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
+    if (closed) return Promise.reject(new Error("Transport closed"));
+    return runRequest(Effect.callback<T, TransportFailure>((resume) => {
+      const resolve = (value: T) => resume(Effect.succeed(value));
+      const reject = (error: Error) => resume(Effect.fail(new TransportFailure({ cause: error })));
       const immediateError = options?.rejectBeforeRequest?.();
       if (immediateError) {
         reject(immediateError);
@@ -773,10 +780,10 @@ export function createWsTransport(
       }
       let settled = false;
       let requestId: string | null = null;
-      let waitToSendTimer: ReturnType<typeof setTimeout> | null = null;
+      let waitToSendTimer: (() => void) | null = null;
       const deadline = options?.timeoutMs === undefined
         ? null
-        : setTimeout(() => {
+        : delayTask(options.timeoutMs, () => {
           if (settled) return;
           settled = true;
           if (requestId) pending.delete(requestId);
@@ -789,25 +796,25 @@ export function createWsTransport(
             options?.onRequestSettled?.();
           }
           reject(new RpcTimeoutError(method));
-        }, options.timeoutMs);
+        });
       const complete = (value: unknown) => {
         if (settled) return;
         settled = true;
-        if (deadline !== null) clearTimeout(deadline);
-        if (waitToSendTimer !== null) clearTimeout(waitToSendTimer);
+        deadline?.();
+        waitToSendTimer?.();
         options?.onRequestSettled?.();
         resolve(value as T);
       };
       const fail = (error: Error) => {
         if (settled) return;
         settled = true;
-        if (deadline !== null) clearTimeout(deadline);
-        if (waitToSendTimer !== null) clearTimeout(waitToSendTimer);
+        deadline?.();
+        waitToSendTimer?.();
         options?.onRequestSettled?.();
         reject(error);
       };
       if (options?.waitToSendTimeoutMs !== undefined) {
-        waitToSendTimer = setTimeout(() => fail(new Error("Could not reconnect to confirm thread creation")), options.waitToSendTimeoutMs);
+        waitToSendTimer = delayTask(options.waitToSendTimeoutMs, () => fail(new Error("Could not reconnect to confirm thread creation")));
       }
 
       void ready.then(
@@ -824,7 +831,7 @@ export function createWsTransport(
           pending.set(requestId, { method, resolve: complete, reject: fail });
           try {
             ws.send(JSON.stringify({ id: requestId, method, params }));
-            if (waitToSendTimer !== null) clearTimeout(waitToSendTimer);
+            waitToSendTimer?.();
             options?.onRequestSent?.();
           } catch (error) {
             pending.delete(requestId);
@@ -833,7 +840,14 @@ export function createWsTransport(
         },
         (error: Error) => fail(error),
       );
-    });
+      return Effect.sync(() => {
+        deadline?.();
+        waitToSendTimer?.();
+        if (requestId) pending.delete(requestId);
+        if (!settled) options?.onRequestSettled?.();
+        settled = true;
+      });
+    }));
   }
 
   let unsubscribeTerminalStore: (() => void) | undefined;
@@ -882,6 +896,7 @@ export function createWsTransport(
     <T>(method: string, params: Record<string, unknown>) =>
       rpc<T>(method, params, terminalRpcOptions(method)),
     terminalData,
+    terminals,
   );
 
   function terminalRpcOptions(method: string): RpcOptions | undefined {
@@ -987,42 +1002,44 @@ export function createWsTransport(
    * the timeout elapses first.
    */
   function waitForConnection(timeoutMs: number): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
+    if (closed) return Promise.reject(new Error("Transport closed"));
+    return runRequest(Effect.callback<void, TransportFailure>((resume) => {
+      const timer = delayTask(timeoutMs, () => {
         const displayUrl = url.split("?")[0];
-        reject(new Error(`Could not connect to server at ${displayUrl}`));
-      }, timeoutMs);
+        resume(Effect.fail(new TransportFailure({ cause: new Error(`Could not connect to server at ${displayUrl}`) })));
+      });
 
       ready.then(
         () => {
-          clearTimeout(timer);
-          resolve();
+          timer();
+          resume(Effect.void);
         },
         (err) => {
-          clearTimeout(timer);
-          reject(err);
+          timer();
+          resume(Effect.fail(new TransportFailure({ cause: err })));
         },
       );
-    });
+      return Effect.sync(timer);
+    }));
   }
 
   async function waitForCreateReplayConnection(deadline: number): Promise<void> {
     while (!closed) {
-      const remaining = deadline - Date.now();
+      const remaining = deadline - clock.currentTimeMillisUnsafe();
       if (remaining <= 0) throw new Error("Could not reconnect to confirm thread creation");
       await waitForConnection(remaining);
       if (ws.readyState === WebSocket.OPEN) return;
       // `ready` can still refer to the old socket before its close event runs.
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      await runRequest(Effect.sleep(25));
     }
     throw new Error("Transport closed");
   }
 
   async function createAndSendWithReconnect(params: Record<string, unknown>): Promise<CreateAndSendResult> {
-    let reconnectDeadline = Date.now() + CREATE_REPLAY_CONNECTION_TIMEOUT_MS;
+    let reconnectDeadline = clock.currentTimeMillisUnsafe() + CREATE_REPLAY_CONNECTION_TIMEOUT_MS;
     while (true) {
       if (ws.readyState !== WebSocket.OPEN) await waitForCreateReplayConnection(reconnectDeadline);
-      const remaining = reconnectDeadline - Date.now();
+      const remaining = reconnectDeadline - clock.currentTimeMillisUnsafe();
       if (remaining <= 0) throw new Error("Could not reconnect to confirm thread creation");
       let requestSent = false;
       try {
@@ -1032,17 +1049,57 @@ export function createWsTransport(
         });
       } catch (error) {
         if (closed || !(error instanceof Error) || error instanceof RpcError || error.message !== "WebSocket disconnected") throw error;
-        if (requestSent) reconnectDeadline = Date.now() + CREATE_REPLAY_CONNECTION_TIMEOUT_MS;
+        if (requestSent) reconnectDeadline = clock.currentTimeMillisUnsafe() + CREATE_REPLAY_CONNECTION_TIMEOUT_MS;
         await waitForCreateReplayConnection(reconnectDeadline);
       }
     }
   }
 
+  // IPC and socket callbacks deliver synchronously so binary and JSON frames keep arrival order.
+  if (options?.ipcPush) ipcPush.connect();
   // Kick off the first connection.
   connect();
 
+  function releaseDevelopmentTools(): void {
+    disposeDevelopmentTools?.();
+    disposeDevelopmentTools = undefined;
+  }
+
+  function close(): void {
+    if (closed) return;
+    closed = true;
+    releaseDevelopmentTools();
+    terminals.closeAdmission();
+    ipcPush.disconnect();
+    options?.onDispose?.();
+    rejectReady(new Error("Transport closed"));
+    rejectPending("Transport closed");
+    const failure = new TransportFailure({ cause: new Error("Transport closed") });
+    for (const fail of pendingRequests) fail(failure);
+    stopHeartbeat();
+    reconnectTimer?.();
+    reconnectTimer = null;
+    for (const handler of lateResponseHandlers.values()) handler.onSettled?.();
+    lateResponseHandlers.clear();
+    pendingTerminalCreateCleanups.clear();
+    terminalData.dispose();
+    unsubscribeTerminalStore?.();
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.close();
+    }
+    void runtime.dispose();
+  }
+
   return {
     waitForConnection,
+    dispose: () => {
+      close();
+      return runtime.dispose();
+    },
     registerVisualPreviewHost: () => rpc<void>("visualPreview.host.register", {}),
     respondToVisualPreview: (response: VisualPreviewResponse) => rpc<void>("visualPreview.host.respond", response),
     registerBrowserAutomationHost: (registration: BrowserAutomationHostRegistration) =>
@@ -1650,19 +1707,6 @@ export function createWsTransport(
     setBackground: (background) => rpc<void>("memory.setBackground", { background }),
 
     // Lifecycle
-    close: () => {
-      closed = true;
-      disposeDevelopmentTools?.();
-      stopHeartbeat();
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      rejectReady(new Error("Transport closed"));
-      rejectPending("Transport closed");
-      terminalData.dispose();
-      unsubscribeTerminalStore?.();
-      ws.close();
-    },
+    close,
   };
 }

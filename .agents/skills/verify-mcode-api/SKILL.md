@@ -26,8 +26,8 @@ Run `bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs --help` for the ar
 - `runtime check`: focused AgentService, provider-event, and turn-runtime checks. Add `--phase <runtime|provider|acp|contract|ui>` to select areas.
 - `runtime live --provider <id> --model <id> --scenario <completion|stop|subagent|opencode-resume|opencode-attach|devin-permission> --confirm-provider-call`: a real provider turn through the public API, with a receipt.
 - `runtime worktree-setup --confirm-cleanup`: managed-worktree creation, Setup admission, and cancellation.
-- `runtime console-audit`: visible Windows console windows from server children.
-- `runtime cleanup`: removes only data the runtime verifier created.
+- `runtime console-audit --tree all`: snapshot visible Windows console windows attributed to the recorded runtime trees. Run `--watch <seconds>` alongside an owned action and retain its start and finish times. PID files are sampled once, so pass Doctor and start a fresh audit after restart. Inspect `trees`, `missingPidFiles`, `findings`, and `consoleWindowSightings`; uncorrelated session-wide sightings remain coverage gaps. See [Windows console hygiene](../verify-mcode/references/features/windows-console-hygiene.md).
+- `runtime cleanup`: reports retained receipts, timelines, and check logs without deleting them. Live proofs clean their owned resources before returning; use `runtime worktree-setup-cleanup --confirm-cleanup` to recover an interrupted Setup proof.
 
 For a check no command covers, open the socket in a Node or Bun script:
 
@@ -39,7 +39,7 @@ const workspaces = await socket.rpc("workspace.list", {});
 
 [shared-runtime-proof.mjs](../verify-mcode/scripts/shared-runtime-proof.mjs) shows a full example: it finds the `.dev/fixture-repo` workspace and calls `thread.create`. Other RPCs used by the verifiers include `thread.listAll`, `thread.delete`, `agent.createAndSend`, `conversation.page`, and `message.list`.
 
-Features: read the [feature index](../verify-mcode/references/features/README.md) and take the rows whose Hosts is `api`. Server checks for `web`, `desktop`, and `both` rows also use this socket.
+Features: read the [feature index](../verify-mcode/references/features/README.md) and take the rows whose Hosts is `api` and Layer is `app`. Server checks for other rows also use this socket; assertions across processes belong to [verify-mcode](../verify-mcode/SKILL.md), including rows whose Hosts is `api` and Layer is `integrated`.
 
 ## Evidence
 

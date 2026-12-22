@@ -7,9 +7,12 @@ import * as NodePath from "node:path";
 import { CopilotClient, approveAll } from "@github/copilot-sdk";
 import type { CopilotSession, SessionEvent, MCPServerConfig, ModelInfo, PermissionRequest as NativePermissionRequest, PermissionRequestResult } from "@github/copilot-sdk";
 import { z } from "zod";
+import { Cause, Data, Deferred, Effect, Exit, Fiber, Result, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentEventDelivery, agentEventDelivery, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { ChildThreadEvidence } from "@mcode/contracts/events/provider-runtime-event";
-import type { IAgentProvider, ISessionEvictable, TurnRequest, CompletionOptions } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest, CompletionOptions } from "@mcode/contracts/providers/interfaces";
+import type { NativeCompletionCapable, NativeProviderEvents, NativeSessionEvictable } from "../../native-provider.js";
 import type { ApprovalChoice, ApprovalResponse, ApprovalRespondResult, ApprovalRequestEnvelope } from "@mcode/contracts/models/approval";
 import type { ProviderIdentity } from "@mcode/contracts/compat/agent-model";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
@@ -31,13 +34,14 @@ import { canWriteNativePlanFile, captureNativePlanFile, rewriteNativePlanFile } 
 
 interface CopilotSessionState {
   sessionId: string;
+  client: CopilotClient;
   session: CopilotSession;
   planRoot: string;
   cwd: string;
   request: TurnRequest<"copilot">;
   browserGrant: ProviderBrowserLeaseGrant | null;
   browserCapability: "observe" | "interact" | "privileged";
-  turn?: CopilotTurnState;
+  turn?: CopilotTurnState & { readonly scope: Scope.Closeable };
   controls?: Promise<void>;
   nativeEventIds: Set<string>;
   utilityBusy?: boolean;
@@ -47,7 +51,18 @@ interface CopilotSessionState {
 }
 
 /** Private SDK protocol adapter; SessionRuntime is its sole session lifecycle owner. */
-export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentProvider, ISessionEvictable, ProtocolAdapter<CopilotSessionState> {
+export class CopilotProvider implements NativeCompletionCapable<CopilotFailure>, NativeSessionEvictable<CopilotFailure>, ProtocolAdapter<CopilotSessionState> {
+  private readonly notifications = new NodeEvents.EventEmitter();
+
+  /** Register synchronously; a removal handle owns exactly one registration. */
+  on<Event extends keyof NativeProviderEvents>(event: Event, handler: (payload: NativeProviderEvents[Event]) => void): () => void {
+    const callback = (payload: NativeProviderEvents[Event]) => handler(payload);
+    this.notifications.on(event, callback);
+    return () => { this.notifications.off(event, callback); };
+  }
+
+  private emit(event: string, payload: unknown): boolean { return this.notifications.emit(event, payload); }
+
   readonly id = "copilot" as const;
   readonly subagentReporting = SUBAGENT_REPORTING.copilot;
   readonly descriptor = Object.freeze({ id: this.id, capabilities: [
@@ -58,7 +73,7 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
   readonly maxInputCharactersPerTurn = 16_000;
   private readonly runtime: SessionRuntime<CopilotSessionState>;
   private readonly publisher: CanonicalLiveEventPublisher;
-  private readonly admissions = new Map<string, { request: TurnRequest<"copilot">; controller: AbortController; utility?: boolean }>();
+  private readonly admissions = new Map<string, { request: TurnRequest<"copilot">; controller: AbortController; scope: Scope.Closeable; utility: boolean }>();
   private readonly tasks = new Set<Promise<void>>();
   private client?: CopilotClient;
   private configDir?: string;
@@ -66,15 +81,22 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
   private clientTask?: Promise<CopilotClient>;
   private transportFailure?: Error;
   private forceStopTask?: Promise<void>;
-  private connectionWatch?: ReturnType<typeof setInterval>;
+  private clientRetirement?: Promise<void>;
+  private connectionWatch?: Scope.Closeable;
+  private readonly effectRunner: BoundaryRunner<never>;
+  private readonly effectScope: Scope.Closeable;
   private shuttingDown = false;
-  private shutdownTask?: Promise<void>;
+  private readonly shutdownResult = Deferred.makeUnsafe<void, CopilotFailure>();
   private modelCache?: { at: number; models: ProviderModelInfo[] };
   private deliveryFailureHandler?: (routing: CanonicalLiveEventRouting, error: Error) => Promise<void>;
 
   constructor(private readonly host: ProviderHostPorts, private readonly ports: CopilotProviderPorts, idleTtlMs: number) {
-    super();
+    // Hosts built outside the server (embedders, older fixtures) may omit Effect ports; SessionRuntime falls back the same way.
+    const effect = host.effect as ProviderHostPorts["effect"] | undefined;
+    this.effectRunner = effect?.copilotLifecycle?.runner ?? effect?.runner ?? { run: runBoundary, start: startBoundary };
+    this.effectScope = effect?.copilotLifecycle ? Scope.forkUnsafe(effect.copilotLifecycle.scope) : Scope.makeUnsafe();
     this.runtime = new SessionRuntime(this, {
+      effect: host.effect,
       providerId: this.id, occupancy: host.occupancy,
       jobObject: { isWindowsJob: false, assign: () => false, setDescription: () => {} },
       envService: { getEnv: () => ({ ...host.environment.snapshot() }) },
@@ -85,41 +107,93 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
       const state = this.runtime.states().find((entry) => entry.request.turnExecutionId === routing.executionId);
       state?.turn?.settle("failed", error);
       if (state?.turn) state.turn.abortTask ??= state.session.abort();
-    }, "execution");
+    }, "execution", (delivery) => new Promise<void>((resolve, reject) => {
+      // Admission already succeeded; cancellation must not abandon its durable receipt.
+      this.effectRunner.start(Effect.tryPromise({ try: delivery, catch: (error) => error }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: reject }), Effect.uninterruptible,
+      ));
+    }));
+    effect?.copilotLifecycle?.own(() => this.effectRunner.run(Effect.result(this.shutdown())).then((result) => {
+      if (Result.isFailure(result)) throw result.failure.cause;
+    }));
   }
 
   /** Starts a native turn with the current standard controls and exact Mcode routing. */
-  async sendTurn(request: TurnRequest<"copilot">): Promise<void> {
-    if (this.shuttingDown) throw new Error("Copilot Provider is shutting down");
-    const currentState = this.runtime.get(request.sessionId);
-    if (this.admissions.has(request.sessionId) || currentState?.turn || currentState?.controls) throw new Error("Copilot session already has an active turn");
-    const controller = new AbortController();
-    this.admissions.set(request.sessionId, { request, controller });
-    try {
-      await abortable(this.getClient(), controller.signal);
-      controller.signal.throwIfAborted();
-      const current = this.runtime.get(request.sessionId);
-      const capability = providerBrowserPermissionCapability(request.permissionMode, request.interactionMode);
-      let resumeFrom = request.resumeFrom;
-      if (current && this.requiresBrowserReplacement(current, request, capability)) {
-        resumeFrom = current.session.sessionId;
-        await this.runtime.stop(request.sessionId);
-      }
-      const state = await this.runtime.acquire({ sessionId: request.sessionId, threadId: request.threadId, cwd: request.cwd, permissionMode: request.permissionMode, resumeFrom, signal: controller.signal });
-      controller.signal.throwIfAborted();
-      const controls = this.applyControls(state, request).finally(() => { if (state.controls === controls) state.controls = undefined; });
-      state.controls = controls;
-      await abortable(controls, controller.signal);
-      controller.signal.throwIfAborted();
-      const task = this.runTurn(state).finally(() => { this.tasks.delete(task); });
-      this.tasks.add(task);
-      void task.catch(async (error: unknown) => {
-        logger.error("Copilot turn failed", { executionId: request.turnExecutionId, error: toError(error).message });
-        await this.deliveryFailureHandler?.(routingFor(request), toError(error));
-      }).catch((error: unknown) => logger.error("Copilot turn failure handler failed", { error: toError(error).message }));
-    } finally {
-      this.admissions.delete(request.sessionId);
-    }
+  sendTurn(request: TurnRequest<"copilot">): Effect.Effect<void, CopilotFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.shuttingDown) return yield* Effect.fail(this.failure("sendTurn", new Error("Copilot Provider is shutting down")));
+      const currentState = this.runtime.get(request.sessionId);
+      if (this.admissions.has(request.sessionId) || currentState?.turn || currentState?.controls) return yield* Effect.fail(this.failure("sendTurn", new Error("Copilot session already has an active turn")));
+      yield* this.withAdmission(request, false, (controller) => Effect.gen({ self: this }, function* () {
+        yield* this.io("sendTurn", () => abortable(this.getClient(), controller.signal));
+        const current = this.runtime.get(request.sessionId);
+        const capability = providerBrowserPermissionCapability(request.permissionMode, request.interactionMode);
+        let resumeFrom = request.resumeFrom;
+        if (current && this.requiresBrowserReplacement(current, request, capability)) {
+          resumeFrom = current.session.sessionId;
+          yield* this.io("sendTurn", () => this.runtime.stop(request.sessionId));
+        }
+        const state = yield* this.io("sendTurn", () => this.runtime.acquire({ sessionId: request.sessionId, threadId: request.threadId, cwd: request.cwd, permissionMode: request.permissionMode, resumeFrom, signal: controller.signal }));
+        const controls = this.applyControls(state, request).finally(() => { if (state.controls === controls) state.controls = undefined; });
+        state.controls = controls;
+        yield* this.io("sendTurn", () => abortable(controls, controller.signal));
+        const scope = Scope.forkUnsafe(this.effectScope);
+        let task: Promise<void>;
+        const registered = this.effectRunner.run(Scope.addFinalizer(scope, Effect.promise(async () => {
+          await task.then(() => {}, () => {});
+          this.tasks.delete(task);
+        })));
+        task = registered.then(() => this.runTurn(state));
+        this.tasks.add(task);
+        void task.finally(() => this.effectRunner.run(Scope.close(scope, Exit.void))).catch(async (error: unknown) => {
+          logger.error("Copilot turn failed", { executionId: request.turnExecutionId, error: toError(error).message });
+          await this.deliveryFailureHandler?.(routingFor(request), toError(error));
+        }).catch((error: unknown) => logger.error("Copilot turn failure handler failed", { error: toError(error).message }));
+      }));
+    });
+  }
+
+  private withAdmission<T>(request: TurnRequest<"copilot">, utility: boolean, operation: (controller: AbortController) => Effect.Effect<T, CopilotFailure>): Effect.Effect<T, CopilotFailure> {
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const admission = { request, controller: new AbortController(), scope: Scope.forkUnsafe(this.effectScope), utility };
+        this.admissions.set(request.sessionId, admission);
+        return admission;
+      }),
+      (admission) => Effect.gen({ self: this }, function* () {
+        let finish!: () => void;
+        const completion = new Promise<void>((resolve) => { finish = resolve; });
+        this.tasks.add(completion);
+        return yield* Effect.gen({ self: this }, function* () {
+          const fiber = yield* Effect.forkIn(operation(admission.controller), admission.scope, { startImmediately: true });
+          const exit = yield* Fiber.await(fiber);
+          if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+            admission.controller.abort();
+            return yield* Effect.fail(this.failure(utility ? "complete" : "sendTurn", admission.controller.signal.reason));
+          }
+          return yield* exit;
+        }).pipe(Effect.ensuring(Effect.sync(() => {
+          finish();
+          this.tasks.delete(completion);
+        })));
+      }),
+      (admission, exit) => Effect.gen({ self: this }, function* () {
+        admission.controller.abort();
+        yield* Scope.close(admission.scope, Exit.void);
+        // Shutdown already owns the session join and needs the cancelled admission to release its waiter first.
+        if (!this.shuttingDown && Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) yield* this.io(utility ? "complete" : "sendTurn", () => this.runtime.stop(request.sessionId));
+      }).pipe(Effect.ensuring(Effect.sync(() => { this.admissions.delete(request.sessionId); }))),
+    );
+  }
+
+  private failure(operation: string, cause: unknown): CopilotFailure {
+    return cause instanceof CopilotDeadlineError
+      ? new CopilotDeadlineExceeded({ label: operation, operation, cause })
+      : new CopilotSdkFailed({ operation, cause });
+  }
+
+  private io<T>(operation: string, work: (signal: AbortSignal) => Promise<T>): Effect.Effect<T, CopilotFailure> {
+    return Effect.tryPromise({ try: work, catch: (cause) => this.failure(operation, cause) });
   }
 
   private requiresBrowserReplacement(state: CopilotSessionState, request: TurnRequest<"copilot">, capability: CopilotSessionState["browserCapability"]): boolean {
@@ -127,52 +201,66 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
   }
 
   /** Reconciles the captured session's exact plan file, including after idle eviction. */
-  async prepareImplement(input: Parameters<NonNullable<IAgentProvider["prepareImplement"]>>[0]): Promise<NativePlanFileOutcome> {
-    if (!input.nativePlanFile) return { outcome: "skipped", reason: "no-file" };
-    const { sessionId } = input.nativePlanFile;
-    if (!sessionId || sessionId === "." || sessionId === ".." || /[\\/]/.test(sessionId)) return { outcome: "skipped", reason: "unsafe-path" };
-    // A sync is an optimisation, so an unresolved launch must not fail Implement.
-    const configDir = await this.resolveConfigDirectory().catch((error: unknown) => {
-      logger.warn("Copilot plan sync skipped: config directory unresolved", { error: toError(error).message });
-      return undefined;
+  prepareImplement(input: Parameters<NonNullable<NativeCompletionCapable<CopilotFailure>["prepareImplement"]>>[0]): Effect.Effect<NativePlanFileOutcome, CopilotFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (!input.nativePlanFile) return { outcome: "skipped", reason: "no-file" };
+      const { sessionId } = input.nativePlanFile;
+      if (!sessionId || sessionId === "." || sessionId === ".." || /[\\/]/.test(sessionId)) return { outcome: "skipped", reason: "unsafe-path" };
+      // A sync is an optimisation, so an unresolved launch must not fail Implement.
+      const configDir = yield* this.io("prepareImplement", () => this.resolveConfigDirectory()).pipe(Effect.match({
+        onFailure: (error) => {
+          logger.warn("Copilot plan sync skipped: config directory unresolved", { error: toError(error.cause).message });
+          return undefined;
+        }, onSuccess: (directory) => directory,
+      }));
+      if (!configDir) return { outcome: "skipped", reason: "unproven" };
+      return yield* this.io("prepareImplement", () => rewriteNativePlanFile({ ...input, planRoot: NodePath.join(configDir, "session-state", sessionId), sessionId }));
     });
-    if (!configDir) return { outcome: "skipped", reason: "unproven" };
-    return rewriteNativePlanFile({ ...input, planRoot: NodePath.join(configDir, "session-state", sessionId), sessionId });
   }
 
   private async resolveConfigDirectory(): Promise<string> {
     if (this.configDir) return this.configDir;
-    const launch = await bounded(this.ports.launch.resolve(), 30_000, "Copilot launch resolution");
+    const launch = await this.bounded(this.ports.launch.resolve(), 30_000, "Copilot launch resolution");
     this.configDir = copilotConfigDirectory(launch.env);
     return this.configDir;
   }
   private async applyControls(state: CopilotSessionState, request: TurnRequest<"copilot">): Promise<void> {
-    if (state.request.model !== request.model || state.request.reasoningLevel !== request.reasoningLevel) {
-      await this.awaitNativeResource(state.session.setModel(request.model, { reasoningEffort: await this.reasoningEffort(request) }), 30_000, "Copilot model selection");
-      // Native model selection survives a later mode failure; retain its acknowledged value for retries.
-      state.request = { ...state.request, model: request.model, reasoningLevel: request.reasoningLevel };
+    const scope = Scope.forkUnsafe(this.effectScope);
+    try {
+      await this.runOwned(Effect.tryPromise({ try: async () => {
+        if (state.request.model !== request.model || state.request.reasoningLevel !== request.reasoningLevel) {
+          await this.awaitNativeResource(state.session.setModel(request.model, { reasoningEffort: await this.reasoningEffort(request) }), 30_000, "Copilot model selection", state.client, scope);
+          // Native model selection survives a later mode failure; retain its acknowledged value for retries.
+          state.request = { ...state.request, model: request.model, reasoningLevel: request.reasoningLevel };
+        }
+        await this.awaitNativeResource(state.session.rpc.mode.set({ mode: request.interactionMode === "plan" ? "plan" : "interactive" }), 30_000, "Copilot mode selection", state.client, scope);
+        if (state.request.permissionMode !== request.permissionMode) state.sessionGrants.clear();
+        state.request = request;
+      }, catch: (cause) => new CopilotSdkFailed({ cause }) }), scope);
+    } finally {
+      await this.effectRunner.run(Scope.close(scope, Exit.void));
     }
-    await this.awaitNativeResource(state.session.rpc.mode.set({ mode: request.interactionMode === "plan" ? "plan" : "interactive" }), 30_000, "Copilot mode selection");
-    if (state.request.permissionMode !== request.permissionMode) state.sessionGrants.clear();
-    state.request = request;
   }
 
   private getClient(): Promise<CopilotClient> {
     if (this.shuttingDown) return Promise.reject(new Error("Copilot Provider is shutting down"));
     if (this.transportFailure) return Promise.reject(this.transportFailure);
+    if (this.clientRetirement) return this.clientRetirement.then(() => this.getClient());
     if (this.client) return Promise.resolve(this.client);
-    this.clientTask ??= this.startClient().catch((error: unknown) => { this.clientTask = undefined; throw error; });
+    // A cancelled admission detaches its waiter, not the SDK startup or its cleanup.
+    this.clientTask ??= this.runOwned(Effect.tryPromise({ try: () => this.startClient(), catch: (cause) => new CopilotSdkFailed({ cause }) }).pipe(Effect.uninterruptible))
+      .catch((error: unknown) => { this.clientTask = undefined; throw error; });
     return this.clientTask;
   }
 
   private async startClient(): Promise<CopilotClient> {
-    const launch = await bounded(this.ports.launch.resolve(), 30_000, "Copilot launch resolution");
+    const launch = await this.bounded(this.ports.launch.resolve(), 30_000, "Copilot launch resolution");
     if (this.shuttingDown) throw new Error("Copilot Provider is shutting down");
     this.configDir = copilotConfigDirectory(launch.env);
     const client = new CopilotClient({ ...launch, cliArgs: ["--no-auto-update"] });
     this.startingClient = client;
-    try { await bounded(client.start(), 30_000, "Copilot SDK startup"); }
-    catch (error) { await bounded(client.forceStop(), 5_000, "Copilot failed startup cleanup"); throw error; }
+    try { await this.bounded(client.start(), 30_000, "Copilot SDK startup"); }
+    catch (error) { await this.bounded(client.forceStop(), 5_000, "Copilot failed startup cleanup"); throw error; }
     finally { this.startingClient = undefined; }
     this.client = client;
     this.watchConnection(client);
@@ -181,22 +269,33 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
 
   // A CLI that exits emits no session event and the SDK has no public close event, so polling is the only way to see it.
   private watchConnection(client: CopilotClient): void {
-    this.connectionWatch = setInterval(() => {
-      const connection = client.getState();
-      if (connection !== "disconnected" && connection !== "error") return;
-      void this.retireLostClient(client).catch((error: unknown) => logger.error("Copilot lost client retirement failed", { error: toError(error).message }));
-    }, 1_000);
-    this.connectionWatch.unref?.();
+    this.connectionWatch = Scope.forkUnsafe(this.effectScope);
+    // Like the action-port monitor, keep Node's interval for callers that fake only interval timers.
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => {
+        const timer = setInterval(() => {
+          const connection = client.getState();
+          if (connection !== "disconnected" && connection !== "error") return;
+          void this.retireLostClient(client).catch((error: unknown) => logger.error("Copilot lost client retirement failed", { error: toError(error).message }));
+        }, 1_000);
+        timer.unref?.();
+        return timer;
+      }),
+      (timer) => Effect.sync(() => clearInterval(timer)),
+    ).pipe(Scope.provide(this.connectionWatch)));
+  }
+
+  private closeConnectionWatch(): void {
+    if (this.connectionWatch) this.effectRunner.start(Scope.close(this.connectionWatch, Exit.void));
+    this.connectionWatch = undefined;
   }
 
   // Unlike failTransport this does not fence the provider: the CLI is gone, so a fresh client can resume the native sessions.
-  private async retireLostClient(client: CopilotClient): Promise<void> {
-    if (this.client !== client || this.shuttingDown) return;
-    clearInterval(this.connectionWatch);
-    this.connectionWatch = undefined;
+  private retireLostClient(client: CopilotClient, error = new Error("Copilot CLI disconnected")): Promise<void> {
+    if (this.client !== client || (this.shuttingDown && !(error instanceof CopilotDeadlineError))) return this.clientRetirement ?? Promise.resolve();
+    this.closeConnectionWatch();
     this.client = undefined;
     this.clientTask = undefined;
-    const error = new Error("Copilot CLI disconnected");
     for (const admission of this.admissions.values()) admission.controller.abort(error);
     const idle: string[] = [];
     for (const state of this.runtime.states()) {
@@ -206,8 +305,14 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
       turn.settle("failed", error);
       this.publishTurnError(state, turn, error.message);
     }
-    await Promise.allSettled(idle.map((sessionId) => this.runtime.stop(sessionId)));
-    await bounded(client.forceStop(), 5_000, "Copilot lost client cleanup");
+    const retirement = this.runOwned(Effect.tryPromise({ try: async () => {
+      // Start containment before waiting for idle-session cleanup, and join it before a replacement can start.
+      const stopped = this.bounded(client.forceStop(), 5_000, "Copilot lost client cleanup");
+      await Promise.all([stopped, Promise.allSettled(idle.map((sessionId) => this.runtime.stop(sessionId)))]);
+    }, catch: (cause) => new CopilotSdkFailed({ cause }) }).pipe(Effect.uninterruptible));
+    this.clientRetirement = retirement;
+    void retirement.then(() => { if (this.clientRetirement === retirement) this.clientRetirement = undefined; }, () => {});
+    return retirement;
   }
 
   /** Creates one SDK session, preserving discovery and explicit resume failures. */
@@ -216,8 +321,16 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
     if (!admission) throw new Error("Copilot turn admission is missing");
     const request = admission.request;
     if (admission.utility) {
-      const session = await this.awaitNativeResource((await this.getClient()).createSession({ onPermissionRequest: approveAll, model: request.model || undefined, workingDirectory: args.cwd, enableConfigDiscovery: true, skillDirectories: userSkillDirectories(), systemMessage: { content: readUserInstructions() ?? "" } }), 30_000, "Copilot session startup");
-      return { state: { sessionId: args.sessionId, session, planRoot: "", cwd: args.cwd, request, browserGrant: null, browserCapability: "privileged", nativeEventIds: new Set(), sessionGrants: new Set(), utilityBusy: true }, pids: [] };
+      const client = await this.getClient();
+      const session = await this.awaitNativeResource(client.createSession({
+        onPermissionRequest: approveAll,
+        model: request.model || undefined,
+        workingDirectory: args.cwd,
+        enableConfigDiscovery: true,
+        skillDirectories: await userSkillDirectories(),
+        systemMessage: { content: await readUserInstructions() ?? "" },
+      }), 30_000, "Copilot session startup", client);
+      return { state: { sessionId: args.sessionId, client, session, planRoot: "", cwd: args.cwd, request, browserGrant: null, browserCapability: "privileged", nativeEventIds: new Set(), sessionGrants: new Set(), utilityBusy: true }, pids: [] };
     }
     const browserCapability = providerBrowserPermissionCapability(request.permissionMode, request.interactionMode);
     const stage = this.host.browser.stage({ providerId: this.id, providerSessionId: args.resumeFrom ?? args.sessionId, mcodeSessionId: args.sessionId, threadId: args.threadId, workspaceId: request.workspaceId, permissionCapability: browserCapability });
@@ -226,24 +339,24 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
       const client = await this.getClient();
       const options = await this.sessionOptions(request, browserGrant, args.sessionId);
       const operation = openCopilotSession(client, options, args.resumeFrom, request.resumeRequired === true);
-      const session = await this.awaitNativeResource(operation, 30_000, "Copilot session startup");
+      const session = await this.awaitNativeResource(operation, 30_000, "Copilot session startup", client);
       const planRoot = NodePath.join(options.configDir, "session-state", session.sessionId);
-      return { state: { sessionId: args.sessionId, session, planRoot, cwd: args.cwd, request, browserGrant, browserCapability, nativeEventIds: new Set(), sessionGrants: new Set() }, pids: [] };
+      return { state: { sessionId: args.sessionId, client, session, planRoot, cwd: args.cwd, request, browserGrant, browserCapability, nativeEventIds: new Set(), sessionGrants: new Set() }, pids: [] };
     } catch (error) {
       if (browserGrant) this.host.browser.release(browserGrant.leaseId);
-      await bounded(this.host.mcode.close(args.sessionId), 5_000, "Copilot startup mcode close");
+      await this.bounded(this.host.mcode.close(args.sessionId), 5_000, "Copilot startup mcode close");
       throw error;
     } finally {
       if (!browserGrant) this.host.browser.release(stage.leaseId);
     }
   }
 
-  private async awaitNativeResource<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  private async awaitNativeResource<T>(operation: Promise<T>, timeoutMs: number, label: string, client: CopilotClient, scope: Scope.Scope = this.effectScope): Promise<T> {
     // SessionRuntime retains pending spawn/close ownership after caller cancellation.
     // SDK resume cleanup and disconnect both mutate resources by native session ID.
-    try { return await bounded(operation, timeoutMs, label); }
+    try { return await this.bounded(operation, timeoutMs, label, scope); }
     catch (error) {
-      if (error instanceof CopilotDeadlineError) await this.failTransport(error);
+      if (error instanceof CopilotDeadlineError && this.client === client) await this.failTransport(error);
       throw error;
     }
   }
@@ -251,11 +364,12 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
   private async failTransport(error: Error): Promise<void> {
     // A deadline does not cancel the native RPC. Fence reuse before releasing its runtime slot.
     this.transportFailure ??= error;
+    this.closeConnectionWatch();
     for (const admission of this.admissions.values()) admission.controller.abort(this.transportFailure);
     for (const state of this.runtime.states()) state.turn?.settle("failed", error);
     const client = this.client;
     if (client) {
-      this.forceStopTask ??= bounded(client.forceStop(), 5_000, "Copilot failed transport cleanup");
+      this.forceStopTask ??= this.bounded(client.forceStop(), 5_000, "Copilot failed transport cleanup");
       try { await this.forceStopTask; }
       catch (cleanupError) { throw new AggregateError([error, cleanupError], "Copilot native transport retirement failed"); }
     }
@@ -277,19 +391,20 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
       reasoningEffort: await this.reasoningEffort(request),
       workingDirectory: request.cwd,
       enableConfigDiscovery: true,
-      skillDirectories: userSkillDirectories(),
-      systemMessage: composeCopilotSystemMessage(readUserInstructions(), instructions),
+      skillDirectories: await userSkillDirectories(),
+      systemMessage: composeCopilotSystemMessage(await readUserInstructions(), instructions),
       mcpServers,
     };
   }
 
   private async runTurn(state: CopilotSessionState): Promise<void> {
+    const scope = Scope.forkUnsafe(this.effectScope);
     const request = state.request;
     const routing = routingFor(request);
     let finish!: () => void;
     let failure: Error | undefined;
     const completed = new Promise<void>((resolve) => { finish = resolve; });
-    const turn: CopilotTurnState = { turnExecutionId: request.turnExecutionId, invocations: new Map(), nativeIdleObserved: false, tokensIn: 0, tokensOut: 0, cacheRead: 0, cacheWrite: 0, tools: new Map(), pendingPermissions: new Map(), completed, settle: (outcome, error) => {
+    const turn: NonNullable<CopilotSessionState["turn"]> = { scope, turnExecutionId: request.turnExecutionId, invocations: new Map(), nativeIdleObserved: false, tokensIn: 0, tokensOut: 0, cacheRead: 0, cacheWrite: 0, tools: new Map(), pendingPermissions: new Map(), completed, settle: (outcome, error) => {
       turn.outcome ??= outcome;
       failure ??= error;
       finish();
@@ -300,29 +415,41 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
     const liveNativeEventIds = new Set<string>();
     const unsubscribe = state.session.on((event) => this.acceptNativeEvent(state, turn, liveNativeEventIds, event));
     this.publish(state, { type: "system", threadId: request.threadId, subtype: `sdk_session_id:${state.session.sessionId}` });
-    try {
-      const planBaseline = await this.readPlanBaseline(state);
-      await bounded(state.session.send({ prompt: request.message, attachments: request.attachments?.map((attachment) => ({ type: "file" as const, path: attachment.sourcePath })) }), 30_000, "Copilot turn dispatch");
-      await completed;
-      await this.publishPlanTurnMessage(state, turn, planBaseline);
-    } catch (error) {
-      turn.settle("failed", toError(error));
-      this.publishTurnError(state, turn, toError(error).message);
-    } finally {
-      unsubscribe();
-      this.cancelPermissions(state, "turn_ended");
-      this.publishOpenChildEndings(state, turn);
-      this.publishAssistantTextBoundary(state, turn);
-      if (turn.outcome === "completed") this.publish(state, { type: "turnComplete", threadId: request.threadId, reason: "end_turn", costUsd: null, tokensIn: turn.tokensIn, tokensOut: turn.tokensOut, contextWindow: turn.contextWindow, totalProcessedTokens: turn.tokensIn + turn.tokensOut + turn.cacheRead + turn.cacheWrite, cacheReadTokens: turn.cacheRead, cacheWriteTokens: turn.cacheWrite, costMultiplier: turn.cost, providerId: this.id });
-      this.publish(state, { type: "ended", threadId: request.threadId, turnExecutionId: request.turnExecutionId, ...(turn.outcome === "completed" ? {} : { outcome: turn.outcome === "cancelled" ? "cancelled" as const : "errored" as const }) });
-      try { await this.publisher.waitForExecution(routing); }
-      finally {
-        try { if (turn.abortTask) await bounded(turn.abortTask, 5_000, "Copilot turn interruption cleanup"); }
+    const operation = Effect.gen({ self: this }, function* () {
+      const planBaseline = yield* Effect.tryPromise({ try: () => this.readPlanBaseline(state), catch: (cause) => new CopilotSdkFailed({ cause }) });
+      yield* Effect.tryPromise({
+        try: () => state.session.send({ prompt: request.message, attachments: request.attachments?.map((attachment) => ({ type: "file" as const, path: attachment.sourcePath })) }),
+        catch: (cause) => new CopilotSdkFailed({ cause }),
+      }).pipe(Effect.timeoutOrElse({ duration: 30_000, orElse: () => Effect.fail(new CopilotDeadlineExceeded({ label: "Copilot turn dispatch" })) }));
+      yield* Effect.promise(() => completed);
+      yield* Effect.tryPromise({ try: () => this.publishPlanTurnMessage(state, turn, planBaseline), catch: (cause) => new CopilotSdkFailed({ cause }) });
+    }).pipe(
+      Effect.match({ onSuccess: () => {}, onFailure: (error) => {
+        const failure = error._tag === "CopilotSdkFailed" ? toError(error.cause) : new CopilotDeadlineError(`${error.label} timed out`);
+        turn.settle("failed", failure);
+        this.publishTurnError(state, turn, failure.message);
+      } }),
+      Effect.onInterrupt(() => Effect.sync(() => turn.settle("cancelled"))),
+      Effect.ensuring(Effect.promise(async () => {
+        unsubscribe();
+        this.cancelPermissions(state, "turn_ended");
+        this.publishOpenChildEndings(state, turn);
+        this.publishAssistantTextBoundary(state, turn);
+        if (turn.outcome === "completed") this.publish(state, { type: "turnComplete", threadId: request.threadId, reason: "end_turn", costUsd: null, tokensIn: turn.tokensIn, tokensOut: turn.tokensOut, contextWindow: turn.contextWindow, totalProcessedTokens: turn.tokensIn + turn.tokensOut + turn.cacheRead + turn.cacheWrite, cacheReadTokens: turn.cacheRead, cacheWriteTokens: turn.cacheWrite, costMultiplier: turn.cost, providerId: this.id });
+        this.publish(state, { type: "ended", threadId: request.threadId, turnExecutionId: request.turnExecutionId, ...(turn.outcome === "completed" ? {} : { outcome: turn.outcome === "cancelled" ? "cancelled" as const : "errored" as const }) });
+        try { await this.publisher.waitForExecution(routing); }
         finally {
-          if (state.turn === turn) { state.turn = undefined; }
-          if (turn.outcome === "failed") await this.runtime.stop(state.sessionId);
+          try { if (turn.abortTask) await this.awaitAbort(state, turn.abortTask, "Copilot turn interruption cleanup"); }
+          finally {
+            if (state.turn === turn) { state.turn = undefined; }
+            if (turn.outcome === "failed") await this.runtime.stop(state.sessionId);
+          }
         }
-      }
+      })),
+    );
+    try { await this.runOwned(operation, scope, () => {}); }
+    finally {
+      await this.effectRunner.run(Scope.close(scope, Exit.void));
     }
     if (failure) throw failure;
   }
@@ -350,7 +477,7 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
    */
   private async readNativePlan(state: CopilotSessionState): Promise<{ content: string; path: string | null; hash: string } | undefined> {
     try {
-      const plan = await this.awaitNativeResource(state.session.rpc.plan.read(), 30_000, "Copilot plan capture");
+      const plan = await this.awaitNativeResource(state.session.rpc.plan.read(), 30_000, "Copilot plan capture", state.client);
       if (!plan.exists || !plan.content?.trim() || plan.content.length > PLAN_MAX_CONTENT_CHARS) return undefined;
       return { content: plan.content, path: plan.path, hash: NodeCrypto.createHash("sha256").update(plan.content).digest("hex") };
     } catch (error) {
@@ -443,7 +570,7 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
     const turn = state?.turn;
     if (!state || !turn || turn.outcome) return { kind: "denied-interactively-by-user" };
     const policy = nativeApprovalPolicy(state.request, native, NodePath.join(state.planRoot, "plan.md"));
-    if (policy) return policy;
+    if (policy) return this.runOwned(Effect.tryPromise({ try: async () => policy, catch: (cause) => new CopilotSdkFailed({ cause }) }), turn.scope, () => ({ kind: "denied-interactively-by-user" }));
     if (this.consumePermissionGrant(state, native)) return { kind: "approved" };
     const scope = copilotSessionScope(native);
     if (scope?.keys.every((key) => state.sessionGrants.has(key))) return { kind: "approved" };
@@ -451,10 +578,10 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
     const requestId = NodeCrypto.randomUUID();
     const body = copilotApprovalBody(native, scope);
     const request = { requestId, threadId: state.request.threadId, body };
-    return new Promise((resolve) => {
+    return this.runOwned(Effect.promise(() => new Promise<PermissionRequestResult>((resolve) => {
       turn.pendingPermissions.set(requestId, { request, resolve, sessionGrantKeys: scope?.keys ?? [] });
       this.emit("approval_request", request);
-    });
+    })), turn.scope, () => ({ kind: "denied-interactively-by-user" }));
   }
   private consumePermissionGrant(state: CopilotSessionState, native: NativePermissionRequest): boolean {
     const path = typeof native.path === "string" ? native.path : typeof native.fileName === "string" ? native.fileName : undefined;
@@ -462,27 +589,29 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
   }
 
   /** Resolve the live native handler before publishing the outcome. */
-  async resolveApproval(requestId: string, response: ApprovalResponse): Promise<ApprovalRespondResult> {
-    for (const state of this.runtime.states()) {
-      const turn = state.turn;
-      if (!turn) continue;
-      const pending = turn.pendingPermissions.get(requestId);
-      if (!pending) continue;
-      if ("autoDeny" in response) pending.unanswerable = true;
-      const choice = approvalChoice(pending.request.body, response);
-      if (!choice && !("autoDeny" in response)) return { status: "failed", message: "The approval choice is unavailable" };
-      if (choice?.id === "allow-session") {
-        for (const key of pending.sessionGrantKeys) state.sessionGrants.add(key);
+  resolveApproval(requestId: string, response: ApprovalResponse): Effect.Effect<ApprovalRespondResult, CopilotFailure> {
+    return Effect.gen({ self: this }, function* () {
+      for (const state of this.runtime.states()) {
+        const turn = state.turn;
+        if (!turn) continue;
+        const pending = turn.pendingPermissions.get(requestId);
+        if (!pending) continue;
+        if ("autoDeny" in response) pending.unanswerable = true;
+        const choice = approvalChoice(pending.request.body, response);
+        if (!choice && !("autoDeny" in response)) return { status: "failed" as const, message: "The approval choice is unavailable" };
+        if (choice?.id === "allow-session") {
+          for (const key of pending.sessionGrantKeys) state.sessionGrants.add(key);
+        }
+        pending.resolve(this.nativeApprovalResult(choice, response));
+        turn.pendingPermissions.delete(requestId);
+        yield* Effect.promise(() => Promise.resolve());
+        this.publish(state, approvalReceipt(pending.request, approvalOutcome(choice, response)));
+        this.emit("approval_resolved", { requestId, threadId: pending.request.threadId,
+          outcome: approvalOutcome(choice, response) });
+        return { status: "resolved" as const };
       }
-      pending.resolve(this.nativeApprovalResult(choice, response));
-      turn.pendingPermissions.delete(requestId);
-      await Promise.resolve();
-      this.publish(state, approvalReceipt(pending.request, approvalOutcome(choice, response)));
-      this.emit("approval_resolved", { requestId, threadId: pending.request.threadId,
-        outcome: approvalOutcome(choice, response) });
-      return { status: "resolved" };
-    }
-    return { status: "not_pending" };
+      return { status: "not_pending" as const };
+    }).pipe(Effect.uninterruptible);
   }
 
   private nativeApprovalResult(choice: ApprovalChoice | undefined, response: ApprovalResponse): PermissionRequestResult {
@@ -517,20 +646,30 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
   /** Interrupts a turn through SDK abort without disconnecting the native session. */
   async interrupt(state: CopilotSessionState): Promise<void> {
     await state.controls;
-    if (!state.turn) { if (state.utilityBusy) await bounded(state.session.abort(), 5_000, "Copilot utility interruption"); return; }
+    if (!state.turn) { if (state.utilityBusy && !state.clientLost) await this.awaitAbort(state, state.session.abort(), "Copilot utility interruption"); return; }
     if (state.turn.outcome === "completed" || state.turn.outcome === "failed") return;
     this.cancelPermissions(state);
     state.turn.outcome ??= "cancelled";
     const turn = state.turn;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       turn.abortTask ??= state.session.abort();
-      await bounded(turn.abortTask, 5_000, "Copilot turn interruption");
-      await Promise.race([turn.completed, new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); })]);
+      await this.awaitAbort(state, turn.abortTask, "Copilot turn interruption");
+      await this.runOwned(Effect.promise(() => turn.completed).pipe(Effect.timeoutOption(2_000), Effect.asVoid), turn.scope, () => {});
     } finally {
-      clearTimeout(timer);
       turn.settle("cancelled");
       if (!turn.nativeIdleObserved) state.retireRequested = true;
+    }
+  }
+
+  private async awaitAbort(state: CopilotSessionState, operation: Promise<void>, label: string): Promise<void> {
+    if (state.clientLost) return;
+    try { await this.bounded(operation, 5_000, label); }
+    catch (error) {
+      if (error instanceof CopilotDeadlineError) {
+        if (state.turn) state.turn.outcome = "failed";
+        await this.retireLostClient(state.client, error);
+      }
+      throw error;
     }
   }
   /** Closes a native session and all host leases exactly once under the runtime. */
@@ -541,40 +680,49 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
     try {
       try { await state.controls; }
       // A session on a lost client rejects every RPC, so disconnect has nothing left to release.
-      finally { if (!state.clientLost) await this.awaitNativeResource(state.session.disconnect(), 5_000, "Copilot session close"); }
+      finally { if (!state.clientLost) await this.awaitNativeResource(state.session.disconnect(), 5_000, "Copilot session close", state.client); }
     }
     finally {
       if (state.browserGrant) this.host.browser.release(state.browserGrant.leaseId);
-      await bounded(this.host.mcode.close(state.sessionId), 5_000, "Copilot mcode close");
+      await this.bounded(this.host.mcode.close(state.sessionId), 5_000, "Copilot mcode close");
     }
   }
   /** Cancels an admitted/running turn; preserves its session for an ordinary follow-up. */
-  async stopSession(sessionId: string): Promise<void> {
-    const admission = this.admissions.get(sessionId);
-    admission?.controller.abort();
-    const state = this.runtime.get(sessionId);
-    if (state?.turn) {
-      try { await this.interrupt(state); }
-      finally { if (state.retireRequested) await this.runtime.stop(sessionId); }
-    }
-    else if (admission) await this.runtime.stop(sessionId);
+  stopSession(sessionId: string): Effect.Effect<void, CopilotFailure> {
+    return Effect.gen({ self: this }, function* () {
+      const admission = this.admissions.get(sessionId);
+      admission?.controller.abort();
+      const state = this.runtime.get(sessionId);
+      if (state?.turn) {
+        // A completed turn may still be draining a receipt; Stop must preserve that winner without joining its sink.
+        const scope = state.turn.outcome === "completed" ? undefined : state.turn.scope;
+        yield* Effect.acquireUseRelease(Effect.void, () => this.io("stopSession", () => this.interrupt(state)), () => Effect.gen({ self: this }, function* () {
+          if (scope) yield* Scope.close(scope, Exit.void);
+          if (state.retireRequested) yield* this.io("stopSession", () => this.runtime.stop(sessionId));
+        }));
+      }
+      else if (admission) yield* this.io("stopSession", () => this.runtime.stop(sessionId));
+    }).pipe(Effect.uninterruptible);
   }
   /** Explicitly discards session context when the server requires replacement. */
-  async discardSession(sessionId: string): Promise<void> { await this.runtime.stop(sessionId); }
+  discardSession(sessionId: string): Effect.Effect<void, CopilotFailure> { return this.io("discardSession", () => this.runtime.stop(sessionId)); }
   /** Routes a failed canonical delivery to the server authority for its exact execution. */
   setCanonicalTurnDeliveryFailureHandler(handler: (routing: CanonicalLiveEventRouting, error: Error) => Promise<void>): void { this.deliveryFailureHandler = handler; }
   /** Evicts only sessions the shared runtime confirms are idle and unprotected. */
-  async evictNonBusySessions(reason: string, isProtected?: (sessionId: string) => boolean): Promise<{ before: number; after: number; evicted: string[] }> { return this.runtime.evictNonBusy(reason, isProtected); }
+  evictNonBusySessions(reason: string, isProtected?: (sessionId: string) => boolean): Effect.Effect<{ before: number; after: number; evicted: string[] }, CopilotFailure> { return this.io("evictNonBusySessions", () => this.runtime.evictNonBusy(reason, isProtected)); }
 
   /** Fetches the native model catalog with a bounded ten-minute cache. */
-  async listModels(): Promise<ProviderModelInfo[]> {
-    if (this.modelCache && Date.now() - this.modelCache.at < 600_000) return this.modelCache.models;
-    const models = (await bounded((await this.getClient()).listModels(), 30_000, "Copilot model catalog")).map(mapModel);
-    this.modelCache = { at: Date.now(), models };
-    return models;
+  listModels(): Effect.Effect<ProviderModelInfo[], CopilotFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.modelCache && Date.now() - this.modelCache.at < 600_000) return this.modelCache.models;
+      const client = yield* this.io("listModels", () => this.getClient());
+      const models = (yield* this.io("listModels", () => this.bounded(client.listModels(), 30_000, "Copilot model catalog"))).map(mapModel);
+      this.modelCache = { at: Date.now(), models };
+      return models;
+    });
   }
   private async reasoningEffort(request: TurnRequest<"copilot">): Promise<"low" | "medium" | "high" | "xhigh" | undefined> {
-    const model = (await this.listModels()).find((entry) => entry.id === request.model);
+    const model = (await this.runOwned(this.listModels())).find((entry) => entry.id === request.model);
     if (!model?.supportsReasoning) return undefined;
     const requested = nativeReasoningEffort(request.reasoningLevel);
     if (requested && model.supportedReasoningEfforts?.includes(requested)) return requested;
@@ -582,71 +730,106 @@ export class CopilotProvider extends NodeEvents.EventEmitter implements IAgentPr
     return fallback && model.supportedReasoningEfforts?.includes(fallback) ? fallback : undefined;
   }
   /** Fetches native account quota without introducing a second session pool. */
-  async getUsage() {
-    const quota = await (await this.getClient()).rpc.account.getQuota();
-    return { providerId: this.id, quotaCategories: normalizeQuotaSnapshots(quota.quotaSnapshots ?? {}) };
+  getUsage() {
+    return Effect.gen({ self: this }, function* () {
+      const client = yield* this.io("getUsage", () => this.getClient());
+      const quota = yield* this.io("getUsage", () => client.rpc.account.getQuota());
+      return { providerId: this.id, quotaCategories: normalizeQuotaSnapshots(quota.quotaSnapshots ?? {}) };
+    });
   }
   /** Reports sign-in from the SDK's own auth status; a slow or failed SDK reads as unknown. */
-  async describeStatus() {
-    const auth = await describeCopilotAuth(async () => bounded((await this.getClient()).getAuthStatus(), 5_000, "Copilot auth status"));
-    return { ...auth, cli: await this.ports.launch.describeCli?.() };
+  describeStatus() {
+    return Effect.gen({ self: this }, function* () {
+      const auth = yield* this.io("describeStatus", () => describeCopilotAuth(async () => this.bounded((await this.getClient()).getAuthStatus(), 5_000, "Copilot auth status")));
+      const cli = yield* this.io("describeStatus", async () => this.ports.launch.describeCli?.());
+      return { ...auth, cli };
+    });
   }
   /** Invalidates server-owned CLI discovery after an update. */
   clearCliVersionCache(): void {
     this.ports.launch.clearCliVersionCache?.();
   }
   /** Runs an isolated utility completion with native configuration discovery. */
-  async complete(prompt: string, model: string, cwd: string, _options?: CompletionOptions): Promise<string> {
-    return this.runUtility(prompt, cwd, model);
-  }
-  private async runUtility(prompt: string, cwd: string, model?: string, signal?: AbortSignal): Promise<string> {
-    signal?.throwIfAborted();
-    if (this.shuttingDown) throw new Error("Copilot Provider is shutting down");
-    const sessionId = `copilot-utility-${NodeCrypto.randomUUID()}`;
-    const controller = new AbortController();
-    const request: TurnRequest<"copilot"> = { sessionId, threadId: sessionId, turnId: NodeCrypto.randomUUID(), turnExecutionId: NodeCrypto.randomUUID(), workspaceId: sessionId, message: prompt, cwd, model: model ?? "", permissionMode: "full", interactionMode: "build", approvalReviewMode: "manual", providerOptions: {} };
-    this.admissions.set(sessionId, { request, controller, utility: true });
-    const abort = (): void => { controller.abort(); void this.runtime.stop(sessionId).catch((error: unknown) => logger.warn("Copilot utility stop failed", { error: toError(error).message })); };
-    signal?.addEventListener("abort", abort, { once: true });
-    const operation = this.runUtilitySession(request, controller.signal).finally(() => { this.admissions.delete(sessionId); signal?.removeEventListener("abort", abort); });
-    const task = operation.then(() => {}, () => {}).finally(() => { this.tasks.delete(task); });
-    this.tasks.add(task);
-    return operation;
+  complete(prompt: string, model: string, cwd: string, _options?: CompletionOptions): Effect.Effect<string, CopilotFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.shuttingDown) return yield* Effect.fail(this.failure("complete", new Error("Copilot Provider is shutting down")));
+      const sessionId = `copilot-utility-${NodeCrypto.randomUUID()}`;
+      const request: TurnRequest<"copilot"> = { sessionId, threadId: sessionId, turnId: NodeCrypto.randomUUID(), turnExecutionId: NodeCrypto.randomUUID(), workspaceId: sessionId, message: prompt, cwd, model: model ?? "", permissionMode: "full", interactionMode: "build", approvalReviewMode: "manual", providerOptions: {} };
+      return yield* this.withAdmission(request, true, (controller) => this.io("complete", () => this.runUtilitySession(request, controller.signal)));
+    });
   }
   private async runUtilitySession(request: TurnRequest<"copilot">, signal: AbortSignal): Promise<string> {
+    const scope = Scope.forkUnsafe(this.effectScope);
     try {
       await abortable(this.getClient(), signal);
       signal.throwIfAborted();
       const state = await this.runtime.acquire({ sessionId: request.sessionId, threadId: request.threadId, cwd: request.cwd, permissionMode: request.permissionMode, signal });
-      const response = await abortable(bounded(state.session.sendAndWait({ prompt: request.message }, 120_000), 120_000, "Copilot utility completion"), signal);
+      const response = await abortable(this.runOwned(Effect.tryPromise({ try: () => state.session.sendAndWait({ prompt: request.message }, 120_000), catch: (cause) => new CopilotSdkFailed({ cause }) }).pipe(
+        Effect.timeoutOrElse({ duration: 120_000, orElse: () => Effect.fail(new CopilotDeadlineExceeded({ label: "Copilot utility completion" })) }),
+      ), scope), signal);
       signal.throwIfAborted();
       const text = response?.data.content?.trim();
       if (!text) throw new Error("Copilot returned no text content");
       return text;
-    } finally { await this.runtime.stop(request.sessionId); }
+    } finally {
+      try { await this.effectRunner.run(Scope.close(scope, Exit.void)); }
+      finally { await this.runtime.stop(request.sessionId); }
+    }
   }
 
   /** Fences admission, awaits native cleanup, and stops the SDK's publicly owned client. */
-  shutdown(): Promise<void> {
-    this.shuttingDown = true;
-    clearInterval(this.connectionWatch);
-    this.shutdownTask ??= this.performShutdown();
-    return this.shutdownTask;
+  shutdown(): Effect.Effect<void, CopilotFailure> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.shuttingDown) return yield* Deferred.await(this.shutdownResult);
+      this.shuttingDown = true;
+      this.closeConnectionWatch();
+      yield* Effect.gen({ self: this }, function* () {
+        const turnScopes = this.runtime.states().flatMap((state) => state.turn ? [state.turn.scope] : []);
+        const admissionsClosed = [...this.admissions.values()].map((admission) => this.effectRunner.run(Scope.close(admission.scope, Exit.void)));
+        const startup = this.clientTask;
+        const startingClient = this.startingClient;
+        if (startingClient) yield* this.io("shutdown", () => this.bounded(startingClient.forceStop(), 5_000, "Copilot startup shutdown"));
+        const results = yield* Effect.promise(() => Promise.allSettled([this.runtime.shutdown(), ...admissionsClosed]));
+        // Startup belongs to its requesting operation; shutdown has stopped its partial client.
+        // Await settlement without counting the cancelled startup as a cleanup failure.
+        yield* Effect.promise(() => Promise.allSettled([startup]));
+        results.push(...yield* Effect.promise(() => Promise.allSettled(turnScopes.map((scope) => this.effectRunner.run(Scope.close(scope, Exit.void))))));
+        results.push(...yield* Effect.promise(() => Promise.allSettled(this.tasks)));
+        results.push(...yield* Effect.promise(() => Promise.allSettled([this.publisher.stopAdmissionAndDrain()])));
+        const client = this.client;
+        if (client) {
+          const errors = yield* this.io("shutdown", () => this.bounded(client.stop(), 5_000, "Copilot SDK shutdown").catch(async (error: unknown) => { await this.bounded(client.forceStop(), 5_000, "Copilot SDK forced shutdown"); return [toError(error)]; }));
+          if (errors.length) { yield* this.io("shutdown", () => this.bounded(client.forceStop(), 5_000, "Copilot SDK stop failure cleanup")); results.push({ status: "rejected", reason: new AggregateError(errors, "Copilot SDK stop failed") }); }
+        }
+        results.push(...yield* Effect.promise(() => Promise.allSettled([this.forceStopTask, this.clientRetirement])));
+        const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+        if (failures.length) return yield* Effect.fail(this.failure("shutdown", new AggregateError(failures, "Copilot provider shutdown failed")));
+      }).pipe(Effect.ensuring(Scope.close(this.effectScope, Exit.void)), Effect.onExit((exit) => Deferred.done(this.shutdownResult, exit)));
+    }).pipe(Effect.uninterruptible);
   }
-  private async performShutdown(): Promise<void> {
-    for (const admission of this.admissions.values()) admission.controller.abort();
-    if (this.startingClient) await bounded(this.startingClient.forceStop(), 5_000, "Copilot startup shutdown");
-    const results = await Promise.allSettled([this.runtime.shutdown(), this.clientTask]);
-    results.push(...await Promise.allSettled(this.tasks));
-    results.push(...await Promise.allSettled([this.publisher.stopAdmissionAndDrain()]));
-    const client = this.client;
-    if (client) {
-      const errors = await bounded(client.stop(), 5_000, "Copilot SDK shutdown").catch(async (error: unknown) => { await bounded(client.forceStop(), 5_000, "Copilot SDK forced shutdown"); return [toError(error)]; });
-      if (errors.length) { await bounded(client.forceStop(), 5_000, "Copilot SDK stop failure cleanup"); results.push({ status: "rejected", reason: new AggregateError(errors, "Copilot SDK stop failed") }); }
-    }
-    results.push(...await Promise.allSettled([this.forceStopTask]));
-    const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-    if (failures.length) throw new AggregateError(failures, "Copilot provider shutdown failed");
+
+  private bounded<T>(operation: Promise<T>, timeoutMs: number, label: string, scope: Scope.Scope = this.effectScope): Promise<T> {
+    return this.runOwned(Effect.tryPromise({ try: () => operation, catch: (cause) => new CopilotSdkFailed({ cause }) }).pipe(
+      Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.fail(new CopilotDeadlineExceeded({ label })) }),
+    ), scope);
+  }
+
+  private runOwned<T>(operation: Effect.Effect<T, CopilotSdkFailed | CopilotDeadlineExceeded>, scope: Scope.Scope = this.effectScope, onInterrupt?: () => T): Promise<T> {
+    return new Promise((resolve, reject) => {
+      this.effectRunner.start(Effect.withFiber((fiber) => {
+        Fiber.runIn(fiber, scope);
+        return operation;
+      }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: (error) => reject(error._tag === "CopilotSdkFailed" ? error.cause : new CopilotDeadlineError(`${error.label} timed out`)) }),
+        Effect.onExit((exit) => Effect.sync(() => {
+          if (Exit.isSuccess(exit)) return;
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            if (onInterrupt) resolve(onInterrupt());
+            else reject(new Error("Copilot Provider is shutting down"));
+          } else reject(Cause.squash(exit.cause));
+        })),
+      ));
+    });
   }
 }
 
@@ -729,12 +912,23 @@ function nativeReasoningEffort(value: TurnRequest<"copilot">["reasoningLevel"]):
   return value;
 }
 class CopilotDeadlineError extends Error {}
-async function bounded<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([operation, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new CopilotDeadlineError(`${label} timed out`)), timeoutMs); })]);
-  } finally { clearTimeout(timer); }
+/** Expected SDK rejection with its original server-facing cause. */
+export class CopilotSdkFailed extends Data.TaggedError("CopilotSdkFailed")<{ readonly cause: unknown }> {
+  readonly provider = "copilot" as const;
+  readonly operation: string;
+  constructor(input: { cause: unknown; operation?: string }) { super(input); this.operation = input.operation ?? "sdk"; }
 }
+/** A bounded Copilot operation exceeded its existing deadline. */
+export class CopilotDeadlineExceeded extends Data.TaggedError("CopilotDeadlineExceeded")<{ readonly label: string }> {
+  readonly provider = "copilot" as const;
+  readonly operation: string;
+  readonly cause: unknown;
+  constructor(input: { label: string; operation?: string; cause?: unknown }) {
+    super(input); this.operation = input.operation ?? input.label; this.cause = input.cause ?? new CopilotDeadlineError(`${input.label} timed out`);
+  }
+}
+/** Copilot's existing SDK and deadline failures at its native boundary. */
+export type CopilotFailure = CopilotSdkFailed | CopilotDeadlineExceeded;
 async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   let abort!: () => void;

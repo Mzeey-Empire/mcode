@@ -1,11 +1,11 @@
 import type {
-  CodexProviderBoundary,
-  ClaudeProviderBoundary,
+  NativeCodexProviderBoundary,
+  NativeClaudeProviderBoundary,
   CursorProviderBoundary,
   DevinProviderBoundary,
   OpenCodeProviderBoundary,
   ProviderFactoryInput,
-  CopilotProviderBoundary,
+  NativeCopilotProviderBoundary,
 } from "./factory-types.js";
 import { createProviderBoundary } from "./private/factory.js";
 import { OPENCODE_SUPPORTED_CAPABILITIES, OpenCodeProvider } from "./private/opencode/opencode-provider.js";
@@ -15,7 +15,7 @@ import { ClaudeProvider } from "./private/claude/claude-provider.js";
 import { CopilotProvider } from "./private/copilot/copilot-provider.js";
 
 /** Prepares the Claude Provider boundary without inspecting or spawning its CLI. */
-export function createClaudeProvider(input: ProviderFactoryInput): ClaudeProviderBoundary {
+export function createClaudeProvider(input: ProviderFactoryInput): NativeClaudeProviderBoundary {
   createProviderBoundary("claude", [], input);
   for (const method of ["isConfigured", "issue", "refresh", "release", "revokeCredential"] as const) {
     if (typeof input.host.browser[method] !== "function") throw new TypeError(`Claude browser ${method} port is required`);
@@ -27,7 +27,7 @@ export function createClaudeProvider(input: ProviderFactoryInput): ClaudeProvide
 }
 
 /** Prepares the Codex Provider boundary without inspecting or spawning its CLI. */
-export function createCodexProvider(input: ProviderFactoryInput): CodexProviderBoundary {
+export function createCodexProvider(input: ProviderFactoryInput): NativeCodexProviderBoundary {
   createProviderBoundary("codex", [], input);
   if (!input.codex) throw new TypeError("Codex Provider ports are required");
   validateCodexPorts(input.codex);
@@ -35,7 +35,7 @@ export function createCodexProvider(input: ProviderFactoryInput): CodexProviderB
 }
 
 /** Prepares the Copilot Provider boundary without inspecting or spawning its CLI. */
-export function createCopilotProvider(input: ProviderFactoryInput): CopilotProviderBoundary {
+export function createCopilotProvider(input: ProviderFactoryInput): NativeCopilotProviderBoundary {
   createProviderBoundary("copilot", [], input);
   if (typeof input.copilot?.launch?.resolve !== "function") {
     throw new TypeError("Copilot Provider port launch.resolve is required");

@@ -1,4 +1,6 @@
 import type { IpcMain, IpcMainEvent, Session, WebContents } from "electron";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { PREVIEW_GUEST_CLIPBOARD_TRUST_CHANNEL } from "../contracts/guest-input.js";
 
 const TRUST_LIFETIME_MS = 5_000;
@@ -27,6 +29,7 @@ interface ClipboardPermissionContext {
 
 const guests = new Map<number, ClipboardGuestState>();
 const registeredClipboardIpc = new WeakSet<Pick<IpcMain, "on">>();
+let clipboardRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary };
 let nextGuestGeneration = 0;
 
 function documentUrl(value: string): string | null {
@@ -99,8 +102,10 @@ function consumeClipboardGrant(
 /** Registers the shared fail-closed permission policy for the Preview partition. */
 export function registerPreviewClipboardPermissionHandlers(
   previewPartition: Session,
-  clipboardIpc: Pick<IpcMain, "on">,
+  clipboardIpc: Pick<IpcMain, "on" | "removeListener">,
+  runner: BoundaryRunner<never> = clipboardRunner,
 ): void {
+  clipboardRunner = runner;
   previewPartition.setPermissionCheckHandler(
     (webContents, permission, requestingOrigin, details) =>
       consumeClipboardGrant(webContents, permission, {
@@ -120,14 +125,20 @@ export function registerPreviewClipboardPermissionHandlers(
     },
   );
   if (registeredClipboardIpc.has(clipboardIpc)) return;
-  registeredClipboardIpc.add(clipboardIpc);
-  clipboardIpc.on(
-    PREVIEW_GUEST_CLIPBOARD_TRUST_CHANNEL,
-    (event: IpcMainEvent) => {
-      if (event.senderFrame !== event.sender.mainFrame) return;
-      recordTrustedPreviewClipboardClick(event.sender);
-    },
-  );
+  const onTrustedClick = (event: IpcMainEvent) => {
+    if (event.senderFrame !== event.sender.mainFrame) return;
+    recordTrustedPreviewClipboardClick(event.sender);
+  };
+  runner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.acquireRelease(Effect.sync(() => {
+      registeredClipboardIpc.add(clipboardIpc);
+      clipboardIpc.on(PREVIEW_GUEST_CLIPBOARD_TRUST_CHANNEL, onTrustedClick);
+    }), () => Effect.sync(() => {
+      clipboardIpc.removeListener(PREVIEW_GUEST_CLIPBOARD_TRUST_CHANNEL, onTrustedClick);
+      registeredClipboardIpc.delete(clipboardIpc);
+    }));
+    yield* Effect.never;
+  })));
 }
 
 /** Tracks one Preview guest and its current main-frame document generation. */
@@ -156,18 +167,19 @@ export function registerPreviewClipboardGuest(
     state.grant = null;
   };
   const onDestroyed = () => unregisterPreviewClipboardGuest(webContents);
-  webContents.on("did-start-navigation", onNavigation);
-  webContents.once("destroyed", onDestroyed);
-  state.dispose = () => {
-    state.grant = null;
-    try {
+  guests.set(webContents.id, state);
+  state.dispose = clipboardRunner.start(Effect.scoped(Effect.gen(function* () {
+    yield* Effect.acquireRelease(Effect.sync(() => {
+      webContents.on("did-start-navigation", onNavigation);
+      webContents.once("destroyed", onDestroyed);
+    }), () => Effect.sync(() => {
+      state.grant = null;
       webContents.removeListener("did-start-navigation", onNavigation);
       webContents.removeListener("destroyed", onDestroyed);
-    } catch {
-      // Electron can destroy the guest before host cleanup runs.
-    }
-  };
-  guests.set(webContents.id, state);
+      if (guests.get(webContents.id) === state) guests.delete(webContents.id);
+    }));
+    yield* Effect.never;
+  })));
   return () => unregisterPreviewClipboardGuest(webContents);
 }
 

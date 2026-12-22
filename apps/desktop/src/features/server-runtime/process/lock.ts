@@ -2,6 +2,8 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import { Effect } from "effect";
+import { runServerOperation, ServerLockInvalid, ServerReadinessFailed } from "./supervision-errors.js";
 
 /** Maximum wait for an existing server health endpoint. */
 const EXISTING_SERVER_HEALTH_TIMEOUT_MS = 3_000;
@@ -168,10 +170,10 @@ function removeStaleLock(lockPath: string, lock: ServerLock): void {
 /** Probe a server health endpoint. */
 async function isHealthyServer(port: number): Promise<boolean> {
   try {
-    const response = await fetchWithTimeout(
+    const response = await runServerOperation(fetchWithTimeout(
       `http://127.0.0.1:${port}/health`,
       EXISTING_SERVER_HEALTH_TIMEOUT_MS,
-    );
+    ));
     return response.ok;
   } catch {
     return false;
@@ -179,26 +181,35 @@ async function isHealthyServer(port: number): Promise<boolean> {
 }
 
 /** Fetch a health endpoint with a timeout even when a fetch implementation ignores abort signals. */
-async function fetchWithTimeout(
+function fetchWithTimeout(
   url: string,
   timeoutMs: number,
-): Promise<Response> {
-  const controller = new AbortController();
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timeoutId = setTimeout(() => {
-      controller.abort();
-      reject(new Error(`Server health check timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-  try {
-    return await Promise.race([
-      fetch(url, { signal: controller.signal }),
-      timeout,
-    ]);
-  } finally {
-    if (timeoutId !== undefined) clearTimeout(timeoutId);
-  }
+) {
+  return Effect.scoped(Effect.gen(function* () {
+    const resource = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const controller = new AbortController();
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_resolve, reject) => {
+          timeoutId = setTimeout(() => {
+            controller.abort();
+            reject(new Error(`Server health check timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        });
+        return { controller, timeoutId, timeout };
+      }),
+      ({ timeoutId }) => Effect.sync(() => {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+      }),
+    );
+    return yield* Effect.tryPromise({
+      try: () => Promise.race([
+        fetch(url, { signal: resource.controller.signal }),
+        resource.timeout,
+      ]),
+      catch: (cause) => new ServerReadinessFailed({ cause }),
+    });
+  }));
 }
 
 /** Remove a lock only after atomically quarantining and revalidating its exact identity. */
@@ -251,37 +262,37 @@ function restoreQuarantinedLock(
 }
 
 /** Read a new lock until its auth token is available; fail at the deadline even if a read hangs. */
-export async function readServerLockWithRetry(
+export function readServerLockWithRetry(
   lockPath: string,
   maxAttempts: number,
   intervalMs: number,
   timeoutMs: number,
 ): Promise<ServerLock> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timeoutId = setTimeout(
-      () => reject(new Error(`Server lock file not read within ${timeoutMs}ms after health check passed`)),
-      timeoutMs,
-    );
-  });
-  try {
-    return await Promise.race([pollServerLock(lockPath, maxAttempts, intervalMs), timeout]);
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return runServerOperation(readServerLockWithRetryEffect(lockPath, maxAttempts, intervalMs, timeoutMs));
 }
 
-async function pollServerLock(
+/** Read readiness identity with scoped polling and a cancellable deadline. */
+export function readServerLockWithRetryEffect(
   lockPath: string,
   maxAttempts: number,
   intervalMs: number,
-): Promise<ServerLock> {
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const lock = await readServerLockAsync(lockPath);
-    if (lock?.authToken) return lock;
-    await delay(intervalMs);
-  }
-  throw new Error("Server lock file not available after health check passed");
+  timeoutMs: number,
+): Effect.Effect<ServerLock, ServerLockInvalid> {
+  const poll = Effect.gen(function* () {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const lock = yield* Effect.tryPromise({
+        try: () => readServerLockAsync(lockPath),
+        catch: (cause) => new ServerLockInvalid({ cause }),
+      });
+      if (lock?.authToken) return lock;
+      yield* Effect.sleep(intervalMs);
+    }
+    return yield* Effect.fail(new ServerLockInvalid({ cause: new Error("Server lock file not available after health check passed") }));
+  });
+  const deadline = Effect.sleep(timeoutMs).pipe(Effect.andThen(
+    Effect.fail(new ServerLockInvalid({ cause: new Error(`Server lock file not read within ${timeoutMs}ms after health check passed`) })),
+  ));
+  return Effect.raceFirst(poll, deadline);
 }
 
 /** Read and validate a lock file without blocking the main process. */
@@ -296,9 +307,9 @@ async function readServerLockAsync(
   }
 }
 
-/** Wait for a bounded interval. */
+/** Wait for a bounded interval owned by the operation's Effect fiber. */
 export function delay(timeoutMs: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, timeoutMs));
+  return runServerOperation(Effect.sleep(timeoutMs));
 }
 
 /** Return the port from a valid lock when it belongs to this desktop mode. */

@@ -4,10 +4,11 @@
  * Extracted from apps/desktop/src/main/pty-manager.ts.
  */
 
-import { injectable, inject } from "tsyringe";
 import * as NodePath from "node:path";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { v4 as uuid } from "uuid";
 import { logger } from "@mcode/shared";
 import { HOME_TERMINAL_SCOPE_ID, TERMINAL_MAX_PER_SCOPE, type TerminalProfileReference, type TerminalResolvedProfile, type TerminalScope } from "@mcode/contracts/models/terminal";
@@ -59,6 +60,12 @@ interface ActionState {
   ran: boolean;
 }
 
+interface PendingReservation {
+  readonly scopeId: string;
+  readonly action: boolean;
+  cancelled: boolean;
+}
+
 interface PtySession {
   runSeq: number;
   readonly id: string;
@@ -103,11 +110,12 @@ function terminalDataSettings(terminal: Settings["terminal"]): TerminalDataSetti
  * stable web id. Output, replay and flow control live in the terminal I/O
  * worker (TerminalDataPlane); this service tells it what only main knows.
  */
-@injectable()
 export class TerminalService {
   private readonly sessions = new Map<string, PtySession>();
   private readonly hostSessions = new Map<string, PtySession>();
   private readonly threadIndex = new Map<string, Set<string>>();
+  /** Creates waiting on their move check; teardown cancels them because they are not in `sessions` yet. */
+  private readonly pendingReservations = new Set<PendingReservation>();
   private lastScrollback: number;
   private lastDataSettings: TerminalDataSettings;
   private readonly unsubscribeSettings: () => void;
@@ -116,12 +124,12 @@ export class TerminalService {
   private useGracefulKill = false;
 
   constructor(
-    @inject("ThreadRepo") private readonly threadRepo: ThreadRepo,
-    @inject("WorkspaceRepo") private readonly workspaceRepo: WorkspaceRepo,
-    @inject(GitWorktreeService) private readonly gitWorktrees: GitWorktreeService,
-    @inject("SettingsService") private readonly settingsService: SettingsService,
-    @inject(EnvService) private readonly envService: EnvService,
-    @inject("PtyHost") private readonly host: PtyHostAdapter,
+    private readonly threadRepo: ThreadRepo,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly gitWorktrees: GitWorktreeService,
+    private readonly settingsService: SettingsService,
+    private readonly envService: EnvService,
+    private readonly host: PtyHostAdapter,
   ) {
     // The worker resizes live replay buffers when terminal.scrollback changes,
     // so running sessions honour the new retention window.
@@ -145,7 +153,7 @@ export class TerminalService {
 
   /** Creates an ordinary shell terminal, retaining its record after exit. */
   async create(scopeId: string, launch: LegacyTerminalLaunch, replacesPtyId?: string): Promise<LegacyTerminalCreateResult> {
-    const session = this.reserveTerminal(scopeId, launch, null, replacesPtyId);
+    const session = await this.reserveTerminal(scopeId, launch, null, replacesPtyId);
     try {
       await this.launchProcess(session, "shell", launch, session.id);
       return { ...this.sessionRecord(session), shell: shellBasename(session.shell) };
@@ -155,14 +163,21 @@ export class TerminalService {
     }
   }
 
-  private reserveTerminal(
+  private async reserveTerminal(
     scopeId: string,
     launch: LegacyTerminalLaunch,
     action: ActionState | null,
     replacesPtyId?: string,
-  ): PtySession {
+  ): Promise<PtySession> {
     const cwd = this.resolveWorkingDirectory(scopeId);
-    assertTerminalOutsideMove(cwd, this.workspaceRepo.unfinishedMoveFolders());
+    const pending: PendingReservation = { scopeId, action: action !== null, cancelled: false };
+    this.pendingReservations.add(pending);
+    try {
+      await assertTerminalOutsideMove(cwd, this.workspaceRepo.unfinishedMoveFolders());
+    } finally {
+      this.pendingReservations.delete(pending);
+    }
+    if (pending.cancelled) throw new ActionTerminalClosedError("Terminal scope was closed");
     if (!NodePath.isAbsolute(cwd) || !NodeFS.existsSync(cwd) || !NodeFS.statSync(cwd).isDirectory()) {
       throw new Error(`Invalid working directory: ${cwd}`);
     }
@@ -301,7 +316,7 @@ export class TerminalService {
     }>,
   ): Promise<ActionTerminal> {
     const events = new ActionTerminalEvents(replayCapBytesForScrollback(this.lastScrollback));
-    const session = this.reserveTerminal(input.threadId, shellLaunch, { actionId: input.actionId, shellLaunch, events, ran: false });
+    const session = await this.reserveTerminal(input.threadId, shellLaunch, { actionId: input.actionId, shellLaunch, events, ran: false });
     let snapshot: WorkspaceEnvironmentActionLaunchSnapshot | null = null;
     const run = (launch: PreparedActionLaunch): Promise<WorkspaceEnvironmentActionLaunchSnapshot> =>
       this.serializeAction(session, async () => {
@@ -370,22 +385,20 @@ export class TerminalService {
     if (currentProcess(session) !== process) return;
     const afterExit = process.afterExit;
     process.afterExit = replacing ? "replace" : "shell";
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (session.phase.kind !== "command") {
         await this.closeProcess(session, process, "user");
         return;
       }
       await this.interruptProcess(session, process);
-      const exited = await Promise.race([
-        process.exited.then(() => true),
-        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 5_000); }),
-      ]);
+      const exited = await runBoundary(Effect.raceFirst(
+        Effect.promise(() => process.exited).pipe(Effect.as(true)),
+        Effect.sleep(5_000).pipe(Effect.as(false)),
+      ));
       if (!exited) await this.closeProcess(session, process, "user");
       await process.exited;
       await session.transition;
     } finally {
-      clearTimeout(timer);
       if (currentProcess(session) === process) process.afterExit = afterExit;
     }
   }
@@ -458,6 +471,9 @@ export class TerminalService {
 
   /** Closes visible shells, including hidden action terminals only for scope teardown. */
   async killByThread(threadId: string, includeActions = false): Promise<void> {
+    for (const pending of this.pendingReservations) {
+      if (pending.scopeId === threadId && (includeActions || !pending.action)) pending.cancelled = true;
+    }
     const ids = [...(this.threadIndex.get(threadId) ?? [])]
       .filter((id) => includeActions || !this.sessions.get(id)?.action);
     await Promise.all(ids.map((id) => this.kill(id)));
@@ -470,6 +486,7 @@ export class TerminalService {
 
   /** Stops the host after in-flight creations settle; its shutdown follows every command already sent. */
   async shutdown(): Promise<void> {
+    for (const pending of this.pendingReservations) pending.cancelled = true;
     this.unsubscribeSettings();
     this.unsubscribeHost();
     this.unsubscribeTerminalData();

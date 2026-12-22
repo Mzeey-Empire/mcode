@@ -1,5 +1,7 @@
 import { CanonicalChildRosterRequestSchema, CanonicalChildRosterSchema, type CanonicalChildActivity, type CanonicalChildRoster, type CanonicalChildRosterRequest, type CanonicalChildRow } from "./canonical-child-roster.js";
 import type { Database } from "bun:sqlite";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import * as NodeCrypto from "node:crypto";
 import { canonicalBackgroundRecord } from "../workload/agent-workload.js";
 import { PlanStore as PlanRepo } from "../planning/persistence/plan-store.js";
@@ -2050,7 +2052,7 @@ export class CanonicalAgentStore {
   async recordParentNarrativeRecoveryYielding(
     input: ParentNarrativeRecoveryCommitInput,
     // A macrotask-only yield can reacquire SQLite before another connection's busy waiter wakes.
-    yieldControl: () => Promise<void> = () => new Promise<void>((resolve) => setTimeout(resolve, 2)),
+    yieldControl: () => Promise<void> = () => runBoundary(Effect.sleep(2)),
   ): Promise<boolean> {
     const prepared = this.prepareParentNarrativeRecovery(input);
     if (prepared === undefined) return false;

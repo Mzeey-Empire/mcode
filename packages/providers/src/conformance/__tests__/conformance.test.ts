@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "../../private/claude/__tests__/helpers/native-completion.js";
 import { assert, describe, expect, it, vi } from "vitest";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -64,7 +65,7 @@ describe("synthetic plan capture conformance", () => {
       expect(await replayClaudePlan(trace)).toEqual([{ threadId: "THREAD_1", source: "native", markdown: SYNTHETIC_PLAN_MARKDOWN }]);
       return;
     }
-    const emitted = replayPlanText(trace);
+    const emitted = await replayPlanText(trace);
     const deltas = emitted.flatMap((event) => event.type === "textDelta" ? [event.delta] : []);
     expect(capturePlanFromAgentText(deltas, "THREAD_1")).toEqual([{
       threadId: "THREAD_1", source: "fence",
@@ -78,10 +79,14 @@ describe("synthetic plan capture conformance", () => {
   });
 });
 
-function replayPlanText(trace: Exclude<SyntheticPlanTrace, { providerId: "claude" }>): AgentEvent[] {
+async function replayPlanText(trace: Exclude<SyntheticPlanTrace, { providerId: "claude" }>): Promise<AgentEvent[]> {
   if (trace.providerId === "codex") {
     const mapper = new CodexEventMapper("THREAD_1", "SESSION_1");
-    return trace.events.flatMap((event) => mapper.mapNotification(event).map((runtime) => runtime.event));
+    const events: AgentEvent[] = [];
+    for (const event of trace.events) {
+      events.push(...(await mapper.mapNotification(event)).map((runtime) => runtime.event));
+    }
+    return events;
   }
   if (trace.providerId === "opencode") {
     const context = { threadId: "THREAD_1", partRole: "assistant", forwardedText: new Map<string, string>() };
@@ -101,14 +106,14 @@ async function replayClaudePlan(trace: Extract<SyntheticPlanTrace, { providerId:
   const captures: PlanCapture[] = [];
   provider.on("plan_captured", (capture) => captures.push(capture));
   try {
-    await provider.sendTurn({ turnId: "TURN_1", turnExecutionId: "00000000-0000-4000-8000-000000000001", deliveryAttempt: 1,
+    await runClaudeCommand(provider.sendTurn({ turnId: "TURN_1", turnExecutionId: "00000000-0000-4000-8000-000000000001", deliveryAttempt: 1,
       sessionId: "mcode-THREAD_1", workspaceId: "WORKSPACE_1", threadId: "THREAD_1", message: "fixture", cwd: process.cwd(),
       planTurn: { kind: "planning", planFilePath: null },
-      model: "claude-sonnet-4-6", permissionMode: "full", providerOptions: { thinking: false } });
+      model: "claude-sonnet-4-6", permissionMode: "full", providerOptions: { thinking: false } }));
     await vi.waitFor(() => expect(captures).toHaveLength(1));
     return captures;
   } finally {
-    await provider.shutdown();
+    await runClaudeCommand(provider.shutdown());
     planReplay.requests.length = 0;
   }
 }

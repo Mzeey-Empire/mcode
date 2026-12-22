@@ -1,11 +1,11 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Pause, Play, Repeat2, RotateCcw, SkipBack, SkipForward, MoreHorizontal } from "lucide-react";
 import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ContinuousSlider } from "@/components/ui/slider";
+import { ContinuousSlider } from "./ContinuousSlider";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuGroupLabel, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -173,9 +173,30 @@ export function ReplayTransportBar({ status, command, recordingPicker }: {
   const offset = previewOffset(preview, status) ?? status.offsetMs;
   const atStart = stepCommand(status, -1) === null;
   const atEnd = status.cursor >= status.eventCount;
+  const deferred = useRef(new Set<() => void>());
+  // A command still waiting for its frame has no reader once the bar is gone.
+  useEffect(() => {
+    const pending = deferred.current;
+    return () => {
+      for (const cancel of pending) cancel();
+      pending.clear();
+    };
+  }, []);
   const send = (next: ReplayCommand) => {
     // Defer server work until the control's own pressed feedback has painted.
-    requestAnimationFrame(() => window.setTimeout(() => command(next), 0));
+    let timer: number | undefined;
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+      deferred.current.delete(cancel);
+    };
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        deferred.current.delete(cancel);
+        command(next);
+      }, 0);
+    });
+    deferred.current.add(cancel);
   };
   const toggle = () => send({ type: status.playing ? "pause" : "play" });
   const step = (direction: -1 | 1) => {

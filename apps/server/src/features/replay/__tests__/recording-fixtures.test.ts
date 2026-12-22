@@ -1,26 +1,14 @@
-import "reflect-metadata";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeHTTP from "node:http";
 import * as NodeEvents from "node:events";
 import * as NodeFSPromises from "node:fs/promises";
-import { container } from "tsyringe";
 import { afterEach, expect, it, vi } from "vitest";
-import { createClaudeProvider, createCodexProvider, warmCodexProviderVersion, type ProviderHostPorts } from "@mcode/providers";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
-import { ApprovalService } from "../../agents/approvals/approval-service.js";
-import { BrowserAutomationSessionLease } from "../../browser-automation/index.js";
-import { BackgroundToolSettlementEffect } from "../../agents/turns/background-tool-settlement-effect.js";
-import { McodeMcpServer, McodeSessionAuthority, createThreadControlToolkit } from "../../mcode-mcp/index.js";
-import { ThreadControlService } from "../../thread-control/authority/thread-control-service.js";
-import { DelegatedTaskService } from "../../thread-control/delegation/delegated-task-service.js";
-import { ThreadLaunchService } from "../../thread-control/launch/thread-launch-service.js";
-import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
+import type { ProviderHostPorts, createClaudeProvider as ClaudeFactory, createCodexProvider as CodexFactory } from "@mcode/providers";
+import { runBoundary } from "@mcode/shared/effect";
+const { createClaudeProvider, createCodexProvider, warmCodexProviderVersion } = await vi.importActual<typeof import("@mcode/providers")>("@mcode/providers");
+import { McodeMcpServer, createThreadControlToolkit } from "../../mcode-mcp/index.js";
 import { CoordinatorWakeService } from "../../thread-control/delegation/coordinator-wake-service.js";
-import { PlannedRestart } from "../../agents/recovery/planned-restart/index.js";
-import { TurnSteerRepo } from "../../agents/steering/persistence/turn-steer-repo.js";
-import { TurnSteerService } from "../../agents/steering/turn-steer-service.js";
-import { TurnSteerRuntimePort } from "../../agents/steering/turn-steer-runtime-port.js";
 import { subscribeCommittedCanonicalEvents } from "../../agents/canonical/committed-canonical-events.js";
 import { openWorkerServiceFixture } from "../../agents/orchestration/__tests__/worker-turn-fixture.js";
 import { loadProviderRecording, RecordedProcessPort } from "../provider-recording.js";
@@ -67,31 +55,34 @@ it.each(cases)("replays committed $id through the real $providerId adapter, orch
   // Remove waiting, preserving global order and all protocol gates, including auxiliary lanes.
   recording.entries = recording.entries.map((entry) => ({ ...entry, t: 0, ...(entry.kind === "mcp" ? { tEnd: 0 } : {}) }));
   let port!: RecordedProcessPort;
-  let provider!: IAgentProvider;
+  let provider!: ReturnType<typeof ClaudeFactory | typeof CodexFactory>;
+  let mcp!: McodeMcpServer;
   launchGuard.launches = 0;
   const pacing = new ReplayPacing();
   pacing.seek(Number.MAX_VALUE);
-  const fixture = await openWorkerServiceFixture(providerId, undefined, undefined, (host: ProviderHostPorts, directory: string) => {
-    container.resolve(BrowserAutomationSessionLease).configure({ worktreeIdentity: directory });
+  const fixture = await openWorkerServiceFixture(providerId, undefined, undefined, undefined, (host: ProviderHostPorts, directory: string, composition) => {
+    composition.browserAutomation.sessionLease.configure({ worktreeIdentity: directory });
     port = new RecordedProcessPort(recording, directory,
-      (threadId) => container.resolve(ThreadStartupService).findByThreadId(threadId)?.startupId, pacing);
+      (threadId) => composition.startups.service.findByThreadId(threadId)?.startupId, pacing);
     host.processes = port;
-    const input = { host, configuration: { cliPath: process.execPath, idleSessionTtlMs: 600_000 },
+    const cliPath = providerId === "codex" ? "codex" : process.execPath;
+    const input = { host, configuration: { cliPath, idleSessionTtlMs: 600_000 },
       claude: { skills: { list: async () => [] } },
-      codex: { settings: { get: () => ({ cliPath: process.execPath }) },
+      codex: { settings: { get: () => ({ cliPath: "codex" }) },
         attachments: { persistGeneratedImageFromPath: () => { throw new Error("Unexpected generated image"); } },
         catalog: { listModels: async () => [], currentSkills: () => [], currentPrompts: () => [],
           refreshCustomPrompts: async () => ({ prompts: [] }), shutdown: async () => {} } } };
     provider = providerId === "claude" ? createClaudeProvider(input) : createCodexProvider(input);
     return provider;
-  });
-  const control = container.resolve(ThreadControlService);
+  }, { mcodeServer: () => mcp });
+  const composition = fixture.composition;
+  const control = composition.threadControl.control;
   if (!fixture.workers.progress) throw new Error("Accepted progress is required");
-  container.resolve(BackgroundToolSettlementEffect).bindAcceptedProgress(fixture.workers.progress);
-  const tasks = container.resolve(DelegatedTaskService);
-  const launch = container.resolve(ThreadLaunchService);
-  const authority = container.resolve(McodeSessionAuthority);
-  const mcp = new McodeMcpServer({ authority, logger: { error: () => {} }, toolkits: [createThreadControlToolkit({
+  composition.turnServices.background.bindAcceptedProgress(fixture.workers.progress);
+  const tasks = composition.threadControl.delegatedTasks;
+  const launch = composition.threadControl.launch;
+  const authority = composition.authority;
+  mcp = new McodeMcpServer({ authority, logger: { error: () => {} }, toolkits: [createThreadControlToolkit({
     authority, service: { workspaceSearch: control.workspaceSearch.bind(control), worktreeList: control.worktreeList.bind(control),
       threadTargetList: control.threadTargetList.bind(control), threadSearch: control.threadSearch.bind(control),
       threadGet: control.threadGet.bind(control), threadSend: control.threadSend.bind(control),
@@ -104,15 +95,14 @@ it.each(cases)("replays committed $id through the real $providerId adapter, orch
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("MCP listener has no port");
   mcp.setPort(address.port);
-  container.registerInstance(McodeMcpServer, mcp);
-  const steerRuntime = container.resolve(TurnSteerRuntimePort);
+  const steerRuntime = composition.agents.steeringRuntime;
   const wake = new CoordinatorWakeService({ tasks, threads: fixture.threads, canonical: fixture.canonical, messages: fixture.messages,
-    steers: container.resolve(TurnSteerRepo), steer: container.resolve(TurnSteerService), plannedRestart: container.resolve(PlannedRestart),
+    steers: composition.repositories.turns.steers, steer: composition.agents.steering, plannedRestart: composition.agentRecovery.plannedRestart,
     runtime: { runningTurn: (threadId) => steerRuntime.runningTurn(threadId),
       isActive: (threadId) => fixture.service.runtimeAccess().activeThreadIds().includes(threadId),
       sendMessage: (command) => fixture.service.sendMessage(command) } });
   const offRoster = tasks.onRosterChanged((threadId) => wake.nudge(threadId));
-  const offStartups = container.resolve(ThreadStartupService).subscribe((startup) => tasks.taskChanged(startup.startupId));
+  const offStartups = composition.startups.service.subscribe((startup) => tasks.taskChanged(startup.startupId));
   const changed = (threadId: string) => {
     tasks.childChanged(threadId);
     const thread = fixture.threads.findById(threadId);
@@ -124,7 +114,7 @@ it.each(cases)("replays committed $id through the real $providerId adapter, orch
   const offReleased = fixture.service.onRuntimeReleased(changed);
   cleanup = async () => {
     offRoster(); offStartups(); offTurns(); offReleased(); await wake.dispose();
-    port.fence(); await provider.shutdown(); await mcp.close();
+    port.fence(); await runBoundary(provider.shutdown()); await mcp.close();
     server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()));
     await fixture.close();
   };
@@ -132,8 +122,8 @@ it.each(cases)("replays committed $id through the real $providerId adapter, orch
   NodeChildProcess.execFileSync("git", ["-C", fixture.directory, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "commit", "--allow-empty", "-m", "test: initialize replay fixture"], { stdio: "ignore" });
   port.bindRootThread(fixture.thread.id);
-  await warmCodexProviderVersion(process.execPath, port.run);
-  const approvals = container.resolve(ApprovalService);
+  await warmCodexProviderVersion(providerId === "codex" ? "codex" : process.execPath, port.run);
+  const approvals = composition.agents.approvals;
   const outcomes: unknown[] = [];
   approvals.start({ publishApprovalRequest: (request) => port.approvalRequested(request),
     publishApprovalResolved: (resolution) => outcomes.push(resolution.outcome) });
@@ -146,7 +136,10 @@ it.each(cases)("replays committed $id through the real $providerId adapter, orch
   await fixture.service.sendMessage({ ...action.params, threadId: fixture.thread.id });
   await vi.waitFor(() => {
     const turns = fixture.db.query<{ status: string }, [string]>("SELECT status FROM canonical_agent_turns WHERE thread_id=?").all(fixture.thread.id);
-    expect(turns.map((turn) => turn.status)).toEqual(expected[0]!.turns);
+    expect(turns.map((turn) => turn.status), JSON.stringify({
+      canonical: fixture.canonicalEvents.map((event) => event.payload.type),
+      errors: fixture.published.filter((event) => event.type === "error"),
+    })).toEqual(expected[0]!.turns);
   }, { timeout: 15_000, interval: 10 });
   await fixture.workers.progress?.waitForTerminalSaves(fixture.thread.id);
   await vi.waitFor(() => { expect(port.threadIds()).toHaveLength(expected.length); }, { timeout: 10_000 });

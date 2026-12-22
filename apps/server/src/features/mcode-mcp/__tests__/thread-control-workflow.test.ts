@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { ApprovalService } from "../../agents/approvals/approval-service.js";
 import { describe, expect, it, vi } from "vitest";
 import { ThreadCreateBatchResultSchema, type WorkspaceSearchResult } from "@mcode/contracts/thread-control";

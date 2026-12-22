@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
 import type { ApprovalReviewSupport } from "@mcode/contracts/providers/interfaces";
-import { ApprovalReviewPolicy, type ApprovalReviewProvider } from "../approval-review-policy.js";
+import { ApprovalReviewPolicy as NativeApprovalReviewPolicy, type ApprovalReviewProvider } from "../approval-review-policy.js";
+
+class ApprovalReviewPolicy {
+  resolve(input: Parameters<NativeApprovalReviewPolicy["resolve"]>[0]) {
+    return Effect.runPromise(new NativeApprovalReviewPolicy().resolve(input));
+  }
+}
 
 function provider(support: ApprovalReviewSupport): ApprovalReviewProvider {
   return {
     id: "cursor",
     descriptor: { id: "cursor", capabilities: [{ name: "approval-review", support: "supported" }] },
-    getApprovalReviewSupport: async () => support,
+    getApprovalReviewSupport: () => Effect.succeed(support),
   };
 }
 

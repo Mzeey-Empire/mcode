@@ -1,4 +1,4 @@
-import { inject, injectable } from "tsyringe";
+import { isUserSentTurn } from "../turns/turn-admission-dispatch-coordinator.js";
 import { diag } from "@mcode/shared/diagnostics";
 import type { AgentStopResult, TurnRuntimeSnapshot } from "@mcode/contracts/models/turn-runtime";
 import type { Thread } from "@mcode/contracts/models/thread";
@@ -6,19 +6,17 @@ import type { TurnStopCause } from "@mcode/contracts/compat/agent-model";
 
 import type { WorkspaceEnvironmentAutomaticSetupDispatch } from "../../projects/environment/workspace-environment-service.js";
 import type { WorkspaceEnvironmentQueuedTurnSubmission } from "../turns/turn-admission-dispatch-coordinator.js";
-import { TurnRuntimeController } from "./turn-runtime-controller.js";
-import { isUserSentTurn } from "../turns/turn-admission-dispatch-coordinator.js";
+import type { TurnRuntimeController } from "./turn-runtime-controller.js";
 
 export type { CreateAndSendCommand } from "../turns/thread-creation-coordinator.js";
 export type { SendMessageCommand } from "../turns/turn-admission-dispatch-coordinator.js";
 export type { AgentRuntimeAccess } from "./turn-runtime-controller.js";
 
 /** Stable public facade for agent turn operations. */
-@injectable()
 export class AgentService {
   private threadMutationGuard: ((threadId: string) => void) | undefined;
   constructor(
-    @inject(TurnRuntimeController) private readonly runtime: TurnRuntimeController,
+    private readonly runtime: TurnRuntimeController,
   ) {}
 
   /** Installs the host's read-only thread policy before admitting provider commands. */

@@ -187,8 +187,8 @@ const agentHandlers: AgentRpcHandlerMap = {
       content: appendPreviewAnnotations(params.content, previewAnnotations),
       displayContent: params.displayContent ?? params.content,
     });
-    watchReturnedThreadWorktree(deps, thread);
     providerThreadCreated(thread.id);
+    await watchReturnedThreadWorktree(deps, thread);
     return thread;
   },
   "agent.stop": (deps, params) => deps.agentService.stopSession(params.threadId, { by: "user" }),
@@ -267,12 +267,12 @@ export async function routeAgentRpc<Method extends AgentRpcMethod>(
   return await agentHandlers[method](deps, params);
 }
 
-function watchReturnedThreadWorktree(
+async function watchReturnedThreadWorktree(
   deps: Pick<AgentRouterDeps, "gitWatcherService">,
   thread: { id: string; mode: string; worktree_path: string | null },
-): void {
+): Promise<void> {
   if (thread.mode !== "worktree" || !thread.worktree_path) return;
-  void Promise.resolve(
+  await Promise.resolve(
     deps.gitWatcherService?.watchThreadWorktree?.(thread.id, thread.worktree_path),
   ).catch((error: unknown) => {
     logger.warn("Failed to start thread worktree watcher", {

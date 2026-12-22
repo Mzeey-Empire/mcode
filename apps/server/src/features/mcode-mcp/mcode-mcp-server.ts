@@ -1,4 +1,6 @@
 import type * as NodeHTTP from "node:http";
+import { Data, Effect, Exit, Result } from "effect";
+import { runBoundary, type AbortableBoundaryRunner } from "@mcode/shared/effect";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -32,6 +34,7 @@ export interface McodeMcpLogger {
 
 /** Dependencies for the per-session `mcode` MCP server. */
 export interface McodeMcpServerOptions {
+  effectRunner?: AbortableBoundaryRunner<never>;
   authority: Pick<McodeSessionAuthority, "resolve">;
   toolkits: readonly McodeToolkit[];
   logger: McodeMcpLogger;
@@ -46,8 +49,21 @@ interface ActiveRequest {
   sessionId: string;
   res: NodeHTTP.ServerResponse;
   abort: AbortController;
+  lifetime: AbortController;
   server: Server;
   transport: StreamableHTTPServerTransport;
+  closed?: Promise<void>;
+}
+
+class McodeMcpTransportError extends Data.TaggedError("McodeMcpTransportError")<{ cause: unknown }> {}
+
+function awaitAbort(signal: AbortSignal): Effect.Effect<never> {
+  return Effect.callback((resume) => {
+    const abort = () => resume(Effect.interrupt);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 type JsonRpcId = string | number;
@@ -142,6 +158,7 @@ export class McodeMcpServer {
   private readonly authority: McodeMcpServerOptions["authority"];
   private readonly toolkits: readonly McodeToolkit[];
   private readonly logger: McodeMcpLogger;
+  private readonly effectRunner: McodeMcpServerOptions["effectRunner"];
   private readonly active = new Set<ActiveRequest>();
   private readonly inFlightCalls = new Map<string, AbortController>();
   private port: number | undefined;
@@ -151,6 +168,7 @@ export class McodeMcpServer {
     this.authority = options.authority;
     this.toolkits = options.toolkits;
     this.logger = options.logger;
+    this.effectRunner = options.effectRunner;
   }
 
   /** Publishes the port the shared HTTP server bound; pass `[::1]` when it listens on IPv6 loopback. */
@@ -247,34 +265,74 @@ export class McodeMcpServer {
     res: NodeHTTP.ServerResponse,
     admitted: AdmittedRequest,
   ): Promise<void> {
-    const abort = new AbortController();
-    const server = this.createRequestServer(admitted.session, abort.signal);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    const request: ActiveRequest = { sessionId: admitted.session.sessionId, res, abort, server, transport };
     const callId = toolCallRequestId(admitted.body);
     const callKey = callId === undefined ? undefined : requestKey(admitted.session.sessionId, callId);
-    // The SDK transport never settles once its stream is gone. Ending the request on socket close
-    // lets the finally block close the transport, which aborts the call's handler signal.
-    const closed = new Promise<void>((resolve) => res.once("close", () => resolve()));
-    this.active.add(request);
-    if (callKey !== undefined) this.inFlightCalls.set(callKey, abort);
-    try {
-      await server.connect(transport);
-      await Promise.race([transport.handleRequest(req, res, admitted.body), closed]);
-    } finally {
-      this.active.delete(request);
-      if (callKey !== undefined && this.inFlightCalls.get(callKey) === abort) this.inFlightCalls.delete(callKey);
-      await this.closeQuietly(request);
-    }
+    const program = Effect.scoped(Effect.gen({ self: this }, function* () {
+      const abort = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()),
+      );
+      const lifetime = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()),
+      );
+      const requestProgram = Effect.scoped(Effect.gen({ self: this }, function* () {
+        const request = yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const server = this.createRequestServer(admitted.session, abort.signal);
+            const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+            const request: ActiveRequest = { sessionId: admitted.session.sessionId, res, abort, lifetime, server, transport };
+            this.active.add(request);
+            if (callKey !== undefined) this.inFlightCalls.set(callKey, abort);
+            return request;
+          }),
+          (request) => Effect.promise(() => {
+            abort.abort();
+            this.active.delete(request);
+            if (callKey !== undefined && this.inFlightCalls.get(callKey) === abort) this.inFlightCalls.delete(callKey);
+            return this.closeQuietly(request);
+          }),
+        );
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const close = () => lifetime.abort();
+            res.once("close", close);
+            if (res.destroyed || req.aborted) close();
+            return close;
+          }),
+          (close) => Effect.sync(() => { res.removeListener("close", close); }),
+        );
+        return yield* Effect.result(Effect.tryPromise({
+          try: async () => {
+            await request.server.connect(request.transport);
+            await request.transport.handleRequest(req, res, admitted.body);
+          },
+          catch: (cause) => new McodeMcpTransportError({ cause }),
+        }));
+      }));
+      const exit = yield* Effect.exit(Effect.raceFirst(requestProgram, awaitAbort(lifetime.signal)));
+      if (Exit.isFailure(exit)) {
+        if (!lifetime.signal.aborted) yield* Effect.failCause(exit.cause);
+        return;
+      }
+      if (Result.isFailure(exit.value) && !lifetime.signal.aborted) throw exit.value.failure.cause;
+    }));
+    await (this.effectRunner ? this.effectRunner.run(program) : runBoundary(program));
   }
 
   private async closeQuietly(request: ActiveRequest): Promise<void> {
-    await request.transport.close().catch(() => undefined);
-    await request.server.close().catch(() => undefined);
+    request.closed ??= (async () => {
+      await request.transport.close().catch(() => undefined);
+      await request.server.close().catch(() => undefined);
+    })();
+    await request.closed;
   }
 
   private async closeRequests(requests: readonly ActiveRequest[]): Promise<void> {
-    for (const request of requests) request.abort.abort();
+    for (const request of requests) {
+      request.abort.abort();
+      request.lifetime.abort();
+    }
     await Promise.all(requests.map((request) => this.closeQuietly(request)));
     // Closing the transport drops its pending response, so the socket must be released explicitly.
     for (const request of requests) {

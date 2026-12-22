@@ -1,4 +1,4 @@
-import { enqueueBackgroundPrefetch } from "./prefetch-scheduler";
+import { conversationHydration, type ConversationPrefetchOwner } from "@/transport/conversationHydrationLayer";
 
 /** A thread row supplied in the sorted sidebar order. */
 export interface AdjacentPrefetchThread {
@@ -34,11 +34,11 @@ function isEligible(thread: AdjacentPrefetchThread): boolean {
 export function createAdjacentPrefetchScheduler(
   deps: AdjacentPrefetchDeps,
 ): AdjacentPrefetchController {
-  let queuedCancels: Array<() => void> = [];
+  let owner: ConversationPrefetchOwner | undefined;
 
   const cancel = () => {
-    queuedCancels.forEach((cancelRequest) => cancelRequest());
-    queuedCancels = [];
+    owner?.close();
+    owner = undefined;
   };
 
   return {
@@ -66,13 +66,13 @@ export function createAdjacentPrefetchScheduler(
         (threadId, index) =>
           threadId !== selectedThreadId && neighbors.indexOf(threadId) === index,
       );
-      queuedCancels = uniqueNeighbors.map((threadId) =>
-        enqueueBackgroundPrefetch(
+      owner = conversationHydration().openPrefetchOwner();
+      for (const threadId of uniqueNeighbors) {
+        owner.enqueue(
           threadId,
           () => deps.prefetch(threadId),
-          "background",
-        ),
-      );
+        );
+      }
     },
     cancel,
   };

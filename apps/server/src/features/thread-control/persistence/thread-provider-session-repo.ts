@@ -1,6 +1,8 @@
-import { inject, injectable } from "tsyringe";
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThreadProviderSessionStore } from "./thread-provider-session-store.js";
 import type { ResolvedProviderSession, ThreadProviderSession, UpsertThreadProviderSessionInput } from "./thread-provider-session-store.js";
 import { threadProviderSessionWriteOperations } from "./thread-provider-session-write-operations.js";
@@ -10,11 +12,10 @@ export type { ResolvedProviderSession, ThreadProviderSession, UpsertThreadProvid
  * Which native session each provider holds on a thread, and how far into the thread it has seen.
  * Reads use the shared connection; writes commit through the application writer.
  */
-@injectable()
 export class ThreadProviderSessionRepo {
   private readonly reader: ThreadProviderSessionStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new ThreadProviderSessionStore(db);
   }
 
@@ -41,6 +42,11 @@ export class ThreadProviderSessionRepo {
     return this.writer.execute(threadProviderSessionWriteOperations.upsert, [input]);
   }
 
+  /** Commits upsert through the writer with typed persistence failures. */
+  upsertEffect(input: UpsertThreadProviderSessionInput): Effect.Effect<void, PersistenceFailure> {
+    return repositoryWriteEffect(threadProviderSessionWriteOperations.upsert.name, () => this.upsert(input));
+  }
+
   /**
    * Advance the watermark of the session a finished turn ran on, to that turn's own last message
    * sequence. No-op when the provider's row names another session.
@@ -49,8 +55,18 @@ export class ThreadProviderSessionRepo {
     return this.writer.execute(threadProviderSessionWriteOperations.markSeen, [threadId, providerId, sessionId, lastSeenSequence]);
   }
 
+  /** Commits markSeen through the writer with typed persistence failures. */
+  markSeenEffect(threadId: string, providerId: string, sessionId: string, lastSeenSequence: number): Effect.Effect<void, PersistenceFailure> {
+    return repositoryWriteEffect(threadProviderSessionWriteOperations.markSeen.name, () => this.markSeen(threadId, providerId, sessionId, lastSeenSequence));
+  }
+
   /** Forget the provider's session on the thread. Other providers' sessions stay. */
   remove(threadId: string, providerId: string): Promise<void> {
     return this.writer.execute(threadProviderSessionWriteOperations.remove, [threadId, providerId]);
+  }
+
+  /** Commits remove through the writer with typed persistence failures. */
+  removeEffect(threadId: string, providerId: string): Effect.Effect<void, PersistenceFailure> {
+    return repositoryWriteEffect(threadProviderSessionWriteOperations.remove.name, () => this.remove(threadId, providerId));
   }
 }

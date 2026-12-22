@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Database } from "bun:sqlite";
 import { ThreadControlApprovalStore as ThreadControlApprovalRepo } from "../thread-control-approval-store.js";

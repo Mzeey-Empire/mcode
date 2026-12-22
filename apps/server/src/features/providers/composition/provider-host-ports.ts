@@ -1,3 +1,5 @@
+import { ProviderResources } from "./provider-resources.js";
+import { startBoundary, runBoundary } from "@mcode/shared/effect";
 import type {
   ProviderBackgroundToolSettlement,
   ProviderEventBatch,
@@ -7,7 +9,6 @@ import type {
   ProviderEventSubmissionReceipt,
   ProviderTurnPort,
 } from "@mcode/providers";
-import * as NodeChildProcess from "node:child_process";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import type { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 import { diag } from "@mcode/shared/diagnostics";
@@ -53,6 +54,7 @@ export interface ProviderEventOwnership {
 
 /** Server services used to compose the narrow Provider host-port boundary. */
 export interface ProviderHostPortDependencies {
+  effect: ProviderHostPorts["effect"];
   occupancy: SessionOccupancyRegistry;
   runtime: HostRuntime;
   envService: EnvService;
@@ -62,6 +64,7 @@ export interface ProviderHostPortDependencies {
   grants: ScopedPreGrantService;
   ingress: ProviderEventIngress;
   eventOwnership?: ProviderEventOwnership;
+  resources?: typeof ProviderResources.Service;
   /** Resolved per call because the turn owner itself depends on the provider registry. */
   turns: () => HostTurnSink;
 }
@@ -80,21 +83,17 @@ export const PROVIDER_TURN_PORT = "ProviderTurnPort";
 export function createProviderHostPorts(
   dependencies: ProviderHostPortDependencies,
 ): ProviderHostPorts {
+  const resources = dependencies.resources ?? ProviderResources.make();
+  const runner = dependencies.effect?.runner ?? { run: runBoundary, start: startBoundary };
   return {
+    effect: dependencies.effect,
     occupancy: dependencies.occupancy,
     runtime: dependencies.runtime,
     environment: {
       snapshot: () => dependencies.envService.getEnv(),
     },
     processes: {
-      spawnStdio: (request) => NodeChildProcess.spawn(request.command, [...request.args], {
-        shell: request.shell,
-        cwd: request.cwd,
-        env: request.env,
-        signal: request.signal,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "pipe"],
-      }),
+      spawnStdio: (request) => resources.spawnStdio(runner, request),
       run: sharedProcessStartWorkerClient().run,
       open: sharedProcessStartWorkerClient().open,
       attach: (pid, description) => {

@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { diag } from "@mcode/shared/diagnostics";
 import { DelegateTaskInputSchema, TaskStatusInputSchema, TaskCancelInputSchema, type DelegateTaskInput, type DelegateTaskResult, type TaskStatusInput, type TaskStatusResult, type TaskCancelInput, type TaskCancelResult, type ThreadControlError, type TaskState } from "@mcode/contracts/thread-control";
 import { delegatedTaskRosterEntryId, isLiveSubagentStatus, type SubagentRosterEntry, type SubagentStatus } from "@mcode/contracts/models/subagent-roster";
@@ -59,16 +61,43 @@ export interface ObservedNotice {
 export class DelegatedTaskService {
   private readonly launching = new Map<string, Promise<void>>();
   private readonly rosterListeners = new Set<(coordinatorThreadId: string) => void>();
+  private readonly scope = Scope.makeUnsafe();
+  private stopped = false;
+  private stopping: Promise<void> | undefined;
 
-  constructor(private readonly deps: DelegatedTaskDeps) {
-    // A dropped or failed restart resume writes no turn event, so the Coordinator would otherwise never hear of it.
-    deps.plannedRestart.onReleased((threadId) => this.childChanged(threadId));
+  constructor(
+    private readonly deps: DelegatedTaskDeps,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {
+    this.effectRunner.start(Effect.gen({ self: this }, function* () {
+      // Startup and cancellation retain their owners; admitted launches must settle before persistence closes.
+      yield* Effect.acquireRelease(Effect.sync(() => this.launching), (launching) => Effect.promise(async () => {
+        await Promise.allSettled(launching.values());
+      }));
+      // A dropped or failed restart resume writes no turn event, so the Coordinator would otherwise never hear of it.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => deps.plannedRestart.onReleased((threadId) => this.childChanged(threadId))),
+        (unsubscribe) => Effect.sync(unsubscribe),
+      );
+    }).pipe(Scope.provide(this.scope)));
+  }
+
+  /** Release observers and join admitted launches after accepted output has drained. */
+  dispose(): Promise<void> {
+    this.stopped = true;
+    // Bootstrap closes the server runtime before this late persistence phase.
+    return this.stopping ??= runBoundary(Scope.close(this.scope, Exit.void));
   }
 
   /** Observe task changes for one Coordinator's roster. */
   onRosterChanged(listener: (coordinatorThreadId: string) => void): () => void {
-    this.rosterListeners.add(listener);
-    return () => { this.rosterListeners.delete(listener); };
+    if (this.stopped) return () => {};
+    const scope = Scope.forkUnsafe(this.scope);
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => { this.rosterListeners.add(listener); }),
+      () => Effect.sync(() => { this.rosterListeners.delete(listener); }),
+    ).pipe(Scope.provide(scope)));
+    return () => { startBoundary(Scope.close(scope, Exit.void)); };
   }
 
   /** Refresh task projections after a committed startup or approval transition. */
@@ -205,6 +234,7 @@ export class DelegatedTaskService {
 
   /** Claim or replay a pinned task without repeating launch side effects. */
   async delegate(authority: InternalThreadControlAuthority, input: DelegateTaskInput): Promise<DelegateTaskResult> {
+    if (this.stopped) throw new Error("Delegated task service is disposed");
     const parsed = DelegateTaskInputSchema().parse(input);
     const fingerprint = NodeCrypto.createHash("sha256").update(JSON.stringify(parsed)).digest("hex");
     const existing = this.deps.tasks.findByRequest(authority.sourceThreadId, parsed.clientRequestId);
@@ -350,6 +380,7 @@ export class DelegatedTaskService {
       await inFlight;
       return;
     }
+    if (this.stopped) throw new Error("Delegated task service is disposed");
     if (this.deps.startups.get(task.taskId)) {
       return;
     }
