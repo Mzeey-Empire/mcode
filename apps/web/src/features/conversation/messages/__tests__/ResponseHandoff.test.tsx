@@ -21,8 +21,15 @@ beforeAll(async () => {
   await preloadMarkdownContent();
 });
 
+let leaveThread: (() => void) | undefined;
+
 afterEach(() => {
   cleanup();
+  // Every test streams the same thread, so leave it and let its departure run: a reveal kept from the last test
+  // would show this one's paragraphs as already entered.
+  leaveThread?.();
+  leaveThread = undefined;
+  vi.runOnlyPendingTimers();
   resetThreadStoreForTests();
   vi.useRealTimers();
 });
@@ -44,7 +51,7 @@ function streamAnswerLive(message: Message = answer) {
   resetThreadStoreForTests({ records: new Map([[THREAD, {
     ...createEmptyThreadRecord(), messages: [message], currentTurnResponseKey: "live-key", assistantResponseKeys: { [message.id]: "live-key" },
   }]]) });
-  observeParagraphThread(THREAD);
+  leaveThread = observeParagraphThread(THREAD);
   markParagraphThreadWatched(THREAD);
   return render(
     <SubagentProviderScope threadId={THREAD}>

@@ -1,14 +1,25 @@
 import { createMockMessage } from "@mcode/contracts/testing";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { Suspense } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageBubble } from "../MessageBubble";
 import { DeltaBlock } from "../../narrative/DeltaBlock";
 import { AwaitMarkdownContent, preloadMarkdownContent } from "@/components/chat/LazyMarkdownContent";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 
-// The real renderer, unmocked: the point is whether the first frame goes through the plain-text fallback.
+// The real renderer, held until the first test releases it: how long the import takes on its own varies by machine,
+// and a fast one loads before the first frame.
+const renderer = vi.hoisted(() => {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  return { release, released };
+});
+vi.mock("@/components/chat/MarkdownContent", async (importOriginal) => {
+  await renderer.released;
+  return importOriginal<typeof import("@/components/chat/MarkdownContent")>();
+});
+
 const MARKDOWN = "Done with **bold** words.";
 
 beforeEach(() => {
@@ -32,6 +43,7 @@ describe("the first streamed answer", () => {
     expect(view.queryByText("chat")).toBeNull();
     expect(view.container.textContent).toBe("loading");
 
+    renderer.release();
     await act(async () => { await preloadMarkdownContent(); });
 
     await waitFor(() => expect(view.queryByText("chat")).not.toBeNull());
