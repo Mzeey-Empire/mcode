@@ -3,6 +3,7 @@ import type { HtmlVisual } from "@mcode/contracts/models/html-visual";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { preloadMarkdownContent } from "@/components/chat/LazyMarkdownContent";
 import { MessageBubble } from "@/features/conversation/messages/MessageBubble";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
@@ -108,8 +109,9 @@ describe("visual message", () => {
 
 describe("visual marker in a reply", () => {
   const published = createMockMessage({ id: "visual-1", thread_id: "thread-1", role: "system", content: "Visual: Latency by provider", visual });
-  // Keep the lazy renderer's cold load outside the find* wait, which a loaded runner can outlast.
-  beforeAll(() => import("@/components/chat/MarkdownContent"));
+  // The app holds the chat until the renderer is loaded. Without this, the first reply suspends on use() inside
+  // render()'s synchronous act and keeps its plain-text fallback for the rest of the test.
+  beforeAll(() => preloadMarkdownContent());
   beforeEach(() => resetThreadStoreForTests({ records: new Map([["thread-1", { ...createEmptyThreadRecord(), messages: [published] }]]) }));
   afterEach(() => {
     cleanup();
