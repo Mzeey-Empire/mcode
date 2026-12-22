@@ -1,5 +1,4 @@
 import { Effect } from "effect";
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";

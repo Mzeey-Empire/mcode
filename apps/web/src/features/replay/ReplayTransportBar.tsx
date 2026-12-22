@@ -4,7 +4,7 @@ import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ContinuousSlider } from "@/components/ui/slider";
+import { ContinuousSlider } from "./ContinuousSlider";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatReplayTime } from "./replay-state";
 
