@@ -75,6 +75,28 @@ function ingress(resources: typeof ProviderResources.Service, runner: BoundaryRu
 }
 
 describe("provider ingress lifetime", () => {
+  it.each([
+    { name: "missing executable", command: NodePath.join(process.cwd(), "missing-provider-cli"), cwd: undefined, errors: ["ENOENT"] },
+    { name: "missing working directory", command: process.execPath, cwd: NodePath.join(process.cwd(), "missing-provider-cwd"), errors: ["ENOENT"] },
+    { name: "successful exit", command: process.execPath, cwd: undefined, errors: [] },
+  ])("releases the child scope after $name", async ({ command, cwd, errors }) => {
+    await withProviders((resources, runner) => Effect.promise(async () => {
+      // Inspect the owner because an open server can otherwise hide retained child finalizers.
+      const owner = Reflect.get(resources, "scope") as Scope.Scope;
+      expect(owner.state._tag).toBe("Empty");
+      const observedErrors: string[] = [];
+      const child = resources.spawnStdio(runner, {
+        command, cwd, args: ["-e", "process.exit(0)"], provider: "codex", purpose: "completion",
+      });
+      await new Promise<void>((resolve) => {
+        child.on("error", (error: NodeJS.ErrnoException) => observedErrors.push(error.code ?? "unknown"));
+        child.once("close", () => resolve());
+      });
+      expect(observedErrors).toEqual(errors);
+      expect(owner.state._tag).toBe("Empty");
+    }));
+  });
+
   it.each(["file-mutation", "turn-diff"])("retains %s callback work and preserves its failure", async (kind) => {
     let now = 250;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);

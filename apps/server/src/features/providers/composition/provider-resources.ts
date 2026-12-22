@@ -104,7 +104,7 @@ class ProviderResourceScope {
       close();
       throw spawnFailure;
     }
-    child.once("exit", close);
+    child.once("close", close);
     return child;
   }
 
