@@ -15,20 +15,20 @@ describe("NarrativeIndicator", () => {
     vi.useRealTimers();
   });
 
-  it("reads steps, the status label and a duration, with no parens or shimmer", () => {
-    const { container } = render(
-      <NarrativeIndicator stepCount={3} status={lint} startTime={Date.now() - 23000} />,
-    );
+  it("reads steps and the status label with no clock, parens or shimmer", () => {
+    vi.advanceTimersByTime(23_000);
+    const { container } = render(<NarrativeIndicator stepCount={3} status={lint} />);
     expect(screen.getByText("3 steps ·")).toBeInTheDocument();
     expect(screen.getByText("Running bun run lint")).toBeInTheDocument();
-    expect(screen.getByText("23s")).toBeInTheDocument();
+    // The turn's clock is the work fold's; a second one here would disagree with it.
+    expect(container.textContent).not.toMatch(/\d+s\b/);
     expect(container.textContent).not.toMatch(/[()]/);
     expect(container.querySelector("[data-startup-activity-shimmer-text]")).toBeNull();
     expect(container.querySelector('[data-state="running"]')).not.toBeNull();
   });
 
   it("shows steps only once the count is positive and never counts subagents", () => {
-    const props = { status: { label: "Thinking", icon: "layers" } as RunStatus, startTime: Date.now() };
+    const props = { status: { label: "Thinking", icon: "layers" } as RunStatus };
     const { rerender, container } = render(<NarrativeIndicator {...props} stepCount={0} />);
     expect(screen.queryByText(/steps?/)).not.toBeInTheDocument();
     rerender(<NarrativeIndicator {...props} stepCount={1} />);
@@ -36,13 +36,10 @@ describe("NarrativeIndicator", () => {
     expect(container.textContent).not.toMatch(/subagent/i);
   });
 
-  it("drops steps and the timer while the turn waits on the user", () => {
-    render(
-      <NarrativeIndicator stepCount={3} status={{ label: "Waiting for approval", icon: "dot" }} startTime={Date.now() - 23000} />,
-    );
+  it("drops steps while the turn waits on the user", () => {
+    render(<NarrativeIndicator stepCount={3} status={{ label: "Waiting for approval", icon: "dot" }} />);
     expect(screen.getByText("Waiting for approval")).toBeInTheDocument();
     expect(screen.queryByText(/steps?/)).not.toBeInTheDocument();
-    expect(screen.queryByText("23s")).not.toBeInTheDocument();
   });
 
   it("draws animated layers for working rows and a spinner for holding rows", () => {

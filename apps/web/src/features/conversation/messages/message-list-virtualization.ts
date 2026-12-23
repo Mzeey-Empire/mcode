@@ -18,10 +18,12 @@ export type MessageListItem = ChatVirtualItem | TranscriptNarrativeItem | Transc
 export const DEFAULT_MESSAGE_LIST_ITEM_HEIGHT = 80;
 
 const PROVISIONAL_HEIGHT_BY_ITEM_TYPE: Record<ChatVirtualItem["type"], number> = {
+  "live-turn-header": 32,
   "message": 128,
   "turn-changes": 76,
   "narrative-flow": 144,
   "work-fold": 32,
+  "live-work-fold": 56,
   "turn-meta-line": 24,
   "narrative-indicator": 32,
   "turn-end-notice": 56,

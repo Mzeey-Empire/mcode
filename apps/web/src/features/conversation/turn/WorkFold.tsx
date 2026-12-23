@@ -1,7 +1,14 @@
-import { ChevronRight } from "lucide-react";
+import { Brain, ChevronRight } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
+import type { RunStatus } from "../narrative/run-status";
 import { formatDuration } from "@/lib/time";
+import { useNow } from "@/features/subagents/live-duration";
 import { cn } from "@/lib/utils";
+import { RunStatusIcon } from "../narrative/NarrativeIndicator";
+import { DEFAULT_ICON, TOOL_ICONS } from "@/components/chat/tool-renderers/constants";
+import { StackedLayersIcon, stackedLayersIconClassName } from "@/components/ui/StackedLayersIcon";
+import type { TurnAttention } from "./turn-attention";
 
 const ENDED_LABELS: Record<Exclude<TurnOutcome, "completed">, string> = {
   cancelled: "Stopped",
@@ -23,31 +30,125 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
 
 /** Props for {@link WorkFold}. */
 export interface WorkFoldProps {
-  /** Text from {@link workFoldLabel}. */
+  /** Text from {@link workFoldLabel}, or a live step count. */
   label: string;
-  /** Whether the turn's narrative rows are showing below the fold. */
+  /** A running turn keeps this header mounted while its clock counts up. */
+  clock?: { startTime: number | undefined };
+  /** Whether the turn's narrative rows are showing. */
   expanded: boolean;
   /** Opens or closes the turn's narrative rows. */
   onToggle: () => void;
+  /** What the hidden work holds for the user. Shown only while the fold is closed, because open rows say it themselves. */
+  attention?: TurnAttention;
+  /** A live block keeps its failure count visible when its steps open. */
+  alwaysShowAttention?: boolean;
 }
 
-/** Collapsed summary of a settled turn's work. Its narrative rows are separate virtual rows. */
-export function WorkFold({ label, expanded, onToggle }: WorkFoldProps) {
+function AttentionWords({ attention }: { attention: TurnAttention }) {
+  return (
+    <span className="ml-1 flex shrink-0 items-center gap-2.5 whitespace-nowrap font-medium">
+      {attention.failed > 0 && <span className="text-error">{attention.failed} failed</span>}
+      {attention.failed > 0 && attention.needsYou > 0 && " "}
+      {attention.needsYou > 0 && <span className="text-status-label-attention">{attention.needsYou} needs you</span>}
+    </span>
+  );
+}
+
+function FoldAttention({ attention, visible }: { attention: TurnAttention | undefined; visible: boolean }) {
+  if (!visible || !attention || (attention.failed === 0 && attention.needsYou === 0)) return null;
+  // A text-node space keeps the accessible name readable across flex children.
+  return <>{" "}<AttentionWords attention={attention} /></>;
+}
+
+function WorkClock({ startTime }: { startTime: number | undefined }) {
+  const now = useNow(true);
+  const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - startTime) / 1000));
+  return <>Working for {formatDuration(seconds)}</>;
+}
+
+/** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
+export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention }: WorkFoldProps) {
   return (
     <button
       type="button"
       onClick={onToggle}
-      aria-expanded={expanded}
+      disabled={clock !== undefined}
+      aria-expanded={clock ? undefined : expanded}
       className="flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted outline-none transition-colors hover:text-ink focus-visible:text-ink"
       data-testid="work-fold"
     >
-      <span className="shrink-0">{label}</span>
-      <ChevronRight
+      <span className="shrink-0">{clock ? <WorkClock startTime={clock.startTime} /> : label}</span>
+      <FoldAttention attention={attention} visible={!expanded || alwaysShowAttention === true} />
+      {!clock && <ChevronRight
         size={14}
         aria-hidden="true"
         className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")}
-      />
+      />}
     </button>
+  );
+}
+
+/** Props for {@link LiveWorkFold}. */
+// No failure count here: the live row says what runs now, and failures show on the chunk once it settles.
+export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label" | "attention" | "alwaysShowAttention"> {
+  /** One sentence describing the current work. */
+  status: RunStatus;
+  /** Finished steps in the current chunk. */
+  stepCount: number;
+}
+
+function LiveActivityIcon({ status }: { status: RunStatus }) {
+  if (status.icon !== "layers") return <RunStatusIcon icon={status.icon} />;
+  const ActivityIcon = status.kind === "thinking" ? Brain : TOOL_ICONS[status.kind ?? ""] ?? DEFAULT_ICON;
+  return <ActivityIcon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />;
+}
+
+function LiveWorkContent({ status, stepCount, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "expanded">) {
+  return <>
+    <LiveActivityIcon status={status} />
+    <span className="relative min-w-0 text-fade whitespace-nowrap">
+      <span className="text-muted">{status.label}</span>
+      {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
+    </span>
+    {stepCount > 0 && <ChevronRight
+      size={14}
+      aria-hidden="true"
+      className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "-rotate-90")}
+    />}
+    {stepCount > 0 && <>
+      {" "}<span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted">
+        <StackedLayersIcon className={stackedLayersIconClassName(false)} data-steps-icon />
+        <span>{stepCount} {stepCount === 1 ? "step" : "steps"}</span>
+      </span>
+    </>}
+  </>;
+}
+
+/** Current work and its chunk's disclosure share one row. */
+export function LiveWorkFold({ status, stepCount, expanded, onToggle }: LiveWorkFoldProps) {
+  const [pending, setPending] = useState<boolean>();
+  const feedback = pending ?? expanded;
+  const frame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  const toggle = () => {
+    if (pending !== undefined) return;
+    setPending(!expanded);
+    cancelAnimationFrame(frame.current);
+    // Paint the disclosure's feedback before mounting the work list.
+    frame.current = requestAnimationFrame(() => {
+      frame.current = requestAnimationFrame(() => {
+        setPending(undefined);
+        onToggle();
+      });
+    });
+  };
+  const content = <LiveWorkContent status={status} stepCount={stepCount} expanded={feedback} />;
+  // The preceding virtual row ends above this row's 8px padding; the rail meets the icon's top edge.
+  const className = cn("relative flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink outline-none focus-visible:text-primary", expanded && stepCount > 0 && "before:pointer-events-none before:absolute before:-top-2 before:left-[7px] before:h-[17px] before:w-px before:bg-tree");
+  return stepCount > 0 ? (
+    <button type="button" data-testid="live-work-block" className={className} aria-expanded={feedback} onClick={toggle}>{content}</button>
+  ) : (
+    <div data-testid="live-work-block" className={className}>{content}</div>
   );
 }
 

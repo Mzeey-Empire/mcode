@@ -1,8 +1,18 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
-import { WorkFold, workFoldLabel } from "../WorkFold";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
+import { deriveRunStatus } from "../../narrative/run-status";
 
-afterEach(cleanup);
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("workFoldLabel", () => {
   it.each([
@@ -42,5 +52,150 @@ describe("WorkFold", () => {
 
     rerender(<WorkFold label="Worked for 3s" expanded onToggle={onToggle} />);
     expect(button).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+describe("WorkFold attention", () => {
+  const attention = { failed: 1, needsYou: 2 };
+
+  it("says what the closed work holds, in the visible name", () => {
+    const { getByRole } = render(<WorkFold label="Worked for 3s" expanded={false} onToggle={vi.fn()} attention={attention} />);
+    expect(getByRole("button", { name: "Worked for 3s 1 failed 2 needs you" })).toBeInTheDocument();
+  });
+
+  it("leaves the words out of an open fold, because its rows say it", () => {
+    const { getByRole } = render(<WorkFold label="Worked for 3s" expanded onToggle={vi.fn()} attention={attention} />);
+    expect(getByRole("button", { name: "Worked for 3s" })).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ failed: 1, needsYou: 0 }, "Worked for 3s 1 failed"],
+    [{ failed: 0, needsYou: 1 }, "Worked for 3s 1 needs you"],
+    [{ failed: 0, needsYou: 0 }, "Worked for 3s"],
+  ])("shows only the counts above zero for %j", (counts, name) => {
+    const { getByRole } = render(<WorkFold label="Worked for 3s" expanded={false} onToggle={vi.fn()} attention={counts} />);
+    expect(getByRole("button", { name })).toBeInTheDocument();
+  });
+
+  it("colours failures and waits with their own roles", () => {
+    const { getByText } = render(<WorkFold label="Worked for 3s" expanded={false} onToggle={vi.fn()} attention={attention} />);
+    expect(getByText("1 failed")).toHaveClass("text-error");
+    expect(getByText("2 needs you")).toHaveClass("text-status-label-attention");
+  });
+});
+
+describe("turn header", () => {
+  it("counts up and becomes the settled disclosure without replacing its header", () => {
+    vi.setSystemTime(1000);
+    const onToggle = vi.fn();
+    const { getByText, getAllByRole, rerender } = render(<WorkFold label="" clock={{ startTime: 1000 }} expanded={false} onToggle={onToggle} />);
+    const header = getAllByRole("button")[0];
+    expect(getByText("Working for 0s")).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(getByText("Working for 2s")).toBeInTheDocument();
+    expect(getAllByRole("button")).toHaveLength(1);
+    expect(header).toBeDisabled();
+    rerender(<WorkFold label="Worked for 2s" expanded={false} onToggle={onToggle} />);
+    expect(getAllByRole("button")).toEqual([header]);
+    expect(getByText("Worked for 2s")).toBeInTheDocument();
+    fireEvent.click(header!);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("LiveWorkFold", () => {
+  it("opens with Enter and closes with Space while keeping focus and aria-expanded", async () => {
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    function Disclosure() {
+      const [expanded, setExpanded] = useState(false);
+      return <LiveWorkFold
+        status={{ label: "Thinking", icon: "layers" }}
+        stepCount={3}
+        expanded={expanded}
+        onToggle={() => setExpanded((value) => !value)}
+      />;
+    }
+    const { getByRole } = render(<Disclosure />);
+    const button = getByRole("button", { name: "Thinking 3 steps" });
+    await user.tab();
+    expect(button).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard(" ");
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveFocus();
+  });
+
+  it("puts the count and live sentence in one toggle and paints feedback before mounting steps", () => {
+    const onToggle = vi.fn();
+    const { getByRole, getAllByTestId, getByTestId, rerender } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
+    expect(getAllByTestId("live-work-block")).toHaveLength(1);
+    const button = getByRole("button", { name: "Checking the tests 25 steps" });
+    expect(getByTestId("live-work-block")).toHaveTextContent("Checking the tests");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(onToggle).toHaveBeenCalledTimes(0);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(0);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    rerender(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded onToggle={onToggle} />);
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(2);
+  });
+
+  it("names only the step count and the live activity", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={vi.fn()} />);
+    expect(getByRole("button", { name: "Running tests 25 steps" })).toBeInTheDocument();
+  });
+
+  it("shows only live activity with no count or chevron when no steps have finished", () => {
+    const { getByTestId, queryByRole, queryByText } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const row = getByTestId("live-work-block");
+    expect(row).toHaveTextContent("Thinking");
+    expect(queryByText(/steps?/)).not.toBeInTheDocument();
+    expect(queryByRole("button")).not.toBeInTheDocument();
+    expect(row.querySelector("svg.lucide-chevron-right")).toBeNull();
+    expect(row.querySelector('[data-steps-icon]')).toBeNull();
+    expect(row.querySelector("svg")).not.toBeNull();
+  });
+
+  it("places the activity and chevron before the trailing step count", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={3} expanded={false} onToggle={vi.fn()} />);
+    const button = getByRole("button", { name: "Thinking 3 steps" });
+    const chevron = button.querySelector("svg.lucide-chevron-right");
+    expect(button.firstElementChild?.matches("svg.lucide-brain")).toBe(true);
+    expect(chevron?.previousElementSibling).toHaveTextContent("Thinking");
+    expect(chevron?.nextElementSibling).toBe(button.lastElementChild);
+    expect(button.lastElementChild?.firstElementChild).toHaveAttribute("data-steps-icon");
+    expect(button.lastElementChild).toHaveTextContent("3 steps");
+  });
+
+  it.each([
+    ["Bash", "Running bun run lint", "lucide-terminal"],
+    ["Edit", "Editing app.ts", "lucide-pencil"],
+    [undefined, "Thinking", "lucide-brain"],
+  ])("shows the activity icon for %s beside its live label", (toolName, label, iconClass) => {
+    const status = deriveRunStatus({
+      stopPending: false, compacting: false, subagentsRunning: false, answering: false,
+      activeTool: toolName ? { id: "tool", toolName, toolInput: { command: "bun run lint", file_path: "app.ts" }, output: null, isError: false, isComplete: false } : undefined,
+    });
+    const { getByTestId } = render(<LiveWorkFold status={status} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const row = getByTestId("live-work-block");
+    const icon = row.querySelector(`svg.${iconClass}`);
+    expect(icon).not.toBeNull();
+    expect(icon?.nextElementSibling).toHaveTextContent(label);
   });
 });

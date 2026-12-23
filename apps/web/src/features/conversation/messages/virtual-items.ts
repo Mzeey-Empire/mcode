@@ -14,6 +14,7 @@ import { deriveRunStatus, descendantsRunStatus, type RunHoldingSignals, type Run
 import { isRoutineProviderNotice } from "../notices/provider-notices";
 import { isHiddenPlanAnswer } from "@/lib/plan-fences";
 import { approvalReviewNote, persistedTurnCounts, persistedTurnDurationMs } from "../turn/turn-summary";
+import { attentionCallsOf, liveCallAttention, recordedCallAttention, type AttentionCall } from "../turn/turn-attention";
 import { fileEvidenceNotice, sameTurnEndNotice, type TurnEndNoticeView } from "../turn-ending/turn-ending-notice";
 import type { FileEvidenceByExecution } from "@/stores/thread-store/file-evidence";
 import type { TurnEnding } from "../turn-ending/turn-endings-projection";
@@ -39,6 +40,7 @@ const EMPTY_APPROVALS: readonly ApprovalReceipt[] = [];
 const EMPTY_THOUGHT_SEGMENTS: readonly ThoughtSegment[] = [];
 const EMPTY_NOTICES: readonly TurnNotice[] = [];
 const EMPTY_NOTICE_MESSAGES: readonly Message[] = [];
+const NO_ATTENTION_CALLS: readonly AttentionCall[] = [];
 
 /** Cached persisted narrative rows for an assistant message. */
 export type PersistedNarrativeRecords = {
@@ -56,6 +58,8 @@ export interface CurrentTurnResponseIdentity {
   threadId: string;
   executionId?: string;
   messageId?: string;
+  /** Messages published by this canonical turn, including mid-turn saved facts. */
+  messageIds?: readonly string[];
   responseKey?: string;
   responseKeysByMessageId?: Record<string, string>;
 }
@@ -245,6 +249,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
       turnEndingsByMessageId: input.turnEndingsByMessageId,
       fileEvidenceByExecutionId: input.fileEvidenceByExecutionId,
       currentTurnLiveNarrative: settledLiveNarrative(input),
+      currentTurnAttentionCalls: settledLiveAttention(input),
     };
     const stableItems = sameStableTranscriptInput(previousStableInput, stableInput)
       ? previousStableItems
@@ -264,6 +269,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
         stableInput.turnNoticesByResponseId,
         stableInput.fileEvidenceByExecutionId,
         stableInput.turnVisualsByResponseId,
+        stableInput.currentTurnAttentionCalls,
       );
     previousStableInput = stableInput;
     previousStableItems = stableItems;
@@ -283,7 +289,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
       notices.live,
       notices.liveVisuals,
     );
-    return buildVirtual(stableItems, volatileItems, hasLiveNarrative(input) || notices.live.length > 0 || notices.liveVisuals.length > 0, responseMessageId);
+    return buildVirtual(stableItems, volatileItems, isAgentDisplayActive(input.agentDisplayState) || hasLiveNarrative(input) || notices.live.length > 0 || notices.liveVisuals.length > 0, responseMessageId);
   };
 }
 
@@ -292,6 +298,7 @@ type StableTranscriptInput = Pick<TranscriptProjectionInput,
   | "responseTextIsStreaming" | "persistedNarrativeByMessage" | "turnSummariesByMessageId"
   | "turnDurationsByMessageId" | "providerContinuationMessageIds" | "turnEndingsByMessageId" | "fileEvidenceByExecutionId"> & {
   currentTurnLiveNarrative: SettledLiveNarrative | undefined;
+  currentTurnAttentionCalls: readonly AttentionCall[] | undefined;
   turnNoticesByResponseId: Readonly<Record<string, readonly Message[]>>;
   turnVisualsByResponseId: Readonly<Record<string, readonly Message[]>>;
 };
@@ -299,7 +306,7 @@ type StableTranscriptInput = Pick<TranscriptProjectionInput,
 const STABLE_TRANSCRIPT_KEYS = [
   "messages", "persistedFilesChanged", "latestTurnWithChanges", "currentTurn", "agentDisplayState",
   "responseTextIsStreaming", "persistedNarrativeByMessage", "turnSummariesByMessageId", "turnDurationsByMessageId",
-  "turnEndingsByMessageId", "fileEvidenceByExecutionId", "currentTurnLiveNarrative",
+  "turnEndingsByMessageId", "fileEvidenceByExecutionId", "currentTurnLiveNarrative", "currentTurnAttentionCalls",
   "providerContinuationMessageIds", "turnNoticesByResponseId", "turnVisualsByResponseId",
 ] as const satisfies readonly (keyof StableTranscriptInput)[];
 
@@ -332,8 +339,31 @@ function settledLiveNarrative(input: TranscriptProjectionInput): SettledLiveNarr
   return hasThoughtRows ? "thoughts" : "empty";
 }
 
+const attentionByToolCalls = new WeakMap<readonly ToolCall[], readonly AttentionCall[]>();
+
+/** Live calls that need attention, keyed by the call list so a settled turn keeps one array across projections. */
+function liveAttentionCalls(toolCalls: readonly ToolCall[]): readonly AttentionCall[] {
+  const known = attentionByToolCalls.get(toolCalls);
+  if (known) return known;
+  const calls = attentionCallsOf(toolCalls, liveCallAttention);
+  const result = calls.length === 0 ? NO_ATTENTION_CALLS : calls;
+  attentionByToolCalls.set(toolCalls, result);
+  return result;
+}
+
+/** Undefined while the turn runs or has no live calls, so saved records decide. */
+function settledLiveAttention(input: TranscriptProjectionInput): readonly AttentionCall[] | undefined {
+  if (isAgentDisplayActive(input.agentDisplayState) || input.toolCalls.length === 0) return undefined;
+  return liveAttentionCalls(input.toolCalls);
+}
+
 /** Represents an item rendered in the virtualized chat list: messages, tool indicators, or streaming text. */
 export type ChatVirtualItem =
+  | {
+      key: string;
+      type: "live-turn-header";
+      startTime: number | undefined;
+    }
   | {
       key: string;
       type: "message";
@@ -378,6 +408,17 @@ export type ChatVirtualItem =
       approvalNote?: string;
       /** Notices of this turn, such as a context compaction, placed by time among the open fold's rows. */
       notices?: readonly TurnNotice[];
+      /** Calls that failed or wait on the user, counted by the closed header. Omitted when there are none. */
+      attentionCalls?: readonly AttentionCall[];
+    }
+  | {
+      key: string;
+      type: "live-work-fold";
+      /** Live status and counts are joined when the transcript expands its work rows. */
+      status?: RunStatus;
+      stepCount?: number;
+      /** Epoch ms when the turn started; the header's one clock counts from it. */
+      startTime: number | undefined;
     }
   | {
       key: string;
@@ -400,7 +441,6 @@ export type ChatVirtualItem =
        */
       stepCount: number;
       status: RunStatus;
-      startTime: number | undefined;
     }
   | {
       key: string;
@@ -434,9 +474,10 @@ export function buildStableItems(
   turnNoticesByResponseId?: Readonly<Record<string, readonly Message[]>>,
   fileEvidenceByExecutionId?: FileEvidenceByExecution,
   turnVisualsByResponseId?: Readonly<Record<string, readonly Message[]>>,
+  currentTurnAttentionCalls?: readonly AttentionCall[],
 ): ChatVirtualItem[] {
   return messages.flatMap((message) => isRoutineProviderNotice(message) ? [] : stableItemsForMessage(message, {
-    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnDurationsByMessageId, providerContinuationMessageIds, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId,
+    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnDurationsByMessageId, providerContinuationMessageIds, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId, currentTurnAttentionCalls,
   }));
 }
 
@@ -458,6 +499,8 @@ interface StableItemInput {
   fileEvidenceByExecutionId?: FileEvidenceByExecution;
   /** Visuals taken out of the message list, keyed by the answer of the turn that published them. */
   turnVisualsByResponseId?: Readonly<Record<string, readonly Message[]>>;
+  /** Calls of the settled current turn that need attention; live calls win over saved records like the fold's rows. */
+  currentTurnAttentionCalls?: readonly AttentionCall[];
 };
 
 function isCurrentResponse(message: Message, input: Pick<StableItemInput, "currentTurn">): boolean {
@@ -469,6 +512,15 @@ function isCurrentResponse(message: Message, input: Pick<StableItemInput, "curre
 
 function currentResponseState(message: Message, input: StableItemInput): AgentDisplayState | undefined {
   return isCurrentResponse(message, input) ? input.currentAgentDisplayState : undefined;
+}
+
+function belongsToCurrentTurn(message: Message, input: Pick<StableItemInput, "currentTurn">): boolean {
+  const currentTurn = input.currentTurn;
+  if (currentTurn?.threadId !== message.thread_id) return false;
+  if (currentTurn.messageIds !== undefined) {
+    return currentTurn.messageIds.includes(message.id) || currentTurn.messageId === message.id;
+  }
+  return isCurrentResponse(message, input);
 }
 
 function messageVirtualItem(message: Message, input: StableItemInput): ChatVirtualItem {
@@ -513,29 +565,37 @@ function terminalDisplayOutcome(state: AgentDisplayState): TurnOutcome | undefin
 
 /**
  * Mirrors the source the fold renders from (see `foldChildren`): live rows, else loaded records, else summary
- * counts. Live rows win because records load in bounded windows. Records still count when live state shows
- * nothing, because a stopped turn can keep only a thought that repeats the answer while its tools were saved.
- * Hooks (shown in the actions row) produce no fold rows.
+ * counts. Live calls win because records load in bounded windows. Records still count when live state holds
+ * only thoughts, because a stopped turn can retain its thoughts after its tools were saved.
+ * Thoughts and hooks alone do not keep a settled fold.
  */
 function hasFoldableNarrative(message: Message, input: StableItemInput, summary: TurnSummary): boolean {
   const live = isCurrentResponse(message, input) ? input.currentTurnLiveNarrative : undefined;
-  if (live === "rows" || live === "thoughts") return true;
+  if (live === "rows") return true;
   const records = input.persistedNarrativeByMessage?.[message.id];
   if (records) return hasFoldRows(records, message.content);
   if (live === "empty") return false;
-  return summary.counts.steps > 0 || summary.counts.thoughts > 0;
+  return summary.counts.steps > 0;
 }
 
 function hasFoldRows(records: NonNullable<PersistedNarrativeRecords>, messageContent: string): boolean {
   return buildPersistedNarrativeItems({ ...records, messageContent })
-    .some((item) => item.type !== "hook" && item.type !== "delta");
+    .some((item) => item.type === "tool-group" || item.type === "subagent" || item.type === "active-tool");
+}
+
+function foldAttentionCalls(message: Message, input: StableItemInput): readonly AttentionCall[] {
+  const live = isCurrentResponse(message, input) ? input.currentTurnAttentionCalls : undefined;
+  if (live) return live;
+  const records = input.persistedNarrativeByMessage?.[message.id];
+  return records ? attentionCallsOf(records.tools, recordedCallAttention) : NO_ATTENTION_CALLS;
 }
 
 function workFoldItem(message: Message, input: StableItemInput, summary: TurnSummary, notices: readonly Message[]): ChatVirtualItem | undefined {
   if (!hasFoldableNarrative(message, input, summary)) return undefined;
   const approvalNote = approvalReviewNote(summary.approvalReview);
+  const attentionCalls = foldAttentionCalls(message, input);
   return {
-    key: `work-fold:${message.id}`,
+    key: input.currentTurn?.messageIds && belongsToCurrentTurn(message, input) ? `turn-header:live-work-fold:${liveTurnPrefix(input.currentTurn)}` : `work-fold:${message.id}`,
     type: "work-fold",
     messageId: message.id,
     messageContent: message.content,
@@ -543,6 +603,7 @@ function workFoldItem(message: Message, input: StableItemInput, summary: TurnSum
     durationMs: summary.durationMs,
     ...(approvalNote ? { approvalNote } : {}),
     ...(notices.length > 0 ? { notices: notices.map(turnNoticeFromMessage) } : {}),
+    ...(attentionCalls.length > 0 ? { attentionCalls } : {}),
   };
 }
 
@@ -591,8 +652,9 @@ function stableItemsForMessage(message: Message, input: StableItemInput): ChatVi
   // A hidden plan answer still owns its turn's file evidence; only the answer row is hidden.
   if (isHiddenPlanAnswer(message)) return definedItems([fileEvidenceNoticeItem(message, ending, input, false)]);
   if (message.role !== "assistant") return definedItems([messageVirtualItem(message, input), turnEndNoticeItem(message, ending), fileEvidenceNoticeItem(message, ending, input, false)]);
-  const settled = !isAgentDisplayActive(currentResponseState(message, input));
-  const summary = settled ? settledTurnSummary(message, input) : undefined;
+  const currentTurnMember = belongsToCurrentTurn(message, input);
+  const settled = !(currentTurnMember && isAgentDisplayActive(input.currentAgentDisplayState));
+  const summary = headerSummary(message, input, settled);
   const workItems = turnWorkItems(message, input, summary, ending);
   const visualItems = (input.turnVisualsByResponseId?.[message.id] ?? EMPTY_NOTICE_MESSAGES).map((visual) => messageVirtualItem(visual, input));
   const changes = turnChangesItem(message, input);
@@ -605,6 +667,14 @@ function stableItemsForMessage(message: Message, input: StableItemInput): ChatVi
     turnEndNoticeItem(message, ending),
     fileEvidenceNoticeItem(message, ending, input, changes !== undefined),
   ]);
+}
+
+function headerSummary(message: Message, input: StableItemInput, settled: boolean): TurnSummary | undefined {
+  if (!settled) return undefined;
+  const currentTurn = input.currentTurn;
+  const responseId = currentTurn?.messageId ?? currentTurn?.messageIds?.at(-1);
+  if (currentTurn?.messageIds?.includes(message.id) && message.id !== responseId) return undefined;
+  return settledTurnSummary(message, input);
 }
 
 function definedItems(items: ReadonlyArray<ChatVirtualItem | undefined>): ChatVirtualItem[] {
@@ -643,11 +713,23 @@ export function buildVolatileItems(
   });
 
   return [
+    liveWorkFoldItem(isAgentRunning, agentStartTime, currentTurn),
     narrativeFlowItem(toolCalls, resolvedHooks, approvals ?? EMPTY_APPROVALS, notices ?? EMPTY_NOTICES, resolvedThoughtSegments, resolvedStreamingText, liveText, isAgentRunning && !holdingSignals?.stopPending, agentStartTime, committedAssistantBody),
     ...liveVisualItems(visuals, liveText),
     liveResponseItem(liveText, currentTurn, agentDisplayState, responseTextIsStreaming),
-    agentDisplayState?.phase === "cancelled" ? undefined : narrativeIndicatorItem({ toolCalls, isAgentRunning, startTime: agentStartTime, thoughts: resolvedThoughtSegments, answering: liveText.length > 0, holdingSignals }),
+    agentDisplayState?.phase === "cancelled" ? undefined : narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts: resolvedThoughtSegments, answering: liveText.length > 0, holdingSignals }),
   ].filter((item): item is ChatVirtualItem => item !== undefined);
+}
+
+/** Key shared by a live turn's rows, so a fold's open state belongs to one turn. */
+export function liveTurnPrefix(currentTurn: CurrentTurnResponseIdentity | undefined): string {
+  return currentTurn?.executionId ?? currentTurn?.responseKey ?? currentTurn?.threadId ?? "__active_thread__";
+}
+
+/** The header above a running turn's rows, present from the moment the turn starts. */
+function liveWorkFoldItem(isAgentRunning: boolean, startTime: number | undefined, currentTurn: CurrentTurnResponseIdentity | undefined): ChatVirtualItem | undefined {
+  if (!isAgentRunning) return undefined;
+  return { key: `live-work-fold:${liveTurnPrefix(currentTurn)}`, type: "live-work-fold", startTime };
 }
 
 function narrativeFlowItem(toolCalls: readonly ToolCall[], hooks: readonly HookExecution[], approvals: readonly ApprovalReceipt[], notices: readonly TurnNotice[], thoughts: readonly ThoughtSegment[], streamingText: string, liveText: string, isAgentRunning: boolean, startTime: number | undefined, committedAssistantBody: string | undefined): ChatVirtualItem | undefined {
@@ -675,7 +757,6 @@ function liveResponseItem(liveText: string, currentTurn: CurrentTurnResponseIden
 interface NarrativeIndicatorInput {
   toolCalls: readonly ToolCall[];
   isAgentRunning: boolean;
-  startTime: number | undefined;
   thoughts: readonly ThoughtSegment[];
   answering: boolean;
   holdingSignals: RunHoldingSignals | undefined;
@@ -683,7 +764,7 @@ interface NarrativeIndicatorInput {
 
 const NO_HOLDING_SIGNALS: RunHoldingSignals = { stopPending: false, compacting: false };
 
-function narrativeIndicatorItem({ toolCalls, isAgentRunning, startTime, thoughts, answering, holdingSignals }: NarrativeIndicatorInput): ChatVirtualItem | undefined {
+function narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts, answering, holdingSignals }: NarrativeIndicatorInput): ChatVirtualItem | undefined {
   // An integration can ask for approval, and plan questions wait on the user after their turn ends; the status line still has to say the thread waits.
   const signals = holdingSignals ?? NO_HOLDING_SIGNALS;
   const ownLive = isAgentRunning || signals.waitingFor !== undefined;
@@ -696,15 +777,17 @@ function narrativeIndicatorItem({ toolCalls, isAgentRunning, startTime, thoughts
   const status = deriveRunStatus({
     ...signals,
     activeTool: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)).at(-1),
+    activeTools: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)),
+    thoughts,
     subagentsRunning: running.some((toolCall) => isSubagentLaunchToolName(toolCall.toolName)),
     answering,
     summaryHeading: currentActivityHeading(thoughts),
   });
-  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: topLevelTools.length, status, startTime };
+  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: topLevelTools.length, status };
 }
 
 function descendantsOnlyIndicatorItem(descendants: NonNullable<RunHoldingSignals["descendants"]>): ChatVirtualItem {
-  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: 0, status: descendantsRunStatus(descendants), startTime: undefined };
+  return { key: "narrative-indicator", type: "narrative-indicator", stepCount: 0, status: descendantsRunStatus(descendants) };
 }
 
 function sameAgentDisplayState(
@@ -758,7 +841,15 @@ function sameNarrativeFlowItem(left: ChatVirtualItem, right: ChatVirtualItem): b
 }
 
 function sameWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "work-fold" && right.type === "work-fold" && [left.messageId === right.messageId, left.messageContent === right.messageContent, left.outcome === right.outcome, left.durationMs === right.durationMs, left.approvalNote === right.approvalNote, sameNotices(left.notices, right.notices)].every(Boolean);
+  return left.type === "work-fold" && right.type === "work-fold" && [left.messageId === right.messageId, left.messageContent === right.messageContent, left.outcome === right.outcome, left.durationMs === right.durationMs, left.approvalNote === right.approvalNote, sameNotices(left.notices, right.notices), sameAttentionCalls(left.attentionCalls, right.attentionCalls)].every(Boolean);
+}
+
+function sameAttentionCalls(left: readonly AttentionCall[] = NO_ATTENTION_CALLS, right: readonly AttentionCall[] = NO_ATTENTION_CALLS): boolean {
+  return left.length === right.length && left.every((call, index) => call.id === right[index]?.id && call.failed === right[index]?.failed && call.needsYou === right[index]?.needsYou);
+}
+
+function sameLiveWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
+  return left.type === "live-work-fold" && right.type === "live-work-fold" && left.startTime === right.startTime;
 }
 
 function sameTurnMetaLineItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
@@ -770,14 +861,16 @@ function sameTurnEndNoticeItem(left: ChatVirtualItem, right: ChatVirtualItem): b
 }
 
 function sameNarrativeIndicatorItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "narrative-indicator" && right.type === "narrative-indicator" && [left.status.label === right.status.label, left.status.icon === right.status.icon, left.stepCount === right.stepCount, left.startTime === right.startTime].every(Boolean);
+  return left.type === "narrative-indicator" && right.type === "narrative-indicator" && [left.status.label === right.status.label, left.status.icon === right.status.icon, left.stepCount === right.stepCount].every(Boolean);
 }
 
 const VIRTUAL_ITEM_EQUALITY: Record<ChatVirtualItem["type"], (left: ChatVirtualItem, right: ChatVirtualItem) => boolean> = {
+  "live-turn-header": (left, right) => left.type === "live-turn-header" && right.type === "live-turn-header" && left.startTime === right.startTime,
   message: sameMessageVirtualItem,
   "turn-changes": sameTurnChangesItem,
   "narrative-flow": sameNarrativeFlowItem,
   "work-fold": sameWorkFoldItem,
+  "live-work-fold": sameLiveWorkFoldItem,
   "turn-meta-line": sameTurnMetaLineItem,
   "narrative-indicator": sameNarrativeIndicatorItem,
   "turn-end-notice": sameTurnEndNoticeItem,
@@ -900,7 +993,7 @@ function replyStartIndex(stableItems: readonly ChatVirtualItem[], assistantIndex
 
 function isNarrativeHeadItem(item: ChatVirtualItem): boolean {
   // A live visual belongs to the reply, so it sits above the saved answer with the rest of the live turn.
-  if (item.type === "narrative-flow" || isVisualItem(item)) return true;
+  if (item.type === "live-work-fold" || item.type === "narrative-flow" || isVisualItem(item)) return true;
   return item.type === "message" && item.message.role === "assistant" && isAgentDisplayActive(item.agentDisplayState);
 }
 
