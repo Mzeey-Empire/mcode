@@ -492,7 +492,7 @@ describe("ActivityRail subagent tabs", () => {
   function subagent(status: SubagentRosterEntry["status"]): SubagentRosterEntry {
     return {
       id: "call:explore", provider: "codex", title: "Explore the rail", prompt: null,
-      subagentType: null, model: null, reasoningEffort: null, stepCount: 0, latestStep: null, status,
+      subagentType: null, model: null, reasoningEffort: null, stepCount: 0, latestStep: null, resultSummary: null, status,
       startedAt: "2026-10-13T10:00:00.000Z", endedAt: null, tier: "steps", canStop: false,
       sourceToolCallId: "explore", childThreadId: null, sourceMessageId: null, parentEntryId: null,
     };

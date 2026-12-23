@@ -205,12 +205,10 @@ function useSelectedTextCommentPresentation(
 export interface ChatViewProps {
   /** Opens a selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
 }
 
 /** Renders the main chat UI for sending and receiving messages within a thread. */
-export function ChatView({ onSubagentSelect, onOpenSubagents }: ChatViewProps = {}) {
+export function ChatView({ onSubagentSelect }: ChatViewProps = {}) {
   const state = useChatViewState();
   const [editingThreadState, setEditingThreadState] = useState<ThreadScopedState<string | null>>({
     threadEpoch: 0,
@@ -319,7 +317,6 @@ export function ChatView({ onSubagentSelect, onOpenSubagents }: ChatViewProps = 
       selectedTextCommentSourceNavigation={selectedTextComments.selectedTextCommentSourceNavigation ?? undefined}
       unavailableSelectedTextCommentIds={selectedTextComments.unavailableSelectedTextCommentIds}
       onSubagentSelect={onSubagentSelect}
-      onOpenSubagents={onOpenSubagents}
       dismissedError={dismissedError}
     />
   );

@@ -28,8 +28,6 @@ export interface NarrativeFlowProps {
   committedAssistantBody?: string;
   /** Opens a selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
 }
 
 /**
@@ -48,7 +46,6 @@ export function NarrativeFlow({
   isAgentRunning,
   committedAssistantBody,
   onSubagentSelect,
-  onOpenSubagents,
 }: NarrativeFlowProps) {
   const { items } = useMemo(
     () =>
@@ -90,7 +87,6 @@ export function NarrativeFlow({
           items={timelineItems}
           animateEntry
           onSubagentSelect={onSubagentSelect}
-          onOpenSubagents={onOpenSubagents}
         />
       )}
 
