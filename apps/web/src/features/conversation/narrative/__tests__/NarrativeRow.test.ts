@@ -49,8 +49,8 @@ describe("areNarrativeRowPropsEqual", () => {
         { type: "subagent", lifecycle: "started", toolCall, participants: [toolCall], children: [], hooks: [] },
       ],
       [
-        { type: "active-tool", toolCall },
-        { type: "active-tool", toolCall },
+        { type: "tool-group", group: { calls: [toolCall] }, hasError: false, hasCancelled: false, live: toolCall },
+        { type: "tool-group", group: { calls: [toolCall] }, hasError: false, hasCancelled: false, live: toolCall },
       ],
       [
         { type: "delta", text: "response" },

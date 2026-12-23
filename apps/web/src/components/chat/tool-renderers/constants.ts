@@ -117,35 +117,11 @@ export const TOOL_PHASE_LABELS: Record<string, string> = {
   browser_evaluate: "Evaluating the page",
 };
 
-/** Verbs for one call that did not finish, as in "Edit failed". */
-export const TOOL_OUTCOME_VERBS: Record<string, string> = {
-  Glob: "List",
-  Grep: "Search",
-  Read: "Read",
-  Edit: "Edit",
-  Write: "Write",
-  Bash: "Command",
-  WebSearch: "Web search",
-  WebFetch: "Fetch",
-  delegate_task: "Delegation",
-  task_status: "Task check",
-  task_cancel: "Cancel",
-  workspace_search: "Project search",
-  worktree_list: "Worktree list",
-  thread_target_list: "Target list",
-  thread_launch: "Thread launch",
-  thread_search: "Thread search",
-  thread_get: "Thread read",
-  thread_send: "Thread send",
-  thread_stop: "Thread stop",
-  thread_wait: "Thread wait",
-};
-
 /** Singular/plural labels for tool summary text generation. */
 export const TOOL_SUMMARY_VERBS: Record<string, [string, string]> = {
   Read: ["Read %d file", "Read %d files"],
   Glob: ["Listed %d directory", "Listed %d directories"],
-  Grep: ["%d search", "%d searches"],
+  Grep: ["Searched %d pattern", "Searched %d patterns"],
   Edit: ["Edited %d file", "Edited %d files"],
   Write: ["Created %d file", "Created %d files"],
   Bash: ["Ran %d command", "Ran %d commands"],
@@ -185,5 +161,6 @@ export function buildToolSummaryText(calls: readonly { toolName: string }[]): st
       parts.push(`${count} ${name} ${count === 1 ? "call" : "calls"}`);
     }
   }
-  return parts.join(", ");
+  // "Read 2 files, searched 1 pattern": only the first part opens the sentence.
+  return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");
 }

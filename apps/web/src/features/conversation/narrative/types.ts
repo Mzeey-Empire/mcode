@@ -62,21 +62,40 @@ export interface TurnNotice {
   at: number;
 }
 
-/**
- * Coalesced consecutive tool calls rendered as one expandable summary row.
- */
-export interface ToolGroup {
-  /** Ordered calls in this group. */
-  calls: readonly ToolCall[];
+/** Reasoning inside a step, placed by how many of the step's calls came before it. */
+export interface StepThought {
+  segment: ThoughtSegment;
+  /** True while the segment can still receive reasoning text. */
+  isActive: boolean;
+  /** Calls of the step that precede this reasoning; 0 puts it before the first call. */
+  afterCalls: number;
 }
 
 /**
- * One row in the live narrative timeline: thought, reasoning, tool group, hook, approval receipt, turn notice, subagent, active tool, or final delta.
+ * The calls one step made after its narration line, shown as one summary row.
+ * A call that is still running belongs to the step, so the row stays put as it settles.
+ */
+export interface ToolGroup {
+  /** Ordered calls in this step. */
+  calls: readonly ToolCall[];
+  /** Reasoning that occurred inside the step, shown as a collapsed child row. */
+  thoughts?: readonly StepThought[];
+}
+
+/**
+ * One row in the live narrative timeline: thought, reasoning, step of tool calls, hook, approval receipt, turn notice, subagent, or final delta.
  */
 export type NarrativeItem =
   | { type: "thought"; segment: ThoughtSegment; isActive: boolean }
   | { type: "reasoning"; segment: ThoughtSegment; isActive: boolean }
-  | { type: "tool-group"; group: ToolGroup; hasError: boolean; hasCancelled: boolean }
+  | {
+      type: "tool-group";
+      group: ToolGroup;
+      hasError: boolean;
+      hasCancelled: boolean;
+      /** The step's call that is still running; the row reads as live while it is set. */
+      live?: ToolCall;
+    }
   | { type: "hook"; hook: HookExecution }
   | { type: "approval"; receipt: ApprovalReceipt }
   | { type: "notice"; notice: TurnNotice }
@@ -90,7 +109,6 @@ export type NarrativeItem =
       /** Contiguous sibling Agent calls sharing the same parent timeline unit. */
       activities?: readonly SubagentActivity[];
     }
-  | { type: "active-tool"; toolCall: ToolCall }
   | { type: "delta"; text: string };
 
 /**

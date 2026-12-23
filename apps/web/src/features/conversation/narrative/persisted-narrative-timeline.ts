@@ -19,10 +19,12 @@ import {
   type SubagentLifecycle,
 } from "./subagent-lifecycle";
 import {
+  addStepReasoning,
   buildToolCallHierarchy,
+  createPendingStep,
   createSubagentItem,
   createSubagentLaunchPresentation,
-  createToolGroupItem,
+  flushStep,
   isSubagentLaunchRecord,
 } from "./narrative-builder-helpers";
 import { filterPersistedFinalResponseThoughts, isReasoningSegment } from "./narrative-thought-classification";
@@ -179,29 +181,33 @@ export function projectPersistedNarrativeItems(
   preparation: PersistedNarrativePreparation,
 ): NarrativeItem[] {
   const items: NarrativeItem[] = [];
-  const pendingToolCalls: ToolCall[] = [];
+  const step = createPendingStep();
 
   for (let index = 0; index < preparation.timeline.length; index += 1) {
     const event = preparation.timeline[index]!;
     switch (event.kind) {
       case "thought":
-        flushToolGroup(items, pendingToolCalls);
-        items.push({ type: isReasoningSegment(event.segment) ? "reasoning" : "thought", segment: event.segment, isActive: false });
+        if (isReasoningSegment(event.segment)) {
+          addStepReasoning(step, event.segment, false);
+          break;
+        }
+        flushStep(items, step);
+        items.push({ type: "thought", segment: event.segment, isActive: false });
         break;
       case "hook":
-        flushToolGroup(items, pendingToolCalls);
+        flushStep(items, step);
         items.push({ type: "hook", hook: event.hook });
         break;
       case "approval":
-        flushToolGroup(items, pendingToolCalls);
+        flushStep(items, step);
         items.push({ type: "approval", receipt: event.receipt });
         break;
       case "notice":
-        flushToolGroup(items, pendingToolCalls);
+        flushStep(items, step);
         items.push({ type: "notice", notice: event.notice });
         break;
       case "subagent": {
-        flushToolGroup(items, pendingToolCalls);
+        flushStep(items, step);
         const groupedEvents = collectSiblingSubagentEvents(preparation.timeline, index);
         items.push(createSubagentItem(createPersistedSubagentActivities(
           groupedEvents.events,
@@ -213,11 +219,11 @@ export function projectPersistedNarrativeItems(
         break;
       }
       case "tool":
-        pendingToolCalls.push(event.call);
+        step.calls.push(event.call);
         break;
     }
   }
-  flushToolGroup(items, pendingToolCalls);
+  flushStep(items, step);
   return items;
 }
 
@@ -484,8 +490,3 @@ function normalizedParentId(toolCall: ToolCall): string | null {
   return typeof parentId === "string" && parentId.length > 0 ? parentId : null;
 }
 
-function flushToolGroup(items: NarrativeItem[], pendingToolCalls: ToolCall[]): void {
-  const toolGroup = createToolGroupItem(pendingToolCalls);
-  if (toolGroup) items.push(toolGroup);
-  pendingToolCalls.length = 0;
-}
