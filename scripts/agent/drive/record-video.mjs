@@ -2,6 +2,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { ensureFfmpeg } from "./ensure-ffmpeg.mjs";
+import { startWebTabRecording } from "./record-web-tab.mjs";
 
 const OUTPUT_FPS = 25;
 
@@ -38,17 +39,21 @@ export function createFramePacer(fps) {
 }
 
 /**
- * Records the session's web or Electron page as an H.264 mp4 by piping CDP screencast
- * frames through ffmpeg. Clips play at real speed because frames are timed by
- * their capture timestamps, and the last frame holds until `stop()`. Returns
- * `{ outPath, stop }`; await `stop()` so the file is finalized before publishing
- * it.
+ * Records the session's page as an H.264 mp4. A web session records through
+ * Chrome's tab capture at up to 60 fps and the session's `deviceScaleFactor`;
+ * see `startWebTabRecording`. An Electron page records at 25 fps by piping CDP
+ * screencast frames through ffmpeg. Clips play at real speed because frames are
+ * timed by their capture timestamps, and the last frame holds until `stop()`.
+ * Returns `{ outPath, stop }`; await `stop()` so the file is finalized before
+ * publishing it.
  */
 export async function startVideoRecording(session, { outPath, ffmpegPath } = {}) {
   const { context, root } = recordingTarget(session);
   const output = NodePath.resolve(root, outPath ?? defaultOutPath(root));
   NodeFS.mkdirSync(NodePath.dirname(output), { recursive: true });
-  const ffmpeg = spawnFfmpeg(ffmpegPath ?? ensureFfmpeg(root), output);
+  const encoder = ffmpegPath ?? ensureFfmpeg(root);
+  if (session.host === "web") return startWebTabRecording(session.page, { output, ffmpegPath: encoder });
+  const ffmpeg = spawnFfmpeg(encoder, output);
   const cdp = await context.newCDPSession(session.page);
   const pacer = createFramePacer(OUTPUT_FPS);
   let stopped = false;
@@ -87,7 +92,7 @@ function recordingTarget(session) {
 
 function defaultOutPath(root) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return NodePath.join(root, ".dev", "verification", `electron-${stamp}.mp4`);
+  return NodePath.join(root, ".dev", "verification", `recording-${stamp}.mp4`);
 }
 
 function spawnFfmpeg(ffmpegPath, output) {

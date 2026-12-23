@@ -44,12 +44,11 @@ Features: read the [feature index](../verify-mcode/references/features/README.md
 ## Evidence
 
 - Capture with `await web.capture(root + "/.dev/verification/web/after.png")`, with `before.png` from the base build. Capture the trigger and the resulting state, not only the final screen.
-- For a transition or flow, record video with the `web` returned by `openSession` above and add a still of the end state. This example uses an already installed `ffmpeg` on PATH. If none is installed, resolve one with `ensureFfmpeg(root)` from [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs) after approval for its scratch dependency install, then pass that path as `ffmpegPath`. Await `stop()` to finalize the file.
+- For a transition or flow, record video from a session opened with `deviceScaleFactor: 2`, which doubles its pixels. `web.reload()` and `web.resize()` work mid-clip; the clip keeps its starting size and centres smaller sizes. This example uses an `ffmpeg` on PATH. If none is installed, resolve one with `ensureFfmpeg(root)` from [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs) after approval for its scratch dependency install. Await `stop()` to write the file.
 
 ```js
 var { startVideoRecording } = await import("file:///" + root + "/scripts/agent/drive/record-video.mjs");
-var outPath = root + "/.dev/verification/web/recording.mp4";
-var recording = await startVideoRecording(web, { outPath, ffmpegPath: "ffmpeg" });
+var recording = await startVideoRecording(web, { outPath: root + "/.dev/verification/web/recording.mp4", ffmpegPath: "ffmpeg" });
 await new Promise((resolve) => setTimeout(resolve, 3000));
 await recording.stop();
 ```
@@ -68,7 +67,7 @@ await recording.stop();
 ## Helpers
 
 - [session.mjs](../../../scripts/agent/drive/session.mjs): `openSession`, `openWebSession`.
+- [record-video.mjs](../../../scripts/agent/drive/record-video.mjs), [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs): video.
 - [app-probes.mjs](../../../scripts/agent/drive/app-probes.mjs): `appModuleUrl`, `installFrameProbe`, `readFrameProbe`.
 - [pick-model.mjs](../../../scripts/agent/drive/pick-model.mjs): `pickModel`.
 - [ensure-playwright.mjs](../../../scripts/agent/drive/ensure-playwright.mjs): `bun scripts/agent/drive/ensure-playwright.mjs`.
-- [record-video.mjs](../../../scripts/agent/drive/record-video.mjs), [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs): video.
