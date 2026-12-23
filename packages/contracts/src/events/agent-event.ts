@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ToolKindSchema, ToolSubjectSchema } from "../models/tool-kind.js";
 import { FastModeStatusSchema } from "../models/fast-mode.js";
 
 /** Live events are replaced by saved records; saved events retain their published form. */
@@ -108,6 +109,8 @@ const AgentEventPayloadSchema = z.discriminatedUnion("type", [
       threadId: z.string(),
       toolCallId: z.string(),
       toolName: z.string(),
+      kind: ToolKindSchema.optional(),
+      subject: ToolSubjectSchema().optional(),
       toolInput: z.record(z.unknown()),
       /** An explicit update for this invocation; omission retains the usual running default. */
       status: ToolExecutionStatusSchema.optional(),
@@ -278,6 +281,8 @@ const AgentEventPayloadSchema = z.discriminatedUnion("type", [
       toolCallId: z.string(),
       /** Name of the tool currently executing. */
       toolName: z.string(),
+      kind: ToolKindSchema.optional(),
+      subject: ToolSubjectSchema().optional(),
       /** Elapsed seconds since the tool started, as reported by the SDK. */
       elapsedSeconds: z.number(),
     }),
@@ -368,6 +373,8 @@ const AgentEventPayloadSchema = z.discriminatedUnion("type", [
       hookType: z.enum(["permission", "stop"]),
       /** Tool that triggered a permission hook. Absent for stop hooks. */
       toolName: z.string().optional(),
+      kind: ToolKindSchema.optional(),
+      subject: ToolSubjectSchema().optional(),
     }),
     z.object({
       /** Incremental stdout output from a running hook. */
