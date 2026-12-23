@@ -1,6 +1,8 @@
 import { Suspense, useMemo } from "react";
 import { committedStreamingText, splitStreamingBlocks } from "./streaming-blocks";
 import { TURN_PROSE_CLASS } from "./narrative-layout";
+import { useSubagentThreadId } from "./subagent-provider";
+import { useThreadRecord } from "@/stores/thread-selectors";
 import { useSentenceFades } from "./useSentenceFades";
 import { stripPlanFences } from "@/lib/plan-fences";
 
@@ -21,6 +23,10 @@ interface DeltaBlockProps {
    * Defaults to `isStreaming`; the turn can still be running after the text's own stream ended.
    */
   textMayContinue?: boolean;
+  /** Thread that owns the text, so a reveal in progress carries over when this block is replaced. Defaults to the enclosing thread. */
+  revealThreadId?: string;
+  /** The answer the text belongs to. Defaults to the thread's live answer, which the persisted answer takes over. */
+  revealKey?: string;
 }
 
 /** Skeleton for a construct whose closing marker has not streamed in yet. */
@@ -97,17 +103,20 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
  * reconciles the paragraphs already shown instead of remounting them, and
  * markdown re-parses at safe boundaries rather than per delta.
  */
-export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStreaming }: DeltaBlockProps) {
+export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStreaming, revealThreadId, revealKey }: DeltaBlockProps) {
   const { content, skeletons } = useRevealedBlocks(text, isStreaming, textMayContinue);
-  const sentenceFades = useSentenceFades(content, isStreaming);
+  const scopeThreadId = useSubagentThreadId();
+  const threadId = revealThreadId ?? scopeThreadId;
+  const liveAnswerKey = useThreadRecord(threadId, (record) => record.currentTurnResponseKey);
+  const { text: shown, fades, finish } = useSentenceFades(content, isStreaming, { threadId, revealKey: revealKey ?? liveAnswerKey, watchedArrival: true });
   return (
-    <div className={TURN_PROSE_CLASS}>
-      {content !== "" && (
-        <Suspense fallback={<p className="whitespace-pre-wrap">{content}</p>}>
-          <LazyMarkdownContent content={content} isStreaming={false} sentenceFades={sentenceFades} />
+    <div className={TURN_PROSE_CLASS} onClick={finish}>
+      {shown !== "" && (
+        <Suspense fallback={<p className="whitespace-pre-wrap">{shown}</p>}>
+          <LazyMarkdownContent content={shown} isStreaming={false} sentenceFades={fades} />
         </Suspense>
       )}
-      {skeletons.map((skeleton, index) => <StreamingSkeleton key={index} {...skeleton} />)}
+      {finish === undefined && skeletons.map((skeleton, index) => <StreamingSkeleton key={index} {...skeleton} />)}
     </div>
   );
 }
