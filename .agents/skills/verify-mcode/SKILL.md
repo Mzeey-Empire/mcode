@@ -38,7 +38,7 @@ For live progress independent of saving, run `bun .agents/skills/verify-mcode/sc
 
 - Report each surface's proof and the focused tests separately. A missing feature-specific proof command is a coverage gap, not proof that a surface cannot be tested.
 - Runtime evidence is under `.dev/verification/agent-runtime`. Thread-lifecycle evidence is under `.dev/verification/thread-lifecycle`. Shared-runtime and selected-text-comments evidence is under `.dev/verification`.
-- UI captures follow the app skill that check:changed names. Before and after evidence is screenshots, or a short video for a transition or flow.
+- UI captures follow the app skill that check:changed names. Anything that moves needs a video plus an end-state still; screenshots prove what one frame shows.
 - Do not print `.dev/ports.json`. Read only redacted receipts and diagnostics.
 
 ## Cleanup
