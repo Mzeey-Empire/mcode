@@ -58,7 +58,7 @@ function RowContent({ icon: Icon, label, children, running, trailing }: Pick<Nar
         ? <Spinner size={14} className="text-ink" />
         : <Icon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />}
       {/* A detail after the label gives way first, but a long tool name still fades so the chevron stays in the row. A label alone may shrink so its parts can fade. */}
-      <span className={cn(hasDetail ? "max-w-[60%] shrink-0 text-fade" : "flex min-w-0", "text-sm font-medium", tone)}>{label}</span>
+      <span className={cn(hasDetail ? "max-w-[60%] shrink-0 text-fade" : "flex min-w-0", "text-body font-medium", tone)}>{label}</span>
       {children}
       {trailing ? <span className="ml-auto flex shrink-0 items-baseline gap-2 pl-3 font-mono text-xs tabular-nums text-muted">{trailing}</span> : null}
     </>

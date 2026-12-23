@@ -1,6 +1,6 @@
 import { memo, useMemo, useState, useCallback, useRef, useEffect, useSyncExternalStore, Suspense, type ReactNode } from "react";
 import type { Message } from "@/transport";
-import { ImageIcon, Copy, Check, Target } from "lucide-react";
+import { ImageIcon, Copy, Check, Target, CornerDownRight } from "lucide-react";
 import { WarningIcon } from "@/components/ui/icon-map";
 import { cn } from "@/lib/utils";
 import { useToastStore } from "@/stores/toastStore";
@@ -27,6 +27,7 @@ import { finishParagraphReveals, observeParagraphThread, startsParagraphReveal, 
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
+import { NarrativeToolRow } from "../narrative/NarrativeToolRow";
 import { PlannedRestartNotice } from "../narrative/PlannedRestartNotice";
 import { ActionStopNote } from "@/features/thread-startup";
 import { isPlannedRestartNotice } from "@mcode/shared/planned-restart";
@@ -963,7 +964,8 @@ function AssistantMessageContent({
 /** A user-role message Mcode sent itself, which must not read as the user's own words. */
 function serverUserNotice(message: Message): ReactNode {
   if (message.role !== "user") return null;
-  if (message.systemNotice?.kind === "provider-turn") return <TimelineNote text={message.content} />;
+  // A tool-style row, not a hairline note: the line opens the turn the provider started, like the first call of its work.
+  if (message.systemNotice?.kind === "provider-turn") return <NarrativeToolRow icon={CornerDownRight} label={message.content} />;
   if (message.systemNotice?.kind === "delegated-task") {
     // Delegated results already live on the subagent tiles; keep their wake prompt out of the user transcript.
     return <>{message.pullRequestWake && <PullRequestWakeNotes entries={message.pullRequestWake} />}</>;

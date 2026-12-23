@@ -224,7 +224,7 @@ export function MergedCallsRow({ callKind, calls, expansion }: {
       >
         {inline
           ? names.map((name) => <MergedName key={name} name={name} callKind={callKind} />)
-          : <span className="whitespace-nowrap text-sm text-ink">{`${names.length} ${noun[1]}`}</span>}
+          : <span className="whitespace-nowrap text-body text-ink">{`${names.length} ${noun[1]}`}</span>}
       </NarrativeToolRow>
       <AnimatedCollapsible open={open} instant={instant}>
         <ul id={panelId} className="ml-4 min-w-0 max-w-full pb-1">

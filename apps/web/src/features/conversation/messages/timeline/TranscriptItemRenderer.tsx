@@ -155,10 +155,10 @@ function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: T
   );
 }
 
-/** Renders the settled turn's step counts. */
+/** Renders the settled turn's step counts, or a tool-free continuation's time above its answer. */
 function TurnMetaLineTranscriptItemRenderer({ item }: TranscriptItemRendererProps) {
   const meta = item as Extract<ChatVirtualItem, { type: "turn-meta-line" }>;
-  return <TurnMetaLine steps={meta.steps} subagents={meta.subagents} durationMs={meta.durationMs} />;
+  return <TurnMetaLine steps={meta.steps} subagents={meta.subagents} durationMs={meta.durationMs} header={meta.header === true} />;
 }
 
 /** Renders the work that outlived a settled answer. */

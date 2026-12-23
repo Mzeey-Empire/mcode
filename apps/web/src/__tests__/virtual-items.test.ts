@@ -1288,6 +1288,21 @@ describe("delegated task status", () => {
     expect(findIndicator(items)?.status.label).toBe("Waiting for approval");
   });
 
+  it("places the waiting line below the settled turn's meta line, not between the answer and it", () => {
+    const stable = buildStableItems(
+      [makeMessage({ id: "u1", role: "user", content: "hi" }), makeMessage({ id: "a1", role: "assistant", content: "hello" })],
+      undefined, undefined, undefined,
+      { a1: { tools: [makeToolRecord({ message_id: "a1" })], thoughts: [], approvals: [], hooks: [] } },
+    );
+    const volatile = buildVolatileItems(
+      [], COMPLETED_AGENT, 1, undefined, [], [], undefined, undefined, undefined,
+      { stopPending: false, compacting: false, descendants: "running" },
+    );
+    expect(stable.map((item) => item.type)).toEqual(["message", "work-fold", "message", "turn-meta-line"]);
+    expect(buildVirtualItems(stable, volatile, true, "a1").map((item) => item.type))
+      .toEqual(["message", "work-fold", "message", "turn-meta-line", "narrative-indicator"]);
+  });
+
   it("drops the delegated-only line immediately when the last task settles", () => {
     const build = createVolatileItemsBuilder();
     const live = build(leftoverTools, COMPLETED_AGENT, 1, undefined, [], [], undefined, undefined, undefined,
