@@ -4,17 +4,21 @@ import * as NodePath from "node:path";
 import { readPortsFile, readRecordedRuntimeMode } from "../runtime-contract.mjs";
 import { MANAGED_DESKTOP_SESSION_FILE } from "../managed-desktop.mjs";
 import { connectElectronSession, disconnectElectronSession, reloadElectronAppPage } from "./electron-session.mjs";
+import { WEB_RECORDING_ARGS } from "./record-web-tab.mjs";
 import { setElectronWindowSize, setElectronWindowState } from "./window-state.mjs";
 
-/** Attaches a browser client to an already running worktree runtime. */
-export async function openSession({ repoRoot, host, visible = false }) {
+/**
+ * Attaches a browser client to an already running worktree runtime. `deviceScaleFactor` applies to
+ * the web host only: 2 doubles the pixels of its screenshots and recordings.
+ */
+export async function openSession({ repoRoot, host, visible = false, deviceScaleFactor = 1 }) {
   if (host !== "web" && host !== "electron") throw new Error("host must be web or electron");
   const startCommand = `bun run --shell system agent:up${host === "electron" ? " --desktop" : ""}`;
   const ports = readSessionRuntime(repoRoot, host, startCommand);
   await requireRuntimeHealth(ports, startCommand);
   const playwright = NodeModule.createRequire(NodePath.join(repoRoot, ".dev", "playwright-scratch", "package.json"))("playwright");
   if (host === "web") {
-    const client = await openWebSession({ playwright, ports, visible });
+    const client = await openWebSession({ playwright, ports, visible, deviceScaleFactor });
     return {
       host,
       repoRoot: NodePath.resolve(repoRoot),
@@ -92,17 +96,17 @@ async function requireRuntimeHealth(ports, startCommand) {
 }
 
 /** Launches the shared web client, allowing journey hooks before the first navigation. */
-export async function openWebSession({ playwright, ports, visible = false, executablePath = findChromiumPath(), beforeNavigate }) {
-  const browser = await playwright.chromium.launch({ headless: !visible, executablePath });
+export async function openWebSession({ playwright, ports, visible = false, deviceScaleFactor = 1, executablePath = findChromiumPath(), beforeNavigate }) {
+  const browser = await playwright.chromium.launch({ headless: !visible, executablePath, args: WEB_RECORDING_ARGS });
   try {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ deviceScaleFactor });
     await context.addCookies([{ name: ports.seedLogin.cookieName, value: ports.seedLogin.token, url: ports.appUrl }]);
     await beforeNavigate?.(context);
     const page = await context.newPage();
     // A cold Vite optimizer bundles dependencies on the first request; that took about 50s on 2026-12-08.
     await page.goto(ports.appUrl, { waitUntil: "domcontentloaded", timeout: 120_000 });
     await waitForShell(page);
-    return { browser, context, page };
+    return { host: "web", browser, context, page };
   } catch (error) {
     await browser.close();
     throw error;

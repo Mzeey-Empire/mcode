@@ -44,6 +44,14 @@ Features: read the [feature index](../verify-mcode/references/features/README.md
 ## Evidence
 
 - Capture with `await web.capture(root + "/.dev/verification/web/after.png")`, with `before.png` from the base build. Capture the trigger and the resulting state, not only the final screen.
+- For a transition or flow, record video from a session opened with `deviceScaleFactor: 2`, which doubles its pixels. `web.reload()` and `web.resize()` work mid-clip; the clip keeps its starting size and centres smaller sizes. This example uses an `ffmpeg` on PATH. If none is installed, resolve one with `ensureFfmpeg(root)` from [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs) after approval for its scratch dependency install. Await `stop()` to write the file.
+
+```js
+var { startVideoRecording } = await import("file:///" + root + "/scripts/agent/drive/record-video.mjs");
+var recording = await startVideoRecording(web, { outPath: root + "/.dev/verification/web/recording.mp4", ffmpegPath: "ffmpeg" });
+await new Promise((resolve) => setTimeout(resolve, 3000));
+await recording.stop();
+```
 - Check the side effect through the public API too, such as the thread row, message, or setting the action changed. Use `openRuntimeVerificationSocket` as [verify-mcode-api](../verify-mcode-api/SKILL.md) describes.
 - Capture only on the default empty database. After `bun run db:seed`, run `bun run agent:reset` first: the seeded copy holds real conversations.
 - A UI pull request may embed web captures when check:changed does not name verify-mcode-desktop. Attach them with `gh pr create --attach`. Local `.dev/` paths are not evidence.
@@ -59,6 +67,7 @@ Features: read the [feature index](../verify-mcode/references/features/README.md
 ## Helpers
 
 - [session.mjs](../../../scripts/agent/drive/session.mjs): `openSession`, `openWebSession`.
+- [record-video.mjs](../../../scripts/agent/drive/record-video.mjs), [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs): video.
 - [app-probes.mjs](../../../scripts/agent/drive/app-probes.mjs): `appModuleUrl`, `installFrameProbe`, `readFrameProbe`.
 - [pick-model.mjs](../../../scripts/agent/drive/pick-model.mjs): `pickModel`.
 - [ensure-playwright.mjs](../../../scripts/agent/drive/ensure-playwright.mjs): `bun scripts/agent/drive/ensure-playwright.mjs`.
