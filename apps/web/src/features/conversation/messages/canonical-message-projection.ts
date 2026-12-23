@@ -23,6 +23,8 @@ export interface CanonicalMessageProjection {
   toolCalls: ToolCall[];
   thoughtSegments: ThoughtSegment[];
   currentTurnMessageId: string;
+  /** Includes staged narrative anchors before an answer message is published. */
+  currentTurnMessageIds: readonly string[];
   currentTurnResponseKey: string;
   assistantResponseKeys: Record<string, string>;
   turnSummariesByMessageId: Record<string, TurnSummary>;
@@ -194,6 +196,17 @@ function projectedResponse(messages: readonly Message[], projected: readonly Mes
   return { assistantMessage, messages: mergedMessages(messages, projected), streamingText: undefined };
 }
 
+function turnMessageIds(items: readonly AgentItem[]): string[] {
+  return [...new Set(items.flatMap(({ payload }) => {
+    const message = canonicalMessage(payload);
+    if (message) return [message.id];
+    const narrative = payload.narrative;
+    const record = payload.record ?? (narrative && typeof narrative === "object" && "record" in narrative ? narrative.record : undefined);
+    return record && typeof record === "object" && "message_id" in record && typeof record.message_id === "string"
+      ? [record.message_id] : [];
+  }))];
+}
+
 function projectedToolCallStart(item: AgentItem, nativeItemId: string): ToolCall {
   const startedAt = timestamp(item.createdAt);
   return {
@@ -345,6 +358,7 @@ export function projectCanonicalMessageList({
     toolCalls: visibleToolCalls(toolCalls, projectedCalls.values()),
     thoughtSegments: projectedThoughts.length > 0 ? projectedThoughts : [...thoughtSegments],
     currentTurnMessageId: response.assistantMessage?.id ?? "",
+    currentTurnMessageIds: turnMessageIds(items),
     currentTurnResponseKey: responseKey,
     assistantResponseKeys: response.assistantMessage ? { [response.assistantMessage.id]: responseKey } : {},
     ...settledTurnProjection(threadTurns, displayItems),
