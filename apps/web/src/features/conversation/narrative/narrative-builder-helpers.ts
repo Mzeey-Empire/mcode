@@ -1,5 +1,7 @@
 import { createSubagentPresentation, type SubagentPresentation } from "@mcode/contracts/models/tool-call-record";
-import { isDelegateTaskToolName, isSubagentLaunchToolName } from "@mcode/contracts/models/subagent-roster";
+import { isDelegateTaskToolName } from "@mcode/contracts/models/subagent-roster";
+import { isSubagentLaunch } from "@mcode/contracts/compat/tool-kind";
+import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import type { ToolCall, ToolCallRecord } from "@/transport/types";
 import type { NarrativeItem, NarrativeCounts, StepThought, SubagentActivity, ThoughtSegment } from "./types";
 
@@ -9,12 +11,12 @@ import type { NarrativeItem, NarrativeCounts, StepThought, SubagentActivity, Tho
  * metadata, so only its title and prompt reach the shared Agent parser.
  */
 export function createSubagentLaunchPresentation(
-  toolName: string,
+  tool: { kind?: ToolKind; toolName: string },
   toolInput: Record<string, unknown>,
   fallbackIdentityKey: string,
 ): SubagentPresentation | undefined {
-  if (!isSubagentLaunchToolName(toolName)) return undefined;
-  if (!isDelegateTaskToolName(toolName)) return createSubagentPresentation(toolInput, fallbackIdentityKey);
+  if (!isSubagentLaunch(tool)) return undefined;
+  if (!isDelegateTaskToolName(tool.toolName)) return createSubagentPresentation(toolInput, fallbackIdentityKey);
   return createSubagentPresentation(
     { description: toolInput.title, prompt: toolInput.prompt ?? toolInput.task },
     fallbackIdentityKey,
@@ -25,14 +27,14 @@ export function createSubagentLaunchPresentation(
  * True when a call launched a sub-agent. A delegate_task the server rejected created no child
  * thread, so once it fails it is an ordinary failed tool call. A native Agent that errored still ran.
  */
-export function isSubagentLaunchCall(call: Pick<ToolCall, "toolName" | "isComplete" | "isError">): boolean {
-  if (!isSubagentLaunchToolName(call.toolName)) return false;
+export function isSubagentLaunchCall(call: Pick<ToolCall, "kind" | "toolName" | "isComplete" | "isError">): boolean {
+  if (!isSubagentLaunch(call)) return false;
   return !(isDelegateTaskToolName(call.toolName) && call.isComplete && call.isError);
 }
 
 /** Persisted-record form of {@link isSubagentLaunchCall}. */
-export function isSubagentLaunchRecord(record: Pick<ToolCallRecord, "tool_name" | "status">): boolean {
-  if (!isSubagentLaunchToolName(record.tool_name)) return false;
+export function isSubagentLaunchRecord(record: Pick<ToolCallRecord, "kind" | "tool_name" | "status">): boolean {
+  if (!isSubagentLaunch({ kind: record.kind, toolName: record.tool_name })) return false;
   return !(isDelegateTaskToolName(record.tool_name) && record.status === "failed");
 }
 

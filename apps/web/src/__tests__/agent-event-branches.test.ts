@@ -18,6 +18,7 @@ import { useToastStore } from "@/stores/toastStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { SnapshotBuilder } from "@/features/conversation/hydration/snapshot-builder";
 import { persistedTurnDurationMs } from "@/features/conversation/turn/turn-summary";
+import { mergedNames, stepChildren } from "@/features/conversation/narrative/step-children";
 
 vi.mock("@/transport", async () => ({
   ...(await vi.importActual("@/transport")),
@@ -465,6 +466,26 @@ describe("handleAgentEvent branches", () => {
     )).toEqual([
       expect.objectContaining({ id: "late-hook-id", hook_name: "late-hook", duration_ms: 12 }),
     ]);
+  });
+
+  it.each([
+    ["a follow-up without a status", {}],
+    ["a status follow-up", { status: "running" }],
+  ])("reclassifies a live Codex command as a file read from %s", (_name, followUp) => {
+    const dispatch = (event: Record<string, unknown>): void => {
+      useThreadStore.getState().handleAgentEvent({ threadId: "thread-1", ...event } as AgentEvent);
+    };
+    const command = { type: "toolUse", toolCallId: "codex-read", toolName: "command_execution", toolInput: { command: "cat src/codex.ts" } };
+    dispatch({ ...command, kind: "shell", subject: { command: "cat src/codex.ts" } });
+    dispatch({ ...command, ...followUp, kind: "read", subject: { paths: ["src/codex.ts"] } });
+    dispatch({ type: "toolUse", toolCallId: "claude-read", toolName: "Read", toolInput: { file_path: "src/claude.ts" } });
+    for (const toolCallId of ["codex-read", "claude-read"]) dispatch({ type: "toolResult", toolCallId, output: "ok", isError: false });
+
+    const children = stepChildren({ calls: getTestThreadToolCalls("thread-1") });
+    expect(children).toHaveLength(1);
+    if (children[0]?.kind !== "merged") throw new Error("Expected a merged read step");
+    expect(children[0].callKind).toBe("read");
+    expect(mergedNames(children[0].calls)).toEqual(["src/codex.ts", "src/claude.ts"]);
   });
 
   describe("background tool calls", () => {

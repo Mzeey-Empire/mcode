@@ -9,6 +9,7 @@ export interface PlanSnapshot {
 
 // Import shared types for local use in the McodeTransport interface.
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
+import type { ToolKind, ToolSubject } from "@mcode/contracts/models/tool-kind";
 import type { HandoffAuditMetadata } from "@mcode/contracts/handoff";
 import type { ProjectIcon } from "@mcode/contracts/models/project-icon";
 import type { TurnSteerParams, TurnSteerResult, ListHeldSteersResult, SettleUnknownSteerParams, SettleUnknownSteerResult } from "@mcode/contracts/models/turn-steer";
@@ -116,6 +117,10 @@ export interface ToolCall {
   status?: "queued" | "waiting" | "running" | "completed" | "failed" | "cancelled" | "denied";
   id: string;
   toolName: string;
+  /** Provider-neutral action; absent on calls recorded before providers classified them. */
+  kind?: ToolKind;
+  /** Structured target of the action, which readers show before parsing the native input. */
+  subject?: ToolSubject;
   toolInput: Record<string, unknown>;
   /** Provider-neutral presentation consumed by sub-agent surfaces. */
   subagentPresentation?: import("@mcode/contracts/models/tool-call-record").SubagentPresentation;
@@ -156,6 +161,8 @@ export interface HookExecution {
   hookName: string;
   hookType: "permission" | "stop";
   toolName?: string;
+  /** Provider-neutral action of the tool the hook guards; absent on persisted hooks. */
+  kind?: ToolKind;
   status: "running" | "completed";
   /** Last 20 lines of hook output, shown by default in the UI. */
   outputLines: string[];

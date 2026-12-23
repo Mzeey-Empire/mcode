@@ -1,5 +1,5 @@
 import type { ToolKind } from "../models/tool-kind.js";
-import { stripMcodeMcpPrefix } from "../models/subagent-roster.js";
+import { isDelegateTaskToolName, stripMcodeMcpPrefix } from "../models/subagent-roster.js";
 import { isTaskListToolName } from "../models/task-list-tools.js";
 
 const legacyKinds = new Map<string, ToolKind>([
@@ -29,4 +29,17 @@ export function legacyToolKind(toolName: string): ToolKind {
 /** Uses an explicit classification when present, including an explicit other kind. */
 export function toolKindOf(tool: { kind?: ToolKind; toolName: string }): ToolKind {
   return tool.kind ?? legacyToolKind(tool.toolName);
+}
+
+/** Mcode tools that share the subagent kind but start no sub-agent: a thread launch and Codex's lifecycle marker. */
+const NON_LAUNCH_SUBAGENT_TOOLS = new Set(["thread_launch", "__McodeSubagentLifecycle"]);
+
+/** True when a call starts a sub-agent: a provider-native one or an Mcode delegation. */
+export function isSubagentLaunch(tool: { kind?: ToolKind; toolName: string }): boolean {
+  return toolKindOf(tool) === "subagent" && !NON_LAUNCH_SUBAGENT_TOOLS.has(stripMcodeMcpPrefix(tool.toolName));
+}
+
+/** True for a provider-native sub-agent call such as Claude's Agent, as opposed to an Mcode delegation. */
+export function isNativeSubagentCall(tool: { kind?: ToolKind; toolName: string }): boolean {
+  return isSubagentLaunch(tool) && !isDelegateTaskToolName(tool.toolName);
 }

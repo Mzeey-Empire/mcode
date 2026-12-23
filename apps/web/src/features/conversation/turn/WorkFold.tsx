@@ -6,7 +6,7 @@ import { formatDuration } from "@/lib/time";
 import { useNow } from "@/features/subagents/live-duration";
 import { cn } from "@/lib/utils";
 import { RunStatusIcon } from "../narrative/NarrativeIndicator";
-import { DEFAULT_ICON, TOOL_ICONS } from "@/components/chat/tool-renderers/constants";
+import { toolKindIcon, toolPresentation } from "@/components/chat/tool-renderers/constants";
 import { StackedLayersIcon, stackedLayersIconClassName } from "@/components/ui/StackedLayersIcon";
 import type { TurnAttention } from "./turn-attention";
 
@@ -102,7 +102,7 @@ export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label" | "attent
 
 function LiveActivityIcon({ status }: { status: RunStatus }) {
   if (status.icon !== "layers") return <RunStatusIcon icon={status.icon} />;
-  const ActivityIcon = status.kind === "thinking" ? Brain : TOOL_ICONS[status.kind ?? ""] ?? DEFAULT_ICON;
+  const ActivityIcon = status.kind === "thinking" ? Brain : status.tool ? toolPresentation(status.tool).icon : toolKindIcon(status.kind ?? "tool");
   return <ActivityIcon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />;
 }
 

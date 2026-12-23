@@ -86,7 +86,6 @@ export const SubagentDetailSchema = lazySchema(() => z.object({
 /** Last 32 persisted steps and the Agent's result summary. */
 export type SubagentDetail = z.infer<ReturnType<typeof SubagentDetailSchema>>;
 
-const NATIVE_SUBAGENT_TOOL_NAME = "Agent";
 // Codex names MCP calls `mcp:<server>/<tool>` and Claude `mcp__<server>__<tool>`.
 const MCODE_MCP_PREFIX = /^(?:mcp__mcode__|mcp:mcode\/)/;
 
@@ -103,11 +102,6 @@ export function isDelegateTaskToolName(toolName: string): boolean {
 /** Roster entry id of an Mcode delegated task, shared by the server roster and client links. */
 export function delegatedTaskRosterEntryId(taskId: string): string {
   return `task:${taskId}`;
-}
-
-/** True when a tool call starts a sub-agent: a provider-native `Agent` call or an Mcode delegation. */
-export function isSubagentLaunchToolName(toolName: string): boolean {
-  return toolName === NATIVE_SUBAGENT_TOOL_NAME || isDelegateTaskToolName(toolName);
 }
 
 /** Read the roster of one owning parent. */

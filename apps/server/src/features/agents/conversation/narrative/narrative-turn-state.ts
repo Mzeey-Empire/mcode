@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import { logger } from "@mcode/shared";
 import { createSubagentPresentation, mergeSubagentPresentation, resolveSubagentDuration, resolveSubagentMetadata, resolveSubagentPrompt, encodeCanonicalSubagentDetailTarget, encodeSubagentAliasDetailTarget, type SubagentPresentation } from "@mcode/contracts/models/tool-call-record";
+import { isNativeSubagentCall } from "@mcode/contracts/compat/tool-kind";
 import { resolveBrowserNarrativeTool } from "@mcode/contracts/models/browser-narrative";
 import { isDelegateTaskToolName } from "@mcode/contracts/models/subagent-roster";
 import { type ParentNarrativeRecoveryItem } from "@mcode/contracts/models/narrative-recovery";
@@ -486,7 +487,7 @@ export class NarrativeTurnState {
     const runningAgentIds: string[] = [];
     for (const agentId of stack) {
       const row = buffer.find(
-        (b) => b.toolCallId === agentId && b.toolName === "Agent",
+        (b) => b.toolCallId === agentId && isNativeSubagentCall(b),
       );
       if (row?.status === "running") {
         runningAgentIds.push(agentId);
@@ -534,7 +535,7 @@ export class NarrativeTurnState {
     providerId: ProviderId | undefined,
   ): string | undefined {
     this.assertThread(threadId);
-    if (event.toolName === "Agent") return event.parentToolCallId;
+    if (isNativeSubagentCall(event)) return event.parentToolCallId;
     return event.parentToolCallId ?? this.getCurrentParentToolCallId(threadId, providerId);
   }
 
@@ -545,7 +546,7 @@ export class NarrativeTurnState {
     stackDepth: number,
   ): void {
     this.assertThread(threadId);
-    if (event.toolName === "Agent" || !parentToolCallId) return;
+    if (isNativeSubagentCall(event) || !parentToolCallId) return;
     logger.debug("bufferToolCall: parent attribution", {
       threadId,
       toolCallId: event.toolCallId,
@@ -586,7 +587,7 @@ export class NarrativeTurnState {
     existing: BufferedToolCall,
     event: BufferToolCallEvent,
   ): boolean {
-    if (existing.toolName === "Agent" && event.toolName === "Agent") return true;
+    if (isNativeSubagentCall(existing) && isNativeSubagentCall(event)) return true;
     const rawToolInput = existing._rawToolInput ?? {};
     return existing.status === "running" && (
       Object.keys(rawToolInput).length === 0 || existing.toolName !== event.toolName
@@ -600,7 +601,7 @@ export class NarrativeTurnState {
       ...event.toolInput,
     };
     existing._rawToolInput = mergedToolInput;
-    if (event.toolName === "Agent") {
+    if (isNativeSubagentCall(event)) {
       existing._subagentPresentation = mergeSubagentPresentation(
         existing._subagentPresentation,
         event.subagentPresentation
@@ -659,7 +660,7 @@ export class NarrativeTurnState {
   ): string | undefined {
     this.assertThread(threadId);
     const sortOrder = this.nextSortOrder(threadId);
-    if (event.toolName === "Agent") {
+    if (isNativeSubagentCall(event)) {
       stack.push(event.toolCallId);
       this.agentCallStack = stack;
     }
@@ -672,7 +673,7 @@ export class NarrativeTurnState {
   }
 
   private subagentPresentation(event: BufferToolCallEvent): SubagentPresentation | undefined {
-    if (event.toolName !== "Agent") return undefined;
+    if (!isNativeSubagentCall(event)) return undefined;
     return event.subagentPresentation ?? createSubagentPresentation(event.toolInput, event.toolCallId);
   }
 
@@ -682,7 +683,7 @@ export class NarrativeTurnState {
     sortOrder: number,
     parentToolCallId: string | undefined,
   ): BufferedToolCall {
-    const isAgent = event.toolName === "Agent";
+    const isAgent = isNativeSubagentCall(event);
     return {
       toolCallId: event.toolCallId,
       messageId: "",
@@ -741,7 +742,7 @@ export class NarrativeTurnState {
     if (!toolCall) return;
     this.applyToolCallOutput(toolCall, output, isError, outputMeta, occurredAt);
     this.mergeToolCallInput(toolCall, toolInput);
-    if (toolCall.toolName === "Agent") {
+    if (isNativeSubagentCall(toolCall)) {
       const incomingPresentation = subagentPresentation
         ?? createSubagentPresentation(toolCall._rawToolInput ?? {}, toolCallId);
       toolCall._subagentPresentation = mergeSubagentPresentation(
@@ -1318,7 +1319,7 @@ export class NarrativeTurnState {
   private prepareToolCallInput(toolCall: BufferedToolCall): void {
     const rawToolInput = toolCall._rawToolInput;
     if (toolCall.inputSummary || !rawToolInput) return;
-    if (toolCall.toolName === "Agent") {
+    if (isNativeSubagentCall(toolCall)) {
       this.applyAgentPersistenceMetadata(toolCall, rawToolInput);
     }
     toolCall.inputSummary = this.summarizeInput(toolCall.toolName, rawToolInput);

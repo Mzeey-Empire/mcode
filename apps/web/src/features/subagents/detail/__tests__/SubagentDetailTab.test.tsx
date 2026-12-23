@@ -108,15 +108,17 @@ describe("SubagentDetailTab", () => {
       steps: [
         { toolCallId: "t1", toolName: "Read", label: "ActivityRail.tsx", status: "done", additions: 3, deletions: 1 },
         { toolCallId: "t2", toolName: "Edit", label: "RightPanel.tsx", status: "done", additions: 4, deletions: 0 },
+        { toolCallId: "t3", toolName: "Fetch Weather", label: "Paris", status: "done" },
       ],
       summary: "# Rail\n\nThe rail groups tools.",
     }));
     await renderTab([entry()]);
 
-    expect(await screen.findByText("Showing the last 2 of 12 steps.")).toBeInTheDocument();
-    const [read, edit] = screen.getAllByTestId("subagent-step");
+    expect(await screen.findByText("Showing the last 3 of 12 steps.")).toBeInTheDocument();
+    const [read, edit, unknown] = screen.getAllByTestId("subagent-step");
     expect(read).toHaveTextContent("ReadActivityRail.tsx+3−1");
     expect(edit).toHaveTextContent("EditedRightPanel.tsx+4");
+    expect(unknown).toHaveTextContent("Fetch WeatherParis");
     expect(await screen.findByRole("heading", { name: "Rail" })).toBeInTheDocument();
     expect(screen.getByTestId("subagent-reply")).toHaveTextContent("The rail groups tools.");
     expect(screen.queryByText("Summary")).not.toBeInTheDocument();

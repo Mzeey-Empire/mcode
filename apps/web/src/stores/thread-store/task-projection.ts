@@ -1,3 +1,4 @@
+import { isNativeSubagentCall } from "@mcode/contracts/compat/tool-kind";
 import type { ToolCall } from "@/transport";
 import { coerceTaskStatus, type TaskItem } from "../taskStore";
 
@@ -29,7 +30,7 @@ export function resolveAgentGroupLabel(
   while (current) {
     const toolCall = toolCalls.find((call) => call.id === current);
     if (!toolCall) break;
-    if (toolCall.toolName !== "Agent") {
+    if (!isNativeSubagentCall(toolCall)) {
       current = toolCall.parentToolCallId;
       continue;
     }

@@ -1,6 +1,6 @@
-import { isSubagentLaunchToolName } from "@mcode/contracts/models/subagent-roster";
+import { isNativeSubagentCall, isSubagentLaunch } from "@mcode/contracts/compat/tool-kind";
 import { mergeSubagentPresentation, resolveProviderAgentKey, resolveSubagentExactIdentity } from "@mcode/contracts/models/tool-call-record";
-import type { ToolCall, ToolCallRecord } from "@/transport/types";
+import type { HookExecution, ToolCall, ToolCallRecord } from "@/transport/types";
 
 /** Internal tool name used to persist Codex subagent interaction markers. */
 export const SUBAGENT_LIFECYCLE_TOOL_NAME = "__McodeSubagentLifecycle";
@@ -139,7 +139,7 @@ function mergeLiveCanonical(state: LiveSubagentCollapseState, call: ToolCall, ca
 }
 
 function collapseSubagentCall(state: LiveSubagentCollapseState, call: ToolCall): void {
-  if (call.toolName !== "Agent") {
+  if (!isNativeSubagentCall(call)) {
     state.canonicalCalls.set(call.id, call);
     state.orderedIds.push(call.id);
     return;
@@ -332,7 +332,7 @@ function rebasePersistedRecord(
 export function collapseSubagentRecords(records: readonly ToolCallRecord[]): ToolCallRecord[] {
   const state = createPersistedSubagentCollapseState();
   for (const record of records) {
-    if (record.tool_name !== "Agent") {
+    if (!isNativeSubagentCall({ kind: record.kind, toolName: record.tool_name })) {
       storePersistedRecord(state, record);
       continue;
     }
@@ -349,6 +349,16 @@ export function collapseSubagentRecords(records: readonly ToolCallRecord[]): Too
     state.canonicalRecords.get(id)!,
     state.aliases,
   ));
+}
+
+/** True when a persisted record is a provider-native sub-agent call. */
+export function isNativeSubagentRecord(record: Pick<ToolCallRecord, "kind" | "tool_name">): boolean {
+  return isNativeSubagentCall({ kind: record.kind, toolName: record.tool_name });
+}
+
+/** True when a hook guards a provider-native sub-agent call. */
+export function isNativeSubagentHook(hook: Pick<HookExecution, "kind" | "toolName">): boolean {
+  return hook.toolName !== undefined && isNativeSubagentCall({ kind: hook.kind, toolName: hook.toolName });
 }
 
 /** Returns whether a live call is an internal subagent lifecycle marker. */
@@ -385,7 +395,7 @@ export function subagentLifecycleParticipants(
     ? explicitSourceId
     : target.parentToolCallId;
   const source = sourceId
-    ? allToolCalls.find((call) => call.id === sourceId && isSubagentLaunchToolName(call.toolName))
+    ? allToolCalls.find((call) => call.id === sourceId && isSubagentLaunch(call))
     : undefined;
   return source && source.id !== target.id ? [source, target] : [target];
 }

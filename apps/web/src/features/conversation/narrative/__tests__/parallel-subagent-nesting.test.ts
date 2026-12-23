@@ -55,7 +55,7 @@ describe("parallel sub-agent nesting", () => {
         ...mkTool({ id: "delegate-1", toolName, isComplete: false }),
         toolInput: { title: "Audit parser", prompt: "Read the parser", clientRequestId: "r-1", target: { provider: "codex" }, isolation: "worktree" },
       };
-      const presentation = createSubagentLaunchPresentation(toolName, delegate.toolInput, delegate.id);
+      const presentation = createSubagentLaunchPresentation({ toolName }, delegate.toolInput, delegate.id);
 
       const { items } = buildNarrativeItems({
         toolCalls: [{ ...delegate, subagentPresentation: presentation }],

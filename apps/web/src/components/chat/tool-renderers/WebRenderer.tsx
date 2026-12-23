@@ -1,15 +1,20 @@
 import { useState } from "react";
 import { Globe } from "lucide-react";
+import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import type { ToolRendererProps } from "./types";
 import { ToolCallWrapper } from "./ToolCallWrapper";
 import { ShowMoreButton } from "./ShowMoreButton";
 
 const MAX_LINES = 15;
 
+function webBadge({ subject, toolInput }: ToolRendererProps["toolCall"]): string {
+  return subject?.pattern ?? subject?.url ?? String(toolInput.query ?? toolInput.url ?? "");
+}
+
 export function WebRenderer({ toolCall, isActive }: ToolRendererProps) {
   const [showAll, setShowAll] = useState(false);
-  const isSearch = toolCall.toolName === "WebSearch";
-  const badge = String(toolCall.toolInput.query ?? toolCall.toolInput.url ?? "");
+  const isSearch = toolKindOf(toolCall) === "web-search";
+  const badge = webBadge(toolCall);
   const lines = (toolCall.output ?? "").split("\n");
   const visible = showAll ? lines : lines.slice(0, MAX_LINES);
 
