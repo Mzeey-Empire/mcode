@@ -38,7 +38,7 @@ export function createFramePacer(fps) {
 }
 
 /**
- * Records the session's Electron page as an H.264 mp4 by piping CDP screencast
+ * Records the session's web or Electron page as an H.264 mp4 by piping CDP screencast
  * frames through ffmpeg. Clips play at real speed because frames are timed by
  * their capture timestamps, and the last frame holds until `stop()`. Returns
  * `{ outPath, stop }`; await `stop()` so the file is finalized before publishing

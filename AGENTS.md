@@ -42,7 +42,7 @@ Other agents and dev servers run on this machine.
 - Reverse states: a way in needs a way out and a way to see it.
 - The timeline's indicators, typing state, and turn footers transition cleanly.
 - Run the verify skills that `bun run check:changed` names, then the handoff-mcode skill so the user can drive the change.
-- UI pull requests embed before and after captures (`gh pr create --attach`): web captures from [verify-mcode-web](.agents/skills/verify-mcode-web/SKILL.md) when check:changed does not name verify-mcode-desktop, otherwise Electron captures from [verify-mcode-desktop](.agents/skills/verify-mcode-desktop/SKILL.md). Local `.dev/` paths are not evidence.
+- Anything that moves (streaming, a fade, opening, closing, settling, a multi-step flow) needs a video plus an end-state still; a screenshot proves one frame. UI pull requests embed before and after captures (`gh pr create --attach`): use [verify-mcode-web](.agents/skills/verify-mcode-web/SKILL.md) unless check:changed names [verify-mcode-desktop](.agents/skills/verify-mcode-desktop/SKILL.md). Follow the [full rule](.github/pull_request_template.md), enforced by UI Evidence. Local `.dev/` paths are not evidence.
 
 ## Documentation
 

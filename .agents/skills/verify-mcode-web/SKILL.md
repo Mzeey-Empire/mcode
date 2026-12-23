@@ -44,6 +44,15 @@ Features: read the [feature index](../verify-mcode/references/features/README.md
 ## Evidence
 
 - Capture with `await web.capture(root + "/.dev/verification/web/after.png")`, with `before.png` from the base build. Capture the trigger and the resulting state, not only the final screen.
+- For a transition or flow, record video with the `web` returned by `openSession` above and add a still of the end state. This example uses an already installed `ffmpeg` on PATH. If none is installed, resolve one with `ensureFfmpeg(root)` from [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs) after approval for its scratch dependency install, then pass that path as `ffmpegPath`. Await `stop()` to finalize the file.
+
+```js
+var { startVideoRecording } = await import("file:///" + root + "/scripts/agent/drive/record-video.mjs");
+var outPath = root + "/.dev/verification/web/recording.mp4";
+var recording = await startVideoRecording(web, { outPath, ffmpegPath: "ffmpeg" });
+await new Promise((resolve) => setTimeout(resolve, 3000));
+await recording.stop();
+```
 - Check the side effect through the public API too, such as the thread row, message, or setting the action changed. Use `openRuntimeVerificationSocket` as [verify-mcode-api](../verify-mcode-api/SKILL.md) describes.
 - Capture only on the default empty database. After `bun run db:seed`, run `bun run agent:reset` first: the seeded copy holds real conversations.
 - A UI pull request may embed web captures when check:changed does not name verify-mcode-desktop. Attach them with `gh pr create --attach`. Local `.dev/` paths are not evidence.
@@ -62,3 +71,4 @@ Features: read the [feature index](../verify-mcode/references/features/README.md
 - [app-probes.mjs](../../../scripts/agent/drive/app-probes.mjs): `appModuleUrl`, `installFrameProbe`, `readFrameProbe`.
 - [pick-model.mjs](../../../scripts/agent/drive/pick-model.mjs): `pickModel`.
 - [ensure-playwright.mjs](../../../scripts/agent/drive/ensure-playwright.mjs): `bun scripts/agent/drive/ensure-playwright.mjs`.
+- [record-video.mjs](../../../scripts/agent/drive/record-video.mjs), [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs): video.
