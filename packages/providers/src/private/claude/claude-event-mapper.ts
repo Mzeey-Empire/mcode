@@ -1,3 +1,4 @@
+import { withToolMetadata } from "../tool-metadata.js";
 import { AgentEventType, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import { type ProviderBillingMode } from "@mcode/contracts/providers/usage";
 import { type ProviderIdentity } from "@mcode/contracts/compat/agent-model";
@@ -1032,6 +1033,7 @@ export class ClaudeEventMapper {
   }
   /** `chunk` numbers the pieces one native event was split into; each piece needs its own replay identity. */
   private emit(event: AgentEvent, chunk = 0): void {
+    event = withToolMetadata(event);
     const toolId = "toolCallId" in event ? event.toolCallId : undefined;
     const exactParent = readParentEvidence(this.nativeSource);
     const parent = exactParent.kind === "absent" && toolId

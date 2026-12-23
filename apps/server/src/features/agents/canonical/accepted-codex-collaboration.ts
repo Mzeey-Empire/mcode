@@ -819,7 +819,7 @@ function childItemRecord(childThreadId: string, input: ChildItemInput): Omit<Cod
       payload: { projection: "message", message: { id: `child-message:${hash(JSON.stringify([childThreadId, input.nativeItemId]))}`,
         role: "assistant", content: input.text } } };
     case "tool-call": return { ...common, eventKey: "started",
-      payload: { projection: "codexChildToolCall", toolName: input.toolName, toolInput: input.toolInput } };
+      payload: { projection: "codexChildToolCall", toolName: input.toolName, toolInput: input.toolInput, kind: input.toolKind, subject: input.subject } };
     case "tool-result": return { ...common, eventKey: "completed",
       payload: { projection: "codexChildToolResult", output: input.output, isError: input.isError } };
   }

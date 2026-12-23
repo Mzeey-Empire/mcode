@@ -3,6 +3,7 @@
  * Edit here and run `bun run db:generate` to emit SQL migrations.
  */
 
+import type { ToolKind, ToolSubject } from "@mcode/contracts/models/tool-kind";
 import { sql } from "drizzle-orm";
 import { asc, desc } from "drizzle-orm";
 import { type AnySQLiteColumn, check, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
@@ -680,6 +681,8 @@ export const toolCallRecords = sqliteTable(
       .references(() => messages.id, { onDelete: "cascade" }),
     parentToolCallId: text("parent_tool_call_id"),
     toolName: text("tool_name").notNull(),
+    kind: text("kind").$type<ToolKind>(),
+    subject: text("subject", { mode: "json" }).$type<ToolSubject>(),
     displayName: text("display_name"),
     providerAgentKey: text("provider_agent_key"),
     subagentIdentityKey: text("subagent_identity_key"),

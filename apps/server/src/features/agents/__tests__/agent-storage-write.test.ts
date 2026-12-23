@@ -155,6 +155,28 @@ describe("agent storage through the application writer", () => {
     expect(answers.isAnswered(message.id)).toBe(true);
   });
 
+  it("keeps a tool call's kind and subject when terminal persistence replaces its row", async () => {
+    const messages = new MessageRepo(reader, writer);
+    const tools = new ToolCallRecordRepo(reader, writer);
+    const message = await messages.create("thread", "assistant", "Answer", 1);
+    const tool = await tools.create({
+      toolCallId: "classified-tool", messageId: message.id, toolName: "Read", kind: "read", subject: { paths: ["src/index.ts"] },
+      inputSummary: "file", outputSummary: "", status: "running", sortOrder: 1,
+    });
+    await messages.persistRecoveredNarrative(message.id, [{ kind: "toolCall", record: { ...tool, status: "completed", output_summary: "contents" } }], true);
+    expect(reader.query("SELECT status, kind, subject FROM tool_call_records WHERE id = 'classified-tool'").get()).toEqual({
+      status: "completed", kind: "read", subject: JSON.stringify({ paths: ["src/index.ts"] }),
+    });
+  });
+
+  it("stores SQL NULL for a tool call recorded without a subject", async () => {
+    const messages = new MessageRepo(reader, writer);
+    const tools = new ToolCallRecordRepo(reader, writer);
+    const message = await messages.create("thread", "assistant", "Answer", 1);
+    await tools.bulkCreate([{ toolCallId: "unclassified-tool", messageId: message.id, toolName: "Read", inputSummary: "file", outputSummary: "", status: "running", sortOrder: 1 }]);
+    expect(reader.query("SELECT kind, subject FROM tool_call_records WHERE id = 'unclassified-tool'").get()).toEqual({ kind: null, subject: null });
+  });
+
   it("rolls back every recovered narrative table when the last projection fails", async () => {
     const messages = new MessageRepo(reader, writer);
     const tools = new ToolCallRecordRepo(reader, writer);

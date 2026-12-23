@@ -176,7 +176,7 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(mapped).toEqual([
       { type: "textDelta", threadId, delta: "I will read the file. " },
       { type: "assistantMessageBoundary", threadId, isFinalResponse: false },
-      { type: "toolUse", threadId, toolCallId: "read-1", toolName: "Read", toolInput: { file_path: "src/file.ts" } },
+      { type: "toolUse", kind: "read", subject: { paths: ["src/file.ts"] }, threadId, toolCallId: "read-1", toolName: "Read", toolInput: { file_path: "src/file.ts" } },
       { type: "toolResult", threadId, toolCallId: "read-1", output: "File contents", isError: false },
       { type: "textDelta", threadId, delta: "The file defines the entry point.", isFinalResponse: true },
     ]);
@@ -239,6 +239,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(start).toEqual([
       {
         type: AgentEventType.ToolUse,
+        kind: "read",
+        subject: {},
         threadId,
         toolCallId: "c-read",
         toolName: "Read",
@@ -266,6 +268,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(done.filter((e) => e.type === AgentEventType.ToolResult)).toHaveLength(1);
     expect(done[0]).toMatchObject({
       type: AgentEventType.ToolUse,
+      kind: "read",
+      subject: { paths: ["src/module.ts"] },
       threadId,
       toolCallId: "c-read",
       toolName: "Read",
@@ -413,6 +417,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(progress).toEqual([
       {
         type: AgentEventType.ToolUse,
+        kind: "shell",
+        subject: { command: "echo hi" },
         threadId,
         toolCallId: "c-sh",
         toolName: "Bash",
@@ -603,6 +609,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(events.length).toBe(2);
     expect(events[0]).toMatchObject({
       type: AgentEventType.ToolUse,
+      kind: "task-list",
+      subject: {},
       threadId,
       toolName: "TodoWrite",
     });
@@ -641,6 +649,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(events).toEqual([
       {
         type: AgentEventType.ToolUse,
+        kind: "other",
+        subject: {},
         threadId,
         toolCallId: "c-exp",
         toolName: "exploreWorkspaceToolCall",
@@ -669,6 +679,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(events).toEqual([
       {
         type: AgentEventType.ToolUse,
+        kind: "other",
+        subject: {},
         threadId,
         toolCallId: "c-browser",
         toolName: "browserNavigateToolCall",
@@ -696,6 +708,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(started).toEqual([
       {
         type: AgentEventType.ToolUse,
+        kind: "search",
+        subject: {},
         threadId,
         toolCallId: "c-grep",
         toolName: "Grep",
@@ -743,6 +757,8 @@ describe("mapCursorAcpSessionNotification", () => {
     expect(started).toHaveLength(1);
     expect(started[0]).toMatchObject({
       type: AgentEventType.ToolUse,
+      kind: "shell",
+      subject: { command: "echo ok" },
       toolName: "Bash",
       toolInput: { command: "echo ok" },
     });

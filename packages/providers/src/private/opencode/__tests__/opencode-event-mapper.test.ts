@@ -76,6 +76,8 @@ describe("mapOpenCodeEnvelope", () => {
     }, CTX);
     expect(out.events).toEqual([{
       type: "toolUse", threadId: "thread-1", turnExecutionId: CTX.turnExecutionId,
+      kind: "task-list",
+      subject: {},
       toolCallId: "call_01", toolName: "TodoWrite", toolInput: { todos: [
         { content: "create a.txt", status: "pending", priority: "medium" },
         { content: "create b.txt", status: "pending", priority: "medium" },
@@ -93,6 +95,8 @@ describe("mapOpenCodeEnvelope", () => {
     }, CTX);
     expect(out.events).toEqual([{
       type: "toolUse", threadId: "thread-1", turnExecutionId: CTX.turnExecutionId,
+      kind: "task-list",
+      subject: {},
       toolCallId: "call_01", toolName: "TodoWrite", toolInput: {},
     }]);
   });
@@ -106,6 +110,8 @@ describe("mapOpenCodeEnvelope", () => {
     }, CTX);
     expect(out.events).toEqual([{
       type: "toolUse", threadId: "thread-1", turnExecutionId: CTX.turnExecutionId,
+      kind: "task-list",
+      subject: {},
       toolCallId: "call_01", toolName: "TodoWrite",
       toolInput: { todos: [{ content: "create a.txt", status: "completed", priority: "medium" }] },
     }]);
@@ -151,7 +157,7 @@ describe("mapOpenCodeEnvelope", () => {
       type: "message.part.updated",
       properties: { part: { type: "tool", callID: "c1", tool: "read", state: { status: "running", input: { path: "a" } } } },
     }, CTX);
-    expect(use.events[0]).toMatchObject({ type: "toolUse", toolCallId: "c1", toolName: "read" });
+    expect(use.events[0]).toMatchObject({ type: "toolUse", kind: "other", subject: {}, toolCallId: "c1", toolName: "read" });
 
     const result = mapOpenCodeEnvelope({
       type: "message.part.updated",

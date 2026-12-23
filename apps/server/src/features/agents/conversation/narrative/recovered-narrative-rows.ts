@@ -43,6 +43,8 @@ private recoveredToolCallIdentity(messageId: string, item: RecoveredToolCallItem
       toolCallId: record.id,
       messageId,
       toolName: record.tool_name,
+      kind: this.optionalRecoveryValue(record.kind),
+      subject: this.optionalRecoveryValue(record.subject),
       displayName: this.optionalRecoveryValue(record.display_name),
       providerAgentKey: this.optionalRecoveryValue(record.provider_agent_key),
       subagentIdentityKey: this.optionalRecoveryValue(record.subagent_identity_key),

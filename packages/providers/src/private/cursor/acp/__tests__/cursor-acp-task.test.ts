@@ -100,6 +100,8 @@ describe("cursor-acp-task", () => {
     expect(started).toEqual([
       {
         type: AgentEventType.ToolUse,
+        kind: "subagent",
+        subject: { description: "Subagent task" },
         threadId,
         toolCallId: "tool_c1b1b251-a54e-421e-ae5f-44a2aa94abc",
         toolName: "Agent",

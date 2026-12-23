@@ -121,7 +121,7 @@ describe("accepted Copilot collaboration", () => {
       return [message.role, message.content];
     })).toEqual([["user", "AGENT_9"], ["assistant", "REDACTED_CHILD_CONTENT"]]);
     expect(items.filter((item) => item.threadId === handle.childThreadId && item.kind.startsWith("tool")).map((item) => item.payload)).toEqual([
-      { projection: "codexChildToolCall", nativeItemId: "CHILD_READ", eventKey: "started", toolName: "Read", toolInput: { path: "README.md" } },
+      { projection: "codexChildToolCall", nativeItemId: "CHILD_READ", eventKey: "started", toolName: "Read", toolInput: { path: "README.md" }, kind: "read", subject: { paths: ["README.md"] } },
       { projection: "codexChildToolResult", nativeItemId: "CHILD_READ", eventKey: "completed", output: "File contents", isError: false },
     ]);
     const forwarded = prepared.flatMap((result) => result.projection.status === "forward" ? [result.projection.event] : []);

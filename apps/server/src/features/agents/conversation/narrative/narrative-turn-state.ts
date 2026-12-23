@@ -79,6 +79,8 @@ export interface StagedNarrationSegment {
 
 /** Tool-use event shape consumed by {@link NarrativeTurnState.bufferToolCall}. */
 export interface BufferToolCallEvent {
+  kind?: CreateToolCallRecordInput["kind"];
+  subject?: CreateToolCallRecordInput["subject"];
   status?: Extract<AgentEvent, { type: "toolUse" }>["status"];
   backgroundTaskId?: string;
   phase?: Extract<AgentEvent, { type: "toolUse" }>["phase"];
@@ -510,6 +512,9 @@ export class NarrativeTurnState {
     this.logParentToolCallAttribution(threadId, event, parentToolCallId, stack.length);
     const existing = this.mutableBufferedToolCall(threadId, event.toolCallId);
     if (existing) {
+      existing.kind = event.kind ?? existing.kind;
+      // A partial update, such as model enrichment, carries an empty subject and must not erase the original.
+      existing.subject = event.subject ? { ...existing.subject, ...event.subject } : existing.subject;
       const parent = this.updateExistingBufferedToolCall(existing, event, parentToolCallId);
       this.recordRecoveryChange(this.toolCallRecoveryItem(existing));
       return parent;
@@ -683,6 +688,8 @@ export class NarrativeTurnState {
       messageId: "",
       toolName: event.toolName,
       displayName: presentation?.hasExplicitIdentity ? presentation.displayName : undefined,
+      kind: event.kind,
+      subject: event.subject,
       providerAgentKey: presentation?.providerAgentKey,
       subagentIdentityKey: isAgent ? persistedSubagentIdentityKey(presentation) : undefined,
       subagentProviderName: this.subagentProviderName(presentation),
@@ -964,6 +971,8 @@ export class NarrativeTurnState {
       message_id: this.requireRecoveryString(toolCall.messageId, "tool call message id"),
       parent_tool_call_id: toolCall.parentToolCallId ?? null,
       tool_name: toolCall.toolName,
+      kind: toolCall.kind,
+      subject: toolCall.subject,
       display_name: toolCall.displayName ?? null,
       provider_agent_key: toolCall.providerAgentKey ?? null,
       subagent_identity_key: toolCall.subagentIdentityKey ?? null,

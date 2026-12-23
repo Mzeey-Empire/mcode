@@ -420,6 +420,13 @@ export interface TurnPlanUpdatedPayload {
 
 // item/completed payload
 
+/** Codex app-server-protocol v2 command classification. */
+export type CommandAction =
+  | { type: "read"; command: string; name: string; path: string }
+  | { type: "listFiles"; command: string; path: string | null }
+  | { type: "search"; command: string; query: string | null; path: string | null }
+  | { type: "unknown"; command: string };
+
 /**
  * A completed `ThreadItem` from the agent. Discriminated on `type`.
  *
@@ -440,6 +447,7 @@ export interface CompletedItem {
 
   // commandExecution (v2 uses aggregatedOutput; older payloads may use output)
   command?: string;
+  commandActions?: CommandAction[];
   output?: string | null;
   aggregatedOutput?: string | null;
   exitCode?: number | null;
