@@ -12,7 +12,7 @@ import { ProjectIcon } from "@/features/projects/icons/ProjectIcon";
 import { resolveThreadCheckoutLabel } from "@/lib/checkout-label";
 import { cn } from "@/lib/utils";
 import type { WorkspaceThread } from "@/lib/workspace-thread";
-import type { PreviewScrollGuard } from "./preview-scroll-guard";
+import type { PreviewScrollGuard } from "@/lib/preview-scroll-guard";
 import { isAnyThreadMenuOpen, useAnyThreadMenuOpen } from "./thread-menu";
 import { PULL_REQUEST_LINE_CLASS, PullRequestLine, pullRequestNumberWidth } from "./PullRequestChip";
 

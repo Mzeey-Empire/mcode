@@ -3,37 +3,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSubagentPresentation } from "@mcode/contracts/models/tool-call-record";
 import { SubagentStatusSchema, type SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
-import { createMockSubagentRosterEntry } from "@mcode/contracts/testing";
 import type { ToolCall } from "@/transport/types";
-import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
 import { NarrativeRow } from "../NarrativeRow";
 import { SubagentRow } from "../SubagentRow";
 import { SubagentProviderScope } from "../subagent-provider";
 import type { SubagentDisclosure } from "../subagent-disclosure";
-import type { SubagentActivity } from "../types";
-
-function agent(id = "agent-1", overrides: Partial<ToolCall> = {}): ToolCall {
-  return { id, toolName: "Agent", toolInput: { agentName: "Untrusted raw identity" }, output: "Private summary",
-    isError: false, isComplete: false,
-    subagentPresentation: createSubagentPresentation({ description: "Provisional task" }, id), ...overrides };
-}
-
-function entry(id = "agent-1", overrides: Partial<SubagentRosterEntry> = {}): SubagentRosterEntry {
-  return createMockSubagentRosterEntry({
-    id: `call:${id}`, prompt: "Private prompt", subagentType: "Explore", stepCount: 2, tier: "steps",
-    startedAt: "2026-10-10T10:00:00.000Z", sourceToolCallId: id, sourceMessageId: "message", ...overrides,
-  });
-}
-
-function seed(entries: SubagentRosterEntry[], revision = 1, epoch = "chips-boot"): void {
-  useSubagentRosterStore.setState({ loads: new Map([["parent", { kind: "ready", roster: {
-    owningParentThreadId: "parent", epoch, revision, entries, truncated: false,
-  } }]]) });
-}
-
-function activity(call: ToolCall): SubagentActivity {
-  return { toolCall: call, participants: [call], lifecycle: "started", children: [], hooks: [] };
-}
+import { activity, agent, entry, seed } from "./subagent-fixtures";
 
 function mount(call = agent(), onSelect = vi.fn()) {
   render(<SubagentProviderScope threadId="parent">
