@@ -201,7 +201,7 @@ export function projectPersistedNarrativeItems(
           break;
         }
         flushStep(items, step);
-        items.push({ type: "thought", segment: event.segment, isActive: false });
+        items.push({ type: "thought", segment: event.segment, isActive: false, saved: true });
         break;
       case "hook":
         flushStep(items, step);

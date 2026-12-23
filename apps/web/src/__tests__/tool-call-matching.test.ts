@@ -13,6 +13,7 @@ import { createEmptyThreadRecord, type ThreadRecord } from "@/stores/thread-reco
 import { createAgentModelState } from "@mcode/contracts/compat/agent-model";
 import { recoverParentNarrative } from "@/stores/parent-narrative-recovery";
 import { prepareLiveNarrative } from "@/features/conversation/narrative/live-narrative-timeline";
+import { runningActivityLabel } from "@/features/conversation/narrative/activity-label";
 
 vi.mock("@/transport", async () => ({
   ...(await vi.importActual("@/transport")),
@@ -49,6 +50,22 @@ describe("Tool Call Matching", () => {
       { durationMs: 1_000, isComplete: true, isError: false, status: "completed" },
       { durationMs: undefined, isComplete: true, isError: false, status: "denied" },
     ]);
+  });
+
+  it("names a Claude call from its start, then completes it with the input and the queued phase", () => {
+    const send = useThreadStore.getState().handleAgentEvent;
+    send({ type: "toolUse", threadId: "thread-1", toolCallId: "bash", toolName: "Bash", toolInput: {} });
+    send({ type: "toolUse", threadId: "thread-1", toolCallId: "search", toolName: "ToolSearch", toolInput: {} });
+    const running = () => getTestThreadToolCalls("thread-1").filter((call) => !call.isComplete);
+    expect(runningActivityLabel(running())).toBe("Running Bash, ToolSearch");
+    // A supervised command's full call carries its phase as well as its input; neither may drop the other.
+    send({ type: "toolUse", threadId: "thread-1", toolCallId: "bash", toolName: "Bash", toolInput: { command: "bun run lint" }, status: "running", phase: "queued" });
+    expect(getTestThreadToolCalls("thread-1")[0]).toMatchObject({ toolInput: { command: "bun run lint" }, status: "queued" });
+    send({ type: "toolResult", threadId: "thread-1", toolCallId: "bash", output: "ok", isError: false });
+    expect(runningActivityLabel(running())).toBe("Loading tools");
+    send({ type: "toolResult", threadId: "thread-1", toolCallId: "search", output: "ok", isError: false });
+    expect(running()).toEqual([]);
+    expect(getTestThreadToolCalls("thread-1")).toHaveLength(2);
   });
 
   it("measures a late-delivered result between the provider's event times, as the saved record does", () => {

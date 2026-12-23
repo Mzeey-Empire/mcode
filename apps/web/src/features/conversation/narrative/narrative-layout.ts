@@ -15,7 +15,11 @@
  * The chat column clips horizontal overflow, so an unbroken run such as a comma-separated number
  * list, a URL or a hash breaks inside the column instead of being cut off at its edge.
  */
-export const TURN_PROSE_CLASS = "text-prose text-ink break-words [&_p]:leading-[inherit] [&_li]:leading-[inherit]";
+export const TURN_PROSE_CLASS = [
+  "text-prose text-ink break-words [&_p]:leading-[inherit] [&_li]:leading-[inherit]",
+  // The gap to whatever follows belongs to the row after, so the last block's own margin must not add to it.
+  "[&>:last-child]:mb-0",
+].join(" ");
 
 /** Constrains a horizontal tool/meta row inside the virtualized chat column. */
 export const NARRATIVE_TOOL_ROW =

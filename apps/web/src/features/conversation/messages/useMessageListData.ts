@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { ToolCall } from "@/transport/types";
 import { useShallow } from "zustand/shallow";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -18,15 +18,16 @@ import {
 } from "./virtual-items";
 import type { Message } from "@/transport/types";
 import { useTurnEndings } from "../turn-ending/useTurnEndings";
-import type { ThoughtSegment } from "../narrative/types";
+import { recordOpenParagraphResponses, useObserveParagraphThread } from "../narrative/paragraph-reveal";
+import { openResponseKeys } from "../narrative/response-keys";
+import type { ThoughtSegment, TurnTiming } from "../narrative/types";
 import type { RunHoldingSignals, RunRetry } from "../narrative/run-status";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 
 const EMPTY_TOOL_CALLS: ToolCall[] = [];
 const EMPTY_TURN_MAP: Record<string, string> = {};
 const EMPTY_FILES_CHANGED: Record<string, string[]> = {};
-const EMPTY_TURN_DURATIONS: Readonly<Record<string, number | null>> = {};
-const EMPTY_PROVIDER_CONTINUATIONS: ReadonlySet<string> = new Set();
+const EMPTY_TURN_TIMING: Readonly<Record<string, TurnTiming>> = {};
 
 function resolveDisplayedThreadId(displayThreadId: string | undefined, activeThreadId: string | null | undefined) {
   return displayThreadId ?? activeThreadId;
@@ -76,8 +77,11 @@ function resolveCanonicalActivity(
 }
 
 /**
- * Prefers the server start of a canonical turn that is still running. The local start is the client's receive
- * time, which restarts after a thread switch or reconnect and can carry over from an earlier turn.
+ * The start of the turn that is running, for its "Working for" clock. The local start is the client's receive time:
+ * it is reset whenever a turn is sent, so it is never older than the turn, but it restarts after a thread switch or
+ * reconnect. The server's start of a canonical turn that is running is stamped later than the send (a queue, the
+ * provider's startup, a replay releasing the event) and only exists once the answer streams, so taking it alone reset
+ * a clock that had read seconds to "0s" at that moment. The earlier of the two is this turn's start either way.
  */
 function resolveAgentStartTime(
   projection: CanonicalMessageProjection | undefined,
@@ -86,13 +90,35 @@ function resolveAgentStartTime(
 ): number | undefined {
   if (ownsLifecycle) return projection?.agentStartTime;
   const running = projection && isAgentDisplayActive(projection.agentDisplayState);
-  return (running ? projection.agentStartTime : undefined) ?? legacyStartTime;
+  const serverStartTime = running ? projection.agentStartTime : undefined;
+  if (serverStartTime === undefined || legacyStartTime === undefined) return serverStartTime ?? legacyStartTime;
+  return Math.min(serverStartTime, legacyStartTime);
 }
 
-function canonicalTurnDurations(projection: CanonicalMessageProjection | undefined): Readonly<Record<string, number | null>> {
-  if (!projection) return EMPTY_TURN_DURATIONS;
+/**
+ * Each settled turn's length and wall-clock bounds. The bounds travel with the length so a replay can count it
+ * on the transport's clock, because a length alone is wall time and a paused replay pulls that away from it.
+ */
+function canonicalTurnTiming(projection: CanonicalMessageProjection | undefined): Readonly<Record<string, TurnTiming>> {
+  if (!projection) return EMPTY_TURN_TIMING;
   return Object.fromEntries(Object.entries(projection.turnSummariesByMessageId)
-    .map(([messageId, summary]) => [messageId, summary.durationMs]));
+    .map(([messageId, { durationMs, startedAt, endedAt }]) => [messageId, { durationMs, startedAt, endedAt }]));
+}
+
+function sameTurnTiming(left: Readonly<Record<string, TurnTiming>>, right: Readonly<Record<string, TurnTiming>>): boolean {
+  const ids = Object.keys(right);
+  return ids.length === Object.keys(left).length && ids.every((id) => {
+    const before = left[id];
+    const after = right[id]!;
+    return before !== undefined && before.durationMs === after.durationMs && before.startedAt === after.startedAt && before.endedAt === after.endedAt;
+  });
+}
+
+/** The projection rebuilds on every canonical event; keep the map's identity so the stable transcript stays cached. */
+function useStableTurnTiming(next: Readonly<Record<string, TurnTiming>>): Readonly<Record<string, TurnTiming>> {
+  const previous = useRef(next);
+  if (!sameTurnTiming(previous.current, next)) previous.current = next;
+  return previous.current;
 }
 
 function resolveCanonicalTurnIdentity(
@@ -139,6 +165,8 @@ function useRunHoldingSignals(threadId: string | null | undefined, awaitingAppro
 export function useMessageListData(displayThreadId: string | undefined) {
   const activeThreadId = useWorkspaceStore((state) => state.activeThreadId);
   const renderedThreadId = resolveDisplayedThreadId(displayThreadId, activeThreadId);
+  // Text rows observe their thread only once they exist, so a first answer that arrives with no row before it needs this.
+  useObserveParagraphThread(renderedThreadId);
   const isRenderedVisible = isRenderedConversationVisible(
     displayThreadId,
     renderedThreadId,
@@ -146,6 +174,11 @@ export function useMessageListData(displayThreadId: string | undefined) {
   );
   const legacyMessages = useThreadRecord(renderedThreadId, (record) => record.messages);
   const loading = useThreadRecord(renderedThreadId, (record) => record.loading);
+  // Once the history is in, whatever text rows exist belongs to the thread as it opened; a response that begins after is new.
+  // Read from the store at that moment so this view does not re-render for every delta.
+  useEffect(() => {
+    if (renderedThreadId && !loading) recordOpenParagraphResponses(renderedThreadId, openResponseKeys(useThreadStore.getState().records.get(renderedThreadId)));
+  }, [renderedThreadId, loading]);
   const legacyRuntimePhase = useThreadRecord(renderedThreadId, (record) =>
     renderedThreadId ? getThreadRuntimePhase(renderedThreadId, record) : "idle");
   const canonicalLifecycleTurn = useThreadRecord(renderedThreadId, (record) =>
@@ -193,11 +226,7 @@ export function useMessageListData(displayThreadId: string | undefined) {
     agentDisplayState: legacyAgentDisplayState,
     agentStartTime: resolveAgentStartTime(canonicalProjection, canonicalLifecycleTurn !== undefined, legacyAgentStartTime),
   });
-  // The projection rebuilds on every canonical event; keep the map's identity so the stable transcript stays cached.
-  const turnDurationsByMessageId = useShallow(canonicalTurnDurations)(canonicalProjection);
-  const providerContinuationMessageIds = useShallow(
-    (projection: CanonicalMessageProjection | undefined) => projection?.providerContinuationMessageIds ?? EMPTY_PROVIDER_CONTINUATIONS,
-  )(canonicalProjection);
+  const turnTimingByMessageId = useStableTurnTiming(canonicalTurnTiming(canonicalProjection));
   const canonicalActivity = resolveCanonicalActivity(canonicalLifecycleProjection, {
     toolCalls: legacyToolCalls ?? EMPTY_TOOL_CALLS,
     thoughtSegments: legacyThoughtSegments,
@@ -284,8 +313,7 @@ export function useMessageListData(displayThreadId: string | undefined) {
     assistantResponseKeys: canonicalTurnIdentity.assistantResponseKeys,
     currentTurnMessageIdByThread,
     turnSummariesByMessageId: canonicalActivity.turnSummariesByMessageId,
-    turnDurationsByMessageId,
-    providerContinuationMessageIds,
+    turnTimingByMessageId,
     turnEndingsByMessageId: turnEndings.endingsByMessageId,
     fileEvidenceByExecutionId,
   };

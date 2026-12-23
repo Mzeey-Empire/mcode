@@ -20,7 +20,8 @@ import { NoProjectMark } from "@/features/projects/icons/ProjectIcon";
 import { useIsNoProjectWorkspace } from "@/features/projects/state/workspace-selectors";
 import { selectNewThreadIsNoProject, useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useToastStore } from "@/stores/toastStore";
-import { DevThreadToolbar, useReadOnlyThread } from "@/stores/dev-thread-tools";
+import { DevThreadToolbar, useReadOnlyProject, useReadOnlyThread, useThreadRestart } from "@/stores/dev-thread-tools";
+import { RestartingReplay } from "../../turn-ending/RestartingReplay";
 import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
 import { OverviewLayer } from "@/features/thread-overview/overview-layer";
@@ -46,6 +47,7 @@ import { tryGetConversationResidency } from "../../residency/conversation-reside
 import { TurnRevertAnnouncer } from "../../turn-revert/TurnRevertAnnouncer";
 import type { ChatViewState } from "./useChatViewState";
 import { NewThreadOverview, NewThreadStartColumn } from "./NewThreadStartColumn";
+import { ReadOnlyProjectCanvas } from "./ReadOnlyProjectCanvas";
 
 /** Actions that the visual chat surface routes to stores, transport, and composer state. */
 export interface ChatViewInteractions {
@@ -493,6 +495,11 @@ function isVisibleCliError(error: string | null, dismissedError: string | null):
   return error !== null && isCliError(error) && error !== dismissedError;
 }
 
+/** Whether the CLI setup notice shows. A recording that failed reports that once, under its turn, and a CLI setup notice cannot help a replay. */
+function useCliErrorVisible(threadId: string, error: string | null, dismissedError: string | null): boolean {
+  return !useReadOnlyThread(threadId) && isVisibleCliError(error, dismissedError);
+}
+
 /** Selects the visible conversation stage while MessageList remains the scroll owner. */
 function getConversationStage(state: ChatViewState): ConversationStage {
   if (hasConversationHold(state)) return "hold";
@@ -616,7 +623,7 @@ function shouldKeepPreparingShell(
   return pendingStartup !== undefined && startupResolving;
 }
 
-function ChatMessageStage({ state, interactions, startupTrail, contentPaddingRight, chromeInsets, entrance, selectedTextCommentEditor, selectedTextCommentSourceNavigation, onSubagentSelect, onForkPointChange }: Pick<ChatViewSurfaceProps, "state" | "interactions" | "selectedTextCommentEditor" | "selectedTextCommentSourceNavigation" | "onSubagentSelect"> & { readonly startupTrail: ReactNode; readonly contentPaddingRight: string | undefined; readonly chromeInsets: ViewportInsets; readonly entrance: boolean; readonly onForkPointChange: (point: ThreadForkPoint) => void }) {
+function ChatMessageStage({ state, interactions, startupTrail, leadingContent, contentPaddingRight, chromeInsets, entrance, selectedTextCommentEditor, selectedTextCommentSourceNavigation, onSubagentSelect, onForkPointChange }: Pick<ChatViewSurfaceProps, "state" | "interactions" | "selectedTextCommentEditor" | "selectedTextCommentSourceNavigation" | "onSubagentSelect"> & { readonly startupTrail: ReactNode; readonly leadingContent: ReactNode; readonly contentPaddingRight: string | undefined; readonly chromeInsets: ViewportInsets; readonly entrance: boolean; readonly onForkPointChange: (point: ThreadForkPoint) => void }) {
   const thread = state.activeThread!;
   const messageListProps = {
     contentPaddingRight,
@@ -640,7 +647,7 @@ function ChatMessageStage({ state, interactions, startupTrail, contentPaddingRig
   };
   return (
     <div data-testid="chat-message-stage" className={cn("absolute inset-0", entrance && "animate-fade-up-in")}>
-      <ConversationStageContent stage={getConversationStage(state)} state={state} thread={thread} leadingContent={undefined} afterFirstUserContent={startupTrail} messageListProps={messageListProps} />
+      <ConversationStageContent stage={getConversationStage(state)} state={state} thread={thread} leadingContent={leadingContent} afterFirstUserContent={startupTrail} messageListProps={messageListProps} />
       <TurnRevertAnnouncer threadId={thread.id} />
     </div>
   );
@@ -688,6 +695,12 @@ function useChromeInsets(top: RefObject<HTMLElement | null>, bottom: RefObject<H
   return insets;
 }
 
+/** The restart placeholder for a recording's Retry, shown only while the transcript has no message to draw. */
+function useRestartingReplay(threadId: string, messageCount: number): ReactNode {
+  const restart = useThreadRestart(threadId);
+  return restart && messageCount === 0 ? <RestartingReplay {...restart} /> : undefined;
+}
+
 /** Renders the fully active conversation surface. */
 function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: ReturnType<typeof useThreadStartup>; readonly startingThread: ComposerStartingThread | undefined; readonly handedOff: boolean }) {
   const {
@@ -709,7 +722,9 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
   } = props;
   const thread = state.activeThread!;
   const showConversationLoadError = (state.messageCount > 0 || state.isAgentRunning) && hasConversationLoadError(state);
-  const showCliError = isVisibleCliError(state.sessionError, dismissedError);
+  const showCliError = useCliErrorVisible(thread.id, state.sessionError, dismissedError);
+  const readOnly = useReadOnlyThread(thread.id);
+  const restarting = useRestartingReplay(thread.id, state.messageCount);
   const paneRef = useRef<HTMLDivElement>(null);
   const { canvasWidth: paneWidth, overview } = useCanvasOverview(paneRef, threadOverviewScope(thread), thread.id);
   const overviewDocked = overview.presentation === "docked";
@@ -717,7 +732,6 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
   const topChromeRef = useRef<HTMLDivElement>(null);
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const chromeInsets = useChromeInsets(topChromeRef, bottomChromeRef);
-  const readOnly = useReadOnlyThread(thread.id);
   const [forkPoint, setForkPoint] = useState<ThreadForkPoint | null>(null);
   useLoadStartupFixes(thread.id);
   return (
@@ -734,7 +748,7 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
           {showConversationLoadError ? <div className="mx-3 mb-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3"><p data-testid="conversation-error-banner" role="alert" className="text-sm text-destructive">Could not refresh conversation: {state.sessionError}</p></div> : null}
           <TurnSavingNotice lostProgress={state.lostProgress} />
         </div>
-        <ChatMessageStage state={state} interactions={interactions} contentPaddingRight={overviewReserve} chromeInsets={chromeInsets} entrance={!handedOff} startupTrail={startup && startupTrailVisible(startup) ? <ThreadStartupTrail thread={thread} startup={startup} pendingStartup={undefined} /> : undefined} selectedTextCommentEditor={selectedTextCommentEditor} selectedTextCommentSourceNavigation={selectedTextCommentSourceNavigation} onSubagentSelect={onSubagentSelect} onForkPointChange={setForkPoint} />
+        <ChatMessageStage state={state} interactions={interactions} leadingContent={restarting} contentPaddingRight={overviewReserve} chromeInsets={chromeInsets} entrance={!handedOff} startupTrail={startup && startupTrailVisible(startup) ? <ThreadStartupTrail thread={thread} startup={startup} pendingStartup={undefined} /> : undefined} selectedTextCommentEditor={selectedTextCommentEditor} selectedTextCommentSourceNavigation={selectedTextCommentSourceNavigation} onSubagentSelect={onSubagentSelect} onForkPointChange={setForkPoint} />
         <div ref={bottomChromeRef} className="relative mt-auto">
           {showCliError && <CliErrorNotice error={state.sessionError!} onDismiss={interactions.onDismissCliError} onOpenSettings={interactions.onOpenSettings} />}
           <ActiveThreadComposer state={state} interactions={interactions} pendingSelectedTextComment={pendingSelectedTextComment} pendingSelectedTextCommentDeletion={pendingSelectedTextCommentDeletion} pendingSelectedTextCommentEditor={pendingSelectedTextCommentEditor} unavailableSelectedTextCommentIds={unavailableSelectedTextCommentIds} startingThread={startingThread} paddingRight={overviewReserve} />
@@ -744,14 +758,21 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
   );
 }
 
+/** The canvas for a selection with no thread: the new-thread start, or a plain note in a project whose threads a development tool owns. */
+function ThreadlessCanvas({ state }: { readonly state: ChatViewState }) {
+  const noProject = useWorkspaceStore(selectNewThreadIsNoProject);
+  const readOnlyProject = useReadOnlyProject(state.activeWorkspaceId ?? "");
+  // On No project the hidden workspace may be active after a failed send; it is not a project to name or run in.
+  if (readOnlyProject && !noProject) return <ReadOnlyProjectCanvas projectName={state.activeWorkspaceName || undefined} workspaceId={state.activeWorkspaceId ?? undefined} />;
+  return <NewThreadStartColumn projectName={noProject ? undefined : state.activeWorkspaceName || undefined} workspaceId={noProject ? undefined : state.activeWorkspaceId ?? undefined} draftId={state.activeDraftId} noProject={noProject} />;
+}
+
 /** Selects the visual chat shell for the current workspace selection. */
 export function ChatViewSurface(props: ChatViewSurfaceProps) {
   const { state } = props;
   const { pendingStartup, startup, startingThread, keepPreparingShell } = useSelectedThreadStartup(state);
   const handedOff = useHandedOffThread(state.activeThread?.id, startup?.threadId, keepPreparingShell);
-  const noProject = useWorkspaceStore(selectNewThreadIsNoProject);
-  // On No project the hidden workspace may be active after a failed send; it is not a project to name or run in.
-  if (!state.activeThreadId) return <NewThreadStartColumn projectName={noProject ? undefined : state.activeWorkspaceName || undefined} workspaceId={noProject ? undefined : state.activeWorkspaceId ?? undefined} draftId={state.activeDraftId} noProject={noProject} />;
+  if (!state.activeThreadId) return <ThreadlessCanvas state={state} />;
   if (!state.activeThread) return <MissingThreadSurface />;
   if (keepPreparingShell) return <PreparingThreadSurface thread={state.activeThread} state={state} startup={startup} pendingStartup={pendingStartup} startingThread={startingThread} />;
   return <ActiveThreadSurface {...props} startup={startup} startingThread={startingThread} handedOff={handedOff} />;

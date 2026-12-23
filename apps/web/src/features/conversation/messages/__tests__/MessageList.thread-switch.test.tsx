@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createAgentModelState, type AgentItem, type AgentTurn } from "@mcode/contracts/compat/agent-model";
 import { type Message } from "@mcode/contracts/models/message";
 import { type SelectedTextComment } from "@mcode/contracts/models/selected-text-comment";
+import { JUMP_TO_LATEST_CLEARANCE } from "../MessageListOverlays";
 
 const loadOlderMessagesSpy = vi.fn();
 const loadNewerMessagesSpy = vi.fn();
@@ -79,6 +80,8 @@ function buildMockRecord(threadId = currentThreadIdValue) {
     hooks: [],
     thoughtSegments: [],
     currentTurnMessageId: "",
+    currentTurnResponseKey: "",
+    assistantResponseKeys: {},
     narrativeByMessage: {},
     agentStartTime: undefined,
     ...recordOverridesByThread[threadId],
@@ -127,24 +130,22 @@ function canonicalChildState(content: string, status: "Running" | "Completed") {
   return state;
 }
 
-vi.mock("@/stores/threadStore", () => ({
-  useThreadStore: vi.fn((selector: (s: unknown) => unknown) => {
-    const records = new Map([
+vi.mock("@/stores/threadStore", () => {
+  const state = () => ({
+    records: new Map([
       ["thread-A", buildMockRecord("thread-A")],
       ["thread-B", buildMockRecord("thread-B")],
-    ]);
-    return selector({
-      records,
-      currentThreadId: currentThreadIdValue,
-      runningThreadIds: runningThreadIdsValue,
-      pendingStopCounts: {},
-      loadOlderMessages: loadOlderMessagesSpy,
-      loadNewerMessages: loadNewerMessagesSpy,
-      loadNarrativeForMessage: loadNarrativeForMessageSpy,
-      isNarrativeLoaded: () => false,
-    });
-  }),
-}));
+    ]),
+    currentThreadId: currentThreadIdValue,
+    runningThreadIds: runningThreadIdsValue,
+    pendingStopCounts: {},
+    loadOlderMessages: loadOlderMessagesSpy,
+    loadNewerMessages: loadNewerMessagesSpy,
+    loadNarrativeForMessage: loadNarrativeForMessageSpy,
+    isNarrativeLoaded: () => false,
+  });
+  return { useThreadStore: Object.assign(vi.fn((selector: (s: unknown) => unknown) => selector(state())), { getState: state }) };
+});
 
 vi.mock("@/stores/thread-selectors", () => ({
   useThreadRecord: vi.fn((threadId: string, selector: (r: ReturnType<typeof buildMockRecord>) => unknown) =>
@@ -272,7 +273,7 @@ describe("MessageList thread switch", () => {
     });
   });
 
-  it("renders growing canonical child text before completion without duplicating its bubble", () => {
+  it("renders growing canonical child text in one bubble that settles in place", () => {
     const completedResponseId = "child-answer";
     const sharedResponseId = "canonical-turn-response:child-turn";
     activeThreadIdValue = "parent-thread";
@@ -291,8 +292,9 @@ describe("MessageList thread switch", () => {
     const { rerender } = render(<MessageList displayThreadId="child-thread" />);
     expect(screen.getAllByText("First chunk")).toHaveLength(1);
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
+    // The running answer is its response bubble from the first chunk, so completing it changes no element.
+    const bubble = document.querySelector('[data-message-role="assistant"]');
+    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
 
     recordOverridesByThread["child-thread"] = {
       messages: [],
@@ -306,8 +308,8 @@ describe("MessageList thread switch", () => {
     rerender(<MessageList displayThreadId="child-thread" />);
     expect(screen.getAllByText("First chunk, second chunk")).toHaveLength(1);
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
+    expect(document.querySelector('[data-message-role="assistant"]')).toBe(bubble);
+    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
 
     recordOverridesByThread["child-thread"] = {
       messages: [],
@@ -322,6 +324,7 @@ describe("MessageList thread switch", () => {
     expect(screen.getByText("First chunk, second chunk")).toBeInTheDocument();
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
     expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(1);
+    expect(document.querySelector('[data-message-role="assistant"]')).toBe(bubble);
     expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
   });
 
@@ -896,7 +899,8 @@ describe("MessageList thread switch", () => {
         fireEvent.scroll(viewport);
       });
       await waitFor(() => {
-        expect(editorPositioner).toHaveStyle({ transform: "translate(8px, 746px)" });
+        // The editor stays clear of the strip the transcript keeps free for the jump pill.
+        expect(editorPositioner).toHaveStyle({ transform: `translate(8px, ${746 - JUMP_TO_LATEST_CLEARANCE}px)` });
       });
 
       selectedRangeRect = new DOMRect(160, 220, 128, 20);
@@ -1239,7 +1243,7 @@ describe("MessageList thread switch", () => {
     const { container, rerender } = render(<MessageList />);
     let viewport = screen.getByTestId("transcript-viewport");
     const visibleCommandGroup = "Ran 32 commands";
-    fireEvent.click(screen.getByRole("button", { name: "Worked for 3m" }));
+    fireEvent.click(screen.getByRole("button", { name: "Worked for 2m 59s" }));
     fireEvent.click(screen.getByRole("button", { name: visibleCommandGroup }));
     expect(container.querySelectorAll("li").length).toBeGreaterThan(0);
     expect(container.querySelectorAll("li").length).toBeLessThan(60);
@@ -1564,20 +1568,26 @@ describe("MessageList thread switch", () => {
     const thoughts = Array.from({ length: 40 }, (_, index) => ({
       text: `Live thought ${index}`, startedAt: index * 1000, endedAt: index * 1000 + 500, isExplicitNonFinal: true,
     }));
-    messagesValue = [
-      { ...createMockMessage({ id: "prompt", thread_id: "thread-A", sequence: 0, content: "Request" }), role: "user" },
-      { ...createMockMessage({ id: "answer", thread_id: "thread-A", sequence: 1, content: "Answer" }), role: "assistant" },
-    ];
+    const prompt = { ...createMockMessage({ id: "prompt", thread_id: "thread-A", sequence: 0, content: "Request" }), role: "user" as const };
+    messagesValue = [prompt];
     runningThreadIdsValue = new Set(["thread-A"]);
     const toolCalls = [{ id: "read", toolName: "Read", toolInput: {}, output: "done", isError: false, isComplete: true, startedAt: 40_000, completedAt: 40_500 }];
-    recordOverridesByThread["thread-A"] = { runtimePhase: "running", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };
+    recordOverridesByThread["thread-A"] = { runtimePhase: "running", thoughtSegments: thoughts, toolCalls };
     const { container, rerender } = render(<MessageList />);
     await measureRows(container);
     const viewport = screen.getByTestId("transcript-viewport");
-    // Stay inside the work rows while keeping the fold header in the virtual window for the click.
+    // Before the answer starts the work rows are inline; stay inside them while keeping the header in the virtual window.
     readAt(viewport, 300);
     const before = recallScrollPosition("thread-A")?.rowAnchor;
     expect(before?.key).toMatch(/^narrative:/);
+
+    // The answer starting folds the work, so the fold opens for the reader who was inside it.
+    messagesValue = [prompt, { ...createMockMessage({ id: "answer", thread_id: "thread-A", sequence: 1, content: "Answer" }), role: "assistant" as const }];
+    recordOverridesByThread["thread-A"] = { runtimePhase: "running", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };
+    act(() => rerender(<MessageList />));
+    await measureRows(container);
+    expect(container.querySelector(`[data-transcript-key="${before?.key}"]`)).not.toBeNull();
+    expect(recallScrollPosition("thread-A")?.rowAnchor).toEqual(before);
 
     runningThreadIdsValue = new Set();
     recordOverridesByThread["thread-A"] = { runtimePhase: "idle", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };

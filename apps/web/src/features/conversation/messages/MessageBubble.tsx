@@ -1,7 +1,7 @@
-import { memo, useMemo, useState, useCallback, useRef, useEffect, useSyncExternalStore, Suspense, type ReactNode } from "react";
+import { memo, useMemo, useState, useCallback, useRef, useEffect, useSyncExternalStore, Suspense, type ReactNode, type RefObject } from "react";
 import type { Message } from "@/transport";
 import { ImageIcon, Copy, Check, Target, CornerDownRight } from "lucide-react";
-import { WarningIcon } from "@/components/ui/icon-map";
+import { ForkIcon, WarningIcon } from "@/components/ui/icon-map";
 import { cn } from "@/lib/utils";
 import { useToastStore } from "@/stores/toastStore";
 import { LazyMarkdownContent } from "@/components/chat/LazyMarkdownContent";
@@ -23,8 +23,9 @@ import { usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { Button } from "@/components/ui/button";
 import { DeltaBlock } from "../narrative/DeltaBlock";
-import { finishParagraphReveals, observeParagraphThread, startsParagraphReveal, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
+import { finishParagraphReveals, startsParagraphReveal, useObserveParagraphThread, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
+import { ClampedUserText } from "./ClampedUserText";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
 import { NarrativeToolRow } from "../narrative/NarrativeToolRow";
@@ -41,6 +42,7 @@ import { HtmlVisualFrame } from "../html-visual/HtmlVisualFrame";
 import { ProviderSwitchMarker } from "../provider-switch/ProviderSwitchMarker";
 import { ThreadMoveMarker } from "../thread-move/ThreadMoveMarker";
 import { PullRequestWakeNotes } from "./PullRequestWakeNotes";
+import { providerLabel } from "@/components/ui/provider-icon";
 
 /** Text may still arrive while the turn runs, even after its own text stream ended at a boundary. */
 function isTextStillArriving(textIsStreaming: boolean | undefined, agentDisplayState: AgentDisplayState | undefined): boolean {
@@ -235,6 +237,7 @@ function GoalPill({ label, condition, hint }: { label: string; condition?: strin
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentDisplayState } from "./virtual-items";
+import { turnCountsLabel, type TurnCounts } from "../turn/TurnMetaLine";
 
 const COMPLETED_AGENT_DISPLAY_STATE: AgentDisplayState = { phase: "completed" };
 
@@ -254,6 +257,8 @@ interface MessageBubbleProps {
   textIsStreaming?: boolean;
   /** Whether a child prompt displays its parent-agent provenance label. */
   showParentAgentProvenance?: boolean;
+  /** Step and sub-agent counts of this settled turn, shown after the answer's actions. */
+  turnCounts?: TurnCounts;
 }
 
 /** Single image thumbnail with error fallback and optional full-size preview. */
@@ -329,8 +334,11 @@ function ImageThumbnail({
   return <div className={frame}>{imgEl}</div>;
 }
 
-const HOVER_COPY_CLASS = "flex h-7 w-7 items-center justify-center rounded-md bg-hover/60 text-muted opacity-0 transition-all hover:bg-hover hover:text-ink group-hover/msg:opacity-100";
-const RESTING_ACTION_CLASS = "flex size-6 items-center justify-center rounded-sm text-muted outline-none transition-colors hover:bg-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-focus";
+/** The ring every message action draws on keyboard focus, so the prompt's Copy and the answer's Fork and Copy match. */
+const ACTION_FOCUS_RING_CLASS = "outline-none focus-visible:ring-2 focus-visible:ring-focus";
+// A hover-revealed control must also show while it holds focus, or its ring would draw around nothing.
+const HOVER_COPY_CLASS = `flex h-7 w-7 items-center justify-center rounded-md bg-hover/60 text-muted opacity-0 transition-all hover:bg-hover hover:text-ink group-hover/msg:opacity-100 focus-visible:opacity-100 ${ACTION_FOCUS_RING_CLASS}`;
+const RESTING_ACTION_CLASS = `flex size-6 items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-ink ${ACTION_FOCUS_RING_CLASS}`;
 
 /** Copy button with check feedback. User messages reveal it on hover. */
 function CopyButton({ content, className = HOVER_COPY_CLASS }: { content: string; className?: string }) {
@@ -362,18 +370,23 @@ function CopyButton({ content, className = HOVER_COPY_CLASS }: { content: string
   );
 }
 
-/** The fork glyph from the finished-turn actions row in Paper. */
-function ForkIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M20.25 9.25V3.75H14.75" />
-      <path d="M9.25 3.75H3.75V9.25" />
-      <path d="M12 12V20.25M12 12L19.5 4.5M12 12L4.5 4.5" />
-    </svg>
-  );
+/**
+ * A zero-width box at the right end of the footer row's last child, as tall as the row. A footer tooltip anchored
+ * here, on its right side, sits past Copy and the step counts instead of over them or over the answer above.
+ */
+function footerRowEndAnchor(row: HTMLElement | null) {
+  const last = row?.lastElementChild;
+  if (!row || !last) return null;
+  return {
+    getBoundingClientRect: () => {
+      const rowBox = row.getBoundingClientRect();
+      const x = last.getBoundingClientRect().right;
+      return { x, y: rowBox.y, width: 0, height: rowBox.height, top: rowBox.top, bottom: rowBox.bottom, left: x, right: x, toJSON: () => ({}) } satisfies DOMRect;
+    },
+  };
 }
 
-function BranchButton({ onClick }: { onClick: () => void }) {
+function BranchButton({ onClick, rowRef }: { onClick: () => void; rowRef: RefObject<HTMLElement | null> }) {
   return (
     <Tooltip>
       <TooltipTrigger
@@ -384,11 +397,13 @@ function BranchButton({ onClick }: { onClick: () => void }) {
             className={RESTING_ACTION_CLASS}
             aria-label="Fork from this message"
           >
-            <ForkIcon />
+            <ForkIcon size={14} aria-hidden />
           </button>
         }
       />
-      <TooltipContent side="top" className="text-xs">Fork from here</TooltipContent>
+      {/* Past the end of the row. Above it covers the start of the answer, below it covers the continuation notice, and
+          beside the glyph it covers Copy and the step counts. It flips to the left only when the right edge has no room. */}
+      <TooltipContent className="text-xs" side="right" anchor={() => footerRowEndAnchor(rowRef.current)}>Fork from this message</TooltipContent>
     </Tooltip>
   );
 }
@@ -586,13 +601,15 @@ function UserMessageText({ message, displayText, userGoal }: { message: Message;
       data-selected-text-content
       data-selected-text-eligible="true"
     >
-      {hasMentions ? (
-        <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} pullRequestTokens /></p>
-      ) : (
-        <Suspense fallback={<p className="whitespace-pre-wrap leading-relaxed">{displayText}</p>}>
-          <LazyMarkdownContent content={displayText} isStreaming={false} variant="user" />
-        </Suspense>
-      )}
+      <ClampedUserText>
+        {hasMentions ? (
+          <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} pullRequestTokens /></p>
+        ) : (
+          <Suspense fallback={<p className="whitespace-pre-wrap leading-relaxed">{displayText}</p>}>
+            <LazyMarkdownContent content={displayText} isStreaming={false} variant="user" />
+          </Suspense>
+        )}
+      </ClampedUserText>
     </div>
   );
 }
@@ -792,8 +809,8 @@ function useResponseRevealKey(message: Message): string {
 function useRevealedResponse(message: Message, revealKey: string, agentDisplayState: AgentDisplayState | undefined): boolean {
   const { thread_id: threadId } = message;
   const content = stripPlanFences(message.content);
-  // A settled answer keeps its thread on screen, so a later answer that arrives whole with no narration before it still reveals.
-  useEffect(() => observeParagraphThread(threadId), [threadId]);
+  // A settled answer keeps its thread on screen even where no conversation view observes it.
+  useObserveParagraphThread(threadId);
   const isLatest = useThreadRecord(threadId, (record) => record.messages.at(-1)?.id === message.id);
   const revealing = useParagraphRevealing(threadId, revealKey, content);
   const stopped = agentDisplayState?.phase === "interrupted" || agentDisplayState?.phase === "cancelled" || agentDisplayState?.phase === "errored";
@@ -803,6 +820,20 @@ function useRevealedResponse(message: Message, revealKey: string, agentDisplaySt
   const [arrivedAtMount] = useState(() => isLatest && startsParagraphReveal(threadId, revealKey, content));
   const arriving = useParagraphArrival(threadId, revealKey, content);
   return (revealing || (arrivedAtMount && arriving)) && !stopped;
+}
+
+function rendersAsDelta(input: { textIsStreaming: boolean | undefined; isStreaming: boolean; phase: string | undefined; revealed: boolean }): boolean {
+  return input.textIsStreaming !== undefined || input.isStreaming || input.phase === "finalizing" || input.revealed;
+}
+
+/**
+ * A response that streamed in this element keeps its DeltaBlock once settled, so settling reconciles the
+ * markdown instead of remounting it. Rows that mount as history never latch and keep the plain path.
+ */
+function useKeepsDeltaBlock(renderDelta: boolean): boolean {
+  const [streamedHere, setStreamedHere] = useState(renderDelta);
+  if (renderDelta && !streamedHere) setStreamedHere(true);
+  return renderDelta || streamedHere;
 }
 
 /** Renders the assistant response text without metadata or action controls. */
@@ -821,15 +852,17 @@ function AssistantResponseText({
 }) {
   const revealKey = useResponseRevealKey(message);
   const revealed = useRevealedResponse(message, revealKey, agentDisplayState);
-  if (assistantContentEmpty) return null;
   const isStreaming = textIsStreaming ?? agentDisplayState?.phase === "streaming";
   // A settled message keeps showing its paragraphs until the reveal that started on the streaming row ends.
-  const renderDelta = textIsStreaming !== undefined || isStreaming || agentDisplayState?.phase === "finalizing" || revealed;
+  const renderDelta = rendersAsDelta({ textIsStreaming, isStreaming, phase: agentDisplayState?.phase, revealed });
+  const keepsDelta = useKeepsDeltaBlock(renderDelta);
+  if (assistantContentEmpty) return null;
   return (
-    <div className={`pt-1 ${TURN_PROSE_CLASS}`} data-testid="assistant-response-text" data-selected-text-content data-selected-text-eligible={isAgentResponseComplete ? "true" : "false"}>
-      {renderDelta ? (
+    <div className={`pt-1 has-[[data-reveal-empty]]:hidden ${TURN_PROSE_CLASS}`} data-testid="assistant-response-text" data-selected-text-content data-selected-text-eligible={isAgentResponseComplete ? "true" : "false"}>
+      {keepsDelta ? (
         <DeltaBlock text={message.content} isStreaming={isStreaming} revealThreadId={message.thread_id} revealKey={revealKey}
-          textMayContinue={isTextStillArriving(textIsStreaming, agentDisplayState)} />
+          textMayContinue={isTextStillArriving(textIsStreaming, agentDisplayState)}
+          watchedArrival={renderDelta} {...(isStreaming ? {} : { chatHighlighting: true })} />
       ) : (
         <Suspense fallback={<p className="whitespace-pre-wrap">{stripPlanFences(message.content)}</p>}>
           <LazyMarkdownContent content={stripPlanFences(message.content)} isStreaming={false} threadId={message.thread_id} chatHighlighting />
@@ -839,24 +872,29 @@ function AssistantResponseText({
   );
 }
 
-/** Renders completed assistant fork and copy controls, visible at rest. */
+/** Renders the settled turn's one footer row: fork and copy controls, visible at rest, then its step counts. */
 function AssistantMessageActions({
   message,
   textContent,
   isAgentResponseComplete,
   onBranch,
+  turnCounts,
 }: {
   message: Message;
   textContent: string;
   isAgentResponseComplete: boolean;
   onBranch?: (message: Message) => void;
+  turnCounts?: TurnCounts;
 }) {
+  const rowRef = useRef<HTMLDivElement>(null);
   if (!isAgentResponseComplete) return null;
+  const summary = turnCounts ? turnCountsLabel(turnCounts) : "";
   return (
-    <div className="flex h-6 items-center gap-1" data-testid="agent-message-actions">
-      {onBranch && <BranchButton onClick={() => onBranch(message)} />}
+    <div ref={rowRef} className="flex h-6 items-center gap-1" data-testid="agent-message-actions">
+      {onBranch && <BranchButton onClick={() => onBranch(message)} rowRef={rowRef} />}
       {textContent.trim() && <CopyButton content={textContent} className={RESTING_ACTION_CLASS} />}
       <PersistedTurnHooks threadId={message.thread_id} messageId={message.id} />
+      {summary && <span className="ml-2 text-body-small text-muted" data-testid="turn-counts">{summary}</span>}
     </div>
   );
 }
@@ -915,6 +953,7 @@ function AssistantMessageContent({
   onScrollToMessage,
   agentDisplayState,
   textIsStreaming,
+  turnCounts,
 }: MessageBubbleProps) {
   const [imagePreviewIndex, setImagePreviewIndex] = useState<number | null>(null);
   const { imageAttachments, fileAttachments, imageSlides } = useMessageAttachments(message);
@@ -955,20 +994,46 @@ function AssistantMessageContent({
         textContent={textContent}
         isAgentResponseComplete={isAgentResponseComplete}
         onBranch={onBranch}
+        turnCounts={turnCounts}
       />
       <MessageImageLightbox imagePreviewIndex={imagePreviewIndex} imageSlides={imageSlides} onClose={() => setImagePreviewIndex(null)} />
     </div>
   );
 }
 
+/** The provider of the assistant message before this one, which is the coordinator that the wake-up continues. */
+function coordinatorProvider(messages: readonly Message[], wakeId: string): string | undefined {
+  const at = messages.findIndex((candidate) => candidate.id === wakeId);
+  for (let index = (at === -1 ? messages.length : at) - 1; index >= 0; index--) {
+    const candidate = messages[index];
+    if (candidate?.role === "assistant" && candidate.provider) return candidate.provider;
+  }
+  return undefined;
+}
+
+/**
+ * Opens the turn a delegated child's report woke, with the same tool-style line a background task's wake gets from
+ * the provider. The report itself stays on the subagent tile, so the line names no task.
+ */
+function DelegatedWakeContinuation({ message }: { readonly message: Message }) {
+  const provider = useThreadRecord(message.thread_id, (record) => coordinatorProvider(record.messages, message.id));
+  const tasks = message.systemNotice?.delegatedTasks ?? [];
+  const ended = tasks.length === 0 || tasks.some((task) => task.status !== "needs_input" && task.status !== "setup_blocked");
+  const what = ended ? "finished" : "needs your answer";
+  return <NarrativeToolRow icon={CornerDownRight} quiet label={`${provider ? providerLabel(provider) : "The agent"} continued after a delegated task ${what}`} />;
+}
+
 /** A user-role message Mcode sent itself, which must not read as the user's own words. */
 function serverUserNotice(message: Message): ReactNode {
   if (message.role !== "user") return null;
   // A tool-style row, not a hairline note: the line opens the turn the provider started, like the first call of its work.
-  if (message.systemNotice?.kind === "provider-turn") return <NarrativeToolRow icon={CornerDownRight} label={message.content} />;
+  if (message.systemNotice?.kind === "provider-turn") return <NarrativeToolRow icon={CornerDownRight} quiet label={message.content} />;
   if (message.systemNotice?.kind === "delegated-task") {
     // Delegated results already live on the subagent tiles; keep their wake prompt out of the user transcript.
-    return <>{message.pullRequestWake && <PullRequestWakeNotes entries={message.pullRequestWake} />}</>;
+    return <>
+      {(message.systemNotice.delegatedTasks?.length ?? 0) > 0 && <DelegatedWakeContinuation message={message} />}
+      {message.pullRequestWake && <PullRequestWakeNotes entries={message.pullRequestWake} />}
+    </>;
   }
   return null;
 }
@@ -982,6 +1047,7 @@ function MessageRoleContent({
   agentDisplayState,
   textIsStreaming,
   showParentAgentProvenance = true,
+  turnCounts,
 }: MessageBubbleProps) {
   if (message.role === "system") return <SystemMessageContent message={message} />;
   const notice = serverUserNotice(message);
@@ -989,7 +1055,7 @@ function MessageRoleContent({
   if (message.role === "user") {
     return <UserMessageContent message={message} interactive={interactive} onScrollToMessage={onScrollToMessage} agentDisplayState={agentDisplayState} showParentAgentProvenance={showParentAgentProvenance} />;
   }
-  return <AssistantMessageContent textIsStreaming={textIsStreaming} message={message} interactive={interactive} onBranch={onBranch} onScrollToMessage={onScrollToMessage} agentDisplayState={agentDisplayState} showParentAgentProvenance={showParentAgentProvenance} />;
+  return <AssistantMessageContent textIsStreaming={textIsStreaming} turnCounts={turnCounts} message={message} interactive={interactive} onBranch={onBranch} onScrollToMessage={onScrollToMessage} agentDisplayState={agentDisplayState} showParentAgentProvenance={showParentAgentProvenance} />;
 }
 
 /** Renders a single chat message and preserves memoization across unchanged props. */

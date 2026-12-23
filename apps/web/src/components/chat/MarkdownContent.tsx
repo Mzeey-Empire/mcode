@@ -1,8 +1,8 @@
 import { isHiddenPlanFenceLanguage } from "@/lib/plan-fences";
-import { memo, useMemo, useState, lazy, Suspense } from "react";
+import { createContext, memo, useContext, useMemo, useState, lazy, Suspense } from "react";
 import Markdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
-import { sentenceFadeMarkdown } from "@/features/conversation/narrative/sentence-fade-markdown";
-import type { SentenceFade } from "@/features/conversation/narrative/useSentenceFades";
+import { BLOCK_REVEAL_CLASS, blockRevealMarkdown } from "@/features/conversation/narrative/block-reveal-markdown";
+import type { BlockEntrance } from "@/features/conversation/narrative/useBlockReveal";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Globe } from "lucide-react";
@@ -49,8 +49,8 @@ const markdownUrlTransform: UrlTransform = (value, key) => {
 interface MarkdownContentProps {
   /** Raw markdown string to render. */
   content: string;
-  /** Active sentence ranges, in Markdown source offsets. */
-  sentenceFades?: readonly SentenceFade[];
+  /** Blocks still entering, as ranges of `content`; each gets the entrance animation. */
+  blockEntrances?: readonly BlockEntrance[];
   /** When true, code blocks skip syntax highlighting. Defaults to false. */
   isStreaming?: boolean;
   /**
@@ -361,6 +361,18 @@ function TextMarkdownLink({ href, children, workspacePath }: Omit<MarkdownLinkPr
   );
 }
 
+/** The props a block that may be entering receives; every other class react-markdown computes stays out of the DOM, as before. */
+interface RevealableProps {
+  children?: React.ReactNode;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+/** The block's own classes, plus the entrance when `blockRevealMarkdown` marked it. */
+function revealable(base: string, { className, style }: RevealableProps) {
+  return className?.split(" ").includes(BLOCK_REVEAL_CLASS) ? { className: `${base} ${BLOCK_REVEAL_CLASS}`, style } : { className: base };
+}
+
 /**
  * Builds the static component overrides that depend on `variant` and workspace context.
  * Elements whose colors differ between assistant and user bubble are variant-conditional.
@@ -369,13 +381,16 @@ function makeStaticComponents(variant: "assistant" | "user", workspacePath: stri
   const isUser = variant === "user";
 
   return {
-    h1: ({ children }: { children?: React.ReactNode }) => <h1 className="text-xl font-bold mt-4 mb-2">{children}</h1>,
-    h2: ({ children }: { children?: React.ReactNode }) => <h2 className="text-lg font-semibold mt-3 mb-2">{children}</h2>,
-    h3: ({ children }: { children?: React.ReactNode }) => <h3 className="text-base font-semibold mt-2 mb-1">{children}</h3>,
-    p: ({ children }: { children?: React.ReactNode }) => <p className="mb-2 leading-relaxed">{children}</p>,
+    h1: (props: RevealableProps) => <h1 {...revealable("text-xl font-bold mt-4 mb-2", props)}>{props.children}</h1>,
+    h2: (props: RevealableProps) => <h2 {...revealable("text-lg font-semibold mt-3 mb-2", props)}>{props.children}</h2>,
+    h3: (props: RevealableProps) => <h3 {...revealable("text-base font-semibold mt-2 mb-1", props)}>{props.children}</h3>,
+    p: (props: RevealableProps) => <p {...revealable("mb-2 leading-relaxed", props)}>{props.children}</p>,
     ul: ({ children }: { children?: React.ReactNode }) => <ul className="list-disc pl-5 mb-2 space-y-1">{children}</ul>,
     ol: ({ children }: { children?: React.ReactNode }) => <ol className="list-decimal pl-5 mb-2 space-y-1">{children}</ol>,
-    li: ({ children }: { children?: React.ReactNode }) => <li className="leading-relaxed">{children}</li>,
+    li: (props: RevealableProps) => (
+      // A loose list wraps each item in <p class="mb-2">; dropping the last margin keeps an item the same height whether the list is tight or loose, so a revealed item does not grow when the next item turns the list loose.
+      <li {...revealable("leading-relaxed [&>p:last-child]:mb-0", props)}>{props.children}</li>
+    ),
     strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }: { children?: React.ReactNode }) => <em className="italic">{children}</em>,
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
@@ -383,16 +398,16 @@ function makeStaticComponents(variant: "assistant" | "user", workspacePath: stri
         {children}
       </MarkdownLink>
     ),
-    blockquote: ({ children }: { children?: React.ReactNode }) => (
-      <blockquote className="border-l-2 border-border pl-3 my-2 text-muted italic">
-        {children}
+    blockquote: (props: RevealableProps) => (
+      <blockquote {...revealable("border-l-2 border-border pl-3 my-2 text-muted italic", props)}>
+        {props.children}
       </blockquote>
     ),
     pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
-    hr: () => <hr className="my-4 border-border" />,
-    table: ({ children }: { children?: React.ReactNode }) => (
-      <div className="overflow-x-auto my-2">
-        <table className="min-w-full border border-border rounded">{children}</table>
+    hr: (props: RevealableProps) => <hr {...revealable("my-4 border-border", props)} />,
+    table: (props: RevealableProps) => (
+      <div {...revealable("overflow-x-auto my-2", props)}>
+        <table className="min-w-full border border-border rounded">{props.children}</table>
       </div>
     ),
     th: ({ children }: { children?: React.ReactNode }) => (
@@ -418,9 +433,21 @@ interface MarkdownCodeProps {
   isStreaming: boolean;
   variant: "assistant" | "user";
   workspacePath: string | null;
+}
+
+interface ChatHighlightScope {
   threadId: string | null;
   chatHighlighting: boolean;
+  /** Thread whose visuals an inline image marker resolves against. */
+  ownerThreadId: string | null;
 }
+
+/**
+ * Carries chat highlighting and the owning thread down to code blocks and images. It lives in context, not in the `components` map,
+ * because a new component function remounts every block: a streamed answer would be rebuilt
+ * the moment it settles and gains a thread id and highlighting.
+ */
+const ChatHighlightScopeContext = createContext<ChatHighlightScope>({ threadId: null, chatHighlighting: false, ownerThreadId: null });
 
 interface InlineMarkdownCodeProps {
   children?: React.ReactNode;
@@ -528,9 +555,8 @@ function FencedMarkdownCode({
   className,
   isStreaming,
   isUser,
-  threadId,
-  chatHighlighting,
 }: Omit<MarkdownCodeProps, "variant" | "workspacePath"> & { isUser: boolean }) {
+  const { threadId, chatHighlighting } = useContext(ChatHighlightScopeContext);
   const langMatch = className?.match(/language-(\S+)/);
   const rawFence = langMatch ? langMatch[1] : "";
 
@@ -563,28 +589,24 @@ function MarkdownCode({
   isStreaming,
   variant,
   workspacePath,
-  threadId,
-  chatHighlighting,
 }: MarkdownCodeProps) {
   const rawContent = String(children);
   const isInline = !className && !rawContent.includes("\n");
   if (isInline) {
     return <InlineMarkdownCode children={children} rawContent={rawContent} isUser={variant === "user"} workspacePath={workspacePath} />;
   }
-  return <FencedMarkdownCode children={children} className={className} isStreaming={isStreaming} isUser={variant === "user"} threadId={threadId} chatHighlighting={chatHighlighting} />;
+  return <FencedMarkdownCode children={children} className={className} isStreaming={isStreaming} isUser={variant === "user"} />;
 }
 
 /**
  * Builds the `code` override that depends on `isStreaming`, `variant`, and workspace path.
  * Only recreated when those props change; static overrides are reused.
+ * Nothing that flips when an answer settles may be a parameter here: see `ChatHighlightScopeContext`.
  */
 function makeComponents(
   isStreaming: boolean,
   variant: "assistant" | "user",
   workspacePath: string | null,
-  threadId: string | null,
-  ownerThreadId: string | null,
-  chatHighlighting: boolean,
   componentOverrides?: Partial<Components>,
 ) {
   const codeRenderer = ({ children, className }: { children?: React.ReactNode; className?: string }) => {
@@ -596,31 +618,29 @@ function makeComponents(
         isStreaming={isStreaming}
         variant={variant}
         workspacePath={workspacePath}
-        threadId={threadId}
-        chatHighlighting={chatHighlighting}
       />
     );
   };
 
   return {
     ...makeStaticComponents(variant, workspacePath),
-    ...(variant === "assistant" && { img: makeImageRenderer(ownerThreadId) }),
+    ...(variant === "assistant" && { img: MarkdownImage }),
     ...componentOverrides,
     code: codeRenderer,
   };
 }
 
-function makeImageRenderer(threadId: string | null) {
-  return ({ src, alt, node: _node, ...rest }: React.ComponentProps<"img"> & { node?: unknown }) => {
-    const messageId = typeof src === "string" ? visualMarkerMessageId(src) : undefined;
-    if (messageId) return <InlineVisualMarker threadId={threadId} messageId={messageId} alt={alt ?? ""} />;
-    return <img src={src} alt={alt} {...rest} />;
-  };
+/** A module-level component so its identity never changes; the thread comes from context. */
+function MarkdownImage({ src, alt, node: _node, ...rest }: React.ComponentProps<"img"> & { node?: unknown }) {
+  const { ownerThreadId } = useContext(ChatHighlightScopeContext);
+  const messageId = typeof src === "string" ? visualMarkerMessageId(src) : undefined;
+  if (messageId) return <InlineVisualMarker threadId={ownerThreadId} messageId={messageId} alt={alt ?? ""} />;
+  return <img src={src} alt={alt} {...rest} />;
 }
 
 function useMarkdownTree(
   content: string,
-  sentenceFades: readonly SentenceFade[] | undefined,
+  blockEntrances: readonly BlockEntrance[] | undefined,
   remarkPlugins: MarkdownRemarkPlugins,
   components: Components,
 ) {
@@ -628,8 +648,8 @@ function useMarkdownTree(
   // repeats it, while each streamed update replaces the last and would only evict settled trees.
   const [mountedContent] = useState(content);
 
-  if (sentenceFades?.length) {
-    return Markdown({ children: content, remarkPlugins, components, urlTransform: markdownUrlTransform, rehypePlugins: [sentenceFadeMarkdown(sentenceFades, content)] });
+  if (blockEntrances?.length) {
+    return Markdown({ children: content, remarkPlugins, components, urlTransform: markdownUrlTransform, rehypePlugins: [blockRevealMarkdown(blockEntrances)] });
   }
   return markdownTreeCache.render({ content, remarkPlugins, components, admit: content === mountedContent });
 }
@@ -637,7 +657,7 @@ function useMarkdownTree(
 /** Renders a markdown string with GFM support. Memoized to skip re-renders when content is unchanged. */
 export const MarkdownContent = memo(function MarkdownContent({
   content,
-  sentenceFades,
+  blockEntrances,
   isStreaming = false,
   variant = "assistant",
   componentOverrides,
@@ -657,12 +677,17 @@ export const MarkdownContent = memo(function MarkdownContent({
   // Streamed replies render without a thread id; they belong to the active thread, where their visuals live.
   const ownerThreadId = threadId ?? activeThreadId;
   const components = useMemo(
-    () => makeComponents(isStreaming, variant, workspacePath, highlightThreadId, ownerThreadId, chatHighlighting, componentOverrides),
-    [isStreaming, variant, workspacePath, highlightThreadId, ownerThreadId, chatHighlighting, componentOverrides],
+    () => makeComponents(isStreaming, variant, workspacePath, componentOverrides),
+    [isStreaming, variant, workspacePath, componentOverrides],
+  );
+  const highlightScope = useMemo(
+    () => ({ threadId: highlightThreadId, chatHighlighting, ownerThreadId }),
+    [highlightThreadId, chatHighlighting, ownerThreadId],
   );
 
   const remarkPlugins = variant === "user" ? USER_REMARK_PLUGINS : ASSISTANT_REMARK_PLUGINS;
-  return useMarkdownTree(content, sentenceFades, remarkPlugins, components);
+  const tree = useMarkdownTree(content, blockEntrances, remarkPlugins, components);
+  return <ChatHighlightScopeContext.Provider value={highlightScope}>{tree}</ChatHighlightScopeContext.Provider>;
 });
 
 export default MarkdownContent;

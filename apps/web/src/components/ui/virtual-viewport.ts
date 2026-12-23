@@ -7,6 +7,14 @@ export type VirtualRow = {
   readonly height: number;
 };
 
+/**
+ * The DOM id of a row's wrapper. A row that groups others (a disclosure and the rows it opens) names them through
+ * `aria-owns`, since rows are siblings in the list and cannot be nested. Encoded so a row key never splits the id list.
+ */
+export function virtualRowElementId(prefix: string, rowId: string): string {
+  return `${prefix}-row-${encodeURIComponent(rowId)}`;
+}
+
 /** A React-owned host inside a vlist-owned row wrapper. */
 export interface VirtualHost {
   readonly id: string;
@@ -102,6 +110,27 @@ function contentAtLine(host: Element, line: number): Element {
   }
 }
 
+/**
+ * A limit on following the end: the view stops following once the end lies past the point where the
+ * row `key` starts `top` px below the top inset's edge, and holds that row there instead.
+ */
+export interface EndCap {
+  readonly key: string;
+  readonly top: number;
+}
+
+/**
+ * A floor under where following the end may rest. When the end would leave the bottom edge of row `key` less than
+ * `reach` px below `top` (measured from the top inset's edge) with the row's start already above `top`, only a
+ * sliver of its tail shows under the floating chrome. The view rests the row's bottom edge at `top` instead, so what
+ * follows the row opens right under the chrome. The end is padded with blank space to allow it.
+ */
+export interface EndFloor {
+  readonly key: string;
+  readonly top: number;
+  readonly reach: number;
+}
+
 /** Measured heights kept for rows that left the list, beyond the rows it holds now. */
 const DETACHED_HEIGHT_LIMIT = 1000;
 const FLIP_DURATION_MS = 180;
@@ -124,6 +153,14 @@ export class VirtualViewport {
   private disposed = false;
   private animating = false;
   private pinnedAnchor: PinnedAnchor | undefined;
+  private endCap: EndCap | undefined;
+  private endFloors: readonly EndFloor[] = [];
+  // The rows whose floors lifted the end on the last pass, so a rest that held keeps holding while rows below it shrink.
+  private floorsHeld: ReadonlySet<string> = new Set();
+  // A rest the end may not fall below, armed by holdEndRest and dropped once the rows grow past it or the view leaves the end.
+  private heldRest: number | undefined;
+  // Set while a cap, not the reader, is what stopped the view following the end.
+  private heldAtCap = false;
   private insets: ViewportInsets = { top: 0, bottom: 0 };
   private flow: { prefix: HTMLDivElement; host: HTMLDivElement; suffix: HTMLDivElement } | undefined;
   private flowFill = 0;
@@ -298,13 +335,35 @@ export class VirtualViewport {
     }
   }
 
+  /**
+   * vlist appends the wrapper of a row that enters view after the wrappers already there, so scrolling back up
+   * leaves the DOM out of row order. Screen readers walk the DOM, and would read the first prompt last.
+   * `wrappers` is in row order; each one is moved only when it is not already followed by its successor.
+   */
+  private orderWrappers(wrappers: readonly HTMLElement[]): void {
+    const focused = document.activeElement;
+    let moved = false;
+    for (let index = wrappers.length - 2; index >= 0; index -= 1) {
+      const successor = wrappers[index + 1];
+      if (wrappers[index].nextElementSibling === successor) continue;
+      successor.before(wrappers[index]);
+      moved = true;
+    }
+    // Moving a node drops focus from anything inside it.
+    if (moved && focused instanceof HTMLElement && focused !== document.activeElement && focused.isConnected) {
+      focused.focus({ preventScroll: true });
+    }
+  }
+
   private publishVisible(): void {
     const state = this.context.getState();
     const visible: VirtualHost[] = [];
+    const wrappers: HTMLElement[] = [];
     for (let slot = 0; slot < state.visibleCount; slot += 1) {
       const row = this.rows[state.visibleIndices[slot]];
       const wrapper = this.context.getRenderedElement(state.visibleIndices[slot]);
       if (!row || !wrapper) continue;
+      wrappers.push(wrapper);
       // The flow host's empty wrapper too: left in flow, it stacks below the prefix and suffix that
       // already span the list, then its transform pushes it down again, doubling the scroll height.
       wrapper.style.position = "absolute";
@@ -312,11 +371,14 @@ export class VirtualViewport {
       wrapper.style.left = "0";
       wrapper.style.width = "100%";
       if (row.id === this.options.flowHostId) continue;
+      // Wrappers are recycled by index, so the id follows the row each pass.
+      wrapper.id = virtualRowElementId(this.prefix, row.id);
       const element = this.host(row.id);
       // Reconcile keyed hosts after vlist finishes recycling its index-based wrappers.
       if (element.parentElement !== wrapper) wrapper.replaceChildren(element);
       visible.push({ id: row.id, element });
     }
+    this.orderWrappers(wrappers.sort((a, b) => Number(a.dataset.index) - Number(b.dataset.index)));
     if (visible.length === this.publishedHosts.length && visible.every((host, index) =>
       host.id === this.publishedHosts[index].id && host.element === this.publishedHosts[index].element)) return;
     this.publishedHosts = visible;
@@ -340,6 +402,9 @@ export class VirtualViewport {
 
   /** An explicit move, as `moveTo` makes it, so the anchor correction a content change needs must not undo it. */
   private land(position: ViewportPosition): void {
+    this.endCap = undefined;
+    this.heldRest = undefined;
+    this.heldAtCap = false;
     this.context.cancelScroll();
     this.animating = false;
     this.position = position;
@@ -382,25 +447,19 @@ export class VirtualViewport {
     }
   }
 
-  private measurePending = false;
-
   private measure(entries: readonly ResizeObserverEntry[]): void {
     let changed = false;
     for (const entry of entries) {
       if (entry.target === this.viewport ? this.updateViewportHeight() : this.updateHeight(entry)) changed = true;
     }
-    if (!changed || this.disposed || this.measurePending) return;
-    // Applying sizes inside the observer callback resizes observed rows and
-    // re-triggers delivery in the same frame ("ResizeObserver loop" errors).
-    // Deferring to rAF matches the browser's own deferral without the warning.
-    this.measurePending = true;
-    requestAnimationFrame(() => {
-      this.measurePending = false;
-      if (this.disposed) return;
-      this.context.rebuildSizeCache();
-      this.context.updateContentSize(this.context.sizeCache.getTotalSize());
-      this.applyPosition(true);
-    });
+    if (!changed || this.disposed) return;
+    // Observer callbacks run after layout and before paint, so rows are moved here, not in a later frame.
+    // Deferring to rAF painted one frame with every row below a growing one still at its old offset: a
+    // streaming answer drew over the status row beneath it. Moving rows only changes transforms and the
+    // scroll height, never a host's own size, so this does not re-trigger the observer in the same delivery;
+    // a scroller that gains or loses its scrollbar would, which is why chat reserves a stable gutter.
+    this.context.rebuildSizeCache();
+    this.applyPosition(true);
   }
 
   /**
@@ -428,6 +487,7 @@ export class VirtualViewport {
     const height = this.viewport.clientHeight;
     if (height === this.viewportHeight) return false;
     this.viewportHeight = height;
+    this.heldRest = undefined;
     return true;
   }
 
@@ -456,16 +516,123 @@ export class VirtualViewport {
     this.context.rebuildSizeCache();
   }
 
+  /**
+   * Limits how far following the end may carry a row off the top. Rows added after the capped row then extend
+   * below it, and the reader keeps what they were about to read. The cap lasts until the reader or a
+   * `moveTo` takes the position, and it applies on the next layout pass, not at once.
+   */
+  capEnd(cap: EndCap | undefined): void {
+    this.endCap = cap;
+  }
+
+  /**
+   * Sets the floors under following the end, see {@link EndFloor}; none clears them. The end rests at the highest lift
+   * any of them asks for. Unlike a cap they are not dropped when the reader moves: they only shape where the end rests,
+   * so reaching the end again lands in the same place.
+   */
+  floorEnd(floors: readonly EndFloor[]): void {
+    const keys = new Set(floors.map((floor) => floor.key));
+    // A hold armed over floors belongs to their rows; once none of those remain it has nothing to hold. A hold armed
+    // with no floor belongs to no row, so a pass that still has none leaves it.
+    if (this.endFloors.length > 0 && !this.endFloors.some((floor) => keys.has(floor.key))) this.heldRest = undefined;
+    this.floorsHeld = new Set([...this.floorsHeld].filter((key) => keys.has(key)));
+    this.endFloors = floors;
+  }
+
+  /**
+   * From now until the rows below grow past it, following the end rests no lower than it does now. The owner arms it
+   * when it knows rows are about to shrink and others are on their way: a finished tile closing before a continuation's
+   * answer lands, or a turn's live work collapsing into its fold before the work it outlived arrives. Judged afresh, the
+   * shrink would pull the view down and the arrival would push it back up. The hold needs no floor, and a floor that
+   * lifts the rest higher raises it.
+   */
+  holdEndRest(): void {
+    if (this.position.kind !== "end" || this.heldRest !== undefined) return;
+    this.heldRest = this.restingEndScrollTop();
+  }
+
+  /**
+   * Where the end rests: the end of the rows, or the floor's row edge when only a sliver of that row's tail would show.
+   * A rest armed by {@link holdEndRest} stays where it was while the rows shrink, and gives way only to rows that grow
+   * past it. The blank space below, until they do, is what keeps the reader's text from dipping and returning.
+   */
+  private restingEndScrollTop(): number {
+    const end = this.endScrollTop();
+    // A page whose rows fit has nothing scrolled under the chrome to lift. With no floor and no hold, the end is the end.
+    if (end <= 0 || (this.endFloors.length === 0 && this.heldRest === undefined)) {
+      this.floorsHeld = new Set();
+      this.heldRest = undefined;
+      return end;
+    }
+    const cache = this.context.sizeCache;
+    let rest = end;
+    const held = new Set<string>();
+    for (const floor of this.endFloors) {
+      const index = this.rowIndexes.get(floor.key);
+      if (index === undefined) continue;
+      const start = cache.getOffset(index);
+      const lifted = start + cache.getSize(index) - floor.top;
+      const lift = lifted - end;
+      const sliver = start - end < floor.top && lift <= floor.reach;
+      if (lift <= 0 || !(sliver || this.floorsHeld.has(floor.key))) continue;
+      held.add(floor.key);
+      rest = Math.max(rest, lifted);
+    }
+    this.floorsHeld = held;
+    return this.notBelowHeld(rest, end);
+  }
+
+  /**
+   * The rest, raised to the armed hold. Only the rows' own end growing past the hold retires it: a pass that leaves the
+   * rest where the hold was armed must not, or the shrink the hold was armed for would arrive unheld. A floor that
+   * lifts the rest above the hold (one that joined after it was armed) is not growth either; the hold moves up to that
+   * rest, so the tile closing under the lifted row cannot pull the view back down by its lift.
+   */
+  private notBelowHeld(rest: number, end: number): number {
+    if (this.heldRest === undefined) return rest;
+    if (end > this.heldRest) {
+      this.heldRest = undefined;
+      return rest;
+    }
+    this.heldRest = Math.max(this.heldRest, rest);
+    return this.heldRest;
+  }
+
+  /** The first time the end lies past the cap, following stops and the capped row becomes the reading row. */
+  private holdEndAtCap(): void {
+    const cap = this.endCap;
+    if (!cap || this.position.kind !== "end") return;
+    const index = this.rowIndexes.get(cap.key);
+    if (index === undefined) return;
+    if (this.endScrollTop() <= this.context.sizeCache.getOffset(index) - cap.top) return;
+    this.endCap = undefined;
+    this.heldAtCap = true;
+    this.position = { kind: "reading", key: cap.key, offset: -cap.top };
+  }
+
+  /**
+   * Follows the end again when a cap, not the reader, stopped it, so the reply it held has had its moment and
+   * what arrived below comes into view. A reader who scrolled or moved since the hold is left where they are.
+   * Returns whether it followed.
+   */
+  followEndIfHeld(smooth = true): boolean {
+    if (!this.heldAtCap) return false;
+    this.moveTo({ kind: "end" }, smooth);
+    return true;
+  }
+
   private applyPosition(correctAnchor = false): void {
     if (this.disposed || !this.viewport) return;
+    // The floor shapes only a view that follows the end; a reader who leaves it starts afresh on return.
+    if (this.position.kind !== "end") {
+      this.floorsHeld = new Set();
+      this.heldRest = undefined;
+    }
     this.fitFlowFill();
+    this.holdEndAtCap();
     const anchor = correctAnchor ? this.readingAnchorHost() : undefined;
     const target = Math.max(0, this.targetScrollTop());
-    const padsBelowReadingRow = this.position.kind === "reading" && this.options.padBelowReadingRow === true;
-    this.context.updateContentSize(Math.max(
-      this.context.sizeCache.getTotalSize(),
-      padsBelowReadingRow ? target + this.viewportHeight - this.insets.top - this.insets.bottom : 0,
-    ));
+    this.context.updateContentSize(this.paddedContentSize(target));
     if (!this.animating) this.context.scrollTo(target);
     this.context.forceRender();
     // Rows sit at their new offsets only after the render, so drift is read from there.
@@ -474,6 +641,17 @@ export class VirtualViewport {
     this.layoutFlowHost();
     this.scheduleLayout();
     this.onPosition(this.position);
+  }
+
+  /**
+   * The rows' height, or more when the target lies past the rows' end: a reading row held on a short page, or an end
+   * rested on a floor, needs blank space below to scroll to.
+   */
+  private paddedContentSize(target: number): number {
+    const reading = this.position.kind === "reading" && this.options.padBelowReadingRow === true;
+    const floored = this.position.kind === "end" && target > this.endScrollTop();
+    const padded = reading || floored ? target + this.viewportHeight - this.insets.top - this.insets.bottom : 0;
+    return Math.max(this.context.sizeCache.getTotalSize(), padded);
   }
 
   /** The element that must hold still on screen, and the screen top it must keep. */
@@ -516,7 +694,7 @@ export class VirtualViewport {
     const { top: insetTop, bottom: insetBottom } = this.insets;
     const height = this.viewportHeight;
     if (this.position.kind === "offset") return this.position.top;
-    if (this.position.kind === "end") return this.endScrollTop();
+    if (this.position.kind === "end") return this.restingEndScrollTop();
     const index = this.rowIndexes.get(this.position.key);
     if (index === undefined) return this.viewport.scrollTop;
     const offset = cache.getOffset(index);
@@ -536,6 +714,9 @@ export class VirtualViewport {
   }
 
   private readonly interrupt = (): void => {
+    this.endCap = undefined;
+    this.heldRest = undefined;
+    this.heldAtCap = false;
     this.context.cancelScroll();
     this.animating = false;
     // Input cannot move rows that fit the scroller, so the reader has not left the end. Taking the
@@ -565,6 +746,9 @@ export class VirtualViewport {
     this.scheduleLayout();
     const top = this.viewport.scrollTop;
     if (Math.abs(top - this.expectedScrollTop) < 1) return;
+    this.endCap = undefined;
+    this.heldRest = undefined;
+    this.heldAtCap = false;
     // A taller window pulls scrollTop in, and that scroll can arrive before the resize observer
     // updates the cached height. The live height reads the clamp as still at the end.
     const atEnd = this.viewport.scrollHeight - this.viewport.clientHeight - top <= 2;
@@ -599,6 +783,9 @@ export class VirtualViewport {
 
   /** Restores an anchor, follows the end, or keeps a navigation target centered. */
   moveTo(position: ViewportPosition, smooth = false, options: MoveOptions = {}): void {
+    this.endCap = undefined;
+    this.heldRest = undefined;
+    this.heldAtCap = false;
     this.context.cancelScroll();
     this.position = position;
     this.animating = smooth && !prefersReducedMotion();
@@ -630,6 +817,7 @@ export class VirtualViewport {
     const shift = insets.top - this.insets.top;
     if (shift === 0 && insets.bottom === this.insets.bottom) return;
     this.insets = insets;
+    this.heldRest = undefined;
     this.viewport.style.paddingTop = `${insets.top}px`;
     this.viewport.style.paddingBottom = `${insets.bottom}px`;
     if (this.pinnedAnchor) {
@@ -644,6 +832,16 @@ export class VirtualViewport {
    */
   contentBelow(): number {
     return Math.max(0, this.endScrollTop() - this.viewport.scrollTop);
+  }
+
+  /** Whether a cap, not the reader, is what stopped the view following the end. */
+  isHeldAtCap(): boolean {
+    return this.heldAtCap;
+  }
+
+  /** Height of the scroller between its insets, which a row must overlap to be seen. */
+  visibleHeight(): number {
+    return Math.max(0, this.viewportHeight - this.insets.top - this.insets.bottom);
   }
 
   /** Returns a row's measured or estimated top, measured from the top inset's edge. */

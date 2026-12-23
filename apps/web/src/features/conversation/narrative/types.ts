@@ -38,6 +38,8 @@ export interface ThoughtSegment {
   isExplicitNonFinal?: boolean;
   /** True once an assistant-message boundary ended this row as narration, so later text never reopens it. */
   closedByBoundary?: boolean;
+  /** True once a tool call ended this row, so unflagged text after the tool starts a new row instead of reopening it. */
+  closedByTool?: boolean;
   /** Narration is visible prose; reasoning is the model's collapsed thinking. Absent means narration. */
   kind?: ThoughtSegmentKind;
 }
@@ -86,7 +88,13 @@ export interface ToolGroup {
  * One row in the live narrative timeline: thought, reasoning, step of tool calls, hook, approval receipt, turn notice, subagent, or final delta.
  */
 export type NarrativeItem =
-  | { type: "thought"; segment: ThoughtSegment; isActive: boolean }
+  | {
+      type: "thought";
+      segment: ThoughtSegment;
+      isActive: boolean;
+      /** Read back from the thread's records, so it is history however late it loads, never text that is arriving. */
+      saved?: true;
+    }
   | { type: "reasoning"; segment: ThoughtSegment; isActive: boolean }
   | {
       type: "tool-group";
@@ -142,6 +150,9 @@ export interface TurnSummary {
   counts: NarrativeCounts;
   /** Elapsed structured-activity time, or null when no complete boundary exists. */
   durationMs: number | null;
+  /** Wall-clock bounds behind `durationMs`, so a replay can read them on the transport's clock. */
+  startedAt?: number;
+  endedAt?: number;
   /** Explicit terminal outcome. Omitted for legacy rows with no durable outcome. */
   outcome?: TurnOutcome | null;
   /** Exact execution identity used by the existing retry command. */
@@ -149,6 +160,9 @@ export interface TurnSummary {
   /** Frozen review selection persisted with the canonical turn. */
   approvalReview?: { mode: ApprovalReviewMode; reason: string };
 }
+
+/** When a settled turn ran: its length and the wall-clock bounds behind it. */
+export type TurnTiming = Pick<TurnSummary, "durationMs" | "startedAt" | "endedAt">;
 
 /** Return value of `buildNarrativeItems` — items plus aggregate counts. */
 export interface NarrativeBuildResult {

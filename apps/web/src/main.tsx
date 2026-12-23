@@ -12,6 +12,7 @@ import { startMotionGate } from "./lib/window-focus";
 import { markSvg } from "./components/brand/mark/mark-svg";
 import { reportLaunchMark, observeUsableLaunch } from "./transport/launch-marks";
 import { useWorkspaceStore } from "./features/projects/state/workspaceStore";
+import { preloadMarkdownContent } from "./components/chat/LazyMarkdownContent";
 import "./index.css";
 
 startMotionGate();
@@ -54,6 +55,8 @@ function renderTransportError(root: HTMLElement, error: unknown): void {
 const root = document.getElementById("root")!;
 initRendererErrorReporting();
 
+// Fetch the markdown chunk while the transport connects, so the first transcript paints formatted.
+void preloadMarkdownContent();
 const transportReady = initTransport();
 if (import.meta.hot) import.meta.hot.dispose(() => { void disposeTransport(); });
 const disposeUsableLaunch = observeUsableLaunch(useWorkspaceStore, transportReady);

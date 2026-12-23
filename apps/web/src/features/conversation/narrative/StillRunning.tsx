@@ -16,7 +16,7 @@ import type { SubagentRosterTarget } from "./types";
 
 /** Props for {@link StillRunning}. */
 export interface StillRunningProps {
-  /** The turn's outlived work in start order; the owner keeps a finished member listed while its tile leaves. */
+  /** The turn's outlived work in arrival order; the owner keeps a finished member listed while its tile leaves. */
   readonly members: readonly StillRunningMember[];
   /** The assistant message whose fold header takes focus when no tile can. */
   readonly turnId: string;
@@ -44,9 +44,28 @@ function isRunning(tile: Tile): boolean {
   return tile.member.finishedAt === undefined && (tile.entry === undefined || isLiveSubagentStatus(tile.entry.status));
 }
 
+/**
+ * The agent block above the command block, each in the order its members arrived. A tile that finished stays where it
+ * is through its hold, fade and close: lifting a running row above it made the running row jump up a line the moment
+ * the other finished, only for the finished one to leave a second later. The owner already orders members by arrival,
+ * so no tile moves while another one joins, finishes or leaves.
+ */
+function blocksOf(tiles: readonly Tile[]) {
+  return {
+    agents: tiles.filter((tile) => tile.member.kind === "agent"),
+    commands: tiles.filter((tile) => tile.member.kind === "command"),
+  };
+}
+
 function exitOf(tiles: readonly Tile[]): StillRunningMember["exit"] {
   if (tiles.some((tile) => tile.member.exit === undefined)) return undefined;
-  return tiles.some((tile) => tile.member.exit === "fade") ? "fade" : "close";
+  if (tiles.some((tile) => tile.member.exit === "fade")) return "fade";
+  return tiles.every((tile) => tile.member.exit === "cut") ? "cut" : "close";
+}
+
+/** Whether a row or the section has shut by now: its close beat, a cut, or any exit at all under reduced motion. */
+function isClosed(exit: StillRunningMember["exit"], instant: boolean): boolean {
+  return exit === "close" || exit === "cut" || (exit !== undefined && instant);
 }
 
 function firstButton(tile: HTMLElement): HTMLElement | undefined {
@@ -85,15 +104,22 @@ function leaveFocusBehind(list: HTMLElement, turnId: string): void {
 const GAP = "pb-1.5";
 
 /**
+ * Rows stay a moment after they finish, and each names its own status ("Running" or "Finished"), so the heading
+ * speaks for the section and never changes: it is the group of work the answer outlived, up to the moment the group
+ * closes. Renaming it once the last row finished showed a new word for the second the section had left.
+ */
+const HEADING = "Still running";
+
+/**
  * One tile's row. Leaving takes two beats: the tile fades, then its row closes up with its gap, so the tiles
- * below move once. Under reduced motion both happen at the start of the exit.
+ * below move once. Under reduced motion both happen at the start of the exit, and a cut skips both beats.
  */
 function TileRow({ exit, instant, children }: {
   readonly exit: StillRunningMember["exit"];
   readonly instant: boolean;
   readonly children: ReactNode;
 }) {
-  const closed = exit === "close" || (exit !== undefined && instant);
+  const closed = isClosed(exit, instant);
   return (
     <div data-tile data-exit={exit}
       className={cn(
@@ -111,7 +137,7 @@ function TileRow({ exit, instant, children }: {
 function TileBody({ tile, now, onSelect }: { readonly tile: Tile; readonly now: number; readonly onSelect: StillRunningProps["onSubagentSelect"] }) {
   const { member, entry } = tile;
   if (member.kind === "command") return <BackgroundCommandTile command={member} now={now} />;
-  return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} /> : null;
+  return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} labelStatus /> : null;
 }
 
 function WorkTiles({ tiles, now, instant, onSelect, grouped = false }: {
@@ -177,22 +203,32 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
   }, [leaving, turnId]);
   if (tiles.length === 0) return null;
 
-  const agents = tiles.filter((tile) => tile.member.kind === "agent");
-  const commands = tiles.filter((tile) => tile.member.kind === "command");
+  const { agents, commands } = blocksOf(tiles);
   const exit = exitOf(tiles);
-  const closing = exit === "close" || (instant && exit !== undefined);
+  const closing = isClosed(exit, instant);
   return (
-    <section aria-label="Still running"
+    <section aria-label={HEADING}
       className={cn(
         "grid",
         closing ? "mt-0 grid-rows-[0fr]" : "mt-5 grid-rows-[1fr]",
-        !instant && "transition-[grid-template-rows,margin-top] duration-(--glide-dur) ease-(--ease-standard)",
+        !instant && exit !== "cut" && "transition-[grid-template-rows,margin-top] duration-(--glide-dur) ease-(--ease-standard)",
       )}>
-      <div className="min-h-0 overflow-hidden pb-2">
-        <div className="h-6 text-sm leading-6 font-medium text-muted">Still running</div>
-        <div ref={list} className="-mb-1.5 flex flex-col items-stretch">
-          <WorkTiles tiles={agents} grouped={agents.length > 1} now={now} instant={instant} onSelect={onSubagentSelect} />
-          <WorkTiles tiles={commands} now={now} instant={instant} onSelect={onSubagentSelect} />
+      <div className="min-h-0 overflow-hidden">
+        {/* The block's trailing space sits inside the clipped box. Padding on the clipped box itself would stay
+            when the section closes to 0fr, and the transcript would drop that space in one step when it removes the row. */}
+        <div className="pb-2">
+          {/* Fades with the last row, in the same beat, then goes with the section's close. Its box stays, so nothing moves
+              while the row beside it is invisible. */}
+          <div data-heading data-exit={exit}
+            className={cn(
+              "h-6 text-sm leading-6 font-medium text-muted",
+              exit !== undefined && "opacity-0",
+              !instant && "transition-opacity duration-(--duration-standard) ease-(--ease-standard)",
+            )}>{HEADING}</div>
+          <div ref={list} className="-mb-1.5 flex flex-col items-stretch">
+            <WorkTiles tiles={agents} grouped={agents.length > 1} now={now} instant={instant} onSelect={onSubagentSelect} />
+            <WorkTiles tiles={commands} now={now} instant={instant} onSelect={onSubagentSelect} />
+          </div>
         </div>
       </div>
     </section>

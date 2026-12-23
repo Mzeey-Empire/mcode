@@ -15,9 +15,12 @@ function looksLikeContinuation(previousText: string, nextText: string): boolean 
 /**
  * Reopens a row only when its close was a guess. A row a boundary classified as narration is
  * finished: reopening it let the next answer merge in, and the answer's boundary then deleted both.
+ * A tool call closes a row the same way, unless the provider flags the next text as narration too:
+ * providers that send no boundaries (OpenCode, Copilot) would otherwise fold the post-tool answer into it.
  */
-function shouldReopenThought(last: ThoughtSegment | undefined, text: string): boolean {
+function shouldReopenThought(last: ThoughtSegment | undefined, text: string, isExplicitNonFinal: boolean): boolean {
   if (!last || last.endedAt === undefined || isReasoningSegment(last) || last.closedByBoundary) return false;
+  if (last.closedByTool && !isExplicitNonFinal) return false;
   return last.text.length < 40 || looksLikeContinuation(last.text, text);
 }
 
@@ -62,7 +65,7 @@ export function appendThoughtSegment(
   }
   const last = segments.at(-1);
   if (isReasoningSegment(last)) return [...closeOpenSegments(segments), newThoughtSegment(text, isExplicitNonFinal)];
-  const reopen = shouldReopenThought(last, text);
+  const reopen = shouldReopenThought(last, text, isExplicitNonFinal);
   if (!last || (last.endedAt !== undefined && !reopen)) {
     return [...segments, newThoughtSegment(text, isExplicitNonFinal)];
   }

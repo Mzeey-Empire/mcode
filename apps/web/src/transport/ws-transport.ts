@@ -86,6 +86,7 @@ import type {
 } from "@/features/terminal/adapters/terminal-client";
 import { TerminalRpcError } from "./terminal-rpc-error";
 import type { ReplayClient } from "@/features/replay/replay-client";
+import { ReplayGenerationChangedError } from "./replay-generation-error";
 
 /** Minimum reconnect delay in milliseconds. */
 const MIN_RECONNECT_MS = 1000;
@@ -520,7 +521,7 @@ function makeWsTransport(
     if (typeof responseId !== "string") return;
     const call = pending.get(responseId);
     pending.delete(responseId);
-    call?.reject(new Error("Replay generation changed"));
+    call?.reject(new ReplayGenerationChangedError());
     lateResponseHandlers.delete(responseId);
   }
 
@@ -1359,7 +1360,7 @@ function makeWsTransport(
       const client = await replayClient;
       // One subscription reply can contain several replay families, each with its own generation.
       if (client && result.canonicalRecoveries.some((recovery) => !client.acceptsReply(recovery.replay))) {
-        throw new Error("Replay generation changed");
+        throw new ReplayGenerationChangedError();
       }
       return result;
     },

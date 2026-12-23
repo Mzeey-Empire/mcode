@@ -90,8 +90,10 @@
   --duration-fast: 120ms;
   --duration-standard: 180ms;
   --glide-dur: 200ms;
-  --chunk-dur: 280ms;
+  --block-reveal-dur: 240ms;
   --duration-overlay: 240ms;
+  /* One width for every scrollbar track, so a band painted beside a scroller can stop exactly short of it. */
+  --scrollbar-size: 6px;
   --layer-base: 0;
   --layer-sticky: 10;
   --layer-dropdown: 20;
@@ -563,21 +565,17 @@
   to { opacity: 1; transform: none; }
 }
 
-@keyframes sentence-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 @utility animate-block-glide {
   animation: block-glide var(--glide-dur) var(--ease-standard) both;
 }
 
-@utility animate-sentence-fade {
-  animation: sentence-fade var(--chunk-dur) var(--ease-standard) both;
+/* A finished block of streamed text, once. The duration is ENTRANCE_MS in paragraph-reveal.ts. */
+@utility animate-block-reveal {
+  animation: fade-up-in var(--block-reveal-dur) ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-block-glide, .animate-sentence-fade { animation: none; }
+  .animate-block-glide, .animate-block-reveal { animation: none; }
 }
 
 @keyframes fade-up-in {
@@ -677,19 +675,6 @@
 
 .animate-fade-up-in {
   animation: fade-up-in var(--duration-standard) var(--ease-standard);
-}
-
-/* A slow-state notice waits before it shows, so a state that resolves quickly
- * never flashes. One shot; reduced motion keeps the wait and drops the fade. */
-@keyframes delayed-reveal {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-.animate-delayed-reveal {
-  animation: delayed-reveal var(--duration-standard) var(--ease-standard) 600ms both;
-}
-@media (prefers-reduced-motion: reduce) {
-  .animate-delayed-reveal { animation-duration: 0s; }
 }
 
 /* Reveal for the Overview repository row. The row mounts only once a safe
@@ -1066,8 +1051,8 @@ diffs-container:has([data-jump-highlight="true"]) {
     --scrollbar-thumb-current: var(--scrollbar-thumb);
   }
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: var(--scrollbar-size);
+    height: var(--scrollbar-size);
   }
   ::-webkit-scrollbar-track,
   ::-webkit-scrollbar-corner {
@@ -1266,9 +1251,11 @@ input[type="range"].settings-range:focus-visible::-moz-range-thumb { outline: 2p
   box-shadow: 0 0 0 1px var(--background);
 }
 
+/* A row's text is the muted ink, which clears 4.5:1 on the page. The start is 0.85 and not 0 because a row that
+   fades in from nothing reads below AA for its first frames, and a new row appears on every step. */
 @keyframes narrative-row-in {
   from {
-    opacity: 0;
+    opacity: 0.85;
     transform: translateY(2px);
   }
   to {

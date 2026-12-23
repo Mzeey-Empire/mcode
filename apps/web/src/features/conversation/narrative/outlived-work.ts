@@ -6,8 +6,11 @@ export type OutlivedMember =
   | { readonly kind: "agent"; /** The roster entry id. */ readonly id: string; readonly startedAt: string }
   | { readonly kind: "command"; /** The command's tool call id. */ readonly id: string; readonly startedAt: string; readonly label: string };
 
-/** How far a leaving tile has gone: `fade` is the opacity beat, `close` the row closing up. */
-export type StillRunningExit = "fade" | "close";
+/**
+ * How far a leaving tile has gone: `fade` is the opacity beat, `close` the row closing up. `cut` is both at once, with
+ * no motion: the tile is gone in the frame it is set, for a tile that must not move text that landed below it.
+ */
+export type StillRunningExit = "fade" | "close" | "cut";
 
 /**
  * A member as the Still running group draws it. `finishedAt` (epoch ms) is set once the work stopped running, whatever
@@ -18,7 +21,7 @@ export type StillRunningMember = OutlivedMember & {
   readonly exit?: StillRunningExit;
 };
 
-/** Still running members per assistant message, in start order. A turn with none has no key. */
+/** Still running members per assistant message, in the order they arrived (by start for those that arrive together). A turn with none has no key. */
 export type OutlivedByMessageId = Readonly<Record<string, readonly StillRunningMember[]>>;
 
 /** Identity of a member across renders, shared by the agent and command namespaces. */
@@ -49,6 +52,11 @@ export function byStart<T extends OutlivedMember>(members: readonly T[]): T[] {
 export function sameStillRunningMember(a: StillRunningMember, b: StillRunningMember): boolean {
   return memberKey(a) === memberKey(b) && a.startedAt === b.startedAt && a.finishedAt === b.finishedAt && a.exit === b.exit
     && (a.kind === "command" ? b.kind === "command" && a.label === b.label : true);
+}
+
+/** Whether any member of any turn still runs, so the group already names what the thread waits on. */
+export function hasRunningMember(groups: OutlivedByMessageId): boolean {
+  return Object.values(groups).some((members) => members.some((member) => member.finishedAt === undefined));
 }
 
 /** The roster entry ids of every agent that Still running holds, in any phase, so the log leaves them out. */

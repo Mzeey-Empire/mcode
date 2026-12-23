@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockBackgroundCommand, createMockMessage } from "@mcode/contracts/testing";
 import type { ToolCallRecord } from "@mcode/contracts/models/tool-call-record";
@@ -14,6 +15,7 @@ import { agent, entry, seed } from "./subagent-fixtures";
 const NOW = new Date("2026-10-10T10:00:48.000Z");
 const finished = { status: "finished", endedAt: "2026-10-10T10:00:40.000Z" } as const;
 const START = "2026-10-10T10:00:00.000Z";
+const SECTION_NAME = "Still running";
 
 const member = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt" | "exit">> = {}): StillRunningMember => ({ kind: "agent", id: `call:${id}`, startedAt: START, ...extra });
 const tileButton = (title: string) => screen.queryByRole("button", { name: new RegExp(`^${title}(,|$)`) });
@@ -125,10 +127,124 @@ describe("StillRunning", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("names every row's status in view, Running while it works and Finished once it ended, for an agent and a command alike", () => {
+    seed([entry("a", { title: "Alpha", ...finished }), entry("b", { title: "Beta" })]);
+    const command: StillRunningMember = { kind: "command", id: "build", startedAt: START, label: "bun run build" };
+    mountStill([member("a", { finishedAt: NOW.getTime() }), member("b"), { ...command, finishedAt: NOW.getTime() }]);
+    expandAgents();
+    const visibleWord = (tile: HTMLElement | null | undefined) =>
+      [...(tile?.querySelectorAll("span") ?? [])].find((span) => /^(Running|Finished)$/.test(span.textContent ?? "") && span.getAttribute("role") !== "status")?.textContent;
+    expect(visibleWord(tileButton("Alpha"))).toBe("Finished");
+    expect(visibleWord(tileButton("Beta"))).toBe("Running");
+    expect(visibleWord(screen.getByRole("group", { name: /^bun run build, Finished, / }))).toBe("Finished");
+    cleanup();
+    mountStill([{ kind: "command", id: "serve", startedAt: START, label: "bun run serve" }]);
+    expect(visibleWord(screen.getByRole("group", { name: /^bun run serve, Running, / }))).toBe("Running");
+  });
+
+  it("draws an agent's mark and a command's mark at one visual size", () => {
+    seed([entry("a", { title: "Alpha" })]);
+    const command: StillRunningMember = { kind: "command", id: "build", startedAt: START, label: "bun run build" };
+    mountStill([member("a"), command]);
+    const markOf = (tile: HTMLElement | null) => tile?.querySelector("svg");
+    const agentMark = markOf(tileButton("Alpha"));
+    const commandMark = markOf(screen.getByRole("group", { name: /^bun run build, Running, / }));
+    // Claude's spark fills its box and the terminal glyph draws about 20px of its 24px box, so the spark gets a 20px box.
+    expect(agentMark?.getAttribute("class")).toMatch(/\bsize-5\b/);
+    expect(commandMark?.getAttribute("class")).toMatch(/\bsize-6\b/);
+  });
+
   it("reads a finished agent Finished", () => {
     seed([entry("a", { title: "Alpha", ...finished })]);
     mountStill([member("a", { finishedAt: NOW.getTime() })]);
     expect(screen.getByRole("status")).toHaveTextContent("Finished");
+  });
+
+  it("keeps the heading Still running once every row is finished, without remounting the row", () => {
+    seed([entry("a", { title: "Alpha" })]);
+    const { rerender } = mountStill([member("a")]);
+    const row = tileOf("Alpha");
+    const section = screen.getByRole("region", { name: "Still running" });
+    expect(within(section).getByText("Still running")).toBeInTheDocument();
+
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    rerender([member("a", { finishedAt: NOW.getTime() })]);
+
+    // The section is the group the answer outlived until it closes, so finishing the last row renames nothing.
+    expect(screen.getByRole("region", { name: "Still running" })).toBe(section);
+    expect(screen.queryByText("Background tasks")).toBeNull();
+    // The finished row is the same node, so focus and its fade-out carry on.
+    expect(tileOf("Alpha")).toBe(row);
+  });
+
+  it("keeps the heading Still running while any row runs, however finished rows and new ones come and go", () => {
+    seed([entry("a", { title: "Alpha", ...finished }), entry("b", { title: "Beta" })]);
+    const running = { kind: "command", id: "build", startedAt: START, label: "bun run build" } as const;
+    const headings = () => screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"));
+    const { rerender } = mountStill([member("a", { finishedAt: NOW.getTime() }), member("b")]);
+    expect(headings()).toEqual(["Still running"]);
+    expect(screen.getByText("Still running")).toBeInTheDocument();
+    expect(screen.queryByText("Background tasks")).toBeNull();
+
+    // A finished agent beside a running command, and a running agent beside a finished command.
+    rerender([member("a", { finishedAt: NOW.getTime() }), running]);
+    expect(headings()).toEqual(["Still running"]);
+    rerender([member("b"), { ...running, finishedAt: NOW.getTime() }]);
+    expect(headings()).toEqual(["Still running"]);
+    rerender([member("b"), running]);
+    expect(headings()).toEqual(["Still running"]);
+  });
+
+  it("does not change the heading when a row finishes while another still runs, and reads each row's own status", () => {
+    seed([entry("a", { title: "Alpha" }), entry("b", { title: "Beta" })]);
+    const first = { kind: "command", id: "first", startedAt: START, label: "bun run first" } as const;
+    const second = { kind: "command", id: "second", startedAt: START, label: "bun run second" } as const;
+    const { rerender } = mountStill([first, second]);
+    expect(screen.getByRole("group", { name: /^bun run first, Running, / })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /^bun run second, Running, / })).toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "Still running" });
+
+    rerender([{ ...first, finishedAt: NOW.getTime() }, second]);
+    expect(screen.getByRole("region", { name: "Still running" })).toBe(section);
+    expect(screen.getByRole("group", { name: /^bun run first, Finished, / })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /^bun run second, Running, / })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Background tasks" })).toBeNull();
+
+    rerender([{ ...first, finishedAt: NOW.getTime() }, { ...second, finishedAt: NOW.getTime() }]);
+    expect(screen.getByRole("region", { name: "Still running" })).toBe(section);
+    expect(screen.queryByRole("region", { name: "Background tasks" })).toBeNull();
+  });
+
+  it("shows a long command in full on hover, since the row cuts it", async () => {
+    vi.useRealTimers();
+    const command = "sleep 50; echo REPLAY_BACKGROUND_FINISHED; echo and then a great deal more output so the row runs out";
+    mountStill([{ kind: "command", id: "long", startedAt: START, label: command }]);
+    const row = screen.getByRole("group").querySelector<HTMLElement>(".font-mono")!;
+    expect(row).toHaveTextContent(command);
+    await userEvent.setup().hover(row);
+    await waitFor(() => expect(screen.getAllByText(command)).toHaveLength(1));
+  });
+
+  it("cuts a long command in the middle, so the end that tells it apart stays in the row", () => {
+    const command = "sleep 50; echo REPLAY_BACKGROUND_FINISHED; echo and then a great deal more output so the row runs out";
+    mountStill([{ kind: "command", id: "long", startedAt: START, label: command }]);
+    const end = screen.getByText("row runs out");
+    // The end keeps its width while the start fades out.
+    expect(end).toHaveClass("shrink-0");
+    expect(end.previousElementSibling).toHaveClass("text-fade");
+    expect(end.parentElement).toHaveTextContent(command);
+  });
+
+  it("shows a short command as one piece", () => {
+    mountStill([{ kind: "command", id: "build", startedAt: START, label: "bun run build" }]);
+    const text = screen.getByText("bun run build");
+    expect(text).toHaveClass("text-fade");
+    expect(text.nextElementSibling).toBeNull();
+  });
+
+  it("heads a finished command Still running too", () => {
+    mountStill([{ kind: "command", id: "build", startedAt: START, label: "bun run build", finishedAt: NOW.getTime() }]);
+    expect(screen.getByRole("region", { name: "Still running" })).toBeInTheDocument();
   });
 
   it("closes the section when the last tile leaves, then renders nothing once the owner drops it", () => {
@@ -141,6 +257,66 @@ describe("StillRunning", () => {
     expect(screen.getByRole("region", { name: "Still running", hidden: true })).toHaveClass("mt-0");
     rerender([]);
     expect(screen.queryByRole("region", { hidden: true })).toBeNull();
+  });
+
+  it("fades the heading with the last row and keeps its words, and leaves it alone while another row stays", () => {
+    three();
+    const heading = () => screen.getByText("Still running", { selector: "[data-heading]" });
+    const { rerender } = mountStill([member("a"), member("b")]);
+    expect(heading()).not.toHaveClass("opacity-0");
+    // The first of two leaves: the section still names the group that remains.
+    rerender([member("a", { exit: "fade" }), member("b")]);
+    expect(heading()).not.toHaveClass("opacity-0");
+    rerender([member("a", { exit: "close" }), member("b", { exit: "fade" })]);
+    expect(heading()).toHaveClass("opacity-0");
+    expect(heading()).toHaveTextContent("Still running");
+    // The box stays through the close, so the words do not shrink away while they fade.
+    rerender([member("a", { exit: "close" }), member("b", { exit: "close" })]);
+    expect(heading()).toHaveClass("opacity-0", "h-6");
+  });
+
+  it("holds no padding outside the clipped box, so the closed section is as tall as nothing and its removal moves no row", () => {
+    three();
+    const { rerender } = mountStill([member("a")]);
+    rerender([member("a", { exit: "close" })]);
+    const section = screen.getByRole("region", { name: "Still running", hidden: true });
+    expect(section).toHaveClass("grid-rows-[0fr]");
+    expect(section.firstElementChild?.className).not.toMatch(/(^|\s)p[tblrxy]?-/);
+  });
+
+  describe("row order", () => {
+    const command = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt" | "exit">> = {}): StillRunningMember =>
+      ({ kind: "command", id, startedAt: START, label: id, ...extra });
+    const names = () => screen.getAllByRole("group").map((tile) => tile.getAttribute("aria-label")?.split(",")[0]);
+    const done = () => ({ finishedAt: NOW.getTime() });
+
+    it("keeps a finished row where it was, so the rows below it do not move up before it leaves", () => {
+      const { rerender } = mountStill([command("first"), command("second"), command("third")]);
+      expect(names()).toEqual(["first", "second", "third"]);
+      rerender([command("first", done()), command("second"), command("third")]);
+      expect(names()).toEqual(["first", "second", "third"]);
+      rerender([command("first", { ...done(), exit: "fade" }), command("second"), command("third")]);
+      expect(names()).toEqual(["first", "second", "third"]);
+    });
+
+    it("keeps a finished agent above the command that still runs, through its hold, fade and close", () => {
+      seed([entry("a", { title: "Alpha" })]);
+      const { rerender } = mountStill([member("a"), command("serve")]);
+      const aboveServe = () => Boolean(tileOf("Alpha")!.compareDocumentPosition(screen.getByRole("group", { name: /^serve,/ })) & Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(aboveServe()).toBe(true);
+      act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+      for (const phase of [{}, { exit: "fade" as const }, { exit: "close" as const }]) {
+        rerender([member("a", { ...done(), ...phase }), command("serve")]);
+        expect(aboveServe()).toBe(true);
+        // A lift would be CSS order, which moves no DOM node, so the DOM order alone cannot show it.
+        expect(document.querySelector(".order-first")).toBeNull();
+      }
+    });
+
+    it("keeps arrival order among running and finished rows alike", () => {
+      mountStill([command("a", done()), command("b"), command("c", done()), command("d")]);
+      expect(names()).toEqual(["a", "b", "c", "d"]);
+    });
   });
 
   it("keeps the section open while another tile stays", () => {
@@ -278,9 +454,29 @@ describe("Still running with the log's Subagents group", () => {
     advance(180);
     expect(tileOf("Alpha")).toHaveAttribute("data-exit", "close");
     advance(200);
-    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
     expect(inLog("Alpha")).not.toBeNull();
     expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
+  });
+
+  // The close a beat after the continuation's answer painted slid that answer up. A newer answer settling ends the held
+  // tile in the same render, and the section is gone before it paints, with no fade or glide to run.
+  it("closes a held tile at once, with no glide, when a newer answer settles below it", () => {
+    const view = mountTranscript();
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    advance(500);
+    expect(tileOf("Alpha")).not.toHaveAttribute("data-exit");
+
+    view.rerender(<Transcript messages={[answer("message"), answer("next")]} calls={[agent("a")]} />);
+    expect(tileOf("Alpha")).toHaveAttribute("data-exit", "cut");
+    const section = screen.getByRole("region", { name: SECTION_NAME, hidden: true });
+    expect(section).toHaveClass("mt-0", "grid-rows-[0fr]");
+    expect(section.className).not.toMatch(/transition-|duration-/);
+    expect(tileOf("Alpha")?.className).not.toMatch(/transition-|duration-/);
+
+    advance(0);
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
+    expect(inLog("Alpha")).not.toBeNull();
   });
 
   it("handles a finish that arrives long after the answer", () => {
@@ -289,7 +485,7 @@ describe("Still running with the log's Subagents group", () => {
     expect(tileButton("Alpha")).not.toBeNull();
     act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
     advance(1500 + 180 + 200);
-    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
     expect(inLog("Alpha")).not.toBeNull();
   });
 
@@ -315,7 +511,7 @@ describe("Still running with the log's Subagents group", () => {
     advance(900);
     expect(tileOf("Alpha")).toHaveAttribute("data-exit", "fade");
     advance(380);
-    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(screen.queryByRole("region", { name: SECTION_NAME, hidden: true })).toBeNull();
     expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
   });
 

@@ -37,7 +37,7 @@ describe("a step's live row", () => {
     expect(screen.getByRole("button", { name: /Searching the codebase/ })).toBe(live);
 
     view.rerender(<ToolSummaryLine group={{ calls: [first, { ...running, isComplete: true }, next] }} />);
-    const summary = screen.getByRole("button", { name: /Read 2 files, searched 1 pattern/ });
+    const summary = screen.getByRole("button", { name: /Read 2 files, searched a pattern/ });
     expect(summary).toBe(live);
     expect(summary).toHaveClass("w-fit");
   });
@@ -58,7 +58,7 @@ describe("a settled step's children", () => {
   it("leaves a read without recorded output non-interactive with its chevron slot reserved", () => {
     render(<ul><ToolCallDetailRow toolCall={read("empty.ts", { output: null })} /></ul>);
     expect(screen.queryByRole("button")).toBeNull();
-    const row = screen.getByText("empty.ts").closest("div.h-6");
+    const row = screen.getByText("empty.ts").closest("div.min-h-6");
     expect(row?.lastElementChild).toHaveAttribute("aria-hidden", "true");
     expect(screen.queryByRole("region", { name: "Tool output" })).toBeNull();
   });

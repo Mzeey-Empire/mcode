@@ -36,6 +36,8 @@ export const WsPushSchema = lazySchema(() => z.object({
   type: z.literal("push"),
   channel: z.string(),
   data: z.unknown(),
+  /** Generation of the replayed thread this push belongs to, so a client can drop a stale one without every channel schema carrying the tag. */
+  replay: ReplayGenerationSchema().optional(),
 }));
 /** Server-to-client push message (no request ID). */
 export type WsPush = z.infer<ReturnType<typeof WsPushSchema>>;

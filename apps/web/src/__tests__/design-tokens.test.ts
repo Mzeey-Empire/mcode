@@ -225,3 +225,24 @@ describe("design tokens match the Paper export", () => {
     expect(theme.get("--font-mono")).toMatch(/^"JetBrains Mono Variable", "JetBrains Mono",/);
   });
 });
+
+describe("a row that fades in", () => {
+  const relativeLuminance = (rgb: readonly number[]) => {
+    const [r, g, b] = rgb.map((channel) => { const c = channel / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const contrast = (a: readonly number[], b: readonly number[]) => {
+    const [light, dark] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
+    return (light! + 0.05) / (dark! + 0.05);
+  };
+
+  it("keeps its muted text at AA from the first frame, because every new step and thought enters this way", () => {
+    const from = Number(/@keyframes narrative-row-in\s*\{\s*from\s*\{\s*opacity:\s*([\d.]+)/.exec(indexCss)?.[1]);
+    expect(from).toBeGreaterThan(0);
+    // The light theme's muted ink and page as rendered (88,91,97 on 250,251,253), where the fade-from-nothing frame read 2.5:1.
+    const muted = [88, 91, 97];
+    const page = [250, 251, 253];
+    const firstFrame = muted.map((channel, index) => channel * from + page[index]! * (1 - from));
+    expect(contrast(firstFrame, page)).toBeGreaterThanOrEqual(4.5);
+  });
+});

@@ -115,7 +115,7 @@ describe("one lifecycle for the current turn", () => {
     act(() => seed([]));
   });
 
-  it("keeps subagents in the work stream while the coordinator waits on background work", () => {
+  it("names a subagent under Still running as soon as the answer settles, and keeps the generic line for unknown work", () => {
     const record = createEmptyThreadRecord();
     record.messages = [answer("current-answer", EXECUTION)];
     record.currentTurnMessageId = "current-answer";
@@ -128,10 +128,28 @@ describe("one lifecycle for the current turn", () => {
       return useMessageListItems({ ...data, holdingSignals: { stopPending: false, compacting: false,
         ...(waiting ? { descendants: "running" as const } : {}) }, expandedFolds: NO_FOLDS, expandedGroups: NO_FOLDS });
     }, { initialProps: { waiting: true } });
-    expect([...result.current.stillRunningIds]).toEqual([]);
+    const indicator = () => result.current.items.find((item) => item.type === "narrative-indicator");
+    expect([...result.current.stillRunningIds]).toEqual(["call:waiting-child"]);
+    expect(result.current.items.some((item) => item.type === "still-running")).toBe(true);
+    expect(indicator()).toBeUndefined();
     rerender({ waiting: false });
     expect([...result.current.stillRunningIds]).toEqual(["call:waiting-child"]);
     act(() => seed([]));
+  });
+
+  it("keeps the generic waiting line while no roster entry or command names what still runs", () => {
+    const record = createEmptyThreadRecord();
+    record.messages = [answer("current-answer", EXECUTION)];
+    record.currentTurnMessageId = "current-answer";
+    resetThreadStoreForTests({ records: new Map([[THREAD, record]]) });
+    const { result } = renderHook(() => {
+      const data = useMessageListData(THREAD);
+      return useMessageListItems({ ...data, holdingSignals: { stopPending: false, compacting: false, descendants: "running" },
+        expandedFolds: NO_FOLDS, expandedGroups: NO_FOLDS });
+    });
+    expect(result.current.items.some((item) => item.type === "still-running")).toBe(false);
+    expect(result.current.items.find((item) => item.type === "narrative-indicator"))
+      .toMatchObject({ status: { label: "Waiting on background work" } });
   });
 
   it("opens a tool-free provider continuation with its note as a tool row, then its wall time, then the answer", () => {
@@ -173,11 +191,12 @@ describe("one lifecycle for the current turn", () => {
       <TranscriptItemRenderer item={item} currentTurnMessageIdByThread={{}} threadId={THREAD} showParentAgentProvenance={false} />
     );
     const view = render(rendered({ key: "turn-header:live", type: "live-turn-header", startTime: Date.now() }));
-    // Type and height live on the row, not the label, so compare rows; hover and focus styles belong to the button only.
+    // Type and height live on the row, not the label or the focus-ring wrapper around it, so compare rows;
+    // hover and focus styles belong to the running button only.
     const rowTypography = (label: HTMLElement) =>
-      (label.parentElement?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|transition-colors|hover:|focus-visible:)/.test(token)).sort();
-    const runningRow = rowTypography(view.getByText(/^Working for /));
-    view.rerender(rendered({ key: "turn-meta-line:settled", type: "turn-meta-line", messageId: "settled", steps: 0, subagents: 0, durationMs: 3_000, header: true }));
+      (label.closest("button, [data-testid='turn-meta-line']")?.className ?? "").split(/\s+/).filter((token) => token && !/^(outline-none|rounded-sm|transition-colors|group\/fold|hover:|focus-visible:)/.test(token)).sort();
+    const runningRow = rowTypography(view.getByText(/^Working\b/));
+    view.rerender(rendered({ key: "turn-meta-line:settled", type: "turn-meta-line", messageId: "settled", durationMs: 3_000 }));
     expect(runningRow).toContain("text-body-small");
     expect(rowTypography(view.getByText("Worked for 3s"))).toEqual(runningRow);
     expect(view.container.querySelector(".font-mono")).toBeNull();
@@ -185,17 +204,16 @@ describe("one lifecycle for the current turn", () => {
     expect(view.container.textContent).not.toMatch(/\bsteps?\b/);
   });
 
-  it("shows a thought-only continuation's wall time once without a fold", () => {
+  it("folds a thought-only continuation under its wall time", () => {
     const saved = { ...answer("continuation-answer", EXECUTION), outcome: "completed" as const };
     const records: PersistedNarrativeRecordsByMessage = { [saved.id]: { approvals: [], hooks: [], tools: [], thoughts: [{
       id: "thought", message_id: saved.id, text: "Checking the background result", started_at: NOW, ended_at: NOW, sort_order: 0,
     }] } };
     const summaries = { [saved.id]: { counts: { steps: 0, thoughts: 1, subagents: 0 }, durationMs: 1_000, outcome: "completed" as const } };
-    const rows = buildStableItems([saved], undefined, undefined, undefined, records, summaries, undefined, undefined, undefined,
-      undefined, undefined, new Set([saved.id]));
+    const rows = buildStableItems([saved], undefined, undefined, undefined, records, summaries);
     expect(rows.filter((row) => row.type === "work-fold" || row.type === "turn-meta-line"))
-      .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: saved.id, steps: 0, subagents: 0, durationMs: 1_000, header: true }]);
-    expect(rows.map((row) => row.type)).toEqual(["turn-meta-line", "message"]);
+      .toMatchObject([{ key: "work-fold:continuation-answer", type: "work-fold", messageId: saved.id, durationMs: 1_000 }]);
+    expect(rows.map((row) => row.type)).toEqual(["work-fold", "message"]);
   });
 
   it.each<TurnRuntimePhase>(["running", "finalizing"])("keeps %s active despite a stale saved outcome", (phase) => {
@@ -307,9 +325,10 @@ describe("one lifecycle for the current turn", () => {
     expect(result.current.data.streamingText).toBeUndefined();
     expect(result.current.data.responseTextIsStreaming).toBe(false);
     expect(result.current.items.filter((item) => item.type === "narrative-row" && item.item.type === "thought"))
-      .toMatchObject([{ item: { type: "thought", segment: { text: "Saved answer" }, isActive: false } }]);
-    expect(result.current.items.filter((item) => item.type === "message" && item.message.id === childAnswer.id))
       .toEqual([]);
+    // The running child's saved answer is its response row, not narration, so completing keeps the row.
+    const running = result.current.items.filter((item) => item.type === "message" && item.message.id === childAnswer.id);
+    expect(running).toMatchObject([{ message: { content: "Saved answer" }, textIsStreaming: false }]);
     expect(result.current.data.isAgentRunning).toBe(true);
 
     const completed = structuredClone(record.canonicalAgent.state);
@@ -323,7 +342,7 @@ describe("one lifecycle for the current turn", () => {
     expect(result.current.data.responseTextIsStreaming).toBe(false);
     expect(result.current.data.isAgentRunning).toBe(false);
     expect(result.current.items.filter((item) => item.type === "message" && item.message.id === childAnswer.id))
-      .toMatchObject([{ message: { content: "Saved answer" } }]);
+      .toMatchObject([{ key: running[0]?.key, message: { content: "Saved answer" } }]);
   });
 
   it("uses the canonical child lifecycle when the provider owns its execution", () => {
@@ -372,7 +391,6 @@ describe("one lifecycle for the current turn", () => {
     expect(timelineOrder(result.current.items)).toEqual([
       "work-fold:child-answer",
       "message:child-answer",
-      "turn-meta-line:child-answer",
     ]);
     expect(shouldQueueActiveThreadSubmit(THREAD, true, null, false, "follow-up")).toBe(false);
   });
@@ -404,8 +422,9 @@ describe("turn timing", () => {
 
     const fold = result.current.items.find((item) => item.type === "work-fold");
     expect(fold?.type === "work-fold" && fold.durationMs).toBe(100_000);
-    expect(result.current.items.filter((item) => item.type === "turn-meta-line"))
-      .toEqual([{ key: "turn-meta-line:settled-answer", type: "turn-meta-line", messageId: settled.id, steps: 1, subagents: 0 }]);
+    expect(result.current.items.find((item) => item.type === "message" && item.message.id === settled.id))
+      .toMatchObject({ turnCounts: { steps: 1, subagents: 0 } });
+    expect(result.current.items.some((item) => item.type === "turn-meta-line")).toBe(false);
   });
 
   it("starts the live timer at the server's turn start, not the client's receive time", () => {
@@ -437,8 +456,8 @@ describe("work fold presence", () => {
     expect(foldKeys({ [settled.id]: { tools: [], approvals: [], hooks: [], thoughts: [thought("Saved answer", 1)] } })).toEqual([]);
   });
 
-  it("omits the fold when a thought precedes the answer without a tool call", () => {
+  it("folds a thought that precedes the answer without a tool call", () => {
     expect(foldKeys({ [settled.id]: { tools: [], approvals: [], hooks: [], thoughts: [thought("Checking the README first.", 0)] } }))
-      .toEqual([]);
+      .toEqual(["work-fold:settled-answer"]);
   });
 });

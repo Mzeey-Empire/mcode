@@ -21,6 +21,28 @@ type ApprovalAction = Extract<ProviderRecordingEntry, { action: "approval" }>;
 type McpEntry = Extract<ProviderRecordingEntry, { kind: "mcp" }>;
 type SpawnEntry = Extract<ProviderRecordingEntry, { kind: "spawn" }>;
 
+const POWERSHELL_FLAG = /^-(?:command|noprofile|noninteractive|executionpolicy|encodedcommand)$/i;
+const POSIX_SHELL_FLAG = /^-[li]*c$/;
+
+function shellProgramFor(flag: string): string {
+  if (POWERSHELL_FLAG.test(flag)) return "/powershell.exe";
+  return POSIX_SHELL_FLAG.test(flag) ? "/sh" : "";
+}
+
+/**
+ * Restores a recording's `$ABSOLUTE_PATH_<hash>` placeholders to inert paths under `.fixture-paths`. The recording
+ * kept only a hash of an executable's path, so a command that starts with one would read as a hash. That
+ * executable gets the shell name its flags show, as the original path's last segment would have, because the
+ * transcript labels a command by its program.
+ */
+export function restoreFixturePaths(text: string, projectRoot: string): string {
+  const root = projectRoot.replaceAll("\\", "/") + "/.fixture-paths/";
+  return text
+    .replace(/^(\s*"?)\$ABSOLUTE_PATH_([a-f0-9]+)(?="?\s+(-[A-Za-z]+)\b)/,
+      (_match, lead: string, hash: string, flag: string) => lead + root + hash + shellProgramFor(flag))
+    .replace(/\$ABSOLUTE_PATH_([a-f0-9]+)/g, (_match, hash: string) => root + hash);
+}
+
 function probeKind(args: readonly string[]): "version" | "auth" | undefined {
   if (args.includes("--version")) return "version";
   if (args.includes("status") && (args.includes("auth") || args.includes("login"))) return "auth";
@@ -336,6 +358,11 @@ export class RecordedProcessPort implements ProviderProcessPort {
     return [...new Set([...(this.rootThread ? [this.rootThread] : []), ...this.sessions.keys(), ...this.pendingChildren.keys()])];
   }
 
+  /** Whether any lane of this recording stopped because the provider's input no longer matched it. */
+  diverged(): boolean {
+    return [...this.children].some((child) => child.diverged);
+  }
+
   /** Cancel pending output before the driver tears down and deletes this family. */
   fence(): void {
     this.fenced = true;
@@ -457,8 +484,7 @@ export class RecordedProcessPort implements ProviderProcessPort {
         }
         if (endpoint) value = (value as string).split("$MCODE_MCP_URL").join(endpoint.url);
         // Non-project absolute paths are inert fixture locations, never another checkout.
-        return (value as string).replace(/\$ABSOLUTE_PATH_([a-f0-9]+)/g,
-          (_match, ordinal: string) => this.projectRoot.replaceAll("\\", "/") + "/.fixture-paths/" + ordinal);
+        return restoreFixturePaths(value as string, this.projectRoot);
       }
       if (Array.isArray(value)) return value.map(restore);
       if (!value || typeof value !== "object") return value;

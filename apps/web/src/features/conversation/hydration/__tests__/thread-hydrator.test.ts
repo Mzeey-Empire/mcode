@@ -43,6 +43,7 @@ import { mockTransport } from "@/__tests__/mocks/transport";
 import { shallowEqualBy } from "@/lib/shallowEqualBy";
 import { coerceTaskStatus } from "@/stores/taskStore";
 import { getTransport } from "@/transport";
+import { ReplayGenerationChangedError } from "@/transport/replay-generation-error";
 import type { Message } from "@/transport";
 import { PERMISSION_MODES, INTERACTION_MODES } from "@mcode/contracts/models/enums";
 import type { ConversationPage } from "@mcode/contracts/models/conversation-page";
@@ -680,6 +681,51 @@ describe("ThreadHydrator", () => {
     expect(getTestActiveMessages()).toEqual([{ ...msgA, serverSequence: 1 }]);
     expect(readActiveThreadField((r) => r.loading)).toBe(false);
     expect(getCachedRecord(THREAD_A)?.messages).toEqual([{ ...msgA, serverSequence: 1 }]);
+  });
+
+  describe("a refresh that fails", () => {
+    const refreshError = () => readActiveThreadField((record) => record.error) ?? null;
+
+    it("shows no banner when the reply belongs to a replay generation that was replaced", async () => {
+      let rejectRefresh!: (error: unknown) => void;
+      vi.mocked(mockTransport.loadConversationPage).mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectRefresh = reject; }),
+      );
+      const refresh = hydrator.hydrate(THREAD_A, "active");
+      await vi.waitFor(() => expect(mockTransport.loadConversationPage).toHaveBeenCalledTimes(1));
+
+      // Generation N+1 begins and the replay client reloads the family before the old reply settles.
+      useThreadStore.getState().clearThreadState(THREAD_A);
+      useThreadStore.setState({ currentThreadId: THREAD_A });
+      rejectRefresh(new ReplayGenerationChangedError());
+      await refresh;
+
+      expect(refreshError()).toBeNull();
+      await hydrator.hydrate(THREAD_A, "active", { force: true });
+      expect(getTestActiveMessages()).toEqual([{ ...msgA, serverSequence: 1 }]);
+      expect(refreshError()).toBeNull();
+    });
+
+    it("shows no banner for a replaced replay generation on a resident refresh either", async () => {
+      resetThreadStoreForTests({
+        currentThreadId: THREAD_A,
+        records: new Map<string, ThreadRecord>([[THREAD_A, { ...createEmptyThreadRecord(), messages: [msgA] }]]),
+      });
+      vi.mocked(mockTransport.loadConversationPage).mockRejectedValueOnce(new ReplayGenerationChangedError());
+
+      await hydrator.hydrate(THREAD_A, "active", { force: true });
+
+      expect(refreshError()).toBeNull();
+      expect(getTestActiveMessages().map((message) => message.id)).toEqual(["a1"]);
+    });
+
+    it("keeps a genuine failure visible", async () => {
+      vi.mocked(mockTransport.loadConversationPage).mockRejectedValueOnce(new Error("socket closed"));
+
+      await hydrator.hydrate(THREAD_A, "active");
+
+      expect(refreshError()).toContain("socket closed");
+    });
   });
 
   it("warms tail narrative detail for assistant messages during activation", async () => {

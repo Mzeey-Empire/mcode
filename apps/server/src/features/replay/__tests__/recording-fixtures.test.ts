@@ -169,7 +169,7 @@ it.each(cases)("replays committed $id through the real $providerId adapter, orch
     }
     const normalize = (value: unknown) => JSON.parse(JSON.stringify(value).split(fixture.directory.replaceAll("\\", "\\\\")).join("$PROJECT_ROOT")
       .split(fixture.directory.replaceAll("\\", "/")).join("$PROJECT_ROOT")
-      .replace(/\$PROJECT_ROOT\/\.fixture-paths\/([a-f0-9]+)/g, "$ABSOLUTE_PATH_$1")
+      .replace(/\$PROJECT_ROOT\/\.fixture-paths\/([a-f0-9]+)(?:\/(?:powershell\.exe|sh))?/g, "$ABSOLUTE_PATH_$1")
       .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<id>"));
     expect(normalize(observed)).toEqual(expected);
   }, { timeout: 10_000, interval: 10 });

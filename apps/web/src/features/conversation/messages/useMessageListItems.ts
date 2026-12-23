@@ -1,6 +1,7 @@
 import { useMemo, useRef, type ReactNode } from "react";
 import { isGoalStatusNotice } from "@/lib/goal-message";
-import { stillRunningAgentIds } from "../narrative/outlived-work";
+import { computeLiveStreamingText } from "../narrative/build-narrative";
+import { hasRunningMember, stillRunningAgentIds } from "../narrative/outlived-work";
 import { measureMessageListPerformance } from "@/performance/message-list-performance";
 import {
   createTranscriptItemProjector,
@@ -38,8 +39,7 @@ type MessageListItemsInput = Pick<
   | "thoughtSegments"
   | "toolCalls"
   | "turnSummariesByMessageId"
-  | "turnDurationsByMessageId"
-  | "providerContinuationMessageIds"
+  | "turnTimingByMessageId"
   | "turnEndingsByMessageId"
   | "fileEvidenceByExecutionId"
 > & {
@@ -129,8 +129,7 @@ export function useMessageListItems(input: MessageListItemsInput) {
     thoughtSegments,
     toolCalls,
     turnSummariesByMessageId,
-    turnDurationsByMessageId,
-    providerContinuationMessageIds,
+    turnTimingByMessageId,
     turnEndingsByMessageId,
     fileEvidenceByExecutionId,
   } = input;
@@ -154,17 +153,31 @@ export function useMessageListItems(input: MessageListItemsInput) {
       turnExecutionId,
     ],
   );
+  // The turn runs only while its own agent does. Work that outlives the settled answer is known to the roster and the
+  // command list by then, so Still running names it at once instead of the status line waiting on background work.
+  const turnRunning = isAgentDisplayActive(agentDisplayState);
+  // The live response row mounts with the answer's first chunk, so the work it outlived must already be gone in that render.
+  const liveAnswer = useMemo(
+    () => turnRunning && computeLiveStreamingText({ thoughtSegments: thoughtSegments ?? [], streamingText: streamingText ?? "", isAgentRunning: true, toolCalls }).length > 0,
+    [turnRunning, thoughtSegments, streamingText, toolCalls],
+  );
   const outlivedByMessageId = useOutlivedWork({
     threadId: renderedThreadId,
+    liveAnswer,
     messages,
-    runningTurnMessageId: isAgentDisplayActive(agentDisplayState) || holdingSignals.descendants !== undefined
-      ? currentTurnMessageId || undefined : undefined,
-    runningTurnMessageIds: isAgentDisplayActive(agentDisplayState) || holdingSignals.descendants !== undefined
-      ? input.currentTurnMessageIds : undefined,
+    runningTurnMessageId: isAgentDisplayActive(agentDisplayState) ? currentTurnMessageId || undefined : undefined,
+    runningTurnMessageIds: isAgentDisplayActive(agentDisplayState) ? input.currentTurnMessageIds : undefined,
     persistedNarrativeByMessage,
     currentTurn: currentTurnMessageId ? { messageId: currentTurnMessageId, toolCalls } : undefined,
   });
   const stillRunningIds = useMemo(() => stillRunningAgentIds(outlivedByMessageId), [outlivedByMessageId]);
+  // "Waiting on background work" names nothing, so it stands only while Still running knows no job. A subagent that
+  // needs the user keeps its line: that is a request, and the group's tile may sit behind a collapsed header.
+  const shownHoldingSignals = useMemo(() => {
+    if (holdingSignals.descendants !== "running" || !hasRunningMember(outlivedByMessageId)) return holdingSignals;
+    const { descendants: _known, ...rest } = holdingSignals;
+    return rest;
+  }, [holdingSignals, outlivedByMessageId]);
   const transcriptProjectorRef = useRef<ReturnType<typeof createTranscriptItemProjector> | null>(null);
   if (transcriptProjectorRef.current === null) {
     transcriptProjectorRef.current = createTranscriptItemProjector();
@@ -177,9 +190,8 @@ export function useMessageListItems(input: MessageListItemsInput) {
       currentTurn,
       persistedNarrativeByMessage,
       turnSummariesByMessageId,
-      turnDurationsByMessageId,
-      providerContinuationMessageIds,
-      turnEndingsByMessageId,
+      turnTimingByMessageId,
+        turnEndingsByMessageId,
       fileEvidenceByExecutionId,
       outlivedByMessageId,
       toolCalls,
@@ -190,7 +202,7 @@ export function useMessageListItems(input: MessageListItemsInput) {
         hooks,
       approvals,
       thoughtSegments,
-      holdingSignals,
+      holdingSignals: shownHoldingSignals,
       committedAssistantBody: findLastAgentMessageBody({
         renderedThreadId,
         isAgentRunning,
@@ -201,7 +213,7 @@ export function useMessageListItems(input: MessageListItemsInput) {
       currentTurn,
       agentDisplayState,
       agentStartTime,
-      holdingSignals,
+      shownHoldingSignals,
       hooks,
       approvals,
       isAgentRunning,
@@ -215,9 +227,8 @@ export function useMessageListItems(input: MessageListItemsInput) {
       thoughtSegments,
       toolCalls,
       turnSummariesByMessageId,
-      turnDurationsByMessageId,
-      providerContinuationMessageIds,
-      turnEndingsByMessageId,
+      turnTimingByMessageId,
+        turnEndingsByMessageId,
       fileEvidenceByExecutionId,
       outlivedByMessageId,
     ],

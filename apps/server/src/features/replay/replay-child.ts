@@ -11,6 +11,32 @@ import type { ReplayPacing } from "./replay-pacing.js";
 type WireMessage = Record<string, unknown>;
 type McpEntry = Extract<ProviderRecordingEntry, { kind: "mcp" }>;
 
+/** A client request the recording does not hold at this point; the lane refuses it and keeps playing. */
+class CodexReplayDivergence extends Error {
+  constructor(readonly requestId: string | number, where: string, paths: string[]) {
+    super(`Replay diverged from the recording at ${where}: ${paths.join(", ")}`);
+  }
+}
+
+/** Only a client request can be refused with an error reply; any other unexpected input ends the lane. */
+function divergence(received: WireMessage, where: string, paths = [String(received.method)]): Error {
+  if (typeof received.method === "string" && isRpcId(received.id)) return new CodexReplayDivergence(received.id, where, paths);
+  return new Error("Replay input diverged from the recorded Codex request");
+}
+
+function differingPaths(expected: unknown, actual: unknown, path = ""): string[] {
+  if (NodeUtil.isDeepStrictEqual(expected, actual)) return [];
+  if (expected === null || actual === null || typeof expected !== "object" || typeof actual !== "object"
+    || Array.isArray(expected) !== Array.isArray(actual)) return [path];
+  const left = expected as Record<string, unknown>;
+  const right = actual as Record<string, unknown>;
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].sort().flatMap((key) => {
+    const next = path ? `${path}.${key}` : key;
+    if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) return [next];
+    return differingPaths(left[key], right[key], next);
+  });
+}
+
 function isSdkControlMessage(message: WireMessage, provider: string): boolean {
   return ["control_request", "control_response", "control_cancel_request", "keep_alive", "transcript_mirror"].includes(String(message.type))
     || (message.type === "system" && message.subtype === "session_state_changed" && message.sdk_host_only === true)
@@ -102,10 +128,12 @@ export class CodexRpcCorrelator {
   }
 
   /** Binds only adapter-issued requests after their full payload has matched. */
-  accept(recorded: string, actual: string, recordedRoot: string, runtimeRoot: string): void {
+  accept(recorded: string | undefined, actual: string, recordedRoot: string, runtimeRoot: string): void {
+    // Every recorded input is spent, so any further request is one the recording never made.
+    if (recorded === undefined) throw divergence(JSON.parse(actual) as WireMessage, "the end of the recorded input");
     const expected = remapPaths(JSON.parse(recorded), recordedRoot, runtimeRoot) as WireMessage;
     const received = JSON.parse(actual) as WireMessage;
-    const request = typeof expected.method === "string" && expected.id !== undefined;
+    const request = typeof expected.method === "string";
     const id = expected.id;
     if (request && isRpcId(id) && isRpcId(received.id)) expected.id = received.id;
     const fixtureRequest = ["initialize", "thread/start", "thread/resume", "config/read"].includes(String(expected.method));
@@ -118,7 +146,12 @@ export class CodexRpcCorrelator {
       }
       return message;
     };
-    if (!NodeUtil.isDeepStrictEqual(comparable(expected), comparable(received))) throw new Error("Replay input diverged from the recorded Codex request");
+    const paths = differingPaths(comparable(expected), comparable(received));
+    if (paths.length > 0) {
+      // Judge the received message, not the recorded one: a client read can land while the lane waits for a
+      // recorded reply to a server request, and refusing that read must not end the process.
+      throw divergence(received, request ? String(expected.method) : "a recorded client reply", paths);
+    }
     if (request && isRpcId(id) && isRpcId(received.id)) this.ids.set(id, received.id);
   }
 
@@ -141,6 +174,8 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   readonly stderr = new NodeStream.PassThrough();
   readonly stdin: NodeStream.Writable;
   killed = false;
+  /** True once the adapter sent input the recording does not hold, which is why this fake process was ended. */
+  diverged = false;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   private readonly correlator: ClaudeControlCorrelator | CodexRpcCorrelator;
@@ -155,6 +190,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
   private readonly started = performance.now();
   private readonly releasedReplies = new Set<number>();
   private unsubscribePacing?: () => void;
+  private untrackPacing?: () => void;
 
   constructor(
     private entries: ProviderRecordingEntry[] | undefined,
@@ -178,6 +214,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
         this.pump();
         done();
       } catch {
+        this.diverged = true;
         // JSON parser diagnostics can quote the wire, which can contain credentials.
         done(new Error("Replay input diverged from the recorded request"));
         this.kill("SIGTERM");
@@ -189,6 +226,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
       this.timer = undefined;
       this.pump();
     });
+    this.untrackPacing = pacing?.track(this, () => this.nextUnreleasedAt());
     queueMicrotask(() => {
       this.emit("spawn");
       if (signal?.aborted) this.abort();
@@ -198,6 +236,12 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
 
   private readonly abort = () => { this.kill("SIGTERM"); };
 
+  /** Recorded time of the next line this lane has yet to release; undefined while unbound or finished. */
+  private nextUnreleasedAt(): number | undefined {
+    if (this.ended || !this.entries) return undefined;
+    return this.entries.slice(this.cursor).find((entry) => !this.releasedReplies.has(entry.seq))?.t;
+  }
+
   /** Binds a child after the real delegate response identifies its recorded task. */
   bind(entries: ProviderRecordingEntry[], spawnTime: number): void {
     if (this.ended) return;
@@ -206,7 +250,10 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
     this.spawnTime = spawnTime;
     this.inputs = entries.filter((entry): entry is typeof this.inputs[number] => entry.kind === "in");
     try { this.acceptInput(); this.pump(); }
-    catch { this.fail("Replay input diverged from the recorded request"); }
+    catch {
+      this.diverged = true;
+      this.fail("Replay input diverged from the recorded request");
+    }
   }
 
   private acceptInput(): void {
@@ -216,9 +263,19 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
       this.pendingInput = this.pendingInput.slice(newline + 1);
       if (!line) continue;
       const expected = this.inputs[this.accepted];
-      if (!expected) throw new Error("Replay input diverged from the recorded request");
       const actual = this.nativeIdentities ? JSON.stringify(this.nativeIdentities.input(JSON.parse(line))) : line;
-      this.correlator.accept(expected.line, actual, this.recordedRoot, this.runtimeRoot);
+      try {
+        if (this.correlator instanceof CodexRpcCorrelator) this.correlator.accept(expected?.line, actual, this.recordedRoot, this.runtimeRoot);
+        else if (expected) this.correlator.accept(expected.line, actual, this.recordedRoot, this.runtimeRoot);
+        else throw new Error("Replay input diverged from the recorded request");
+      } catch (error) {
+        if (!(error instanceof CodexReplayDivergence)) throw error;
+        // The request failed, so it consumed no recorded input and the lane still waits for that input.
+        // A client can reach the wire at a point the recording never saw it, such as a thread that opens
+        // after its session started and reads its goal. Refusing it must not stop playback.
+        this.output.write(JSON.stringify({ id: error.requestId, error: { code: -32602, message: error.message } }) + "\n");
+        continue;
+      }
       this.accepted++;
     }
   }
@@ -328,6 +385,7 @@ export class ReplayChild extends NodeEvents.EventEmitter implements StdioChild {
     if (this.ended) return;
     this.ended = true;
     this.unsubscribePacing?.();
+    this.untrackPacing?.();
     this.timer?.();
     this.signal?.removeEventListener("abort", this.abort);
     this.exitCode = code;

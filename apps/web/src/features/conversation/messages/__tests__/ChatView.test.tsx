@@ -1,4 +1,5 @@
 import { createMockMessage, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { useDevThreadTools } from "@/stores/dev-thread-tools";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -432,6 +433,68 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
     expect(screen.getByText("My Thread")).toBeInTheDocument();
     // No input is shown
     expect(screen.queryByTestId("chat-header-title-input")).not.toBeInTheDocument();
+  });
+
+  describe("while a recording's Retry restarts it", () => {
+    const tools = (restart: { prompt: string | null; promptAt?: string | null }) => new Map([["thread-1", {
+      sidebarVisible: true, generation: 2, playing: false, position: 0, now: () => 0, stamp: (wallMs: number) => wallMs, reached: () => true,
+      Toolbar: () => null, retryTurn: async () => {}, failure: { cause: null, retries: 1, failedAt: null }, restart: { promptAt: null, ...restart },
+    }]]);
+    beforeEach(() => {
+      onTestFinished(() => act(() => useDevThreadTools.setState({ threads: new Map() })));
+    });
+
+    it("keeps the recording's prompt and a restarting notice where the empty transcript would be blank", async () => {
+      useDevThreadTools.setState({ threads: tools({ prompt: "Write three short paragraphs" }) });
+
+      await renderChatView();
+
+      expect(screen.getByText("Write three short paragraphs")).toBeVisible();
+      const restarting = within(screen.getByTestId("restarting-replay"));
+      expect(restarting.getByRole("status")).toHaveTextContent("Restarting replay…");
+      expect(restarting.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
+    });
+
+    it("keeps the prompt's time line, so the prompt card does not change height when the real row returns", async () => {
+      const promptAt = "2026-10-11T14:02:07.000Z";
+      useDevThreadTools.setState({ threads: tools({ prompt: "Write three short paragraphs", promptAt }) });
+
+      await renderChatView();
+
+      const sent = new Date(promptAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      expect(within(screen.getByTestId("restarting-replay")).getByText(sent)).toBeVisible();
+    });
+
+    it("shows the notice, not the loading shell, on a replacement thread that has not hydrated yet", async () => {
+      const replacement = makeThread({ id: "thread-2", title: "Thread 2" });
+      setupWorkspaceMock(defaultWorkspaceState({ activeThreadId: replacement.id, threads: [replacement] }));
+      chatViewThreadMockRef.current = defaultThreadState({ currentThreadId: "thread-1" });
+      useDevThreadTools.setState({ threads: new Map([["thread-2", tools({ prompt: "Write three short paragraphs" }).get("thread-1")!]]) });
+
+      await renderChatView();
+
+      expect(screen.queryByTestId("conversation-transition-shell")).not.toBeInTheDocument();
+      expect(screen.getByTestId("restarting-replay")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    });
+
+    it("shows only the notice when the prompt was never loaded", async () => {
+      useDevThreadTools.setState({ threads: tools({ prompt: null }) });
+
+      await renderChatView();
+
+      expect(within(screen.getByTestId("restarting-replay")).getByRole("status")).toHaveTextContent("Restarting replay…");
+    });
+
+    it("steps aside once the new run has a message to draw", async () => {
+      useDevThreadTools.setState({ threads: tools({ prompt: "Write three short paragraphs" }) });
+      const record = { ...createEmptyThreadRecord(), messages: [createMockMessage({ id: "m1", role: "user", thread_id: "thread-1", content: "Write three short paragraphs" })] };
+      chatViewThreadMockRef.current = defaultThreadState({ activeRecord: record, records: new Map([["thread-1", record]]) });
+
+      await renderChatView();
+
+      expect(screen.queryByText("Restarting replay…")).toBeNull();
+    });
   });
 
   it("keeps the fix thread parent link out of the canvas header", async () => {
@@ -2624,6 +2687,22 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
       await renderChatView();
 
       expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName("What should we work on?");
+    });
+
+    it("offers no new thread in a project a development tool owns, such as Replays", async () => {
+      const replays = createMockWorkspace({ id: "ws-replays", name: "Replays" });
+      useDevThreadTools.setState({ projects: new Set([replays.id]) });
+      try {
+        setupNewThreadCanvas({ workspaces: [replays], activeWorkspaceId: replays.id });
+
+        await renderChatView();
+
+        expect(screen.getByText("No thread open")).toBeInTheDocument();
+        expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+        expect(screen.queryByTestId("composer")).toBeNull();
+      } finally {
+        act(() => useDevThreadTools.setState({ projects: new Set() }));
+      }
     });
   });
 

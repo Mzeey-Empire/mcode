@@ -3,6 +3,7 @@ import { MAX_THREAD_SUBSCRIPTIONS } from "@mcode/contracts/ws/methods";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { isThreadExecuting, useThreadStore } from "@/stores/threadStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { useThreadRestart } from "@/stores/dev-thread-tools";
 import { useActiveWorkspaceThread, useParentThreadExists } from "@/features/projects/state/workspace-selectors";
 import { hasResidentContent } from "../../hydration/resident-content";
 import { getConversationResidency } from "../../residency/conversation-residency";
@@ -110,7 +111,10 @@ export function useChatViewState() {
     isAgentRunning,
     residentContent,
   );
-  const effectiveTargetPaintable = targetPaintable || targetResidentContent;
+  // A Retry restart's thread is empty by design and shows its restarting notice at once. Without this it would sit
+  // behind the loading shell (inert, so focus on the notice's Retry would be lost) until the new run's first message.
+  const restarting = useThreadRestart(activeThreadId) !== undefined;
+  const effectiveTargetPaintable = targetPaintable || targetResidentContent || restarting;
   const displayHoldThreadId = useOutgoingTranscriptHold(activeThreadId, effectiveTargetPaintable);
   const recentThreadIds = useRecentThreadIds(activeThreadId);
   const activeWorkspaceName = useMemo(

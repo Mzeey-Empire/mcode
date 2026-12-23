@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DeltaBlock } from "../DeltaBlock";
 import { NarrationLine } from "../NarrationLine";
+import { ENTRANCE_MS, observeParagraphThread, recordOpenParagraphResponses, REVEAL_DRAIN_MS, REVEAL_MIN_STEP_MS, REVEAL_STEP_MS } from "../paragraph-reveal";
 import { SubagentProviderScope } from "../subagent-provider";
 
 const THREE_PARAGRAPHS = "One.\n\nTwo.\n\nThree.\n\n";
@@ -11,7 +12,11 @@ const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g,
 const advance = (ms: number, chunk: number) => {
   for (let elapsed = 0; elapsed < ms; elapsed += chunk) act(() => vi.advanceTimersByTime(chunk));
 };
-const fading = (container: HTMLElement) => container.querySelector('[data-testid="markdown-content"]')?.getAttribute("data-fading");
+// Timers fire on whole milliseconds, so each of a long backlog's steps may round up by 1 ms.
+const TIMER_ROUNDING_MS = 25;
+// Each entering block, as its text and where its entrance already is.
+const entering = (container: HTMLElement) => container.querySelector('[data-testid="markdown-content"]')?.getAttribute("data-entering");
+const blocks = (count: number) => Array.from({ length: count }, (_, index) => `P${index + 1}.\n\n`).join("");
 
 afterEach(() => {
   cleanup();
@@ -21,9 +26,9 @@ afterEach(() => {
 
 vi.mock("@/components/chat/MarkdownContent", () => ({
   __esModule: true,
-  default: ({ content, isStreaming, sentenceFades = [] }: { content: string; isStreaming?: boolean; sentenceFades?: readonly { start: number; end: number }[] }) => (
+  default: ({ content, isStreaming, blockEntrances = [] }: { content: string; isStreaming?: boolean; blockEntrances?: readonly { start: number; end: number; delayMs: number }[] }) => (
     <div data-testid="markdown-content" data-streaming={String(isStreaming)}
-      data-fading={sentenceFades.map(({ start, end }) => content.slice(start, end).trim()).join("|")}>
+      data-entering={blockEntrances.map(({ start, end, delayMs }) => `${content.slice(start, end).trim()}@${delayMs}`).join("|")}>
       <p>{content}</p>
     </div>
   ),
@@ -48,6 +53,21 @@ describe("DeltaBlock", () => {
 
     expect(container.textContent).toBe("");
     expect(screen.queryByTestId("markdown-content")).toBeNull();
+  });
+
+  it("shows nothing of a paragraph until it is complete, however many sentences it holds", () => {
+    const { container, rerender } = render(<DeltaBlock text="First sentence. Second sentence. Third" isStreaming />);
+    expect(container.textContent).toBe("");
+    rerender(<DeltaBlock text={"First sentence. Second sentence. Third sentence.\n\nNext"} isStreaming />);
+    expect(shown(container)).toBe("First sentence. Second sentence. Third sentence.");
+  });
+
+  it("marks itself empty until a paragraph shows, so the row around it can give up its space", async () => {
+    const { container, rerender } = render(<DeltaBlock text="Still typing the first par" isStreaming />);
+    const marked = () => container.querySelector("[data-reveal-empty]") !== null;
+    expect(marked()).toBe(true);
+    rerender(<DeltaBlock text={"First paragraph.\n\nSecond par"} isStreaming />);
+    await waitFor(() => expect(marked()).toBe(false));
   });
 
   it("renders finished paragraphs through markdown and holds back the one still streaming", async () => {
@@ -111,27 +131,27 @@ describe("DeltaBlock", () => {
   });
 });
 
-describe("DeltaBlock paragraph reveal", () => {
+describe("DeltaBlock block reveal", () => {
   beforeAll(async () => {
     const warm = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} />);
     await screen.findByTestId("markdown-content");
     warm.unmount();
   });
 
-  it("shows text that arrives whole one paragraph per step", () => {
+  it("shows text that arrives whole one block per step", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />);
     expect(shown(container)).toBe("One.");
-    act(() => vi.advanceTimersByTime(119));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS - 1));
     expect(shown(container)).toBe("One.");
     act(() => vi.advanceTimersByTime(1));
     expect(shown(container)).toBe("One. Two.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
-  it("adds the paragraph released when the stream closes to the reveal in progress", () => {
+  it("adds the block released when the stream closes to the reveal in progress", () => {
     vi.useFakeTimers();
     const text = "One.\n\nTwo.\n\nThree.";
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
@@ -139,43 +159,57 @@ describe("DeltaBlock paragraph reveal", () => {
     expect(shown(container)).toBe("One.");
     rerender(<DeltaBlock text={text} isStreaming={false} />);
     expect(shown(container)).toBe("One.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
-  it("does not pace text that grows by less than two paragraphs", () => {
+  it("spaces a single new block one step after the one before it, and shows it at once after a pause", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
-    rerender(<DeltaBlock text={"One.\n\nTwo "} isStreaming />);
+    rerender(<DeltaBlock text={"One.\n\n"} isStreaming />);
     expect(shown(container)).toBe("One.");
-    rerender(<DeltaBlock text={"One.\n\nTwo. Next "} isStreaming />);
+    act(() => vi.advanceTimersByTime(50));
+    rerender(<DeltaBlock text={"One.\n\nTwo.\n\n"} isStreaming />);
+    expect(shown(container)).toBe("One.");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS - 50));
     expect(shown(container)).toBe("One. Two.");
+    act(() => vi.advanceTimersByTime(2000));
+    rerender(<DeltaBlock text={"One.\n\nTwo.\n\nThree.\n\n"} isStreaming />);
+    expect(shown(container)).toBe("One. Two. Three.");
   });
 
-  it("shortens the step so one jump never takes more than 1200 ms", () => {
+  it(`drains a backlog of 25 blocks within ${REVEAL_DRAIN_MS} ms`, () => {
     vi.useFakeTimers();
-    const paragraphs = Array.from({ length: 25 }, (_, index) => `P${index + 1}.\n\n`).join("");
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
-    rerender(<DeltaBlock text={paragraphs} isStreaming />);
+    rerender(<DeltaBlock text={blocks(25)} isStreaming />);
     expect(shown(container)).toBe("P1.");
-    for (let elapsed = 0; elapsed < 1150; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    advance(REVEAL_DRAIN_MS - 100, 1);
     expect(shown(container)).not.toContain("P25.");
-    act(() => vi.advanceTimersByTime(50));
+    advance(100 + TIMER_ROUNDING_MS, 1);
     expect(shown(container)).toContain("P25.");
+  });
+
+  it(`never shows blocks closer than ${REVEAL_MIN_STEP_MS} ms, however long the backlog`, () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={blocks(100)} isStreaming />);
+    advance(REVEAL_MIN_STEP_MS * 10, 1);
+    expect(shown(container)).toContain("P11.");
+    expect(shown(container)).not.toContain("P12.");
   });
 
   it("continues from what the block it replaces had shown", () => {
     vi.useFakeTimers();
     const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-continues" />);
     first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-continues" />);
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(first.container)).toBe("One. Two.");
     first.unmount();
     const second = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-continues" />);
     expect(shown(second.container)).toBe("One. Two.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(second.container)).toBe("One. Two. Three.");
   });
 
@@ -184,20 +218,21 @@ describe("DeltaBlock paragraph reveal", () => {
     const inScope = (block: ReactElement) => <SubagentProviderScope threadId="delta-scope">{block}</SubagentProviderScope>;
     const first = render(inScope(<DeltaBlock text="" isStreaming />));
     first.rerender(inScope(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />));
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     first.unmount();
     const second = render(inScope(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} />));
     expect(shown(second.container)).toBe("One. Two.");
   });
 
-  it("keeps the schedule of a reveal it continues between steps, so the jump still ends on time", () => {
+  it("keeps the schedule of a reveal it continues between steps, so the backlog still drains on time", () => {
     vi.useFakeTimers();
-    const paragraphs = Array.from({ length: 25 }, (_, index) => `P${index + 1}.\n\n`).join("");
+    const paragraphs = blocks(25);
     const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-pace" />);
     first.rerender(<DeltaBlock text={paragraphs} isStreaming revealThreadId="delta-pace" />);
     for (let elapsed = 0; elapsed < 500; elapsed += 50) act(() => vi.advanceTimersByTime(50));
     act(() => vi.advanceTimersByTime(25));
     first.unmount();
+    // A 25-block backlog steps by 48 ms: block 11 entered at 480 ms, and block 12 is due at 528 ms.
     const second = render(<DeltaBlock text={paragraphs} isStreaming={false} revealThreadId="delta-pace" />);
     expect(shown(second.container)).toContain("P11.");
     expect(shown(second.container)).not.toContain("P12.");
@@ -219,11 +254,11 @@ describe("DeltaBlock paragraph reveal", () => {
 
   it("reveals text that arrives already settled in a thread this client is watching", () => {
     vi.useFakeTimers();
-    render(<DeltaBlock text="Working on it. " isStreaming revealThreadId="delta-watched" />);
+    render(<DeltaBlock text={"Working on it.\n\n"} isStreaming revealThreadId="delta-watched" />);
     const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-watched" />);
     expect(shown(container)).toBe("One.");
-    act(() => vi.advanceTimersByTime(120));
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
@@ -236,29 +271,31 @@ describe("DeltaBlock paragraph reveal", () => {
     expect(shown(other.container)).toBe("One. Two. Three.");
   });
 
-  it("shows text that mounts settled at once", () => {
+  it("shows text that mounts settled at once, with no entrance", () => {
     vi.useFakeTimers();
     const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-settled" />);
     expect(shown(container)).toBe("One. Two. Three.");
+    expect(entering(container)).toBe("");
   });
 
   it("shows a live row's text at once when it mounts in a thread nobody watched text arrive in", () => {
     vi.useFakeTimers();
     const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-unwatched" />);
     expect(shown(container)).toBe("One. Two. Three.");
+    expect(entering(container)).toBe("");
   });
 
   it("reveals an answer again when a second run of the thread repeats it", () => {
     vi.useFakeTimers();
     const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-rerun" revealKey="first-run" />);
     first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" revealKey="first-run" />);
-    for (let elapsed = 0; elapsed < 600; elapsed += 120) act(() => vi.advanceTimersByTime(120));
+    advance(REVEAL_STEP_MS * 3, REVEAL_STEP_MS);
     expect(shown(first.container)).toBe("One. Two. Three.");
-    render(<SubagentProviderScope threadId="delta-rerun"><NarrationLine text="Looking again. " isStreaming /></SubagentProviderScope>);
+    render(<SubagentProviderScope threadId="delta-rerun"><NarrationLine text={"Looking again.\n\n"} isStreaming /></SubagentProviderScope>);
     const again = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-rerun" revealKey="second-run" />);
     expect(shown(again.container)).toBe("One.");
-    act(() => vi.advanceTimersByTime(120));
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(again.container)).toBe("One. Two. Three.");
   });
 
@@ -266,87 +303,81 @@ describe("DeltaBlock paragraph reveal", () => {
     vi.useFakeTimers();
     const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-shown-key" revealKey="answer" />);
     first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-shown-key" revealKey="answer" />);
-    advance(600, 120);
+    // Long enough for the last entrance to end too.
+    advance(REVEAL_STEP_MS * 5, REVEAL_STEP_MS);
     expect(shown(first.container)).toBe("One. Two. Three.");
-    render(<SubagentProviderScope threadId="delta-shown-key"><NarrationLine text="Looking again. " isStreaming /></SubagentProviderScope>);
+    render(<SubagentProviderScope threadId="delta-shown-key"><NarrationLine text={"Looking again.\n\n"} isStreaming /></SubagentProviderScope>);
     const again = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-shown-key" revealKey="answer" />);
     expect(shown(again.container)).toBe("One. Two. Three.");
+    expect(entering(again.container)).toBe("");
   });
 
-  it("keeps a jump that lands mid-reveal within the cap on the row that replaces it at once", () => {
+  it("keeps a jump that lands mid-reveal within the bound on the row that replaces it at once", () => {
     vi.useFakeTimers();
-    const more = Array.from({ length: 22 }, (_, index) => `P${index + 1}.\n\n`).join("");
     const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-repace-handoff" />);
     first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-repace-handoff" />);
     act(() => vi.advanceTimersByTime(60));
-    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming revealThreadId="delta-repace-handoff" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS + blocks(22)} isStreaming revealThreadId="delta-repace-handoff" />);
     first.unmount();
-    const second = render(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming={false} revealThreadId="delta-repace-handoff" />);
-    expect(shown(second.container)).toBe("One.");
-    advance(1200, 50);
+    const second = render(<DeltaBlock text={THREE_PARAGRAPHS + blocks(22)} isStreaming={false} revealThreadId="delta-repace-handoff" />);
+    expect(shown(second.container)).toBe("One. Two.");
+    advance(REVEAL_DRAIN_MS + TIMER_ROUNDING_MS, 1);
     expect(shown(second.container)).toContain("P22.");
   });
 
-  it("keeps the cap when the extra paragraphs first appear on the row that replaces it", () => {
+  it("keeps the bound when the extra blocks first appear on the row that replaces it", () => {
     vi.useFakeTimers();
-    const more = Array.from({ length: 22 }, (_, index) => `P${index + 1}.\n\n`).join("");
     const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-handoff-grows" />);
     first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-handoff-grows" />);
     act(() => vi.advanceTimersByTime(60));
     first.unmount();
-    const second = render(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming={false} revealThreadId="delta-handoff-grows" />);
+    const second = render(<DeltaBlock text={THREE_PARAGRAPHS + blocks(22)} isStreaming={false} revealThreadId="delta-handoff-grows" />);
     expect(shown(second.container)).toBe("One.");
-    advance(1200, 50);
+    advance(REVEAL_DRAIN_MS + TIMER_ROUNDING_MS, 1);
     expect(shown(second.container)).toContain("P22.");
   });
 
-  it("keeps a second jump that lands mid-reveal within the cap", () => {
+  it("keeps a second jump that lands mid-reveal within the bound", () => {
     vi.useFakeTimers();
-    const more = Array.from({ length: 22 }, (_, index) => `P${index + 1}.\n\n`).join("");
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />);
     act(() => vi.advanceTimersByTime(60));
-    rerender(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming />);
-    expect(shown(container)).toBe("One.");
-    for (let elapsed = 0; elapsed < 1200; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    rerender(<DeltaBlock text={THREE_PARAGRAPHS + blocks(22)} isStreaming />);
+    advance(REVEAL_DRAIN_MS + TIMER_ROUNDING_MS, 1);
     expect(shown(container)).toContain("P22.");
   });
 
-  it("keeps the fades of a reveal it continues on their original clocks", () => {
+  it("reveals a response that began after its thread opened, however soon after", () => {
     vi.useFakeTimers();
-    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-fade-handoff" />);
-    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-fade-handoff" />);
-    act(() => vi.advanceTimersByTime(121));
-    first.unmount();
-    const second = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-fade-handoff" />);
-    expect(fading(second.container)).toBe("One.|Two.");
-    advance(278, 1);
-    expect(fading(second.container)).toBe("Two.|Three.");
-    advance(1, 1);
-    expect(fading(second.container)).toBe("Three.");
-  });
-
-  it("reveals a live row that mounts whole in a thread already on screen", () => {
-    vi.useFakeTimers();
-    render(<DeltaBlock text="Earlier answer." isStreaming={false} revealThreadId="delta-on-screen" />);
-    act(() => vi.advanceTimersByTime(500));
-    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-on-screen" />);
+    observeParagraphThread("delta-new-response");
+    recordOpenParagraphResponses("delta-new-response", ["earlier-answer"]);
+    // No time has passed since the thread opened: what tells this answer from history is its key, not the clock.
+    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-new-response" revealKey="new-answer" />);
     expect(shown(container)).toBe("One.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two.");
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
-  it("shows a live row whole when it mounts while its thread is still opening", () => {
+  it("shows a live row whole when its response existed when the thread opened, however late it mounts", () => {
     vi.useFakeTimers();
-    render(<DeltaBlock text="Earlier answer." isStreaming={false} revealThreadId="delta-opening" />);
-    act(() => vi.advanceTimersByTime(100));
-    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-opening" />);
+    observeParagraphThread("delta-existing-response");
+    recordOpenParagraphResponses("delta-existing-response", ["live-answer"]);
+    act(() => vi.advanceTimersByTime(5000));
+    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-existing-response" revealKey="live-answer" />);
+    expect(shown(container)).toBe("One. Two. Three.");
+    expect(entering(container)).toBe("");
+  });
+
+  it("shows a live row whole in a thread whose open responses were never recorded", () => {
+    vi.useFakeTimers();
+    observeParagraphThread("delta-unrecorded");
+    const { container } = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-unrecorded" revealKey="some-answer" />);
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
-  it("shows text that arrives whole at once with reduced motion", () => {
+  it("shows text that arrives whole at once with reduced motion, with no entrance", () => {
     vi.useFakeTimers();
     vi.stubGlobal("matchMedia", (query: string): MediaQueryList => ({
       matches: true, media: query, onchange: null,
@@ -355,6 +386,7 @@ describe("DeltaBlock paragraph reveal", () => {
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />);
     expect(shown(container)).toBe("One. Two. Three.");
+    expect(entering(container)).toBe("");
   });
 
   it("shows the rest at once when the revealing text is clicked", () => {
@@ -365,13 +397,98 @@ describe("DeltaBlock paragraph reveal", () => {
     expect(shown(container)).toBe("One. Two. Three.");
   });
 
-  it("holds a code skeleton back until the paragraphs before it have been shown", () => {
+  it("shows no skeleton for a fence the stream has only just opened on the line", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"One.\n```ts"} isStreaming />);
+    expect(container.querySelector('[data-testid="streaming-skeleton"]')).toBeNull();
+    expect(shown(container)).toBe("");
+    rerender(<DeltaBlock text={"One.\n```ts\n"} isStreaming />);
+    expect(shown(container)).toBe("One. ts assembling");
+  });
+
+  it("holds a code skeleton back until the blocks before it have been shown", () => {
     vi.useFakeTimers();
     const text = "One.\n\nTwo.\n\n```ts\nconst a";
     const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
     rerender(<DeltaBlock text={text} isStreaming />);
     expect(container.querySelector('[data-testid="streaming-skeleton"]')).toBeNull();
-    act(() => vi.advanceTimersByTime(120));
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
     expect(shown(container)).toBe("One. Two. ts assembling");
+  });
+});
+
+describe("DeltaBlock block entrance", () => {
+  beforeAll(async () => {
+    const warm = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} />);
+    await screen.findByTestId("markdown-content");
+    warm.unmount();
+  });
+
+  it("enters each block as it is shown, and retires it once the next step lands", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />);
+    expect(entering(container)).toBe("One.@0");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(entering(container)).toBe("One.@0|Two.@0");
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    // One began 320 ms ago, longer than an entrance lasts.
+    expect(entering(container)).toBe("Two.@0|Three.@0");
+  });
+
+  it("hands the entrance of a block to the row that replaces its row, where it already was", () => {
+    vi.useFakeTimers();
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-entrance-handoff" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-entrance-handoff" />);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS + 1));
+    first.unmount();
+    const second = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-entrance-handoff" />);
+    // One began 161 ms ago and Two 1 ms ago; neither starts over.
+    expect(entering(second.container)).toBe(`One.@-${REVEAL_STEP_MS + 1}|Two.@-1`);
+  });
+
+  it("ends every entrance when the text is clicked, the blocks already entering and the ones it shows", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />);
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(entering(container)).toBe("One.@0|Two.@0");
+    fireEvent.click(container.firstElementChild!);
+    expect(shown(container)).toBe("One. Two. Three.");
+    expect(entering(container)).toBe("");
+  });
+
+  it("ends the entrance of the last block when it is clicked after every block is shown", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming revealThreadId="delta-click-last" />);
+    rerender(<DeltaBlock text={"One.\n\n"} isStreaming revealThreadId="delta-click-last" />);
+    expect(entering(container)).toBe("One.@0");
+    fireEvent.click(container.firstElementChild!);
+    expect(entering(container)).toBe("");
+    // The row that takes over finds the block already shown plainly, not partway through an entrance.
+    const saved = render(<DeltaBlock text={"One.\n\n"} isStreaming={false} revealThreadId="delta-click-last" />);
+    expect(entering(saved.container)).toBe("");
+  });
+
+  it("does not end an entrance on a click once it has played", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<DeltaBlock text="" isStreaming />);
+    rerender(<DeltaBlock text={"One.\n\n"} isStreaming />);
+    act(() => vi.advanceTimersByTime(ENTRANCE_MS));
+    expect(entering(container)).toBe("");
+    fireEvent.click(container.firstElementChild!);
+    expect(shown(container)).toBe("One.");
+  });
+
+  it("does not enter a block again on the row that replaces a row that showed it long ago", () => {
+    vi.useFakeTimers();
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-no-replay" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-no-replay" />);
+    advance(REVEAL_STEP_MS * 2 + 500, REVEAL_STEP_MS);
+    first.unmount();
+    const second = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-no-replay" />);
+    expect(shown(second.container)).toBe("One. Two. Three.");
+    expect(entering(second.container)).toBe("");
   });
 });
