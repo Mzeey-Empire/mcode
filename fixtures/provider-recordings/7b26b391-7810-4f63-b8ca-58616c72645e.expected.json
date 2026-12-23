@@ -1,0 +1,81 @@
+[
+  {
+    "provider": "claude",
+    "model": "claude-haiku-4-5",
+    "turns": [
+      "Completed"
+    ],
+    "items": [
+      {
+        "kind": "message",
+        "role": "user",
+        "text": "Use the Write tool to create replay-approval.txt containing exactly Replay approval fidelity. Then use the Read tool to read that file back. Do not use Bash, MCP tools, or any other tools. Finish by quoting the file contents in one sentence."
+      },
+      {
+        "kind": "reasoning",
+        "text": ""
+      },
+      {
+        "kind": "tool-call",
+        "name": "Write",
+        "toolKind": "write",
+        "subject": {
+          "paths": [
+            "$PROJECT_ROOT/replay-approval.txt"
+          ]
+        },
+        "phase": null,
+        "background": false,
+        "backgroundKind": null,
+        "status": "completed",
+        "input": "$PROJECT_ROOT/replay-approval.txt",
+        "output": "File created successfully at: $PROJECT_ROOT/replay-approval.txt (file state is current in your context — no need to Read it back)",
+        "exitCode": null
+      },
+      {
+        "kind": "tool-call",
+        "name": "Read",
+        "toolKind": "read",
+        "subject": {
+          "paths": [
+            "$PROJECT_ROOT/replay-approval.txt"
+          ]
+        },
+        "phase": null,
+        "background": false,
+        "backgroundKind": null,
+        "status": "completed",
+        "input": "$PROJECT_ROOT/replay-approval.txt",
+        "output": "1\tReplay approval fidelity",
+        "exitCode": null
+      },
+      {
+        "kind": "reasoning",
+        "text": ""
+      },
+      {
+        "kind": "message",
+        "text": "The file has been created and read back successfully, confirming it contains the exact text \"Replay approval fidelity\"."
+      },
+      {
+        "kind": "message",
+        "role": "assistant",
+        "text": "The file has been created and read back successfully, confirming it contains the exact text \"Replay approval fidelity\"."
+      }
+    ],
+    "usage": [
+      {
+        "type": "turnComplete",
+        "reason": "end_turn",
+        "costUsd": 0.0300635,
+        "tokensIn": 30430,
+        "tokensOut": 538,
+        "contextWindow": 200000,
+        "totalProcessedTokens": 59826,
+        "cacheReadTokens": 48064,
+        "cacheWriteTokens": 11206,
+        "providerId": "claude"
+      }
+    ]
+  }
+]

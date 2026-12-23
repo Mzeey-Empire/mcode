@@ -134,7 +134,7 @@ describe("RecapService", () => {
     expect(complete).toHaveBeenCalledWith(
       expect.stringContaining("Implement the recap RPC."),
       expect.any(String),
-      { reasoningLevel: "low" },
+      { reasoningLevel: "low", purpose: "recap", threadId: "thread-telemetry-only" },
     );
   });
 });

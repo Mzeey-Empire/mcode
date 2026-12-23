@@ -629,6 +629,7 @@ function createFakeHost(sink: DeterministicCanonicalSink, calls: string[]): Prov
     effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: () => ({}) },
     processes: {
+      spawnStdio: () => { throw new Error("Conformance harness does not launch provider processes"); },
       open: () => { throw new Error("harness.ts fixture does not support process sessions"); }, run: async ({ args }) => { if (args?.[0] === "--version") return { stdout: `${sdkMetadata.claudeCodeVersion} (Claude Code)`, stderr: "" }; throw new Error("harness.ts fixture does not support process runs"); },
       attach: () => calls.push("processes.attach"),
       terminateTree: async () => { calls.push("processes.terminateTree"); },

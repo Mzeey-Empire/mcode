@@ -1,4 +1,4 @@
-import * as NodeChildProcess from "node:child_process";
+import type { StdioSpawnRequest, StdioChild } from "../../host-ports.js";
 import * as NodeStream from "node:stream";
 import type { Query, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { Data, Effect } from "effect";
@@ -21,20 +21,12 @@ export class ClaudeQueryFailed extends Data.TaggedError("ClaudeQueryFailed")<{
 
 /** Resources retained by one query, including its synchronous SDK spawn hook. */
 export interface ClaudeProcessResources {
-  readonly spawn: (options: SpawnOptions) => NodeChildProcess.ChildProcessWithoutNullStreams;
   readonly outputRelease: AbortController;
 }
 
 /** Acquires captured process ownership before the SDK can invoke its synchronous spawn hook. */
 export const acquireClaudeProcess = (create: (resources: ClaudeProcessResources) => ClaudeOwnedProcess) =>
   Effect.acquireRelease(Effect.sync(() => create({
-    spawn: (options) => NodeChildProcess.spawn(options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      signal: options.signal,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    }),
     outputRelease: new AbortController(),
   })), (owned) => Effect.promise(() => owned.retire()));
 
@@ -72,7 +64,12 @@ export class ClaudeOwnedProcess {
 
   /** SDK transport callback preserving its forwarded cancellation signal and pipes. */
   spawn = (options: SpawnOptions): SpawnedProcess => {
-    const child = this.resources.spawn(options);
+    let purpose: StdioSpawnRequest["purpose"] = "completion";
+    if (this.threadId !== undefined) purpose = "session";
+    else if (this.description === "Claude model discovery") purpose = "models";
+    const child: StdioChild = this.port.spawnStdio({
+      ...options, provider: "claude", purpose, threadId: this.threadId,
+    });
     child.stderr.setEncoding("utf8");
     const onStderr = (chunk: string) => this.stderr(chunk);
     child.stderr.on("data", onStderr);
@@ -108,6 +105,13 @@ export class ClaudeOwnedProcess {
         yield chunk;
       }
     })(), { highWaterMark: 1, objectMode: false });
+    if (child.pid === undefined) {
+      // Replay owns no native PID, but its pending output must retire with this query.
+      const kill = () => { child.kill("SIGTERM"); };
+      signal.addEventListener("abort", kill, { once: true });
+      this.cleanups.add(() => signal.removeEventListener("abort", kill));
+      if (this.retired || signal.aborted) kill();
+    }
     const releaseOutput = () => this.releaseOutput();
     child.once("exit", releaseOutput);
     this.cleanups.add(() => { child.off("exit", releaseOutput); stdout.destroy(); });

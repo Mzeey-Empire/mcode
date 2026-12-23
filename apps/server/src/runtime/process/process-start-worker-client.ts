@@ -121,6 +121,7 @@ export class ProcessStartWorkerClient {
 
   /** Runs one process on the worker thread. */
   readonly run: ProcessStartRunner = (request, observer) => {
+    assertReplayWorkerLaunch(request);
     const { signal, ...workerRequest } = request;
     const cancelled = () => restoreProcessStartFailure({
       message: "Process was cancelled", code: null, signal: "SIGTERM", killed: true, stdout: "", stderr: "",
@@ -155,6 +156,7 @@ export class ProcessStartWorkerClient {
 
   /** Opens an interactive process on the same worker used by buffered runs. */
   readonly open: ProcessStartOpener = (request, observer) => {
+    assertReplayWorkerLaunch(request);
     if (this.closed) {
       observer.onStartError?.("Process worker exited");
       return { write: () => {}, stop: () => {}, exited: Promise.resolve() };
@@ -291,6 +293,15 @@ export class ProcessStartWorkerClient {
 
 /** The process facade owned by the single server runtime. */
 export class ProcessStartWorkerEffects extends Context.Service<ProcessStartWorkerEffects, ProcessStartWorkerClient>()("@mcode/server/ProcessStartWorker") {}
+
+function assertReplayWorkerLaunch(request: ProcessStartRequest): void {
+  if (process.env.NODE_ENV !== "development" || process.env.MCODE_PROVIDER_REPLAY_MODE !== "replay") return;
+  // Git shares this worker with provider probes and must remain available to the replay project.
+  const launchesProvider = [request.command, ...request.args].some((part) =>
+    /(?:^|[\\/])(?:codex|claude)(?:\.(?:exe|cmd|bat|js|cjs|mjs))?$/i.test(part)
+    || /[\\/]@(?:openai[\\/]codex|anthropic-ai[\\/]claude-code)[\\/]/i.test(part));
+  if (launchesProvider) throw new Error("ReplayLaunchForbidden: provider process must use the recorded process port");
+}
 
 let sharedClient: ProcessStartWorkerClient | undefined;
 

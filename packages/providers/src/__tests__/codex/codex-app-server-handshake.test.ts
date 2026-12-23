@@ -74,6 +74,17 @@ describe("isRecoverableCodexResumeError", () => {
 });
 
 describe("CodexAppServer notification ingress", () => {
+  it("refuses a direct app-server launch in replay mode", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MCODE_PROVIDER_REPLAY_MODE", "replay");
+    try {
+      const server = new CodexAppServer({ cliPath: "C:/tools/codex.exe", workingDirectory: "/tmp" });
+      const starts = mockSpawn.mock.calls.length;
+      await expect(server.start()).rejects.toThrow(/ReplayLaunchForbidden/);
+      expect(mockSpawn.mock.calls.length).toBe(starts);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("forwards the world-writable warning to the mapper boundary", async () => {
     const server = new CodexAppServer({ cliPath: "codex", workingDirectory: "/tmp", getSpawnEnv: () => ({}) });
     const received = vi.fn();

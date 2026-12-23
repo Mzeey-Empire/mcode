@@ -8,6 +8,12 @@ import { SettingsService } from "../../features/settings/settings-service.js";
 import { ProviderAvailabilityService } from "../../features/providers/availability/provider-availability-service.js";
 import { NativeProviderRegistry } from "../../features/providers/composition/provider-resources.js";
 
+import type { RecordedCompletionContext } from "@mcode/contracts/models/provider-recording";
+import { providerRecordedCompletion } from "../../features/replay/provider-replay-runtime.js";
+
+/** Utility identity retained by the server recording boundary. */
+export type UtilityCompletionOptions = CompletionOptions & Partial<RecordedCompletionContext>;
+
 interface UtilityModelDefault {
   readonly id: string;
   /** Used when the caller sets no level, so a short task never waits on the model's own default effort. */
@@ -75,9 +81,10 @@ export class UtilityCompletionService {
    * Run a one-shot completion using the configured utility model.
    * Returns the generated text and the provider and model ID that produced it.
    */
-  async complete(prompt: string, cwd: string, options: CompletionOptions = {}): Promise<UtilityCompletion> {
+  async complete(prompt: string, cwd: string, options: UtilityCompletionOptions = {}): Promise<UtilityCompletion> {
     if (this.disposed) throw new Error("Utility completion service is stopped");
-    const completion = this.runCompletion(prompt, cwd, options);
+    const { purpose = "completion", threadId, ...providerOptions } = options;
+    const completion = providerRecordedCompletion({ purpose, threadId }, () => this.runCompletion(prompt, cwd, providerOptions));
     this.pending.add(completion);
     try {
       return await completion;
@@ -85,7 +92,6 @@ export class UtilityCompletionService {
       this.pending.delete(completion);
     }
   }
-
   private async runCompletion(prompt: string, cwd: string, options: CompletionOptions): Promise<UtilityCompletion> {
     const settings = this.settingsService.get();
     const { provider: resolvedProvider, model: resolvedModel } =

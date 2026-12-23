@@ -3,6 +3,7 @@ import { Effect, Result } from "effect";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { ProviderRuntimeEventSchema, type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import * as NodeCrypto from "node:crypto";
+import * as NodeChildProcess from "node:child_process";
 import { CodexProvider as PackageCodexProvider } from "../../private/codex/codex-provider.js";
 import type { CodexProviderPorts } from "../../factory-types.js";
 import type {
@@ -220,7 +221,7 @@ class NativeTestCodexProvider extends PackageCodexProvider {
       runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
       effect,
       environment: { snapshot: () => environment.getEnv() },
-      processes: { open: () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process sessions"); }, run: runProcess, attach: () => undefined, terminateTree: async () => undefined },
+      processes: { spawnStdio: (request) => NodeChildProcess.spawn(request.command, [...request.args], { cwd: request.cwd, env: request.env, shell: request.shell, stdio: ["pipe", "pipe", "pipe"] }), open: () => { throw new Error("codex-provider-test-fixture.ts fixture does not support process sessions"); }, run: runProcess, attach: () => undefined, terminateTree: async () => undefined },
       browser: {
         stage: (request) => browser.stage(request),
         releaseSession: (providerId, sessionId) => browser.releaseSession(providerId, sessionId),

@@ -127,7 +127,7 @@ export class CanonicalAgentEventStore {
     const existing = this.existingEvents(drafts);
     const newDrafts = drafts.filter((draft) => !existing.has(draft.eventId));
     if (newDrafts.length === 0) return this.duplicateResult(context.thread, context.checkpoint);
-    return this.persistNewEvents(input, context, newDrafts);
+    return this.persistNewEvents(input, context, newDrafts, new Date().toISOString());
   }
 
   /** Validate and store supplied acceptance; this path never allocates an event identity. */
@@ -141,7 +141,7 @@ export class CanonicalAgentEventStore {
     const existing = this.existingAcceptedEvents(accepted);
     if (existing.size === drafts.length) return this.duplicateResult(context.thread, context.checkpoint);
     if (existing.size !== 0) throw new Error("Accepted canonical batch cannot be partially replayed");
-    return this.persistNewEvents(storeInput, context, drafts, accepted);
+    return this.persistNewEvents(storeInput, context, drafts, new Date().toISOString(), accepted);
   }
 
   private commitContext(input: CanonicalAgentEventStoreInput): CommitContext {
@@ -182,9 +182,9 @@ export class CanonicalAgentEventStore {
     input: CanonicalAgentEventStoreInput,
     context: CommitContext,
     newDrafts: readonly CanonicalAgentEventDraft[],
+    acceptedAt: string,
     supplied?: readonly AcceptedCanonicalAgentEventEnvelope[],
   ): CanonicalAgentCommitResult {
-    const acceptedAt = new Date().toISOString();
     const candidateRevision = (context.thread?.conversationRevision ?? 0) + 1;
     // Checkpoint-less executions (synthesized publications) sequence from their own event rows.
     let acceptedSequence = context.checkpoint?.lastAcceptedSequence

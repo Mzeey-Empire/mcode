@@ -1,3 +1,4 @@
+import { providerReplayMode, providerRecordedCodexModels } from "../../replay/provider-replay-runtime.js";
 import * as NodePath from "node:path";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
@@ -503,6 +504,10 @@ export class CodexCatalogService {
 
   /** Refreshes native Skills, plugins, custom prompts, and selectable agents for one context. */
   async refresh(cwd?: string): Promise<CodexCatalogRefreshResult> {
+    if (providerReplayMode === "replay") {
+      return { skills: [], plugins: [], prompts: [], agents: [], diagnostics: [],
+        freshness: { status: "fresh", fetchedAt: new Date().toISOString() }, skillsAvailable: false, promptsAvailable: false };
+    }
     this.rememberContext(cwd);
     this.armIdleTimer();
     return this.resources.run(this.runner, Effect.promise(() => this.refreshContext(cwd, false)));
@@ -681,6 +686,10 @@ export class CodexCatalogService {
 
   /** Reads live models through the shared catalog connection. */
   async listModels(): Promise<import("@mcode/contracts/providers/models").ProviderModelInfo[]> {
+    return providerRecordedCodexModels(() => this.listLiveModels());
+  }
+
+  private async listLiveModels(): Promise<import("@mcode/contracts/providers/models").ProviderModelInfo[]> {
     this.idleTimer?.();
     try {
       return await this.resources.run(this.runner, Effect.promise(async () => {

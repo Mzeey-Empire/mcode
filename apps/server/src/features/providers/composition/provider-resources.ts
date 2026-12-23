@@ -1,3 +1,6 @@
+import * as NodeChildProcess from "node:child_process";
+import type { StdioSpawnRequest, StdioChild } from "@mcode/providers";
+import { providerReplayMode } from "../../replay/provider-replay-runtime.js";
 import { Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import type { createClaudeProvider, createCodexProvider, createCopilotProvider, createCursorProvider, createDevinProvider, createOpenCodeProvider, NativeProviderEvents } from "@mcode/providers";
 import type { BoundaryRunner } from "@mcode/shared/effect";
@@ -47,6 +50,7 @@ class ProviderResourceScope {
 
   /** Register the single native adapter owned by the provider lifetime. */
   registerNative(provider: RegisteredNativeProvider): void {
+    if (providerReplayMode === "replay" && provider.id !== "claude" && provider.id !== "codex") return;
     this.nativeProviders.set(provider.id, provider);
   }
 
@@ -66,6 +70,42 @@ class ProviderResourceScope {
   /** Attach background callbacks to the provider lifetime without leaving a rejected Promise. */
   start(runner: BoundaryRunner<never>, task: Effect.Effect<unknown>): void {
     runner.start(Effect.forkIn(task, this.scope, { startImmediately: true }));
+  }
+
+  /** Retain SDK-spawned pipes until their provider owner closes. */
+  spawnStdio(runner: BoundaryRunner<never>, request: StdioSpawnRequest): StdioChild {
+    const scope = Scope.forkUnsafe(this.scope);
+    let child!: NodeChildProcess.ChildProcessWithoutNullStreams;
+    let spawnFailure: unknown;
+    runner.start(Effect.acquireRelease(
+      Effect.try({
+        try: () => {
+          child = NodeChildProcess.spawn(request.command, [...request.args], {
+            shell: request.shell,
+            cwd: request.cwd,
+            env: request.env,
+            signal: request.signal,
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          return child;
+        },
+        catch: (cause) => cause,
+      }),
+      (process) => Effect.sync(() => {
+        if (process.exitCode === null && process.signalCode === null) process.kill("SIGTERM");
+      }),
+    ).pipe(
+      Scope.provide(scope),
+      Effect.catch((cause) => Effect.sync(() => { spawnFailure = cause; })),
+    ));
+    const close = () => { runner.start(Scope.close(scope, Exit.void)); };
+    if (spawnFailure) {
+      close();
+      throw spawnFailure;
+    }
+    child.once("close", close);
+    return child;
   }
 
   /** Acquire a subscription and retain its release until the provider owner closes. */

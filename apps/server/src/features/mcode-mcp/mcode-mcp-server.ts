@@ -12,6 +12,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import { diag } from "@mcode/shared/diagnostics";
+import { recordProviderMcp } from "../replay/provider-replay-runtime.js";
 import type { McodeSession, McodeSessionAuthority } from "./mcode-session-authority.js";
 import type { BoundTool, BoundToolkit, McodeToolkit } from "./mcode-toolkit.js";
 
@@ -376,7 +377,8 @@ export class McodeMcpServer {
     const channel = tool.name === "thread_wait" ? "mcp.wait" : "mcp.tool";
     const span = diag.begin(channel, undefined, { th: session.threadId }, () => ({ tool: tool.name, callId: toolCallId }));
     try {
-      const result = await tool.call(args, { toolCallId, signal });
+      const result = await recordProviderMcp(session.threadId, tool.name, toolCallId, (args ?? {}) as Record<string, unknown>,
+        () => tool.call(args, { toolCallId, signal }));
       const isError = result.isError === true;
       diag.end(channel, span, isError ? "error" : "ok", () => ({ isError }));
       return result;

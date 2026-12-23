@@ -1,3 +1,4 @@
+import { providerRecordingProcesses } from "../../replay/provider-replay-runtime.js";
 import type { BoundaryRunner } from "@mcode/shared/effect";
 import { Effect } from "effect";
 import type { ProviderFactoryInput, ProviderHostPorts } from "@mcode/providers";
@@ -32,7 +33,6 @@ export async function createProviderComposition(effectRunner: BoundaryRunner<nev
     ?? await effectRunner.run(Effect.provide(SessionOccupancyEffects, SessionOccupancyLive));
   return { resources, occupancy, ingress: new ProviderEventIngress(logProviderEventIngressDiagnostic, resources, effectRunner) };
 }
-
 /** Build each native adapter once, in acquisition order, without starting a provider process. */
 export function createProviderAdapters(deps: {
   host: ProviderHostPorts; settings: Pick<SettingsService, "get">;
@@ -41,7 +41,8 @@ export function createProviderAdapters(deps: {
   catalog: NonNullable<ProviderFactoryInput["codex"]>["catalog"];
   processScopes: Pick<WindowsProcessScopeFactory, "create">; resources: typeof ProviderResources.Service;
 }) {
-  const { host, settings, skills, resources } = deps;
+  const { settings, skills, resources } = deps;
+  const host = { ...deps.host, processes: providerRecordingProcesses(deps.host.processes) };
   const claude = registerClaudeProvider(() => ({
     configuration: {
       get cliPath() { return settings.get().provider.cli.claude || "claude"; },

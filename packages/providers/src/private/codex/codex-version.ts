@@ -29,11 +29,26 @@ const versionCache = new Map<string, { result: Awaited<ReturnType<typeof checkCo
  * startup, on a settings change, and on every send), so this tracks the CLI in use.
  */
 let currentCliPath: string | null = null;
+let replayVersion: string | null = null;
+
+function isReplay(): boolean {
+  return process.env.NODE_ENV === "development" && process.env.MCODE_PROVIDER_REPLAY_MODE === "replay";
+}
+
+function cachedVersionResult(cliPath: string): Awaited<ReturnType<typeof checkCodexVersion>> | undefined {
+  // The recording owns replay capabilities, regardless of the installed CLI or its cached version.
+  if (isReplay()) {
+    return replayVersion === null ? { ok: false, error: "Codex version probe unavailable in replay" }
+      : { ok: true, version: replayVersion };
+  }
+  return versionCache.get(cliPath)?.result;
+}
 
 /**
  * The cached version for the given path, defaulting to the CLI in use. Never spawns.
  */
 export function currentCodexVersion(cliPath = currentCliPath): string | null {
+  if (isReplay()) return replayVersion;
   const cached = cliPath === null ? undefined : versionCache.get(cliPath)?.result;
   return cached?.ok ? cached.version : null;
 }
@@ -59,9 +74,9 @@ export async function checkCodexVersion(
     return { ok: false, error: `Codex CLI path contains invalid characters: "${cliPath}"` };
   }
 
-  const cached = versionCache.get(cliPath);
+  const cached = cachedVersionResult(cliPath);
   if (cached) {
-    return cached.result;
+    return cached;
   }
 
   const notFoundError =
@@ -104,6 +119,16 @@ export async function checkCodexVersion(
  * check surfaces the user-facing error with fresh state).
  */
 export async function warmCodexVersionCache(cliPath: string, runProcess: ProviderProcessRunner): Promise<void> {
+  if (isReplay()) {
+    replayVersion = null;
+    try {
+      const { stdout, stderr } = await runProcess({ command: cliPath, args: ["--version"], shell: true, timeout: 5000 });
+      replayVersion = parseVersion(stdout + stderr);
+    } catch {
+      // A recording without a version probe must not inherit the prior selection's capabilities.
+    }
+    return;
+  }
   await checkCodexVersion(cliPath, runProcess);
 }
 
@@ -111,4 +136,5 @@ export async function warmCodexVersionCache(cliPath: string, runProcess: Provide
 export function clearVersionCache(): void {
   versionCache.clear();
   currentCliPath = null;
+  replayVersion = null;
 }

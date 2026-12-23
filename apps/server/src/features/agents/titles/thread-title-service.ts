@@ -42,7 +42,7 @@ export class ThreadTitleService {
         cancelTimeout = startTimeout(20_000, () => reject(new Error("Thread title generation timed out")));
       });
       const result = await Promise.race([
-        this.completion.complete(`${TITLE_PROMPT}\n<message>\n${input.content.slice(0, 2000)}\n</message>`, input.cwd, { reasoningLevel: "low" }),
+        this.completion.complete(`${TITLE_PROMPT}\n<message>\n${input.content.slice(0, 2000)}\n</message>`, input.cwd, { reasoningLevel: "low", purpose: "title", threadId: input.threadId }),
         timeout,
       ]);
       const title = sanitizeThreadTitle(result.text);

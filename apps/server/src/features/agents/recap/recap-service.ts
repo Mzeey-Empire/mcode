@@ -52,13 +52,11 @@ export class RecapService {
       if (materialLength > THREAD_RECAP_MAX_MATERIAL_CHARS) {
         return yield* Effect.fail(new RecapGenerationError({ cause: new Error("Recap prompt material exceeds maximum length") }));
       }
-
       const prompt = buildThreadRecapPrompt(request.messages, request.previousRecap);
       const { text } = yield* Effect.tryPromise({
-        try: () => this.utilityCompletion.complete(prompt, process.cwd(), { reasoningLevel: "low" }),
+        try: () => this.utilityCompletion.complete(prompt, process.cwd(), { reasoningLevel: "low", purpose: "recap", threadId: request.threadId }),
         catch: cause => new RecapGenerationError({ cause }),
       });
-
       return { text: sanitizeThreadRecap(text) };
     });
   }

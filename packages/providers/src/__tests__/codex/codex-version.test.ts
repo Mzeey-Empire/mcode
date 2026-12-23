@@ -1,10 +1,43 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { ProviderProcessRunner } from "../../host-ports.js";
-import { checkCodexVersion, clearVersionCache, currentCodexVersion } from "../../private/codex/codex-version.js";
+import { checkCodexVersion, clearVersionCache, currentCodexVersion, warmCodexVersionCache } from "../../private/codex/codex-version.js";
 
 const run = vi.fn<ProviderProcessRunner>();
 
 describe("checkCodexVersion", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("uses the replay probe cache and forbids an uncached provider launch", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MCODE_PROVIDER_REPLAY_MODE", "replay");
+    expect((await checkCodexVersion("codex", run)).ok).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+    await warmCodexVersionCache("codex", async () => ({ stdout: "codex-cli 0.118.0", stderr: "" }));
+    expect(await checkCodexVersion("codex", run)).toEqual({ ok: true, version: "0.118.0" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("replaces the selected recording version for every CLI path and fails closed on a missing version", async () => {
+    await warmCodexVersionCache("/custom/codex", async () => ({ stdout: "codex-cli 0.99.0", stderr: "" }));
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MCODE_PROVIDER_REPLAY_MODE", "replay");
+    for (const version of ["0.118.0", "0.178.0"]) {
+      await warmCodexVersionCache("codex", async () => ({ stdout: `codex-cli ${version}`, stderr: "" }));
+      expect(await checkCodexVersion("codex", run)).toEqual({ ok: true, version });
+      expect(await checkCodexVersion("/custom/codex", run)).toEqual({ ok: true, version });
+      expect(currentCodexVersion("/custom/codex")).toBe(version);
+    }
+    for (const probe of [async () => ({ stdout: "missing", stderr: "" }), async () => { throw new Error("missing probe"); }]) {
+      await warmCodexVersionCache("codex", probe);
+      expect((await checkCodexVersion("codex", run)).ok).toBe(false);
+      expect((await checkCodexVersion("/custom/codex", run)).ok).toBe(false);
+      expect(currentCodexVersion("/custom/codex")).toBeNull();
+    }
+    expect(run).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+    expect(await checkCodexVersion("/custom/codex", run)).toEqual({ ok: true, version: "0.99.0" });
+  });
+
+
   beforeEach(() => {
     run.mockReset();
     clearVersionCache();

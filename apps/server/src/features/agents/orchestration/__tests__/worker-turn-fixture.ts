@@ -1,3 +1,4 @@
+import type { ProviderHostPorts, createClaudeProvider, createCodexProvider } from "@mcode/providers";
 import { nativeProviderFixture } from "./native-provider-fixture.js";
 import type { AgentResources } from "../../composition/agent-resources.js";
 import { observeWorkerPublications } from "./worker-publication-observer.js";
@@ -39,14 +40,16 @@ async function openFixtureThread(workspaces: WorkspaceRepo, threads: ThreadRepo,
 
 /** Open the real worker composition with a scripted provider and optional writer faults. */
 export async function openWorkerServiceFixture(providerId: ProviderId = "codex", restart?: WorkerFixtureRestart,
-  createDatabaseWriterWorker?: () => DatabaseWriterWorker, agentResources?: typeof AgentResources.Service) {
+  createDatabaseWriterWorker?: () => DatabaseWriterWorker, agentResources?: typeof AgentResources.Service,
+  createProvider?: (host: ProviderHostPorts, directory: string, composition: Awaited<ReturnType<typeof createAgentTestComposition>>) => ReturnType<typeof createClaudeProvider | typeof createCodexProvider>,
+  late: Parameters<typeof createAgentTestComposition>[2] = {}) {
   const directory = restart?.directory ?? NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worker-turn-"));
   const previousDatabasePath = process.env.MCODE_DB_PATH;
   const previousDataDirectory = process.env.MCODE_DATA_DIR;
   process.env.MCODE_DATA_DIR = NodePath.join(directory, "data");
   process.env.MCODE_DB_PATH = NodePath.join(directory, "app.sqlite");
   NodeFS.mkdirSync(process.env.MCODE_DATA_DIR, { recursive: true });
-  const composition = await createAgentTestComposition(directory, { createDatabaseWriterWorker, agentResources });
+  const composition = await createAgentTestComposition(directory, { createDatabaseWriterWorker, agentResources }, late);
   const writer = composition.databaseWriter;
   const workers = composition.agents.workers;
   await workers.whenReady();
@@ -92,7 +95,7 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
   };
   // Native discovery and dispatch must see the scripted provider rather than the real adapter from composition.
   const nativeProviders = nativeProviderFixture(providerRegistry);
-  const nativeProvider = nativeProviders.resolve(providerId);
+  const nativeProvider = createProvider?.(composition.providerHost, directory, composition) ?? nativeProviders.resolve(providerId);
   Object.assign(composition.providerResources.nativeRegistry, {
     resolve: () => nativeProvider,
     resolveAll: () => [nativeProvider],

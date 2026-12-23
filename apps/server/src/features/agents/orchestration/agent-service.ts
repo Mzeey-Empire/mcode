@@ -1,3 +1,4 @@
+import { isUserSentTurn } from "../turns/turn-admission-dispatch-coordinator.js";
 import { diag } from "@mcode/shared/diagnostics";
 import type { AgentStopResult, TurnRuntimeSnapshot } from "@mcode/contracts/models/turn-runtime";
 import type { Thread } from "@mcode/contracts/models/thread";
@@ -13,12 +14,20 @@ export type { AgentRuntimeAccess } from "./turn-runtime-controller.js";
 
 /** Stable public facade for agent turn operations. */
 export class AgentService {
+  private threadMutationGuard: ((threadId: string) => void) | undefined;
   constructor(
     private readonly runtime: TurnRuntimeController,
   ) {}
 
+  /** Installs the host's read-only thread policy before admitting provider commands. */
+  bindThreadMutationGuard(guard: (threadId: string) => void): void {
+    this.threadMutationGuard = guard;
+  }
+
   /** Send one admitted turn through its selected provider. */
   sendMessage(command: import("../turns/turn-admission-dispatch-coordinator.js").SendMessageCommand): Promise<void> {
+    // Recorded continuations still come through the real server-owned wake path.
+    if (isUserSentTurn(command)) this.threadMutationGuard?.(command.threadId);
     return diag.run(
       "agent.send",
       { th: command.threadId },
@@ -42,6 +51,7 @@ export class AgentService {
 
   /** Stop one active turn, recording who stopped it. A concurrent stop keeps the first caller's cause. */
   stopSession(threadId: string, stop: TurnStopCause): Promise<AgentStopResult> {
+    this.threadMutationGuard?.(threadId);
     return diag.run(
       "agent.stop",
       { th: threadId },

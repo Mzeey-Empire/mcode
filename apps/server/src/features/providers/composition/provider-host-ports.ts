@@ -1,3 +1,5 @@
+import { ProviderResources } from "./provider-resources.js";
+import { startBoundary, runBoundary } from "@mcode/shared/effect";
 import type {
   ProviderBackgroundToolSettlement,
   ProviderEventBatch,
@@ -62,6 +64,7 @@ export interface ProviderHostPortDependencies {
   grants: ScopedPreGrantService;
   ingress: ProviderEventIngress;
   eventOwnership?: ProviderEventOwnership;
+  resources?: typeof ProviderResources.Service;
   /** Resolved per call because the turn owner itself depends on the provider registry. */
   turns: () => HostTurnSink;
 }
@@ -80,6 +83,8 @@ export const PROVIDER_TURN_PORT = "ProviderTurnPort";
 export function createProviderHostPorts(
   dependencies: ProviderHostPortDependencies,
 ): ProviderHostPorts {
+  const resources = dependencies.resources ?? ProviderResources.make();
+  const runner = dependencies.effect?.runner ?? { run: runBoundary, start: startBoundary };
   return {
     effect: dependencies.effect,
     occupancy: dependencies.occupancy,
@@ -88,6 +93,7 @@ export function createProviderHostPorts(
       snapshot: () => dependencies.envService.getEnv(),
     },
     processes: {
+      spawnStdio: (request) => resources.spawnStdio(runner, request),
       run: sharedProcessStartWorkerClient().run,
       open: sharedProcessStartWorkerClient().open,
       attach: (pid, description) => {

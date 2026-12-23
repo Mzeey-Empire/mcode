@@ -3,6 +3,7 @@ import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/e
 import { NativeProviderRegistry, ProviderResources } from "../composition/provider-resources.js";
 import { logger } from "@mcode/shared";
 import { SettingsService } from "../../settings/settings-service.js";
+import { providerReplayMode } from "../../replay/provider-replay-runtime.js";
 
 type UsageProvider = ReturnType<typeof NativeProviderRegistry.Service.resolveAll>[number];
 type UsageFailure = Effect.Error<ReturnType<NonNullable<UsageProvider["getUsage"]>>>;
@@ -24,6 +25,7 @@ export class ProviderUsageWarmupService {
 
   /** Refreshes usage for each enabled provider that exposes it, concurrently. Resolves once every refresh settles. */
   warmEnabledProviders(force = false): Promise<void> {
+    if (providerReplayMode === "replay") return Promise.resolve();
     return this.resources.run(this.effectRunner, Effect.suspend(() => {
       const enabled = this.settings.get().provider.enabled;
       return Effect.forEach(this.registry.resolveAll().filter((provider) => enabled[provider.id] && provider.getUsage),

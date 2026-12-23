@@ -14,8 +14,9 @@ export class WorkspaceRepo {
     private readonly reader: WorkspaceStore = new WorkspaceStore(db),
   ) {}
 
-  create(name: Parameters<WorkspaceStore["create"]>[0], path: Parameters<WorkspaceStore["create"]>[1], isGitRepo: Parameters<WorkspaceStore["create"]>[2] = true): Promise<ReturnType<WorkspaceStore["create"]>> {
-    return this.writer.execute(workspaceWriteOperations.create, [name, path, isGitRepo]);
+  create(name: Parameters<WorkspaceStore["create"]>[0], path: Parameters<WorkspaceStore["create"]>[1], isGitRepo: Parameters<WorkspaceStore["create"]>[2] = true,
+    id?: Parameters<WorkspaceStore["create"]>[4]): Promise<ReturnType<WorkspaceStore["create"]>> {
+    return this.writer.execute(workspaceWriteOperations.create, id === undefined ? [name, path, isGitRepo] : [name, path, isGitRepo, id]);
   }
 
   /** Commits create through the writer with typed persistence failures. */

@@ -4,15 +4,28 @@
  */
 
 import type { WebSocket } from "ws";
-import { WS_CHANNELS, type WsChannelName } from "@mcode/contracts/ws/channels";
+import { WS_CHANNELS, type ReplayChannels, type WsChannelName } from "@mcode/contracts/ws/channels";
 import { logger } from "@mcode/shared";
 import { diag } from "@mcode/shared/diagnostics";
 import { getTransportPayloadValidator } from "./payload-validation.js";
+import { providerReplayGeneration, providerReplayPublicationAllowed } from "../../features/replay/provider-replay-generations.js";
 
 /** Maximum unsent push bytes for one connected client, excluding RPC response bytes. */
 export const MAX_QUEUED_PUSH_BYTES = 16 * 1_024 * 1_024;
 
 const clients = new Set<WebSocket>();
+let replayChannels: ReturnType<typeof ReplayChannels> | undefined;
+
+/** Installs replay push validation for the lifetime of the development runtime. */
+export function registerReplayChannels(channels: ReturnType<typeof ReplayChannels>): () => void {
+  replayChannels = channels;
+  return () => { if (replayChannels === channels) replayChannels = undefined; };
+}
+
+function channelSchema(channel: WsChannelName) {
+  return channel === "replay.status" ? replayChannels?.[channel] : WS_CHANNELS[channel];
+}
+
 const connectionIds = new WeakMap<WebSocket, string>();
 const queuedPushBytes = new Map<WebSocket, number>();
 const threadSubscriptions = new Map<WebSocket, Set<string>>();
@@ -110,6 +123,15 @@ function payloadThreadId(data: unknown): string | undefined {
   return typeof threadId === "string" && threadId.length > 0 ? threadId : undefined;
 }
 
+function dropRetiredReplayPush(channel: WsChannelName, threadId: string | undefined): boolean {
+  return !!threadId && channel !== "thread.deleted" && !providerReplayPublicationAllowed(threadId);
+}
+
+function tagProviderReplayPush(threadId: string | undefined, data: unknown): unknown {
+  const replay = threadId ? providerReplayGeneration(threadId) : undefined;
+  return replay && typeof data === "object" && data !== null ? { ...data, replay } : data;
+}
+
 /**
  * Broadcast a push event to all connected WebSocket clients.
  * Validates the data against the channel's Zod schema before sending.
@@ -118,19 +140,20 @@ export function broadcast(
   channel: WsChannelName,
   data: unknown,
 ): unknown {
-  const schema = WS_CHANNELS[channel];
+  const schema = channelSchema(channel);
   if (!schema) {
     logger.warn("Unknown push channel", { channel });
     return undefined;
   }
 
   const threadId = payloadThreadId(data);
+  if (dropRetiredReplayPush(channel, threadId)) return undefined;
   const validation = getTransportPayloadValidator().validatePush(channel, data, schema);
   if (!validation.ok) return undefined;
   const payload = JSON.stringify({
     type: "push" as const,
     channel,
-    data: validation.data,
+    data: channel === "thread.deleted" ? validation.data : tagProviderReplayPush(threadId, validation.data),
   });
   const approval = channel === "approval.requested" || channel === "approval.resolved";
   const conns: string[] | undefined = approval ? [] : undefined;
@@ -218,7 +241,7 @@ export function sendToClient(
   data: unknown,
 ): boolean {
   if (!clients.has(ws) || ws.readyState !== ws.OPEN) return false;
-  const schema = WS_CHANNELS[channel];
+  const schema = channelSchema(channel);
   if (!schema) return false;
   const validation = getTransportPayloadValidator().validatePush(channel, data, schema);
   if (!validation.ok) return false;

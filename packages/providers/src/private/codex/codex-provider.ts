@@ -1787,6 +1787,9 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
         ? (request) => this.handleApprovalRequest(context.sessionId, context.threadId, request)
         : undefined,
       processAttachment: this.host.processes,
+      processLauncher: (command, args, options) => this.host.processes.spawnStdio({
+        command, args, ...options, provider: "codex", purpose: "session", threadId: context.threadId,
+      }),
       getSpawnEnv: () => ({ ...context.spawnEnv }),
       configOverrides: this.codexAppServerConfigOverrides(context),
     });
@@ -1823,6 +1826,14 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }
 
   private attachCodexServerEvents(context: CodexSpawnContext, server: CodexAppServer, mapper: CodexEventMapper): void {
+    if (this.host.processes.acknowledgeOutput) {
+      server.on("outputProcessed", () => {
+        void this.host.processes.acknowledgeOutput?.(context.threadId, () => {
+          const routing = this.canonicalTurnRoutingsByThread.get(context.threadId)?.routing;
+          return routing ? this.canonicalEventPublisher.waitForExecution(routing) : Promise.resolve();
+        })?.catch((error: unknown) => logger.error("Replay output acknowledgement failed", { error: String(error) }));
+      });
+    }
     server.setNotificationProjection((notification) => {
       if (!notification) {
         if (!this.routesCodexServerOutput(context.sessionId, server)) return;

@@ -65,7 +65,8 @@ export function parseCheckArgs(argv) {
 }
 
 function gitLines(root, args) {
-  const output = NodeChildProcess.execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  // Replay fixtures run to megabytes, and the default 1 MiB buffer fails the whole gate with ENOBUFS.
+  const output = NodeChildProcess.execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   return output.split("\n").map((line) => line.trim()).filter(Boolean);
 }
 

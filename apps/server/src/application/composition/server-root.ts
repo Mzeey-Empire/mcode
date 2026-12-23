@@ -366,6 +366,7 @@ export async function createServerRoot(mcodeDir: string, options: {
   });
   const browser = browserAutomation.sessionLease;
   const providerHost = createProviderHostPorts({
+    resources: providerResources,
     effect: {
       runner: effectRunner,
       codexLifecycle: serviceInputs.codexLifecycle,

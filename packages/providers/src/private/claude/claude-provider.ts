@@ -1530,7 +1530,7 @@ export class ClaudeProvider
     const sdk = {
       cwd: context.cwd,
       model: context.model,
-      settingSources: ["user", "project", "local"],
+      settingSources: this.host.environment.snapshot().MCODE_FIXTURE_RECORDER === "auth-only-v1" ? [] : ["user", "project", "local"],
       systemPrompt: { type: "preset", preset: "claude_code" },
       tools: { type: "preset", preset: "claude_code" },
       mcpServers: claudeMcodeMcpServers(mcode),
@@ -2325,6 +2325,12 @@ export class ClaudeProvider
         const keepReading = yield* Effect.tryPromise({ try: () => this.handleClaudeStreamMessage(sessionId, state, next.value as Record<string, unknown>),
           catch: (cause) => new ClaudeQueryFailed({ cause }) }).pipe(Effect.uninterruptible);
         if (!keepReading) break;
+        if (this.host.processes.acknowledgeOutput) {
+          yield* Effect.promise(async () => {
+            await this.host.processes.acknowledgeOutput?.(state.threadId,
+              () => this.canonicalEventPublisher.flushForExecution(state.currentRouting));
+          });
+        }
         yield* Effect.promise(() => this.canonicalEventPublisher.waitForCapacity(state.threadId, release.signal));
       }
       yield* Effect.tryPromise({ try: async () => { await iterator.return?.(); }, catch: (cause) => new ClaudeQueryFailed({ cause }) });

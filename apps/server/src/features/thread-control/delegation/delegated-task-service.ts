@@ -121,7 +121,7 @@ export class DelegatedTaskService {
     return coordinators;
   }
 
-  /** Read live roster statuses without loading source calls or finished receipts. */
+  /** Read live statuses from admitted lifecycle facts. */
   liveRosterStatuses(coordinatorThreadId: string): SubagentStatus[] {
     return this.unfinishedCandidates(coordinatorThreadId)
       .map((task) => rosterStatus(this.snapshot(task).state))
@@ -201,18 +201,22 @@ export class DelegatedTaskService {
     const callsByTurn = new Map<string, ReturnType<DelegatedTaskRepo["sourceCalls"]>>();
     return this.deps.tasks.listByCoordinator(coordinatorThreadId).map((task) => {
       const call = this.sourceCall(coordinatorThreadId, task, callsByTurn);
-      const snapshot = this.snapshot(task);
-      const status = rosterStatus(snapshot.state);
-      return {
-        id: delegatedTaskRosterEntryId(task.taskId), provider: task.plan.providerId, model: task.plan.modelId,
-        title: task.plan.title, prompt: task.plan.prompt, subagentType: null, reasoningEffort: task.plan.reasoningLevel ?? null, stepCount: 0, latestStep: null, resultSummary: null,
-        status, startedAt: new Date(task.createdAt).toISOString(),
-        endedAt: this.latestAttempt(task)?.endedAt ?? null,
-        tier: snapshot.threadId ? "transcript" : "meta", canStop: isLiveSubagentStatus(status),
-        childThreadId: snapshot.threadId ?? null, sourceToolCallId: call?.id ?? null,
-        sourceMessageId: call?.messageId ?? null, parentEntryId: null,
-      };
+      return this.currentRosterEntry(task, call);
     });
+  }
+
+  private currentRosterEntry(task: DelegatedTask, call: ReturnType<DelegatedTaskRepo["sourceCalls"]>[number] | undefined): SubagentRosterEntry {
+    const snapshot = this.snapshot(task);
+    const status = rosterStatus(snapshot.state);
+    return {
+      id: delegatedTaskRosterEntryId(task.taskId), provider: task.plan.providerId, model: task.plan.modelId,
+      title: task.plan.title, prompt: task.plan.prompt, subagentType: null, reasoningEffort: task.plan.reasoningLevel ?? null, stepCount: 0, latestStep: null, resultSummary: null,
+      status, startedAt: new Date(task.createdAt).toISOString(),
+      endedAt: this.latestAttempt(task)?.endedAt ?? null,
+      tier: snapshot.threadId ? "transcript" : "meta", canStop: isLiveSubagentStatus(status),
+      childThreadId: snapshot.threadId ?? null, sourceToolCallId: call?.id ?? null,
+      sourceMessageId: call?.messageId ?? null, parentEntryId: null,
+    };
   }
 
   private sourceCall(
@@ -271,8 +275,8 @@ export class DelegatedTaskService {
 
   /** Stop an owned delegated child with authenticated user authority. */
   async stopForUser(coordinatorThreadId: string, childThreadId: string): Promise<boolean> {
-    const task = this.deps.tasks.listByCoordinator(coordinatorThreadId)
-      .find((candidate) => this.deps.startups.get(candidate.taskId)?.threadId === childThreadId);
+    const tasks = this.deps.tasks.listByCoordinator(coordinatorThreadId);
+    const task = tasks.find((candidate) => this.deps.startups.get(candidate.taskId)?.threadId === childThreadId);
     if (!task) return false;
     await this.cancelTask(task, async (threadId) => {
       const startup = this.deps.startups.get(task.taskId);
@@ -543,6 +547,8 @@ export class DelegatedTaskService {
     return threadId ? this.deps.canonical.loadLatestAttempt(task.taskId, threadId) : null;
   }
 }
+
+
 
 function rejection(code: ThreadControlError["code"], message: string, retryable = false): TaskRejection {
   return { status: "rejected", error: { code, message, retryable } };

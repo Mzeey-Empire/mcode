@@ -30,7 +30,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import { loadPlanProtocolFixture, parsePlanProtocolFixture, projectPlanProtocolCapture, sanitizePlanProtocolCapture } from "../plan-probes/fixture.js";
-import { providerFixtureSourceHash } from "../fixture-safety.js";
+import { providerFixtureSourceHash, validateProviderRecordingFixture, validateProviderRecordingExpected } from "../fixture-safety.js";
 import { containedPath, recordChildStderr } from "../plan-probes/runtime.js";
 import type { ProviderEventDraft } from "../../host-ports.js";
 import { capturePlanFromAgentText, replayCursorPlanRequest } from "../harness.js";
@@ -537,6 +537,18 @@ describe("Provider conformance registry", () => {
 });
 
 describe("Provider fixture pipeline", () => {
+  it("checks every scripted provider recording and requires each named scenario", () => {
+    const directory = NodePath.resolve(import.meta.dirname, "../../../../../fixtures/provider-recordings");
+    const files = NodeFS.readdirSync(directory).filter((file) => file.endsWith(".mcrec.jsonl"));
+    const scenarios = JSON.parse(NodeFS.readFileSync(NodePath.join(directory, "scenarios.json"), "utf8")) as Record<string, { id: string }>;
+    for (const scenario of Object.values(scenarios)) expect(files).toContain(scenario.id + ".mcrec.jsonl");
+    for (const file of files) {
+      const rows = NodeFS.readFileSync(NodePath.join(directory, file), "utf8").trim().split(/\r?\n/).map((line) => JSON.parse(line) as unknown);
+      validateProviderRecordingFixture(rows);
+      const expected = NodeFS.readFileSync(NodePath.join(directory, file.replace(".mcrec.jsonl", ".expected.json")), "utf8");
+      validateProviderRecordingExpected(JSON.parse(expected));
+    }
+  });
   const fixtureFile = ENABLED_PROVIDER_CONFORMANCE.find(({ providerId }) => providerId === "codex")!.fixtureFiles[0]!;
 
   it.each([

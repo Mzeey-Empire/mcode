@@ -6,6 +6,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeEvents from "node:events";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeStream from "node:stream";
 import type { SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { logger } from "@mcode/shared";
 import { ProcessCommandError } from "@mcode/shared/node/process-command-error";
@@ -33,6 +35,7 @@ it("closing the query scope releases its output signal and joins its captured ch
     const owned = yield* acquireClaudeProcess((resources) => {
       signal = resources.outputRelease.signal;
       return new ClaudeOwnedProcess({
+        spawnStdio: (options) => NodeChildProcess.spawn(options.command, [...options.args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] }),
         attach: () => {},
         terminateTree: async (pid) => {
           terminated.push(pid);
@@ -53,6 +56,31 @@ it("closing the query scope releases its output signal and joins its captured ch
 });
 
 describe("ClaudeOwnedProcess diagnostics", () => {
+  it("retires a transport without a PID and fences a late transport without terminating a host process", async () => {
+    const signals: NodeJS.Signals[] = [];
+    const children: NodeEvents.EventEmitter[] = [];
+    const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({
+      spawnStdio: () => {
+        const stdout = new NodeStream.PassThrough();
+        const child = Object.assign(new NodeEvents.EventEmitter(), {
+          stdout, stderr: new NodeStream.PassThrough(), stdin: new NodeStream.PassThrough(),
+          exitCode: null, signalCode: null, killed: false,
+          kill: (signal: NodeJS.Signals) => { signals.push(signal); stdout.end(); child.emit("exit", null, signal); return true; },
+        });
+        children.push(child);
+        return child;
+      },
+      attach: () => { throw new Error("A replay transport cannot attach a PID"); },
+      terminateTree: async () => { throw new Error("A replay transport cannot terminate a host process"); },
+    }, "replay", () => {}, undefined, async () => {}, resources));
+    const options = { command: "never-run", args: [], cwd: "/fixture", env: {} };
+    owned.spawn(options);
+    await owned.retire();
+    owned.spawn(options);
+    expect(signals).toEqual(["SIGTERM", "SIGTERM"]);
+    expect(children).toHaveLength(2);
+  });
+
   it.each([false, true])("logs process command diagnostics on retirement failure (wrapped: %s)", async (wrapped) => {
     const stderr = `Access denied\nAuthorization: Bearer sk-test-SENTINEL123456\n${"x".repeat(3_000)}\nSTDERR_TAIL`;
     const message = `Command failed: powershell.exe -Command "Write-Error 'token=summary-SENTINEL123456'"\n${stderr}`;
@@ -65,6 +93,7 @@ describe("ClaudeOwnedProcess diagnostics", () => {
     const failure = wrapped ? new Error(`termination failed: ${message}`, { cause: commandError }) : commandError;
     const logError = vi.spyOn(logger, "error").mockImplementation(() => logger);
     const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({
+      spawnStdio: (options) => NodeChildProcess.spawn(options.command, [...options.args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] }),
       attach: () => undefined,
       terminateTree: async () => { throw failure; },
     }, "test process", () => undefined, undefined, async () => {}, resources));
@@ -122,7 +151,7 @@ describe("ClaudeOwnedProcess diagnostics", () => {
         progressPosition: { epoch: route.executionId, sequence: 1 } }, delivery: { ingress: "not-required" } };
     } });
     let pulled = 0;
-    const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({ attach: () => undefined, terminateTree: async () => {} },
+    const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({ spawnStdio: (options) => NodeChildProcess.spawn(options.command, [...options.args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] }), attach: () => undefined, terminateTree: async () => {} },
       "fake CLI", (chunk) => { started ||= chunk.includes("started"); finishedWriting ||= chunk.includes("finished"); },
       undefined, (signal) => publisher.waitForCapacity(route.threadId, signal), resources));
     const script = `const {once}=require('node:events');
@@ -167,6 +196,7 @@ describe("ClaudeOwnedProcess diagnostics", () => {
     diag.configure({ dir, enabled: true });
     let child: SpawnedProcess | undefined;
     const owned = await scopedProcess((resources) => new ClaudeOwnedProcess({
+      spawnStdio: (options) => NodeChildProcess.spawn(options.command, [...options.args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] }),
       attach: () => undefined,
       terminateTree: async () => {
         if (!child) throw new Error("Expected captured process");

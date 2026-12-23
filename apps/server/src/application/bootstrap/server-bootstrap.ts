@@ -1,3 +1,5 @@
+import { disposeProviderReplayTransport } from "../transport/ws-router.js";
+import { assertProviderReplayMutable, initializeProviderReplay, flushProviderRecording, providerReplayMode, providerApprovalRequested, bindProviderReplayStartups } from "../../features/replay/provider-replay-runtime.js";
 /**
  * Mcode server entry point.
  * Starts the HTTP + WebSocket server and registers graceful shutdown handlers.
@@ -162,6 +164,7 @@ import { recheckAfterAuthFailure } from "../../features/providers/status/provide
 
 
 import { seedAgentRuntimeWorkspace } from "../../runtime/startup/dev-agent-seed.js";
+import { ensureReplayWorkspaceInReplayMode } from "../../features/replay/replay-workspace.js";
 import { WebSocket } from "ws";
 import { resolveGracePeriodMs, shouldShutdownOnIdle } from "../../runtime/lifecycle/grace-period-ms.js";
 import { createGraceController } from "../../runtime/lifecycle/grace-controller.js";
@@ -370,6 +373,7 @@ function inspectCleanShutdownMarker(): { previous: "clean" | "unclean" | "first"
 const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
+await initializeProviderReplay();
 // Build the server root (PtyPidRegistry needs the data dir path at construction time)
 const browserAutomationTelemetry = new BrowserAutomationTelemetry({
   sink: (event) => logger.info("Browser automation lifecycle", event),
@@ -508,6 +512,7 @@ const threadControlService = root.threadControl.control;
 const delegatedTaskService = root.threadControl.delegatedTasks;
 const threadLaunchService = root.threadControl.launch;
 const threadStartupService = root.startups.service;
+bindProviderReplayStartups(threadStartupService);
 const stopObservingDelegatedRosters = subagentRosterService.bindDelegatedTasks(delegatedTaskService);
 subagentRosterService.bindPendingInput(approvalService, root.repositories.threads.approvals);
 const stopObservingBackgroundRosters = subagentRosterService.observeWorkload(agentWorkload);
@@ -663,6 +668,8 @@ await seedAgentRuntimeWorkspace({
 }, {
   workspaceRepo,
 });
+// The Replays workspace must exist before any play so the web picker has a workspace to appear in.
+await ensureReplayWorkspaceInReplayMode(providerReplayMode, { workspaceRepo });
 
 settingsService.on("change", (next) => {
   diag.configure({ enabled: next.diagnostics.recording });
@@ -673,7 +680,10 @@ providerBackgroundTasks = createProviderBackgroundTasks(resources.providerResour
   usage: providerUsageWarmup,
   status: providerStatus,
   models: modelCacheService,
-  warmVersion: async (path) => { await warmCodexProviderVersion(path, sharedProcessStartWorkerClient().run); },
+  warmVersion: async (path) => {
+    if (providerReplayMode === "replay") return;
+    await warmCodexProviderVersion(path, sharedProcessStartWorkerClient().run);
+  },
   track: (name, task) => launchTelemetry.trackLaunchTask(name, task),
   publish: (list) => broadcast("providers.availability", list),
 });
@@ -1076,6 +1086,7 @@ codexCatalogService.onSkillsChanged((cwd) => {
 });
 
 // Create and start HTTP + WS server
+agentService.bindThreadMutationGuard(assertProviderReplayMutable);
 const { httpServer, wss, stopAdmissionAndDrain, close: closeTransport } = createWsServer({
   threadAttentionService,
   backgroundCommands,
@@ -1354,6 +1365,7 @@ async function bootstrapServer(): Promise<void> {
         nudgeCoordinatorForThread(request.threadId);
         descendantInputChanged(request.threadId);
         portPush.send("approval.requested", request);
+        providerApprovalRequested(request);
       },
       publishApprovalResolved: (payload) => {
         broadcast("approval.resolved", payload);
@@ -1444,6 +1456,7 @@ async function shutdown(): Promise<void> {
       // Admission is closed, so a scheduled resume that came due now would be refused; the next start fires it.
       turnResumeScheduler.beginShutdown();
       terminalService.stopInputAdmission();
+      disposeProviderReplayTransport();
       drained = stopAdmissionAndDrain();
       await coordinatorWake.dispose();
 
@@ -1599,6 +1612,7 @@ async function shutdown(): Promise<void> {
 
   shutdownCoordinator.setPhase("drain diagnostics warnings");
   await disposeServerDiagnostics();
+  await flushProviderRecording();
   shutdownCoordinator.setPhase("complete shutdown");
   logger.info("Shutdown complete");
   await closeDiagnostics(0);

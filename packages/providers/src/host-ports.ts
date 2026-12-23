@@ -13,6 +13,30 @@ import type { AcpLifecyclePort } from "./acp-lifecycle.js";
 import type { CopilotLifecyclePort } from "./copilot-lifecycle.js";
 import type { OpenCodeLifecyclePort } from "./opencode-lifecycle.js";
 import type { McodeAttachedToolkits } from "@mcode/thread-orchestration";
+import type { SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import type * as NodeStream from "node:stream";
+
+/** A provider's piped child process, including transports which have no operating-system PID. */
+export interface StdioChild extends SpawnedProcess {
+  readonly pid?: number;
+  readonly stderr: NodeStream.Readable;
+  /** Observes termination after the process pipes close, retaining the SDK's existing event overloads. */
+  once: SpawnedProcess["once"] & ((event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void) => this)
+    & ((event: "spawn", listener: () => void) => void);
+}
+
+/** Launch metadata used to bind a recorded process without retaining arguments or credentials. */
+export interface StdioSpawnRequest {
+  command: string;
+  shell?: boolean;
+  args: readonly string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  provider: string;
+  purpose: "session" | "completion" | "models";
+  threadId?: string;
+}
 
 /** Provider event input submitted to the server-owned canonical event sink. */
 export interface ProviderEventDraft {
@@ -66,6 +90,9 @@ export type ProviderProcessOpener = (request: Parameters<ProviderProcessRunner>[
 
 /** Runs probes, attaches and terminates child process trees without exposing the server process service. */
 export interface ProviderProcessPort {
+  /** Acknowledge one replay wire message after its canonical writes drain; native transports omit it. */
+  acknowledgeOutput?(threadId: string, drain: () => Promise<void>): Promise<void> | undefined;
+  spawnStdio(request: StdioSpawnRequest): StdioChild;
   run: ProviderProcessRunner;
   open: ProviderProcessOpener;
   attach(pid: number, description: string): void;

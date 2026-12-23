@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AgentEventType, type AgentEvent } from "@mcode/contracts/events/agent-event";
+import { projectRecordingMetadata } from "../../../conformance/recording-privacy.js";
 import {
   ClaudeEventMapper,
   type ClaudeEventEvidence,
@@ -36,6 +37,20 @@ function createMapper(captureSdkSessionId = vi.fn(() => true)) {
 }
 
 describe("ClaudeEventMapper native dispatch", () => {
+  it("preserves recorded error evidence and native Agent background launches", async () => {
+    const { mapper, events } = createMapper();
+    await mapper.map(projectRecordingMetadata({ type: "result", subtype: "error_during_execution", is_error: true,
+      errors: ["Fixture capacity exhausted"], terminal_reason: "max_output_tokens", api_error_status: 429 })!);
+    expect(events).toContainEqual(expect.objectContaining({ type: "error", error: "Fixture capacity exhausted" }));
+    const live = createMapper();
+    const replay = createMapper();
+    const launch = { type: "user", tool_use_result: { status: "async_launched", agentId: "agent" },
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "call", content: "Agent launched" }] } };
+    await live.mapper.map(launch);
+    await replay.mapper.map(projectRecordingMetadata(launch)!);
+    expect(live.events).toContainEqual(expect.objectContaining({ type: "toolBackgrounded", taskId: "agent" }));
+    expect(replay.events).toEqual(live.events);
+  });
   it("reports unchanged Fast status once in each execution", async () => {
     const { mapper, events, callbacks } = createMapper();
     vi.mocked(callbacks.getSession).mockReturnValue({ model: "opus", pendingToolUses: new Set() });

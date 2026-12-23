@@ -218,6 +218,9 @@ async function startProvisionedRuntime({ bunBin, electronBin, paths, repoRoot, r
       waitingForReadiness = true;
       await waitForHttpOk(runtime.contract.appUrl, "web app");
       waitingForReadiness = false;
+      // The desktop server inherits replay mode from process.env but not providerRecordingEnvironment,
+      // so without this its replayed turns start in a folder that does not exist and render nothing.
+      if (process.env.MCODE_PROVIDER_REPLAY_MODE === "replay") ensureReplayProject(repoRoot);
       desktopProcess = await startRuntimeDesktop(repoRoot, electronBin);
       startedProcesses.push({ name: "desktop", pid: requireChildPid("desktop", desktopProcess) });
       startedProcesses.at(-1).pidFile = persistPid(paths, "desktop", desktopProcess.pid);
@@ -368,6 +371,9 @@ export function parseAgentUpOptions(args) {
   let mode = "web";
   if (desktop) mode = "desktop";
   if (server) mode = "server";
+  if (args.includes("--record") && args.includes("--replay")) throw new Error("Choose --record or --replay.");
+  if (args.includes("--record")) process.env.MCODE_PROVIDER_REPLAY_MODE = "record";
+  if (args.includes("--replay")) process.env.MCODE_PROVIDER_REPLAY_MODE = "replay";
   return { mode, wait: args.includes("--wait") };
 }
 
@@ -452,6 +458,7 @@ async function startRuntimeServer({ bunBin, electronBin, paths, repoRoot, runtim
         MCODE_PTY_HOST_EXECUTABLE: electronBin,
         NODE_ENV: "development",
         ...buildRuntimeStateEnv(repoRoot, { MCODE_AGENT_FIXTURE_REPO: runtime.fixtureRepo }),
+        ...providerRecordingEnvironment(repoRoot),
         MCODE_PORT: String(runtime.serverPort),
         MCODE_HOST: "127.0.0.1",
         MCODE_AUTH_TOKEN: runtime.token,
@@ -464,6 +471,32 @@ async function startRuntimeServer({ bunBin, electronBin, paths, repoRoot, runtim
     },
     NodePath.resolve(paths.logsDir, "server.log"),
   );
+}
+
+/** Seeds the git project that replayed threads run in; the server's Replays workspace points at it. */
+function ensureReplayProject(repoRoot) {
+  const project = NodePath.join(repoRoot, ".dev", "replays", "project");
+  if (NodeFS.existsSync(NodePath.join(project, ".git"))) return;
+  NodeFS.mkdirSync(project, { recursive: true });
+  NodeChildProcess.execFileSync("git", ["init", "--initial-branch=main", project], { windowsHide: true });
+  NodeChildProcess.execFileSync("git", ["-c", "user.name=Replay", "-c", "user.email=replay@local", "commit", "--allow-empty", "-m", "chore: seed replay project"], { cwd: project, windowsHide: true });
+}
+
+function providerRecordingEnvironment(repoRoot) {
+  const mode = process.env.MCODE_PROVIDER_REPLAY_MODE;
+  if (!mode) return {};
+  if (mode === "record") {
+    const sdk = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, "node_modules/@anthropic-ai/claude-agent-sdk/package.json"), "utf8"));
+    return {
+      MCODE_PROVIDER_REPLAY_MODE: mode,
+      MCODE_REPLAY_REVISION: NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8", windowsHide: true }).trim(),
+      MCODE_REPLAY_SDK_VERSION: sdk.version,
+    };
+  }
+  ensureReplayProject(repoRoot);
+  const run = NodePath.join(repoRoot, ".dev", "replays", "run", NodeCrypto.randomUUID());
+  NodeFS.mkdirSync(run, { recursive: true });
+  return { MCODE_PROVIDER_REPLAY_MODE: mode, MCODE_DATA_DIR: run, MCODE_DB_PATH: NodePath.join(run, "app.sqlite") };
 }
 
 async function startRuntimeWeb({ bunBin, paths, repoRoot, runtime }) {

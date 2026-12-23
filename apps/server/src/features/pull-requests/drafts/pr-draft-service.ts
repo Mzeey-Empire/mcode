@@ -90,7 +90,7 @@ export class PrDraftService {
       if (context.commits.length === 0) {
         return this.buildFallbackDraft(context.commits, context.diffStat);
       }
-      return yield* workflowStep(() => this.generateWithAI(context)).pipe(
+      return yield* workflowStep(() => this.generateWithAI(context, threadId)).pipe(
         Effect.catchTag("PullRequestWorkflowFailure", (failure) => {
           const error = failure.cause;
           const message = error instanceof Error ? error.message : String(error);
@@ -177,7 +177,7 @@ export class PrDraftService {
   }
 
   /** Call the configured provider's one-shot completion and parse the structured result. */
-  private async generateWithAI(context: DraftContext): Promise<PrDraft> {
+  private async generateWithAI(context: DraftContext, threadId: string): Promise<PrDraft> {
     const formatInstruction = context.repoTemplate
       ? `Follow this PR template structure from the repository:\n\n${context.repoTemplate}`
       : `Use this structure:\n\n${DEFAULT_FORMAT}`;
@@ -200,7 +200,7 @@ export class PrDraftService {
       context.conversationSummary || "(no conversation history)",
     ].join("\n\n");
 
-    const { text } = await this.utilityCompletion.complete(prompt, context.repoPath);
+    const { text } = await this.utilityCompletion.complete(prompt, context.repoPath, { purpose: "pr-draft", threadId });
     return parseCompletionDraft(text);
   }
 

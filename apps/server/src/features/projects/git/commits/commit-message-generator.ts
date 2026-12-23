@@ -65,7 +65,7 @@ export class CommitMessageGenerator {
           timer = setTimeout(() => resolve(failed("timeout", `The model did not answer within ${timeoutMs / 1000}s.`)), timeoutMs);
         })), () => Effect.sync(() => clearTimeout(timer)));
         return yield* Effect.result(Effect.tryPromise({
-          try: () => Promise.race([this.completion.complete(prompt, cwd), timeout]),
+          try: () => Promise.race([this.completion.complete(prompt, cwd, { purpose: "commit-message" }), timeout]),
           catch: (error) => error,
         }));
       })));

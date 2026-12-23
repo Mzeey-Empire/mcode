@@ -10,6 +10,7 @@ import type { ThreadAttentionService } from "../attention/thread-attention-servi
 import { broadcast } from "../../../application/transport/push.js";
 import type { PullRequestLinkFunnel } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { isWorkspaceDeleting, isWorkspaceMoving } from "../../projects/lifecycle/workspace-move-gate.js";
+import { providerThreadCreated } from "../../replay/provider-replay-runtime.js";
 export type { ActiveWorktreePathSet, CompletedThreadRetentionRecord, CompletedThreadDeadlineUpdate } from "./thread-store.js";
 export { MAX_ACTIVE_WORKTREE_OWNERSHIP_PATHS } from "./thread-store.js";
 
@@ -40,6 +41,7 @@ export class ThreadRepo {
     if (isWorkspaceDeleting(workspaceId)) throw new Error("The workspace is being deleted");
     if (isWorkspaceMoving(workspaceId)) throw new Error("The workspace is moving to a project");
     const thread = await this.writer.execute(threadWriteOperations.create, [workspaceId, title, mode, branch, worktreeManaged, provider, lineage, checkoutState, baseBranch]);
+    providerThreadCreated(thread.id, lineage?.delegation?.coordinatorThreadId);
     broadcast("thread.created", { thread });
     return thread;
   }

@@ -1,5 +1,6 @@
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import sdkMetadata from "../../../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
+import * as NodeChildProcess from "node:child_process";
 import type { ProviderHostPorts } from "../../../host-ports.js";
 import { ProviderRuntimeEventSchema, type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 
@@ -16,7 +17,10 @@ export function mockShutdownHost(
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
     effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: () => ({}) },
-    processes: { open: () => { throw new Error("mock-shutdown-host.ts fixture does not support process sessions"); }, run: async ({ args }) => { if (args?.[0] === "--version") return { stdout: `${sdkMetadata.claudeCodeVersion} (Claude Code)`, stderr: "" }; throw new Error("mock-shutdown-host.ts fixture does not support process runs"); }, attach: () => {}, terminateTree: async () => {} },
+    // Shutdown tests drive a real child through the production spawn hook, so the port launches it as the server host would.
+    processes: { spawnStdio: (request) => NodeChildProcess.spawn(request.command, [...request.args], {
+      cwd: request.cwd, env: request.env, signal: request.signal, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    }), open: () => { throw new Error("mock-shutdown-host.ts fixture does not support process sessions"); }, run: async ({ args }) => { if (args?.[0] === "--version") return { stdout: `${sdkMetadata.claudeCodeVersion} (Claude Code)`, stderr: "" }; throw new Error("mock-shutdown-host.ts fixture does not support process runs"); }, attach: () => {}, terminateTree: async () => {} },
     browser: {
       stage: () => ({ leaseId: "shutdown-test", expiresAt: Date.now() + 60_000 }),
       releaseSession: () => 0, isConfigured: () => false, issue: () => null,

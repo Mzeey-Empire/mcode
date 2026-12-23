@@ -32,6 +32,7 @@ import type { RecapService } from "../recap/recap-service.js";
 import type { TurnRecoveryService } from "../recovery/turn-recovery-service.js";
 import type { ToolCallRecordRepo } from "../tools/persistence/tool-call-record-repo.js";
 import type { TurnSteerService } from "../steering/turn-steer-service.js";
+import { beginProviderRecording, providerThreadCreated, recordProviderApproval } from "../../replay/provider-replay-runtime.js";
 
 type AgentRpcMethod =
   | "agent.send"
@@ -178,6 +179,7 @@ const agentHandlers: AgentRpcHandlerMap = {
   "turn.resume.schedule": (deps, params) => deps.turnResumeScheduler.schedule(params),
   "turn.resume.unschedule": (deps, params) => deps.turnResumeScheduler.unschedule(params.threadId),
   "agent.createAndSend": async (deps, params) => {
+    beginProviderRecording(params);
     const previewAnnotations = params.previewAnnotations && toPreviewAnnotationBundleV2(params.previewAnnotations);
     const thread = await deps.agentService.createAndSend({
       ...params,
@@ -185,6 +187,7 @@ const agentHandlers: AgentRpcHandlerMap = {
       content: appendPreviewAnnotations(params.content, previewAnnotations),
       displayContent: params.displayContent ?? params.content,
     });
+    providerThreadCreated(thread.id);
     await watchReturnedThreadWorktree(deps, thread);
     return thread;
   },
@@ -238,7 +241,8 @@ const agentHandlers: AgentRpcHandlerMap = {
   "thread.getTasks": (deps, params) => deps.canonicalProgress?.getTasks(params.threadId) ?? deps.taskRepo.get(params.threadId),
   "approval.respond": async (deps, params) => {
     const { requestId, ...response } = params;
-    return deps.approvalService.respondToApproval(requestId, response);
+    return recordProviderApproval(params, () => deps.approvalService.listPendingApprovals(),
+      () => deps.approvalService.respondToApproval(requestId, response));
   },
   "approval.listPending": (deps, params) => deps.approvalService.listPendingApprovals(params.threadId),
   "recap.generate": (deps, params) => deps.recapService.generate(params),

@@ -4,6 +4,8 @@ export {
   loadProviderFixtureManifest,
   providerFixtureSourceHash,
   validateProviderFixtureManifest,
+  validateProviderRecordingFixture,
+  validateProviderRecordingExpected,
 } from "./fixture-safety.js";
 export {
   runFactoryCoreProfile,

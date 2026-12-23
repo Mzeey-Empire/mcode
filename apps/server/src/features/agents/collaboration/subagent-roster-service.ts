@@ -9,6 +9,7 @@ import { isNativeChildTurnCancellable } from "@mcode/providers";
 import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { type CanonicalSubagentStopRequest, type CanonicalSubagentStopResult } from "@mcode/contracts/models/canonical-subagent-roster";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import type { ReplayGeneration } from "@mcode/contracts/models/replay";
 import { logger } from "@mcode/shared";
 import {
   type SubagentLifecycleDurability,
@@ -22,7 +23,7 @@ import { and, eq, inArray, ne, or } from "drizzle-orm";
 import { canonicalAgentThreads, messages, threads, toolCallRecords } from "../../../runtime/persistence/sqlite/schema.js";
 import { NarrativeStore } from "../conversation/narrative/narrative-store.js";
 import { broadcast } from "../../../application/transport/push.js";
-import { narrativeRosterEntry, narrativeSubagentDetail, rootAgent, subagentStatusFrom, subagentTitle, type RosterToolCall } from "./subagent-roster-projection.js";
+import { canonicalChildStatus, narrativeRosterEntry, narrativeSubagentDetail, rootAgent, subagentTitle, type RosterToolCall } from "./subagent-roster-projection.js";
 import { observesChildActivity, type CanonicalChildActivity, type CanonicalChildRow } from "../canonical/canonical-child-roster.js";
 import { subscribeCommittedCanonicalEvents } from "../canonical/committed-canonical-events.js";
 import type { DelegatedTaskService } from "../../thread-control/delegation/delegated-task-service.js";
@@ -54,7 +55,7 @@ export class SubagentRosterService {
   private readonly epoch = NodeCrypto.randomUUID();
   private readonly revisions = new Map<string, number>();
   private readonly canonicalRevisions = new Map<string, number>();
-  private readonly pendingPushes = new Map<string, () => void>();
+  private readonly pendingPushes = new Map<string, { cancel: () => void; replay?: ReplayGeneration }>();
   private readonly lifetime: ReturnType<typeof AgentFeatureResources.Service.persistence>;
   private readonly stops: ReturnType<typeof AgentFeatureResources.Service.persistence>;
   private released = false;
@@ -81,16 +82,14 @@ export class SubagentRosterService {
     this.stops = resources.persistence(persistence);
     this.lifetime.resources.own(runner, this, (service) => { service.released = true; });
   }
-
   /** Release roster observers at bootstrap's late persistence boundary. */
   async release(): Promise<void> {
     this.released = true;
-    for (const cancel of this.pendingPushes.values()) cancel();
+    for (const pending of this.pendingPushes.values()) pending.cancel();
     this.pendingPushes.clear();
     this.listeners.clear();
     await this.lifetime.close();
   }
-
   private observe(acquire: (active: () => boolean) => (() => void) | void): () => void {
     if (this.released) return () => {};
     let active = true;
@@ -134,9 +133,9 @@ export class SubagentRosterService {
   }
 
   /** Refresh the owning roster when a canonical child's approval or question changes. */
-  inputChanged(threadId: string): void {
+  inputChanged(threadId: string, replay?: ReplayGeneration): void {
     const parentId = this.canonicalParent(threadId);
-    if (parentId) this.changed(parentId);
+    if (parentId) this.changed(parentId, replay);
   }
 
   private canonicalParent(threadId: string): string | null {
@@ -230,32 +229,31 @@ export class SubagentRosterService {
    * while the release that calls {@link turnFinished} runs once the ending is accepted, before it is saved.
    */
   observeCommittedEvents(subscribe = subscribeCommittedCanonicalEvents): () => void {
-    return this.observe((active) => subscribe((events) => {
-      if (active()) this.committed(events);
-    }));
+    return this.observe((active) => subscribe((events, context) => {
+      if (active()) this.committed(events, context?.replay);
+    }, { includeReplays: true }));
   }
-
-  private committed(events: readonly CanonicalAgentEventEnvelope[]): void {
-    for (const threadId of threadsWhere(events, touchesNarrativeRoster)) this.changed(threadId);
-    for (const threadId of threadsWhere(events, observesChildActivity)) this.changed(threadId);
+  private committed(events: readonly CanonicalAgentEventEnvelope[], replay?: ReplayGeneration): void {
+    for (const threadId of threadsWhere(events, touchesNarrativeRoster)) this.changed(threadId, replay);
+    for (const threadId of threadsWhere(events, observesChildActivity)) this.changed(threadId, replay);
     for (const event of events) {
       if (event.payload.type === "child-thread.recorded") {
-        this.changed(event.payload.childThread.owningParentThreadId ?? event.payload.parentThreadId);
+        this.changed(event.payload.childThread.owningParentThreadId ?? event.payload.parentThreadId, replay);
       }
     }
-    for (const threadId of threadsWhere(events, endsTurn)) this.turnFinished(threadId);
+    for (const threadId of threadsWhere(events, endsTurn)) this.turnFinished(threadId, replay);
     for (const threadId of threadsWhere(events, (event) => endsTurn(event) || event.payload.type === "turn.started")) {
-      this.inputChanged(threadId);
+      this.inputChanged(threadId, replay);
       const owner = drizzle(this.db).select({ id: threads.delegationCoordinatorThreadId }).from(threads)
         .where(eq(threads.id, threadId)).get()?.id;
-      if (owner) this.changed(owner);
+      if (owner) this.changed(owner, replay);
     }
   }
 
   /** Refresh terminal outcomes after narrative persistence completes. */
-  turnFinished(threadId: string): void {
+  turnFinished(threadId: string, replay?: ReplayGeneration): void {
     this.clearPersistedStops(threadId);
-    if (this.narrative.hasSubagentCalls(threadId)) this.changed(threadId);
+    if (this.narrative.hasSubagentCalls(threadId)) this.changed(threadId, replay);
   }
 
   private clearPersistedStops(threadId: string): void {
@@ -276,17 +274,21 @@ export class SubagentRosterService {
     this.changed(threadId);
   }
 
-  private changed(threadId: string): void {
+  private changed(threadId: string, replay?: ReplayGeneration): void {
     if (this.released) return;
     this.revisions.set(threadId, (this.revisions.get(threadId) ?? 0) + 1);
-    if (this.pendingPushes.has(threadId)) return;
+    const pending = this.pendingPushes.get(threadId);
+    if (pending) {
+      if (pending.replay?.fixtureId === replay?.fixtureId && pending.replay?.generation === replay?.generation) return;
+      pending.cancel();
+    }
     const cancel = this.lifetime.resources.coalesce(this.lifetime.runner, 250, () => {
       if (this.released) return;
       this.pendingPushes.delete(threadId);
-      broadcast("subagents.changed", { threadId, epoch: this.epoch, revision: this.revisions.get(threadId) ?? 0 });
+      broadcast("subagents.changed", { threadId, epoch: this.epoch, revision: this.revisions.get(threadId) ?? 0, ...(replay ? { replay } : {}) });
       for (const listener of this.listeners) listener(threadId);
     });
-    this.pendingPushes.set(threadId, cancel);
+    this.pendingPushes.set(threadId, { cancel, replay });
   }
 
   private callsFor(threadId: string): RosterToolCall[] {
@@ -323,8 +325,7 @@ export class SubagentRosterService {
   }
 
   private canonicalStatus(row: CanonicalChildActivity): SubagentStatus {
-    const awaitingFirstTurn = row.latestTurnStatus === null && row.endedAt === null && row.activityState === "Idle";
-    const status = awaitingFirstTurn ? "setting-up" : subagentStatusFrom(row.latestTurnStatus ?? row.activityState);
+    const status = canonicalChildStatus(row);
     if (!isLiveSubagentStatus(status) || row.endedAt !== null) return status;
     return this.hasPendingInput(row.id) ? "needs-you" : status;
   }
