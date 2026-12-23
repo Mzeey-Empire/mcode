@@ -71,6 +71,42 @@ function readerView(items: readonly NarrativeItem[]) {
   });
 }
 
+describe("parallel membership reads the same live and reloaded", () => {
+  const BATCH = [
+    { id: "read-p", at: 5_000, ms: 600, name: "src/p.ts" },
+    { id: "read-q", at: 5_100, ms: 600, name: "src/q.ts" },
+    { id: "read-r", at: 5_200, ms: 600, name: "src/r.ts" },
+    { id: "read-s", at: 9_000, ms: 100, name: "src/s.ts" },
+  ];
+
+  function membership(items: readonly NarrativeItem[]) {
+    return items.flatMap((item) => item.type === "tool-group"
+      ? [stepChildren(item.group).map((child) => child.kind === "call" ? `${child.call.id}:${child.parallel === true}` : child.kind)]
+      : []);
+  }
+
+  it("keeps the same groups and does not coalesce them after a reload", () => {
+    const live = buildNarrativeItems({
+      toolCalls: BATCH.map((step): ToolCall => ({
+        id: step.id, toolName: "Read", toolInput: { file_path: step.name }, output: "ok", isError: false, isComplete: true,
+        startedAt: step.at + 7, eventStartedAt: step.at, durationMs: step.ms,
+      })),
+      hooks: [], thoughtSegments: [], streamingText: "", isAgentRunning: false,
+    }).items;
+    const saved = buildPersistedNarrativeItems({
+      tools: BATCH.map((step, index): ToolCallRecord => ({
+        id: step.id, message_id: "m-1", parent_tool_call_id: null, tool_name: "Read",
+        input_summary: JSON.stringify({ file_path: step.name }), output_summary: "ok", status: "completed",
+        started_at: iso(step.at), completed_at: iso(step.at + step.ms), sort_order: index + 1,
+      })),
+      thoughts: [], hooks: [],
+    });
+
+    expect(membership(saved)).toEqual(membership(live));
+    expect(membership(live)).toEqual([["read-p:true", "read-q:true", "read-r:true", "read-s:false"]]);
+  });
+});
+
 describe("steps read the same live and reloaded", () => {
   it("projects interleaved narration, calls, reasoning and a failure into the same steps", () => {
     const live = buildNarrativeItems({

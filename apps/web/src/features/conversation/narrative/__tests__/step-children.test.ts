@@ -55,6 +55,28 @@ describe("stepChildren", () => {
   });
 });
 
+describe("stepChildren for parallel calls", () => {
+  it("keeps settled parallel reads as separate rows instead of coalescing them", () => {
+    const children = stepChildren({ calls: [
+      read("a", "src/a.ts", { startedAt: 1_000, durationMs: 500 }),
+      read("b", "src/b.ts", { startedAt: 1_100, durationMs: 500 }),
+      read("c", "src/c.ts", { startedAt: 1_200, durationMs: 500 }),
+    ] });
+
+    expect(children.map((child) => child.kind)).toEqual(["call", "call", "call"]);
+    expect(children.every((child) => child.kind === "call" && child.parallel === true)).toBe(true);
+  });
+
+  it("still coalesces sequential reads", () => {
+    const children = stepChildren({ calls: [
+      read("a", "src/a.ts", { startedAt: 1_000, durationMs: 100 }),
+      read("b", "src/b.ts", { startedAt: 2_000, durationMs: 100 }),
+    ] });
+
+    expect(children.map((child) => child.kind)).toEqual(["merged"]);
+  });
+});
+
 describe("mergedNames", () => {
   it("lists each name once", () => {
     expect(mergedNames([read("a", "src/a.ts"), read("b", "src/a.ts"), read("c", "src/c.ts")])).toEqual(["src/a.ts", "src/c.ts"]);
