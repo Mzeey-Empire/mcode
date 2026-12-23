@@ -1,6 +1,7 @@
 import { Suspense, useMemo } from "react";
 import { committedStreamingText, splitStreamingBlocks } from "./streaming-blocks";
 import { TURN_PROSE_CLASS } from "./narrative-layout";
+import { useSentenceFades } from "./useSentenceFades";
 import { stripPlanFences } from "@/lib/plan-fences";
 
 import { LazyMarkdownContent } from "@/components/chat/LazyMarkdownContent";
@@ -9,8 +10,8 @@ interface DeltaBlockProps {
   /** The streamed response text to display. */
   text: string;
   /**
-   * When true, the unfinished paragraph or list item stays hidden until a blank
-   * line, the next list item, or a closing fence commits it; open fences and
+   * When true, unfinished text stays hidden until a safe sentence, blank
+   * line, next list item, or closing fence commits it; open fences and
    * tables show a skeleton instead.
    * When false, the full text renders. Defaults to true.
    */
@@ -89,20 +90,21 @@ function useRevealedBlocks(text: string, isStreaming: boolean, textMayContinue: 
 }
 
 /**
- * Agent response text that reveals finished paragraphs while `isStreaming`,
+ * Agent response text that reveals finished sentences and blocks while `isStreaming`,
  * and the full text once it settles.
  *
  * Streaming and settled text share one `MarkdownContent` element, so settling
  * reconciles the paragraphs already shown instead of remounting them, and
- * markdown re-parses once per finished paragraph rather than per delta.
+ * markdown re-parses at safe boundaries rather than per delta.
  */
 export function DeltaBlock({ text, isStreaming = true, textMayContinue = isStreaming }: DeltaBlockProps) {
   const { content, skeletons } = useRevealedBlocks(text, isStreaming, textMayContinue);
+  const sentenceFades = useSentenceFades(content, isStreaming);
   return (
     <div className={TURN_PROSE_CLASS}>
       {content !== "" && (
         <Suspense fallback={<p className="whitespace-pre-wrap">{content}</p>}>
-          <LazyMarkdownContent content={content} isStreaming={false} />
+          <LazyMarkdownContent content={content} isStreaming={false} sentenceFades={sentenceFades} />
         </Suspense>
       )}
       {skeletons.map((skeleton, index) => <StreamingSkeleton key={index} {...skeleton} />)}
